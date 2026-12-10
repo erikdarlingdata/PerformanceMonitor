@@ -2845,6 +2845,88 @@ function Lock-DarlingInstallTree([string]$root, [string]$serviceAccount, [string
     return $open
 }
 
+# Who owns what this upgrade makes under the install folder (#10589, the install's step from #10562). A folder or file a process
+# makes is owned by its token's default owner, and one made under a parent that carries CREATOR OWNER (a drive root,
+# C:\Program Files, and the install folder, whose lock keeps that entry) also gets a Full Control grant to that owner. An elevated
+# PowerShell console's default owner is Administrators. An SSH logon's or Git Bash's is the user, elevated or not, and
+# Lock-DarlingInstallTree trusts no user: a service folder its lock makes and a file or folder the new build adds are reported open
+# when that token made them. So before this script
+# makes anything under the install folder, this makes Administrators the default owner of this process's own token
+# (SetTokenInformation, TokenOwner). Nothing outside this process changes, and the programs this script starts inherit it. The lock
+# trusts no new account: what this process makes is owned by Administrators, whom the lock already trusts. A token whose default
+# owner is already SYSTEM or Administrators is left as it is. Windows takes the change only for a SID the token may assign as an
+# owner, which for Administrators means an elevated token. Returns Problem, $null when what this process makes from here on is owned
+# by SYSTEM or Administrators, otherwise the sentence the lock's open warning adds (the default owner found, why it was not changed,
+# and what to do), and Previous, the owner it replaced ($null when it replaced none), which Restore-DarlingInstallDefaultOwner puts
+# back when the script ends. $owner is the SID to set. The upgrade never passes it.
+function Set-DarlingInstallDefaultOwner([System.Security.Principal.SecurityIdentifier]$owner = (New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null))) {
+    $wk = [System.Security.Principal.WellKnownSidType]
+    $kept = @(
+        (New-Object System.Security.Principal.SecurityIdentifier($wk::LocalSystemSid, $null)),
+        (New-Object System.Security.Principal.SecurityIdentifier($wk::BuiltinAdministratorsSid, $null)))
+    $found = [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner
+    if ($kept -contains $found) { return [pscustomobject]@{ Problem = $null; Previous = $null } }
+    $why = $null
+    $previous = $null
+    try {
+        if (-not ('DarlingNativeDefaultOwner' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class DarlingNativeDefaultOwner {
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    // TOKEN_QUERY | TOKEN_ADJUST_DEFAULT on this process's own token. TokenOwner (4) takes a TOKEN_OWNER, one pointer to the SID,
+    // here placed right after it in the same block. Returns 0, or the Win32 error.
+    public static int SetOwner(byte[] sid) {
+        IntPtr token;
+        if (!OpenProcessToken(GetCurrentProcess(), 0x88, out token)) { return Marshal.GetLastWin32Error(); }
+        IntPtr block = Marshal.AllocHGlobal(IntPtr.Size + sid.Length);
+        try {
+            Marshal.Copy(sid, 0, block + IntPtr.Size, sid.Length);
+            Marshal.WriteIntPtr(block, block + IntPtr.Size);
+            return SetTokenInformation(token, 4, block, IntPtr.Size) ? 0 : Marshal.GetLastWin32Error();
+        }
+        finally { Marshal.FreeHGlobal(block); CloseHandle(token); }
+    }
+}
+'@
+        }
+        $bytes = New-Object byte[] $owner.BinaryLength
+        $owner.GetBinaryForm($bytes, 0)
+        $result = [DarlingNativeDefaultOwner]::SetOwner($bytes)
+        if ($result -ne 0) { $why = "Windows refused the change, error $result" }
+        else { $previous = $found }
+    }
+    catch { $why = $_.Exception.Message }
+    $now = [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner
+    if ($null -eq $why -and $kept -contains $now) { return [pscustomobject]@{ Problem = $null; Previous = $previous } }
+    if ($null -eq $why) { $why = "the default owner is $($now.Value) after the change" }
+    $name = try { $found.Translate([System.Security.Principal.NTAccount]).Value } catch { $found.Value }
+    $ownerName = try { $owner.Translate([System.Security.Principal.NTAccount]).Value } catch { $owner.Value }
+    return [pscustomobject]@{ Previous = $previous; Problem = "This session's default owner is $name ($($found.Value)), so every folder and file this upgrade makes is owned by that account, and the upgrade could not make $ownerName the default owner instead ($why). The lock trusts no user account, so what that account owns or was granted reads as open. Run this script from an elevated PowerShell console (Run as administrator), whose default owner is Administrators. A folder this session extracted already carries its owner's grant, so extract the zip again from an elevated PowerShell console, then run this script there." }
+}
+
+# Puts back the default owner Set-DarlingInstallDefaultOwner replaced, so the PowerShell session that ran this script keeps its own
+# afterwards: a folder the user makes there later is the user's again, not one only an elevated session can change. $previous is
+# $null when nothing was replaced. It never throws: a failure is a warning, so it cannot hide the upgrade's own result or its stop.
+function Restore-DarlingInstallDefaultOwner($previous) {
+    if ($null -eq $previous) { return }
+    $why = $null
+    try {
+        $bytes = New-Object byte[] $previous.BinaryLength
+        $previous.GetBinaryForm($bytes, 0)
+        $result = [DarlingNativeDefaultOwner]::SetOwner($bytes)
+        if ($result -ne 0) { $why = "error $result" }
+    }
+    catch { $why = $_.Exception.Message }
+    if ($null -ne $why) {
+        try { Write-Warning "Could not put this session's default owner back to $($previous.Value) ($why). Close this PowerShell window: a new one starts with its own." } catch { }
+    }
+}
+
 # ============================ the rollback-backup convention ============================
 #
 # The C# twin is DarlingRollbackBackups and the two must stay identical. That is not a style preference:
@@ -4017,11 +4099,24 @@ function Remove-DarlingStaleFiles([string]$installRoot, $relativePaths, $shipped
 #     tool version, target build and start time.
 #   - at the end: the end time, exit code, the stop check's result, the rollback folder, the first error if it failed, and
 #     state succeeded or failed.
+#   - the start record names the run whose record it replaces, when the install root held one (#10057): stepped_back_run_id, and the state,
+#     end time and exit code that record last held. Every later write of the run keeps them. The service closes that run's row from them.
 #   - -MarkVerified rewrites it to verified once the operator's checks pass. It does no upgrade.
+#   - the rollback backup does not hold it (#9940, Get-DarlingRollbackBackupFiles). A rollback on Windows is the backup's files copied
+#     back by hand, so the record of the run that is taken back stays in the install root with its last state, and the build that is
+#     put back records that state at its start.
 #
 # Every write goes to a temp file in the same folder and is moved over the old file, so a reader never sees half a file. The
 # service account gets Modify on the file itself (not on the install root), because the service removes the file once the run is
 # verified or failed and the install root gives it only Read and Execute.
+
+# The files of the install root that go into a rollback backup: every file but upgrade-run.json (#9940). The record is written as
+# in_progress before the backup is taken, so a backup that held it would hold this run's first state. Copied back by hand in a
+# rollback, that copy would replace the record of how the run ended, and the store's row for the run would stay in_progress for good
+# when the rollback came before the service's next store pass. The record is not a file of the build that the backup keeps.
+function Get-DarlingRollbackBackupFiles([string]$installRoot) {
+    return @(Get-ChildItem -LiteralPath $installRoot -File -Force | Where-Object { $_.Name -ne 'upgrade-run.json' })
+}
 
 # The product version of an exe, or $null when it has none or cannot be read.
 function Get-DarlingBuildVersion([string]$exePath) {
@@ -4035,8 +4130,12 @@ function Get-DarlingBuildVersion([string]$exePath) {
 }
 
 # A new run record: state in_progress, a new run id and the start time. An ordered hashtable, so the file reads the same every time.
-function New-DarlingUpgradeRun([string]$toolVersion, [string]$targetBuild, [datetime]$nowUtc) {
-    return [ordered]@{
+# $previous is the record this run finds in the install root (Read-DarlingUpgradeRunFile), or $null. When it names a run, the new
+# record names that run in four stepped_back_ fields, the same ones the Linux script writes, with what the old record last said
+# (#10057). The new record is written over the old file, and a run whose end was never read into the store would stay in_progress
+# there for good: the service closes that row from these fields. With no record, or one with no run id, no fields are added.
+function New-DarlingUpgradeRun([string]$toolVersion, [string]$targetBuild, [datetime]$nowUtc, $previous = $null) {
+    $run = [ordered]@{
         run_id          = [guid]::NewGuid().ToString()
         state           = 'in_progress'
         tool_version    = $toolVersion
@@ -4049,6 +4148,23 @@ function New-DarlingUpgradeRun([string]$toolVersion, [string]$targetBuild, [date
         first_error     = $null
         verified_utc    = $null
     }
+    $previousId = [guid]::Empty
+    if ($null -ne $previous -and $previous.Contains('run_id') -and [guid]::TryParse("$($previous['run_id'])", [ref]$previousId) -and "$previousId" -ne $run['run_id']) {
+        $state = "$($previous['state'])"
+        $ended = $null
+        $endedValue = if ($previous.Contains('ended_utc')) { $previous['ended_utc'] } else { $null }
+        $parsedEnded = [datetime]::MinValue
+        if ($endedValue -is [datetime]) { $ended = $endedValue.ToUniversalTime().ToString('o') }
+        elseif ($null -ne $endedValue -and [datetime]::TryParse("$endedValue", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsedEnded)) {
+            $ended = $parsedEnded.ToUniversalTime().ToString('o')
+        }
+        $code = if ($previous.Contains('exit_code') -and ($previous['exit_code'] -is [int] -or $previous['exit_code'] -is [long])) { [int]$previous['exit_code'] } else { $null }
+        $run['stepped_back_run_id'] = "$previousId"
+        $run['stepped_back_state'] = if ($state -in @('in_progress', 'succeeded', 'failed', 'verified')) { $state } else { $null }
+        $run['stepped_back_ended_utc'] = $ended
+        $run['stepped_back_exit_code'] = $code
+    }
+    return $run
 }
 
 # The run record at its end, as a copy. A failed run carries its first error, cut at 2000 characters, the most the service reads.
@@ -4077,7 +4193,7 @@ function Write-DarlingUpgradeRunFile([string]$installRoot, $run, [string]$servic
         [System.IO.File]::WriteAllText($temp, $json, (New-Object System.Text.UTF8Encoding($false)))
         # LocalSystem already has full control through the root. Any other account gets Modify on this one file, so the service can
         # delete it. The grant goes on the temp file, because the first write moves it into place and a moved file keeps its own DACL.
-        # Later writes use File.Replace, which keeps the DACL of the file it replaces, so the grant lasts for the whole run. upgrade-run.json
+        # Later writes use File.Replace (or an in-place write, #9850), which keep the DACL of the file they replace, so the grant lasts for the whole run. upgrade-run.json
         # is on Get-DarlingServiceWrittenNames, so the install-tree lock keeps this grant and makes the service the owner, and the pre-lock
         # walk of a re-run trusts it. This grant is still needed for a run that stops before the lock runs, and for an install whose older
         # install-darling.ps1 did not list the file, because nothing else gives the service Modify on it.
@@ -4087,7 +4203,34 @@ function Write-DarlingUpgradeRunFile([string]$installRoot, $run, [string]$servic
                 $warning = "the service account '$serviceAccount' could not be given Modify on $path (icacls exit $LASTEXITCODE), so the service may not be able to remove it. It records the file on every pass and keeps one row for the run."
             }
         }
-        if (Test-Path -LiteralPath $path -PathType Leaf) { [System.IO.File]::Replace($temp, $path, [NullString]::Value) }
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            # #9850: File.Replace fails while another handle holds the old file without delete sharing, and on a lab box it failed
+            # for the in_progress record with "Unable to remove the file to be replaced" while the service ran. The service's own
+            # reader opens with ReadWrite and Delete sharing and a handle like that does not stop Replace, so the holder was not
+            # found. Replace stays first (it swaps the whole file at once), and when it throws the bytes are written into the
+            # old file itself with ReadWrite and Delete sharing: that works for every holder that lets writers in, and an
+            # in-place write keeps the file's DACL, so the grant above still lasts. The bytes go in before the length is cut, so
+            # a reader that opens the file mid-write sees the new record or a record it logs once and reads again at its next pass.
+            try { [System.IO.File]::Replace($temp, $path, [NullString]::Value) }
+            catch {
+                $replaceReason = $_.Exception.Message
+                # #9850: when Replace fails with ERROR_UNABLE_TO_MOVE_REPLACEMENT (1176) and no backup name was given, Windows has already
+                # removed the file it was to replace. The in-place write below opens it with FileMode.Open and would fail, and the finally
+                # would delete the temp file, leaving no record at all. The temp file is the record: move it into place, which keeps its grant.
+                if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+                    try { [System.IO.File]::Move($temp, $path) }
+                    catch { throw "$replaceReason Moving the new file into place failed too: $($_.Exception.Message)" }
+                    return [pscustomobject]@{ Ok = $true; Reason = ''; Warning = $warning }
+                }
+                try {
+                    $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($json)
+                    $stream = New-Object System.IO.FileStream($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+                    try { $stream.Write($bytes, 0, $bytes.Length); $stream.SetLength($bytes.Length); $stream.Flush($true) }
+                    finally { $stream.Dispose() }
+                }
+                catch { throw "$replaceReason Writing into the file in place failed too: $($_.Exception.Message)" }
+            }
+        }
         else { [System.IO.File]::Move($temp, $path) }
         return [pscustomobject]@{ Ok = $true; Reason = ''; Warning = $warning }
     }
@@ -4097,6 +4240,20 @@ function Write-DarlingUpgradeRunFile([string]$installRoot, $run, [string]$servic
     finally {
         if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
     }
+}
+
+# #9850: the warning for a run record write that failed. It names the record that is missing. Only the final record carries the run's
+# result, so only its failure leaves the store with nothing to show for how the run ended. $record is 'in_progress' (the start write: the
+# end write is the only one sure to follow it, because the run may stop before the copy, and a run that reaches the copy writes after it
+# too), 'after_copy' (the write after the copy: only the end write follows) or 'final'.
+function Get-DarlingUpgradeRunWriteWarning([string]$record, [string]$reason) {
+    if ($record -eq 'final') {
+        return "The final upgrade run record could not be written ($reason), so the store will not show this run's result."
+    }
+    if ($record -eq 'after_copy') {
+        return "The in_progress upgrade run record could not be rewritten after the copy ($reason). The upgrade goes on, and the final record is written when the run ends."
+    }
+    return "The in_progress upgrade run record could not be written ($reason). The upgrade goes on, and the record is written again when the run ends."
 }
 
 # The run record on disk, as an ordered hashtable, or $null when there is no file or it is not a run record.
@@ -4225,6 +4382,13 @@ if (-not (Test-Path -LiteralPath (Join-Path $InstallRoot $serviceExeName))) {
 }
 
 Note "Install directory: $InstallRoot"
+
+# Administrators becomes this process's default owner before the first thing this script makes under the install folder
+# (upgrade-run.json for -MarkVerified, the pre-flight's throwaway folder, the service folders the lock makes, the rollback backup
+# and the new build's files), and the finally at the end of the script puts the session's own back on every exit, Fail's
+# included (#10589). See Set-DarlingInstallDefaultOwner.
+$defaultOwnerChange = Set-DarlingInstallDefaultOwner
+try {
 
 # ============================ -MarkVerified (#9432) ============================
 #
@@ -4696,13 +4860,15 @@ $upgradeToolVersion = Get-DarlingBuildVersion (Join-Path $PSScriptRoot $serviceE
 if (-not $upgradeToolVersion) { $upgradeToolVersion = 'unknown' }
 $upgradeTargetBuild = if ($sourceIsZip) { [IO.Path]::GetFileName($Source) } else { Get-DarlingBuildVersion (Join-Path $Source $serviceExeName) }
 if (-not $upgradeTargetBuild) { $upgradeTargetBuild = 'unknown' }
-$script:UpgradeRun = New-DarlingUpgradeRun $upgradeToolVersion $upgradeTargetBuild ([datetime]::UtcNow)
+# #10057: the record already in the install root is the run this one steps past. It is read here, before the first write below
+# replaces the file, and a second upgrade within the service's five-minute store pass would otherwise leave the first run in_progress.
+$script:UpgradeRun = New-DarlingUpgradeRun $upgradeToolVersion $upgradeTargetBuild ([datetime]::UtcNow) (Read-DarlingUpgradeRunFile $InstallRoot)
 $script:UpgradeRunSucceeded = $false
 $script:UpgradeStopCheck = $null
 $script:UpgradeRollbackFolder = $null
 $upgradeRunWrite = Write-DarlingUpgradeRunFile $InstallRoot $script:UpgradeRun $script:UpgradeRunAccount
 if ($upgradeRunWrite.Ok) { Note "Upgrade run $($script:UpgradeRun['run_id']) started (in_progress), recorded in $(Join-Path $InstallRoot 'upgrade-run.json')." }
-else { Warn "The upgrade run record could not be written ($($upgradeRunWrite.Reason)). The upgrade goes on, and the store will not show this run." }
+else { Warn (Get-DarlingUpgradeRunWriteWarning 'in_progress' $upgradeRunWrite.Reason) }
 if ($upgradeRunWrite.Warning) { Warn $upgradeRunWrite.Warning }
 
 # ============================ stop, back up, prune, copy, start ============================
@@ -4805,6 +4971,7 @@ function Invoke-UpgradeTreeLock([string]$when) {
     }
     if (-not $script:installTreeLockProblem) { $script:installTreeLockProblem = "ordinary users can still change $($open.Count) path(s) in the install folder" }
     Warn ("Ordinary users can still change {0} path(s) in the install folder, and the service runs from there as {1}, so anyone who can replace a binary can run code as that account. First: {2}. Fix from an elevated prompt with: icacls `"{3}`" /inheritance:d, then icacls `"{3}`" /remove:g *S-1-5-11 *S-1-5-32-545 *S-1-1-0 *S-1-5-4, then icacls `"{3}`" /grant `"*S-1-5-32-545:(OI)(CI)RX`" /grant:r `"{1}:(OI)(CI)RX`", then run this script again (it makes Administrators the owner of each path itself, and lists a file with more than one name). A path marked as a hard link (a file with more than one name): delete this name if it is not part of the install, or extract the file again if it is, and do not run icacls on it. Any other path listed as owned by an account, or below the folder, needs its own fix; these two commands are only for paths not marked as a hard link: icacls `"<path>`" /setowner *S-1-5-32-544 /L, then icacls `"<path>`" /reset /C. Remove any junction or link it names." -f $open.Count, $logonAccount, (($open | Select-Object -First 5) -join ', '), $InstallRoot)
+    if ($defaultOwnerChange.Problem) { Warn $defaultOwnerChange.Problem }
 }
 
 Invoke-UpgradeTreeLock 'before the backup and the copy'
@@ -4850,7 +5017,7 @@ else {
         # rejected: it multiplies what #2525 is about - retained disk - to cover a case whose real fix is
         # re-extracting a zip you still have, and it still would not cover pg-runtime. The failure paths
         # below say this rather than leaving an operator to discover it while recovering.
-        Get-ChildItem -LiteralPath $InstallRoot -File -Force | Copy-Item -Destination $backupPath -Force
+        Get-DarlingRollbackBackupFiles $InstallRoot | Copy-Item -Destination $backupPath -Force
 
         # HARDEN THE SECRETS WE JUST COPIED (#2574). darling.json holds every monitored server's
         # encryptedPassword plus the MCP and web tokens, all DPAPI LocalMachine scope with an entropy
@@ -4989,7 +5156,7 @@ Good "New build in place."
 $installedBuild = Get-DarlingBuildVersion (Join-Path $InstallRoot $serviceExeName)
 if ($installedBuild) { $script:UpgradeRun['target_build'] = $installedBuild }
 $upgradeRunWrite = Write-DarlingUpgradeRunFile $InstallRoot $script:UpgradeRun $script:UpgradeRunAccount
-if (-not $upgradeRunWrite.Ok) { Warn "The upgrade run record could not be rewritten after the copy ($($upgradeRunWrite.Reason))." }
+if (-not $upgradeRunWrite.Ok) { Warn (Get-DarlingUpgradeRunWriteWarning 'after_copy' $upgradeRunWrite.Reason) }
 
 if ($configHashBefore) {
     $configHashAfter = if (Test-Path -LiteralPath $configPath) { (Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash } else { $null }
@@ -5196,7 +5363,7 @@ finally {
         $upgradeFirstError = $script:UpgradeRunFirstError
         if (-not $script:UpgradeRunSucceeded -and -not $upgradeFirstError -and $Error.Count -gt 0) { $upgradeFirstError = "$($Error[0].Exception.Message)" }
         $upgradeRunEnd = Close-DarlingUpgradeRun $InstallRoot $script:UpgradeRun $script:UpgradeRunSucceeded $script:UpgradeStopCheck $script:UpgradeRollbackFolder $upgradeFirstError $script:UpgradeRunAccount
-        if ($upgradeRunEnd -and -not $upgradeRunEnd.Ok) { Warn "The upgrade run record could not be finished ($($upgradeRunEnd.Reason))." }
+        if ($upgradeRunEnd -and -not $upgradeRunEnd.Ok) { Warn (Get-DarlingUpgradeRunWriteWarning 'final' $upgradeRunEnd.Reason) }
     }
     # H1's staging copy (#4043 round-1 review): best-effort, and expected to be a no-op on the folder
     # -Source path, where $zipStagingFolder is never set. Administrators owns it and holds full control (see
@@ -5206,3 +5373,5 @@ finally {
         Remove-Item -LiteralPath $zipStagingFolder -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
+}
+finally { Restore-DarlingInstallDefaultOwner $defaultOwnerChange.Previous }

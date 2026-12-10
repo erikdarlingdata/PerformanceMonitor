@@ -2758,7 +2758,7 @@ public sealed class DarlingManagedPostgres
     {
         try
         {
-            await using var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
             await connection.OpenAsync(cancellationToken);
             await using var before = new NpgsqlCommand("SELECT pg_catalog.pg_conf_load_time()", connection)
             {
@@ -2819,7 +2819,7 @@ FROM (
     {
         try
         {
-            await using var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
             await connection.OpenAsync(cancellationToken);
 
             await using (var probe = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb')", connection)
@@ -3707,7 +3707,7 @@ FROM (
     {
         Func<CancellationToken, Task<IReadOnlyList<FileSettingRow>>> snapshot = async ct =>
         {
-            await using var connection = new NpgsqlConnection(
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(
                 DarlingStoreConnection.PinSessionTimeZoneUtc(MigrationSnapshotConnectionString(connectionString)));
             await connection.OpenAsync(ct);
             await using var command = new NpgsqlCommand(ManagedConfFileSettings.SnapshotSql, connection)
@@ -5641,7 +5641,7 @@ FROM (
         var builder = new NpgsqlConnectionStringBuilder(connectionString) { Database = "postgres" };
         for (var attempt = 1; ; attempt++)
         {
-            var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString));
+            var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString));
             try
             {
                 await connection.OpenAsync(cancellationToken);
@@ -6994,7 +6994,7 @@ FROM (
                 IReadOnlyList<string>? extras;
                 try
                 {
-                    await using var connection = new NpgsqlConnection(DarlingStoreConnection.WithApplicationName(
+                    await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.WithApplicationName(
                         DarlingStoreConnection.PinSessionTimeZoneUtc(ownerConnectionString), ServiceApplicationName));
                     await connection.OpenAsync(cancellationToken);
                     extras = await DarlingManagedRoles.ReadAlertSourceGroupExtrasAsync(connection, cancellationToken);
@@ -7130,7 +7130,7 @@ FROM (
         var exposed = plan.Mode == NetworkMode.Exposed;
         try
         {
-            await using var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(ownerConnectionString));
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(ownerConnectionString));
             await connection.OpenAsync(cancellationToken);
 
             await using (var errors = new NpgsqlCommand(
@@ -7241,7 +7241,7 @@ FROM (
     {
         try
         {
-            await using var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(ownerConnectionString));
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(ownerConnectionString));
             await connection.OpenAsync(cancellationToken);
             await using var command = new NpgsqlCommand("SHOW listen_addresses", connection) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds };
             var liveListen = await command.ExecuteScalarAsync(cancellationToken) as string ?? string.Empty;
@@ -7510,14 +7510,8 @@ FROM (
         }
         catch (OperationCanceledException)
         {
-            try
-            {
-                process.Kill(entireProcessTree: true);
-            }
-            catch (InvalidOperationException)
-            {
-                /* Exited between the timeout and the kill. */
-            }
+            /* The status text keeps its "timed out:" shape, so a tree kill that fell short is not added to it. */
+            _ = KillTreeAfterWait(process, killTree: null);
 
             cancellationToken.ThrowIfCancellationRequested();
             string soFar;
@@ -7570,6 +7564,10 @@ FROM (
     /// instant or slow: the wait on a child that has already exited does not look at its token, so the check
     /// is made here first. A stop, put-back or other cleanup that runs while a cancellation unwinds therefore
     /// passes <c>CancellationToken.None</c> or a fresh timeout token, never its method's own.</para>
+    ///
+    /// <para>After a cancelled or timed-out wait the child's tree is killed through <see cref="KillTreeAfterWait"/>,
+    /// so a kill that cannot end every process never replaces the cancellation or the timeout (#10880).
+    /// <paramref name="killTree"/> stands in for that kill in tests and is null everywhere else.</para>
     /// </summary>
     internal static async Task<(int ExitCode, string Output)> RunToolAsync(
         string exePath,
@@ -7577,7 +7575,8 @@ FROM (
         TimeSpan timeout,
         CancellationToken cancellationToken,
         IReadOnlyDictionary<string, string>? environment = null,
-        string? workingDirectory = null)
+        string? workingDirectory = null,
+        Action<Process>? killTree = null)
     {
         /* WaitForExitAsync does not check its token for a child that has already exited, so a cancellation
            that came before this call is checked here, before anything starts. A cancelled caller now fails
@@ -7638,21 +7637,14 @@ FROM (
         }
         catch (OperationCanceledException)
         {
-            try
-            {
-                process.Kill(entireProcessTree: true);
-            }
-            catch (InvalidOperationException)
-            {
-                /* Exited between the timeout and the kill. */
-            }
+            var killFellShort = KillTreeAfterWait(process, killTree);
 
             cancellationToken.ThrowIfCancellationRequested();
 
             string capturedSoFar;
             lock (outputLock) { capturedSoFar = output.ToString().Trim(); }
             throw new TimeoutException(
-                $"{Path.GetFileName(exePath)} {arguments} did not finish within {timeout.TotalSeconds:0}s. Output so far:\n{capturedSoFar}");
+                $"{Path.GetFileName(exePath)} {arguments} did not finish within {timeout.TotalSeconds:0}s.{KillFellShortNote(killFellShort)} Output so far:\n{capturedSoFar}");
         }
 
         lock (outputLock)
@@ -7681,6 +7673,9 @@ FROM (
     ///
     /// <para>The same early check as <see cref="RunToolAsync"/>: a token that is already cancelled when the
     /// call is made throws before the process starts.</para>
+    ///
+    /// <para>The same tree kill after a cancelled or timed-out wait, through <see cref="KillTreeAfterWait"/>, and the
+    /// same <paramref name="killTree"/> stand-in for tests.</para>
     /// </summary>
     internal static async Task<int> RunDetachingToolAsync(
         string exePath,
@@ -7688,7 +7683,8 @@ FROM (
         TimeSpan timeout,
         CancellationToken cancellationToken,
         IReadOnlyDictionary<string, string>? environment = null,
-        string? workingDirectory = null)
+        string? workingDirectory = null,
+        Action<Process>? killTree = null)
     {
         /* WaitForExitAsync does not check its token for a child that has already exited, so a cancellation
            that came before this call is checked here, before anything starts. A cancelled caller now fails
@@ -7729,20 +7725,76 @@ FROM (
         {
             /* A start stuck past pg_ctl's own -w -t budget is a real failure; the tree kill
                reaps the half-started postmaster while it is still pg_ctl's child. */
-            try
-            {
-                process.Kill(entireProcessTree: true);
-            }
-            catch (InvalidOperationException)
-            {
-                /* Exited between the timeout and the kill. */
-            }
+            var killFellShort = KillTreeAfterWait(process, killTree);
 
             cancellationToken.ThrowIfCancellationRequested();
             throw new TimeoutException(
-                $"{Path.GetFileName(exePath)} {arguments} did not finish within {timeout.TotalSeconds:0}s.");
+                $"{Path.GetFileName(exePath)} {arguments} did not finish within {timeout.TotalSeconds:0}s.{KillFellShortNote(killFellShort)}");
         }
 
         return process.ExitCode;
     }
+
+    /// <summary>
+    /// Ends a runner's child and every process it started, once the wait on the child was cancelled or timed out.
+    /// <see cref="Process.Kill(bool)"/> throws <see cref="AggregateException"/> when it cannot end every process in
+    /// the tree, <see cref="System.ComponentModel.Win32Exception"/> when the child could not be ended or is ending,
+    /// <see cref="NotSupportedException"/> for a process it cannot end from here, and
+    /// <see cref="InvalidOperationException"/> when the child has exited or the process tree could not be listed.
+    /// None of them may take the place of the cancellation or the <see cref="TimeoutException"/> the runner throws
+    /// next (#10880), so all are caught here. The reason a tree kill fell short is returned for the timeout's
+    /// message, and null when the kill went through or the child has exited. <paramref name="killTree"/> stands in
+    /// for the tree kill in tests, so a runner can be driven through a kill that falls short; null is the real tree kill.
+    /// </summary>
+    private static string? KillTreeAfterWait(Process process, Action<Process>? killTree)
+    {
+        try
+        {
+            if (killTree is null)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+            else
+            {
+                killTree(process);
+            }
+
+            return null;
+        }
+        catch (InvalidOperationException ex)
+        {
+            /* Also thrown when listing the tree failed before any kill, so only a child that has exited
+               leaves nothing to report. */
+            return ChildHasExited(process) ? null : ex.Message;
+        }
+        catch (AggregateException ex)
+        {
+            /* The inner exceptions say why a process in the tree outlived the kill. .NET puts their messages in
+               the aggregate's own, so the first is added only when it is missing there. */
+            var inner = ex.InnerExceptions.Count > 0 ? ex.InnerExceptions[0].Message : null;
+            return inner is null || ex.Message.Contains(inner, StringComparison.Ordinal)
+                ? ex.Message
+                : $"{ex.Message} {inner}";
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            return ex.Message;
+        }
+    }
+
+    private static bool ChildHasExited(Process process)
+    {
+        try
+        {
+            return process.HasExited;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            /* Its state cannot be read, so it is not known to have exited. */
+            return false;
+        }
+    }
+
+    private static string KillFellShortNote(string? killFellShort)
+        => killFellShort is null ? "" : $" Ending its process tree fell short: {killFellShort}";
 }

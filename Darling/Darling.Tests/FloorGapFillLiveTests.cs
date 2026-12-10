@@ -415,6 +415,46 @@ CROSS JOIN generate_series(1, $4) AS n", connection) { CommandTimeout = SetupTim
     }
 
     /// <summary>
+    /// #10720 item 4: the interval daily already holds the day the interval hourly's gap sits in, so after the fill the interval hourly
+    /// starts mid-day and the interval daily's floor is the next midnight. The daily's refresh over the gap's day is left out entirely.
+    /// The fill's line does not name the daily as refreshed, the daily is not chased on to what reads it, and the pass says it was skipped.
+    /// </summary>
+    [Fact]
+    public async Task ADailyWhoseRefreshFloorLeavesTheGapsDayOut_IsNotReportedAsRefreshed_NorChainedOn()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, scratch) = await OpenAsync(ct);
+        try
+        {
+            var t = await SeedAsync(connection, LateRows, null, ct);
+            var intervalDaily = TimescaleSupport.QueryStoreStatsIntervalDailyView;
+            var dayGrain = TimescaleSupport.QueryStoreStatsDayGrainDailyView;
+            var day = TimescaleSupport.AlignDown(t.B1, TimeSpan.FromDays(1));
+            Assert.Equal(day, TimescaleSupport.AlignDown(t.B0, TimeSpan.FromDays(1)));
+            await RefreshAsync(connection, intervalDaily, day, t.End + TimeSpan.FromHours(1), ct);
+            Assert.Equal(day, await FloorAsync(connection, intervalDaily, ct));
+
+            var log = new CapturingTestLogger();
+            var fills = await TimescaleSupport.FillSmallFloorGapsAsync(
+                connection, log, Raw, "collection_time", new[] { IntervalHourly }, fill: true, otherRepairRunning: null, ct);
+
+            Assert.Equal(TimescaleSupport.FloorGapOutcome.Filled, Assert.Single(fills).Outcome);
+            Assert.Equal(t.B0, await FloorAsync(connection, IntervalHourly, ct));
+            var fillLine = Assert.Single(log.Lines, l => l.StartsWith("Information: Floor-gap fill (#6081)", StringComparison.Ordinal)
+                && l.Contains($"held {LateRows} row(s)", StringComparison.Ordinal));
+            Assert.DoesNotContain(intervalDaily, fillLine, StringComparison.Ordinal);
+            Assert.DoesNotContain(dayGrain, fillLine, StringComparison.Ordinal);
+            Assert.Contains(log.Lines, l => l.Contains($"{intervalDaily} was not refreshed", StringComparison.Ordinal));
+            Assert.DoesNotContain(log.Lines, l => l.Contains($"{dayGrain} was not refreshed", StringComparison.Ordinal));
+        }
+        finally
+        {
+            await connection.DisposeAsync();
+            await scratch.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// The startup pass never fills (the hole repair runs there): it still names every short consumer, saying the
     /// service fills a small gap on its hourly pass, and refreshes nothing.
     /// </summary>

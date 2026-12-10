@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Text.Json;
@@ -35,14 +36,14 @@ public sealed class DarlingMcpPvsTools
 {
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_pvs_stats"), Description(
-        "ADR PVS state per database: size, % of database, aborted-txn count, cleaner times (a start with no end = mid-run). LATEST IS A TIME: the newest snapshot, not a window; as_of is when it was taken. trend_hours_back (0 = off) looks back from now, not from as_of, over the top-5 databases by current size. Cleaner times are de-skewed to UTC, like as_of. pct_of_database is null only if PVS size is unmeasured (pvs_measured false) or database size is missing or 0 (pct_of_database_reason says why); else measured 0 MB = 0.00. No rows: not_collected if this engine can't collect PVS, else empty. <<GUIDE>> Gets the Accelerated Database Recovery (ADR) persistent version store state per database: PVS size and percent-of-database, online-index version store size, aborted transaction count, version-cleaner run state (a start time without an end time means the cleaner is mid-run), and the oldest active/aborted transaction ids. Use when a database's size is growing without table growth, when ADR cleanup looks stuck, or alongside the PVS pressure alert. A large PVS is pinned by long-running or aborted transactions; the id gap shows how far cleanup is behind. Optionally returns the size trend for the top-5 databases over a window. Every timestamp here is UTC, the four cleaner times included - the DMV reports those in the monitored server's local clock and this read de-skews them - so a cleaner time compares directly against as_of. pvs_measured says whether the DMV reported a size for that database at all; a measured 0 MB is published as pvs_size_mb 0 and pct_of_database 0.00 (the healthy, fully-cleaned state), and pct_of_database is null only when the numerator was not measured or the denominator is absent or zero, with pct_of_database_reason saying which. secondary_replica_note is on the reply that has database rows (null when there is nothing to say) and on the empty reply (present only when there is something to say), so a database filter that picks only secondary copies still gets it. It has a sentence only when this server holds a secondary copy, in an availability group, of a database that has no row in this snapshot and is among the databases chosen. It is not added when this server's SQL Server version has no persistent version store (before 2019), where the primary has none either, and never on a not_collected reply. It then says how many: the DMV reports no row for a secondary copy here, so check the primary replica for its persistent version store.")]
+        "ADR PVS state per database: size, % of database, aborted-txn count, cleaner times (a start with no end = mid-run). LATEST IS A TIME: the newest snapshot, not a window; as_of is when it was taken. trend_hours_back (0 = off) looks back from now, not from as_of, over the top-5 databases by current size. Cleaner times are de-skewed to UTC, like as_of. pct_of_database is null only if PVS size is unmeasured (pvs_measured false) or database size is missing or 0 (pct_of_database_reason says why); else measured 0 MB = 0.00. No rows: not_collected if this engine can't collect PVS, else empty. <<GUIDE>> Gets the Accelerated Database Recovery (ADR) persistent version store state per database: PVS size and percent-of-database, online-index version store size, aborted transaction count, version-cleaner run state (a start time without an end time means the cleaner is mid-run), and the oldest active/aborted transaction ids. Use when a database's size is growing without table growth, when ADR cleanup looks stuck, or alongside the PVS pressure alert. A large PVS is pinned by long-running or aborted transactions; the id gap shows how far cleanup is behind. Optionally returns the size trend for the top-5 databases over a window. The trend is held to the 32,768-byte response budget: when it is over, the newest points are kept, each database's points stay oldest first, budget_truncated is true, and budget_note says how many of how many points fit, the first point returned and the narrower call (database_name for one database, or a smaller trend_hours_back, because the trend looks back from now and has no window end). With nothing left off budget_truncated is false and budget_note is null, and a call without trend_hours_back carries neither key. Every timestamp here is UTC, the four cleaner times included - the DMV reports those in the monitored server's local clock and this read de-skews them - so a cleaner time compares directly against as_of. pvs_measured says whether the DMV reported a size for that database at all; a measured 0 MB is published as pvs_size_mb 0 and pct_of_database 0.00 (the healthy, fully-cleaned state), and pct_of_database is null only when the numerator was not measured or the denominator is absent or zero, with pct_of_database_reason saying which. secondary_replica_note is on the reply that has database rows (null when there is nothing to say) and on the empty reply (present only when there is something to say), so a database filter that picks only secondary copies still gets it. It has a sentence only when this server holds a secondary copy, in an availability group, of a database that has no row in this snapshot and is among the databases chosen. It is not added when this server's SQL Server version has no persistent version store (before 2019), where the primary has none either, and never on a not_collected reply. It then says how many: the DMV reports no row for a secondary copy here, so check the primary replica for its persistent version store.")]
     public static Task<string> GetPvsStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of size-trend history for the top-5 databases; 0 (default) returns the latest snapshot only.")] int trend_hours_back = 0,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         CancellationToken cancellationToken = default) =>
-        GetPvsStats(postgres, server_name, trend_hours_back, DatabaseFilter.One(database_name), cancellationToken);
+        GetPvsStats(postgres, server_name, trend_hours_back, DatabaseFilter.One(database_name), McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
     /// #7699 item 7, #7822: the server's engine facts from the registry, the way the hints tool reads them. They pick the empty sentence for a
@@ -87,10 +88,21 @@ public sealed class DarlingMcpPvsTools
     /// hold. It never says "no PVS data collected for this server", which would be a verdict about the server. The
     /// <c>not_collected</c> and unfiltered <c>empty</c> envelopes keep their words. Every answer shape carries the
     /// <c>database_name</c> echo (the name, "the chosen databases", or null for every database), including those two.
-    /// The read has no truncation sentence.</para>
+    /// The latest snapshot has no truncation sentence. This entry has no byte budget: the web dashboard reads it and draws every point.</para>
+    /// </summary>
+    internal static Task<string> GetPvsStats(
+        NpgsqlDataSource postgres, string? server_name, int trend_hours_back, DatabaseFilter databaseFilter, CancellationToken cancellationToken = default) =>
+        GetPvsStats(postgres, server_name, trend_hours_back, databaseFilter, responseByteBudget: null, cancellationToken);
+
+    /// <summary>
+    /// The answer <see cref="GetPvsStats(NpgsqlDataSource, string?, int, DatabaseFilter, CancellationToken)"/> describes. #10097: with a
+    /// <paramref name="responseByteBudget"/> (the MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>) a trend over that size keeps
+    /// its newest collection times for every chosen database, so the points left off are the oldest ones, and says so in
+    /// <c>budget_truncated</c> and <c>budget_note</c>. Null is no budget.
     /// </summary>
     internal static async Task<string> GetPvsStats(
-        NpgsqlDataSource postgres, string? server_name, int trend_hours_back, DatabaseFilter databaseFilter, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, string? server_name, int trend_hours_back, DatabaseFilter databaseFilter, int? responseByteBudget,
+        CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -146,10 +158,18 @@ public sealed class DarlingMcpPvsTools
                     databaseFilter.Describe());
                 if (notCollected != null) return notCollected;
 
+                /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
+                var precondition = McpHelpers.WithDatabase(
+                    await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pvs_stats", cancellationToken),
+                    databaseFilter.Describe());
+                if (precondition != null) return precondition;
+
+                /* #10204: a collector with no run ever logged looked at nothing, so the empty answer is unavailable. The read's own sentence
+                   ("its pvs_stats collector has not completed a cycle", #7699) is the better one, so the unavailable answer carries it. Lite's twin. */
+                var noRows = PerformanceMonitor.Collectors.PvsStatsCollector.NoRowsMessage(await TargetAsync());
                 return McpHelpers.WithSecondaryReplicaNote(
-                    McpHelpers.StatusForDatabase("empty",
-                        PerformanceMonitor.Collectors.PvsStatsCollector.NoRowsMessage(await TargetAsync()),
-                        databaseFilter.Describe()),
+                    await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "pvs_stats",
+                        McpHelpers.StatusForDatabase("empty", noRows, databaseFilter.Describe()), noRows, cancellationToken),
                     await SecondaryNoteAsync(null))!;
             }
 
@@ -200,30 +220,15 @@ public sealed class DarlingMcpPvsTools
                 skipped_oldest_aborted = r.SkippedOldestAborted,
             });
 
-            object? trend = null;
+            List<DarlingPvsReader.PvsTrendPoint>? trendPoints = null;
+            var trendNowUtc = DateTime.UtcNow;
             if (trend_hours_back > 0)
             {
-                var points = await DarlingPvsReader.GetPvsTrendAsync(
-                    postgres, resolved.ServerId, DateTime.UtcNow.AddHours(-trend_hours_back), databaseFilter, cancellationToken);
-                trend = points
-                    .GroupBy(p => p.DatabaseName)
-                    .Select(g => new
-                    {
-                        database_name = g.Key,
-                        points = g.Select(p => new
-                        {
-                            collection_time = p.CollectionTime.ToString("o"),
-                            /* #3653: an unmeasured point is null, with the same pvs_measured flag the latest
-                               snapshot carries — never a fabricated 0 MB in the series. Lite's twin
-                               (McpPvsTools.cs, #3666) spells these two keys identically. */
-                            pvs_size_mb = p.PvsSizeMb,
-                            pvs_measured = p.PvsSizeMb.HasValue,
-                            pct_of_database = p.PctOfDatabase is { } pct ? Math.Round(pct, 2) : (double?)null,
-                        }),
-                    });
+                trendPoints = await DarlingPvsReader.GetPvsTrendAsync(
+                    postgres, resolved.ServerId, trendNowUtc.AddHours(-trend_hours_back), databaseFilter, cancellationToken);
             }
 
-            return JsonSerializer.Serialize(new
+            var envelope = new
             {
                 server = resolved.DisplayName,
                 database_name = databaseFilter.Describe(),
@@ -232,13 +237,75 @@ public sealed class DarlingMcpPvsTools
                 secondary_replica_note = await SecondaryNoteAsync(rows[0].CollectionTime),
                 databases,
                 trend_hours_back = trend_hours_back > 0 ? trend_hours_back : (int?)null,
-                trend,
-            }, McpHelpers.JsonOptions);
+                trend = trendPoints is null ? null : TrendGroups(trendPoints),
+            };
+
+            if (trendPoints is null)
+            {
+                return JsonSerializer.Serialize(envelope, McpHelpers.JsonOptions);
+            }
+
+            /* #10097: a trend over the response budget keeps the newest collection times, for every chosen database at once, so each database's
+               points stay oldest first and the cut is one moment in time. The budget counts the whole reply, the cut note included. A read with
+               no budget (the web dashboard draws every point) is held to a budget no reply exceeds, so it keeps every point and carries the same
+               keys, budget_truncated false and budget_note null. */
+            var byteBudget = responseByteBudget ?? int.MaxValue;
+            var payload = JsonSerializer.SerializeToNode(envelope, McpHelpers.JsonOptions)!.AsObject();
+            var collectionTimes = trendPoints.Select(p => p.CollectionTime).Distinct().Order().ToList();
+
+            string Measure(int keptTimes)
+            {
+                var cut = keptTimes < collectionTimes.Count;
+                var firstKept = cut ? collectionTimes[collectionTimes.Count - keptTimes] : (DateTime?)null;
+                var kept = firstKept is { } since ? trendPoints.Where(p => p.CollectionTime >= since).ToList() : trendPoints;
+                payload["trend"] = JsonSerializer.SerializeToNode(TrendGroups(kept), McpHelpers.JsonOptions);
+                payload["budget_truncated"] = cut;
+                payload["budget_note"] = firstKept is { } first
+                    ? McpResponseBudget.PageCutNote(trendPoints.Count, kept.Count, "newest points kept, oldest first", "points", TrendCutRemedy(trend_hours_back, trendNowUtc, first))
+                    : null;
+                return payload.ToJsonString(McpHelpers.JsonOptions);
+            }
+
+            var fit = McpResponseBudget.RowsThatFit(collectionTimes.Count, n => System.Text.Encoding.UTF8.GetByteCount(Measure(n)), byteBudget);
+            return Measure(fit);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return McpHelpers.FormatError("get_pvs_stats", ex);
         }
+    }
+
+    /// <summary>The trend as the reply writes it: one entry per database, its points oldest first.</summary>
+    private static List<object> TrendGroups(IEnumerable<DarlingPvsReader.PvsTrendPoint> points) =>
+        points
+            .GroupBy(p => p.DatabaseName)
+            .Select(g => (object)new
+            {
+                database_name = g.Key,
+                points = g.Select(p => new
+                {
+                    collection_time = p.CollectionTime.ToString("o"),
+                    /* #3653: an unmeasured point is null, with the same pvs_measured flag the latest
+                       snapshot carries — never a fabricated 0 MB in the series. Lite's twin
+                       (McpPvsTools.cs, #3666) spells these two keys identically. */
+                    pvs_size_mb = p.PvsSizeMb,
+                    pvs_measured = p.PvsSizeMb.HasValue,
+                    pct_of_database = p.PctOfDatabase is { } pct ? Math.Round(pct, 2) : (double?)null,
+                }).ToList(),
+            })
+            .ToList();
+
+    /// <summary>
+    /// The sentence a trend budget cut ends its <c>budget_note</c> with (#10097): the first point the reply starts at (the oldest points are the ones
+    /// left off), then the two calls that narrow it. The trend looks back from <paramref name="nowUtc"/> and takes no window end, so the points
+    /// before the first one returned are read one database at a time with <c>database_name</c>, and <c>trend_hours_back</c> set to the span the
+    /// reply covers, rounded up to a whole hour so the window still starts at or before the first point, reads the same points.
+    /// </summary>
+    internal static string TrendCutRemedy(int trendHoursBack, DateTime nowUtc, DateTime firstKept)
+    {
+        var stamp = firstKept.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+        var span = Math.Clamp((int)Math.Ceiling((nowUtc - firstKept).TotalHours), 1, trendHoursBack);
+        return $"The oldest points were left off and the first point returned is at {stamp}. The trend looks back from now and takes no window end, so pass database_name to read one database's points over the same trend_hours_back, or set trend_hours_back to {span.ToString(System.Globalization.CultureInfo.InvariantCulture)} to read from that first point on.";
     }
 
     /// <summary>Oldest active minus oldest aborted transaction id; null unless both are non-zero.</summary>

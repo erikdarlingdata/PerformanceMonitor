@@ -34,6 +34,9 @@ It opens the store once to check the collation (see "The store collation"). A st
 After each window `run` prints the exit code and `log:`, the daily log `export-<store>-<date>.log` in the log folder that holds the window's output.
 `--now` sets the clock for a plan.
 
+`run` exits 0 when nothing failed, 1 when a window or the post-run hook failed, and 2 for a configuration error.
+It exits 3 when nothing failed but an optional table failed in a window. The core tables of that window exported and the window moves on, so the optional table's rows for it are not exported and the window is not retried. The state file's `optional_failures` lists each such table and window. A 1 or a 2 wins over a 3.
+
 The three families are `fresh_fast` (the fast window), `fresh` (hourly) and `query_store` (Query Store, a few hours behind).
 The config sets the windows, the lag and the limits. See the sample file.
 
@@ -84,6 +87,25 @@ The straggler guard ignores sessions with the same name, so keep it different fr
 The exporter connects with an ordinary PostgreSQL login. Give it a role that can read the tables it exports and nothing else.
 It does not need to write, and it does not need to be a superuser.
 The role's grants are the boundary. The session guards below limit what a bug can cost, but they do not replace a read-only role.
+
+### The straggler guard and its count function
+
+Before it reads a window, the exporter counts other sessions that still hold an open writing transaction which started before the window's cutoff.
+It waits and checks again up to five times, one minute apart, and then goes on. It never fails a run.
+
+An ordinary login cannot see this in `pg_stat_activity`. For a session of another role PostgreSQL shows it NULL in `state`, `backend_xid` and `xact_start`, so a count it runs itself is always 0.
+Darling therefore creates `collect.export_straggler_count(timestamptz, text)` on its store at service start and re-creates it every hour.
+The function runs as the store owner, the role the collectors write as, and returns only the count.
+EXECUTE is revoked from PUBLIC and Darling grants it to no role. Grant it to the exporter's login:
+
+```sql
+GRANT EXECUTE ON FUNCTION collect.export_straggler_count(timestamptz, text) TO <export_login>;
+```
+
+The exporter checks once per run that the function exists and that its login may run it.
+If not, it counts from `pg_stat_activity` itself and prints one line:
+`straggler_guard: count function not available; counting from pg_stat_activity (other roles' sessions are hidden)`.
+A function that was dropped and re-created loses the grant, so grant it again.
 
 The password comes from one place that the config names:
 

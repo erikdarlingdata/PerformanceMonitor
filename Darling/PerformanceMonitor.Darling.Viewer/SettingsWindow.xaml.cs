@@ -962,6 +962,11 @@ public partial class SettingsWindow : Window
         AlertTempDbGrowthFitCheckBox.IsChecked = r.TempDbGrowthFitEnabled;
         AlertInstanceRestartedCheckBox.IsChecked = r.InstanceRestartedEnabled;
         AlertMemoryDumpsCheckBox.IsChecked = r.MemoryDumpsEnabled;
+        AlertSevereErrorCheckBox.IsChecked = r.SevereErrorEnabled;
+        AlertWaitPileupCheckBox.IsChecked = r.WaitPileupEnabled;
+        AlertWaitPileupWarningBox.Text = r.WaitPileupWarningRequests.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupCriticalBox.Text = r.WaitPileupCriticalRequests.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupWindowBox.Text = r.WaitPileupWindowMinutes.ToString(CultureInfo.InvariantCulture);
         AlertLowDiskCheckBox.IsChecked = r.LowDiskEnabled;
         AlertLowDiskThresholdPercentBox.Text = r.LowDiskThresholdPercent.ToString(CultureInfo.InvariantCulture);
         AlertLowDiskThresholdGbBox.Text = r.LowDiskThresholdGb.ToString(CultureInfo.InvariantCulture);
@@ -998,6 +1003,7 @@ public partial class SettingsWindow : Window
         AlertFileGrowthLookbackMinutesBox.Text = r.FileGrowthLookbackMinutes.ToString(CultureInfo.InvariantCulture);
         AlertLongRunningJobCheckBox.IsChecked = r.LongRunningJobEnabled;
         AlertLongRunningJobMultiplierBox.Text = r.LongRunningJobMultiplier.ToString(CultureInfo.InvariantCulture);
+        AlertLongRunningJobMaxMinutesBox.Text = r.LongRunningJobMaxMinutes.ToString(CultureInfo.InvariantCulture);
         AlertFailedJobCheckBox.IsChecked = r.FailedJobEnabled;
         AlertFailedJobLookbackBox.Text = r.FailedJobLookbackMinutes.ToString(CultureInfo.InvariantCulture);
         AlertDatabaseStateCheckBox.IsChecked = r.DatabaseStateEnabled;
@@ -1123,6 +1129,8 @@ public partial class SettingsWindow : Window
             TempDbGrowthFitEnabled = AlertTempDbGrowthFitCheckBox.IsChecked == true,
             InstanceRestartedEnabled = AlertInstanceRestartedCheckBox.IsChecked == true,
             MemoryDumpsEnabled = AlertMemoryDumpsCheckBox.IsChecked == true,
+            SevereErrorEnabled = AlertSevereErrorCheckBox.IsChecked == true,
+            WaitPileupEnabled = AlertWaitPileupCheckBox.IsChecked == true,
             LowDiskEnabled = AlertLowDiskCheckBox.IsChecked == true,
             PvsEnabled = AlertPvsCheckBox.IsChecked == true,
             FileGrowthEnabled = AlertFileGrowthCheckBox.IsChecked == true,
@@ -1191,6 +1199,33 @@ public partial class SettingsWindow : Window
                 ? "Runnable queue Warning must be a whole number of at least 1 runnable task per scheduler."
                 : "Runnable queue Critical must be a whole number no lower than the Warning bar.",
                 AlertRunnableQueueWarningBox);
+        }
+        /* #10153: the Wait Pile-up bars and window, the engine's own rules (WaitPileupEvaluator.ClampBars and ClampWindow), refused rather than
+           clamped and whatever the checkbox says, for the reason above (the row is built fresh with the 10/20/5 defaults). */
+        var wpWarningOk = int.TryParse(AlertWaitPileupWarningBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var wpWarning) && wpWarning >= 1;
+        var wpCriticalOk = int.TryParse(AlertWaitPileupCriticalBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var wpCritical) && wpCritical >= 1;
+        if (wpWarningOk && wpCriticalOk && wpCritical >= wpWarning)
+        {
+            row.WaitPileupWarningRequests = wpWarning;
+            row.WaitPileupCriticalRequests = wpCritical;
+        }
+        else
+        {
+            errors.Add(!wpWarningOk
+                ? "Wait pile-up Warning must be a whole number of at least 1 request."
+                : "Wait pile-up Critical must be a whole number no lower than the Warning bar.",
+                AlertWaitPileupWarningBox);
+        }
+        if (int.TryParse(AlertWaitPileupWindowBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var wpWindow)
+            && wpWindow >= WaitPileupEvaluator.MinWindowMinutes && wpWindow <= WaitPileupEvaluator.MaxWindowMinutes)
+        {
+            row.WaitPileupWindowMinutes = wpWindow;
+        }
+        else
+        {
+            errors.Add(string.Create(CultureInfo.InvariantCulture,
+                $"Wait pile-up window must be a whole number of minutes from {WaitPileupEvaluator.MinWindowMinutes} to {WaitPileupEvaluator.MaxWindowMinutes}."),
+                AlertWaitPileupWindowBox);
         }
         /* #5640: the Client Timeouts bars, the engine's own rule (AttentionEvaluator.ClampBars: Warning at least 1, Critical never
            below Warning), refused rather than clamped, and whatever the checkbox says, for the reason above (the row is built fresh
@@ -1350,6 +1385,11 @@ public partial class SettingsWindow : Window
             row.FileGrowthLookbackMinutes = growthLookback;
         if (int.TryParse(AlertLongRunningJobMultiplierBox.Text, out var jobMult) && jobMult is >= 2 and <= 20)
             row.LongRunningJobMultiplier = jobMult;
+        /* #10165: the absolute limit. A refused box stops the save instead of resetting to 0, which would silently turn the limit off. */
+        if (int.TryParse(AlertLongRunningJobMaxMinutesBox.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var jobMaxMinutes) && jobMaxMinutes is >= 0 and <= 10080)
+            row.LongRunningJobMaxMinutes = jobMaxMinutes;
+        else
+            errors.Add("The Long-Running Job limit must be a whole number of minutes from 0 to 10080 (0 = off).", AlertLongRunningJobMaxMinutesBox);
         if (int.TryParse(AlertFailedJobLookbackBox.Text, out var failedJobLookback) && failedJobLookback is >= 1 and <= 1440)
             row.FailedJobLookbackMinutes = failedJobLookback;
         /* #7611: the three overdue ages, refused outside the registry's bounds (ViewerDatabaseProtectionRules). A refused box leaves the
@@ -1457,6 +1497,9 @@ public partial class SettingsWindow : Window
         AlertPoisonWaitThresholdBox.Text = "500";
         AlertRunnableQueueWarningBox.Text = RunnableQueueEvaluator.DefaultWarningPerScheduler.ToString(CultureInfo.InvariantCulture);
         AlertRunnableQueueCriticalBox.Text = RunnableQueueEvaluator.DefaultCriticalPerScheduler.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupWarningBox.Text = WaitPileupEvaluator.DefaultWarningRequests.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupCriticalBox.Text = WaitPileupEvaluator.DefaultCriticalRequests.ToString(CultureInfo.InvariantCulture);
+        AlertWaitPileupWindowBox.Text = WaitPileupEvaluator.DefaultWindowMinutes.ToString(CultureInfo.InvariantCulture);
         AlertClientTimeoutsWarningBox.Text = AttentionEvaluator.DefaultWarningPerMinute.ToString(CultureInfo.InvariantCulture);
         AlertClientTimeoutsCriticalBox.Text = AttentionEvaluator.DefaultCriticalPerMinute.ToString(CultureInfo.InvariantCulture);
         AlertClientTimeoutsWarningMultipleBox.Text = AttentionBaselineMath.DefaultWarningMultiple.ToString(CultureInfo.InvariantCulture);
@@ -1525,6 +1568,7 @@ public partial class SettingsWindow : Window
         AlertFileGrowthVolumePercentBox.Text = "60";
         AlertFileGrowthLookbackMinutesBox.Text = "60";
         AlertLongRunningJobMultiplierBox.Text = "3";
+        AlertLongRunningJobMaxMinutesBox.Text = "0";
         AlertFailedJobLookbackBox.Text = "60";
         AlertBackupOverdueHoursBox.Text = "168";
         AlertLogBackupOverdueMinutesBox.Text = "60";
@@ -1667,6 +1711,10 @@ public partial class SettingsWindow : Window
             parts.Add("instance restarted");
         if (AlertMemoryDumpsCheckBox.IsChecked == true)
             parts.Add("memory dumps");
+        if (AlertSevereErrorCheckBox.IsChecked == true)
+            parts.Add("severe errors");
+        if (AlertWaitPileupCheckBox.IsChecked == true)
+            parts.Add($"wait pile-up >= {AlertWaitPileupWarningBox.Text}/{AlertWaitPileupCriticalBox.Text} requests for {AlertWaitPileupWindowBox.Text}min");
         if (AlertAgentAlertGapsCheckBox.IsChecked == true)
             parts.Add("Agent alert setup gaps");
         if (AlertBackupOverdueCheckBox.IsChecked == true)
@@ -1681,7 +1729,9 @@ public partial class SettingsWindow : Window
                "10240MB/60m", which was the per-window delta the engine then compared literally. */
             parts.Add($"file growth > {AlertFileGrowthRiseMbBox.Text} {AlertContextBuilders.FileGrowthRiseUnit} over {AlertFileGrowthLookbackMinutesBox.Text}m or volume > {AlertFileGrowthVolumePercentBox.Text}%");
         if (AlertLongRunningJobCheckBox.IsChecked == true)
-            parts.Add($"jobs > {AlertLongRunningJobMultiplierBox.Text}x avg");
+            parts.Add(int.TryParse(AlertLongRunningJobMaxMinutesBox.Text, out var summaryJobMax) && summaryJobMax > 0
+                ? $"jobs > {AlertLongRunningJobMultiplierBox.Text}x avg or > {summaryJobMax}m"
+                : $"jobs > {AlertLongRunningJobMultiplierBox.Text}x avg");
         if (AlertIdentityCapacityCheckBox.IsChecked == true)
             parts.Add("identity columns near the end of their type");
         if (AlertFailedJobCheckBox.IsChecked == true)
@@ -1772,6 +1822,11 @@ public partial class SettingsWindow : Window
         AlertTempDbGrowthFitCheckBox.IsEnabled = enabled;
         AlertInstanceRestartedCheckBox.IsEnabled = enabled;
         AlertMemoryDumpsCheckBox.IsEnabled = enabled;
+        AlertSevereErrorCheckBox.IsEnabled = enabled;
+        AlertWaitPileupCheckBox.IsEnabled = enabled;
+        AlertWaitPileupWarningBox.IsEnabled = enabled;
+        AlertWaitPileupCriticalBox.IsEnabled = enabled;
+        AlertWaitPileupWindowBox.IsEnabled = enabled;
         AlertLowDiskCheckBox.IsEnabled = enabled;
         AlertLowDiskThresholdPercentBox.IsEnabled = enabled;
         AlertPvsCheckBox.IsEnabled = enabled;
@@ -1808,6 +1863,7 @@ public partial class SettingsWindow : Window
         AlertFileGrowthLookbackMinutesBox.IsEnabled = enabled;
         AlertLongRunningJobCheckBox.IsEnabled = enabled;
         AlertLongRunningJobMultiplierBox.IsEnabled = enabled;
+        AlertLongRunningJobMaxMinutesBox.IsEnabled = enabled;
         AlertFailedJobCheckBox.IsEnabled = enabled;
         AlertIdentityCapacityCheckBox.IsEnabled = enabled;
         AlertFailedJobLookbackBox.IsEnabled = enabled;

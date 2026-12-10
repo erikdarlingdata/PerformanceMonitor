@@ -246,6 +246,10 @@ public interface IAlertReadAdapter
     /// running_jobs snapshot only. Jobs averaging under 60 seconds are excluded (noise floor) —
     /// mirroring Lite's read exactly.
     ///
+    /// <para>#10165: when <paramref name="maxMinutes"/> is above zero, a running job whose current run is at least that many minutes is returned
+    /// too, whatever its multiple, provided it has at least one successful run in its history (an average above zero). That condition keeps a
+    /// job that never ends, with no successful run to average, out of the read. 0 is off, and the read is then the multiplier's alone.</para>
+    ///
     /// <para>#1812: the latest snapshot is only evidence when it is FRESH. Implementations compare
     /// MAX(collection_time) against <see cref="AnomalousJobsResult.MaxSnapshotAge"/> at the server's
     /// effective running_jobs cadence, and return <see cref="AnomalousJobsResult.Stale"/> (no rows,
@@ -253,7 +257,7 @@ public interface IAlertReadAdapter
     /// or a store reset must not let a historical snapshot read as NOW.</para>
     /// </summary>
     Task<AnomalousJobsResult> GetAnomalousJobsAsync(
-        string serverKey, int multiplier, CancellationToken cancellationToken = default);
+        string serverKey, int multiplier, int maxMinutes = 0, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// The databases whose collected state DEVIATES from their expected state in the TWO most recent
@@ -326,4 +330,44 @@ public interface IAlertReadAdapter
     /// </summary>
     Task<InstanceEventInfo> GetInstanceEventsAsync(
         string serverKey, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The severe engine errors the store holds for the Severe Error alert (#8890): the <c>error_reported</c> events the system_health collector stored at or
+    /// after <paramref name="collectedSinceUtc"/>, shredded and filtered by the shared <see cref="SevereErrorAlertRule"/>, each event once, oldest first. The read
+    /// is bounded by when the collector STORED an event, not by the event's own time, so an event the collector reached late is still judged. The adapter does
+    /// not judge repeats: the engine does, so the two hosts cannot disagree on them.
+    ///
+    /// <para>Never throws for an absent row: a server with no stored event returns an empty list.</para>
+    /// </summary>
+    Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(
+        string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The Wait Pile-up alert's read (#10153) over <c>query_snapshots</c> and the collection log: (1) every SUCCESSFUL <c>query_snapshots</c> collector
+    /// run that started in the last <paramref name="lookbackMinutes"/> minutes before <paramref name="now"/>, from the collection log (a run that found no
+    /// active request writes no snapshot row, so the log is the only proof it ran); (2) the snapshot rows that were waiting, counted per
+    /// (collection_time, trimmed wait_type, database_name), with the monitor's own sessions left out, from <see cref="WaitPileupEvaluator.CountsFloor"/>
+    /// on, and none when it is null.
+    /// <para>
+    /// <b>Dumb by contract.</b> No bar, no wait or database exclusion is applied here: the engine grades with <see cref="WaitPileupEvaluator.Read"/>,
+    /// so the two hosts cannot disagree. A server with no runs and no rows comes back as <see cref="WaitPileupWindow.Empty"/>, never null.
+    /// <paramref name="lookbackMinutes"/> is passed so the read's floor and the evaluator's fallback are one number
+    /// (<see cref="WaitPileupEvaluator.ReadLookbackMinutes"/>). <paramref name="now"/> and <paramref name="windowMinutes"/> are the engine's evaluation
+    /// time and window, so the counts floor and the runs <see cref="WaitPileupEvaluator.Read"/> judges are worked out on one clock.
+    /// </para>
+    /// </summary>
+    Task<WaitPileupWindow> GetWaitPileupWindowAsync(
+        string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The Wait Pile-up card's requests (#10153): the rows of the one snapshot collection stamped <paramref name="collectionTimeUtc"/> (naive UTC, as the
+    /// window read returned it) whose trimmed wait type is one of <paramref name="waitTypes"/>, with the window read's session rules, longest elapsed first,
+    /// at most <paramref name="maxRows"/> for EACH wait type. Rows in <paramref name="excludedDatabases"/> are left out inside the read, with the
+    /// <see cref="PerformanceMonitor.Common.DatabaseNamePattern"/> rule the window read applies in C#, so the cap counts only rows the card can show
+    /// and one wait type's longest requests cannot crowd out another's (#10752). Read only when the alert fires; the counts on the card come from the
+    /// window read. The statement text is the alert's preview length.
+    /// </summary>
+    Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
+        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows,
+        CancellationToken cancellationToken = default);
 }

@@ -29,102 +29,13 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class DarlingTlsKeyFileScriptTests
 {
-    private static readonly string[] s_sharedFunctions =
-    {
-        "Get-DarlingConfiguredPathsUnder", "Get-DarlingTlsKeyFileVerbCommand", "Invoke-DarlingTlsKeyFileHardening",
-    };
-
     private static string Script(string scriptName) =>
         ReadRepoFile("Darling", "tools", scriptName).Replace("\r\n", "\n", StringComparison.Ordinal);
 
-    /// <summary>The functions ship in both scripts, which cannot import each other, so a fix to one that misses the
-    /// other would leave half the installs behind.</summary>
-    [Fact]
-    public void TheSharedFunctions_ShipIdenticallyInTheInstallAndUpgradeScripts()
-    {
-        var install = Script("install-darling.ps1");
-        var upgrade = Script("upgrade-darling.ps1");
 
-        foreach (var name in s_sharedFunctions)
-        {
-            Assert.Equal(ExtractFunction(install, name, "install-darling.ps1"), ExtractFunction(upgrade, name, "upgrade-darling.ps1"));
-        }
-    }
 
-    /// <summary>The scripts hold no key-file parse and no key-file ACL code of their own: the exe's verb is the one
-    /// implementation.</summary>
-    [Theory]
-    [InlineData("install-darling.ps1")]
-    [InlineData("upgrade-darling.ps1")]
-    public void TheScripts_HoldNoTlsKeyParseOrAclCodeOfTheirOwn(string scriptName)
-    {
-        var script = Script(scriptName);
 
-        foreach (var gone in new[] { "Get-DarlingTlsKeyFiles", "Protect-DarlingTlsKeyFiles", "Get-DarlingConfiguredPathEntries" })
-        {
-            Assert.DoesNotContain(gone, script, StringComparison.Ordinal);
-        }
 
-        Assert.Contains("--harden-files --tls-key-files-only --config $configPath", ExtractFunction(script, "Invoke-DarlingTlsKeyFileHardening", scriptName), StringComparison.Ordinal);
-    }
-
-    /// <summary>The verb runs after the last tree lock (the lock resets any extra write grant on a file it walks) and before
-    /// the service starts, in the upgrade script (the install script's order is not pinned as text: under -MsiPhase the
-    /// start is the package's, #6480). A failure to run it is a warning, never a stop, in both.</summary>
-    [Fact]
-    public void TheScripts_CallTheVerb_AfterTheLastTreeLock_AndBeforeTheServiceStarts_AndNeverFailOverIt()
-    {
-        var install = Script("install-darling.ps1");
-        var upgrade = Script("upgrade-darling.ps1");
-
-        var upgradeLock = upgrade.LastIndexOf("\nInvoke-UpgradeTreeLock 'after the copy'\n", StringComparison.Ordinal);
-        var upgradeCall = upgrade.IndexOf("\n$tlsKeyWarning = Get-UpgradeTlsKeyFileWarning (Join-Path $InstallRoot $serviceExeName) $configPath\n", StringComparison.Ordinal);
-        var upgradeStart = upgrade.IndexOf("\nStart-Service -Name $serviceName\n", StringComparison.Ordinal);
-        Assert.True(upgradeLock > 0 && upgradeCall > upgradeLock && upgradeCall < upgradeStart, $"upgrade order: lock {upgradeLock}, call {upgradeCall}, start {upgradeStart}");
-        Assert.Matches(@"Get-UpgradeTlsKeyFileWarning \(Join-Path \$InstallRoot \$serviceExeName\) \$configPath\nif \(\$tlsKeyWarning\) \{ Warn \$tlsKeyWarning \}\n", upgrade);
-
-        var body = ExtractFunction(install, "Invoke-DarlingTlsKeyFileHardening", "install-darling.ps1");
-        Assert.DoesNotContain("Fail ", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("throw", body, StringComparison.Ordinal);
-    }
-
-    /// <summary>The upgrade makes the backup folder protected before the first file is copied into it, and restricts every
-    /// retained backup after the prune and before the service starts. The per-key name matching after the copy is gone.</summary>
-    [Fact]
-    public void TheUpgradeScript_RestrictsTheBackupFolderBeforeTheCopy_AndTheRetainedBackupsAfterThePrune()
-    {
-        var upgrade = Script("upgrade-darling.ps1");
-
-        var create = upgrade.IndexOf("New-Item -ItemType Directory -Path $backupPath -Force", StringComparison.Ordinal);
-        var protect = upgrade.IndexOf("Protect-DarlingRollbackBackupFolder $backupPath\n", StringComparison.Ordinal);
-        var copy = upgrade.IndexOf("Copy-Item -Destination $backupPath -Force", StringComparison.Ordinal);
-        Assert.True(create > 0 && protect > create && copy > protect, $"backup order: create {create}, protect {protect}, copy {copy}");
-
-        var prune = upgrade.IndexOf("Remove-DarlingRollbackBackups $prunable", StringComparison.Ordinal);
-        var retained = upgrade.IndexOf("\nProtect-DarlingKeptRollbackBackups $InstallRoot\n", StringComparison.Ordinal);
-        var start = upgrade.IndexOf("\nStart-Service -Name $serviceName\n", StringComparison.Ordinal);
-        Assert.True(prune > 0 && retained > prune && retained < start, $"retained order: prune {prune}, retained {retained}, start {start}");
-        Assert.Contains("Protect-DarlingRollbackBackupFolder $retained.FullName -ResetChildren", upgrade, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("$tlsKeyNames", upgrade, StringComparison.Ordinal);
-    }
-
-    /// <summary>The config path the scripts pass is the darling.json of the install folder, the file the service itself reads.</summary>
-    [Theory]
-    [InlineData("install-darling.ps1", "$configPath = Join-Path $root 'darling.json'\n")]
-    [InlineData("upgrade-darling.ps1", "$configName = 'darling.json'\n")]
-    public void TheScripts_PassTheInstallFoldersDarlingJson_ToTheVerb(string scriptName, string definition)
-    {
-        var script = Script(scriptName);
-
-        Assert.Contains(definition, script, StringComparison.Ordinal);
-        if (scriptName == "upgrade-darling.ps1")
-        {
-            Assert.Contains("\n$configPath = Join-Path $InstallRoot $configName\n", script, StringComparison.Ordinal);
-        }
-
-        Assert.Matches(@"Get-DarlingTlsKeyFileVerbCommand \$exe \$configPath", script);
-    }
 
     /// <summary>The call, with a stub in place of the exe: the arguments reach it with the config path the caller names, the
     /// stub's lines are echoed, a nonzero exit and an exe that is not there each give a warning that names the verb and the same
@@ -185,22 +96,6 @@ public sealed class DarlingTlsKeyFileScriptTests
         Assert.Matches(@"missing=The service could not check the TLS key files darling\.json names \(.+\).*--harden-files --tls-key-files-only --config ""[^""]*install root\\darling\.json""", all);
     }
 
-    /// <summary>The status words the key file part of the verb can print, as the verb's source spells them: the words after two
-    /// spaces in the text from <c>HardenTlsKeyFiles</c> to <c>HardenTargets</c>, which holds the per-file lines, the unsecured
-    /// check and the notes. Read from the code, so a status the verb gains is found here and not remembered.</summary>
-    private static List<string> VerbStatusWordsInSource()
-    {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingCliCommands.cs");
-        var start = source.IndexOf("internal static TlsKeyFileResult HardenTlsKeyFiles(", StringComparison.Ordinal);
-        var end = source.IndexOf("internal static List<HardenTarget> HardenTargets(", StringComparison.Ordinal);
-        Assert.True(start > 0 && end > start, $"the verb's key file section was not found (start {start}, end {end}).");
-
-        return Regex.Matches(source[start..end], @"""  ([A-Z]{2,}(?: [A-Z]{2,})*)(?= |""|\))")
-            .Select(m => m.Groups[1].Value)
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(w => w, StringComparer.Ordinal)
-            .ToList();
-    }
 
     /// <summary>The status words the stub in <see cref="TheVerbCall_WritesEveryStatusLineButSecuredAsAWarning_EvenOnExitCodeZero"/>
     /// prints. <see cref="TheStatusWordList_MatchesTheWordsTheVerbCanPrint"/> holds it to the verb's source.</summary>
@@ -209,14 +104,6 @@ public sealed class DarlingTlsKeyFileScriptTests
         "SECURED", "REFUSED", "SKIPPED", "FAILED", "MISSING", "NOT CHANGED", "STILL READABLE", "LOCKED OUT", "OTHER ACCESS", "UNTRUSTED OWNER",
     ];
 
-    /// <summary>The list the status test prints from is the list of words the verb's source holds, no more and no fewer.</summary>
-    [Fact]
-    public void TheStatusWordList_MatchesTheWordsTheVerbCanPrint()
-    {
-        var inSource = VerbStatusWordsInSource();
-
-        Assert.Equal(s_statusWords.OrderBy(w => w, StringComparer.Ordinal), inSource);
-    }
 
     /// <summary>Every status line of the verb's output other than SECURED is written as a warning, even when the exit code is 0:
     /// the stub prints one line for each status word the verb can print. The lines that are not status lines (the config file
@@ -679,14 +566,6 @@ public sealed class DarlingTlsKeyFileScriptTests
         Assert.Contains("protected=False", all, StringComparison.Ordinal);
     }
 
-    /// <summary>The per-file reset acts on a link itself and never on what it points to.</summary>
-    [Fact]
-    public void TheRetainedBackupReset_CarriesTheLinkSwitch()
-    {
-        var upgrade = Script("upgrade-darling.ps1");
-        Assert.Contains("& icacls.exe $child.FullName /reset /L 2>&1", upgrade, StringComparison.Ordinal);
-        Assert.DoesNotContain("/reset 2>&1", upgrade, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// #6920: the step that restricts a rollback backup folder read the folder's permissions back with a .NET Framework

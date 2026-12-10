@@ -45,6 +45,9 @@ public sealed class ServerPropertiesCollector : CollectorDefinitionBase<ServerPr
 {
     public static ServerPropertiesCollector Instance { get; } = new();
 
+    /// <summary>SERVERPROPERTY('EngineEdition') of an Azure SQL Managed Instance.</summary>
+    private const int ManagedInstanceEngineEdition = 8;
+
     private ServerPropertiesCollector()
     {
     }
@@ -76,7 +79,17 @@ public sealed class ServerPropertiesCollector : CollectorDefinitionBase<ServerPr
         int? UtcOffsetMinutes,
         /* #3653 item 13 (Q8): CURRENT_TIMEZONE_ID() on SQL Server 2022+ / Azure SQL DB / Managed Instance;
            NULL on every older engine, where only the offset is known. */
-        string? TimeZoneId);
+        string? TimeZoneId,
+        /* #10573: sys.dm_os_sys_info.virtual_machine_type_desc (NONE, HYPERVISOR or OTHER), and DB_NAME() of the connection the row
+           is read in. Neither is a payload column: PayloadColumns is shared with Lite's DuckDB schema, which has neither, so WritePayload
+           leaves them out and Darling stamps them onto the stored row after its COPY (ServerPropertiesHostFacts). */
+        string? VirtualMachineType = null,
+        string? DatabaseName = null,
+        /* #10935: on Azure SQL Database, sys.dm_user_db_resource_governance.logical_database_guid of the database the row is read in,
+           the same for the database's life (a rename or a service objective change keeps it), set by the supplemental query. NULL on every
+           other engine and where the read is refused or fails. Not a payload column, for the reason above: Darling stamps it after its COPY
+           (DatabaseGuidFacts). */
+        Guid? DatabaseGuid = null);
 
     private const string QueryText = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
@@ -142,7 +155,10 @@ DECLARE
     @physical_memory_mb bigint = NULL,
     @socket_count integer = NULL,
     @cores_per_socket integer = NULL,
-    @sqlserver_start_time datetime = NULL;
+    @sqlserver_start_time datetime = NULL,
+    @virtual_machine_type nvarchar(60) = NULL,
+    @mi_sku nvarchar(128) = NULL,
+    @mi_vcores integer = NULL;
 
 BEGIN TRY
     SELECT
@@ -153,6 +169,38 @@ BEGIN TRY
         @cores_per_socket = osi.cores_per_socket,
         @sqlserver_start_time = osi.sqlserver_start_time
     FROM sys.dm_os_sys_info AS osi;
+
+    /* #10573: whether the engine runs on a physical host or in a virtual machine, which decides whether the edition core limit
+       counts cores or logical processors. Read in its own sp_executesql batch inside a nested TRY/CATCH, so an engine whose
+       sys.dm_os_sys_info lacks the column or refuses the read leaves NULL and keeps the hardware values read above. */
+    BEGIN TRY
+        EXEC sys.sp_executesql
+            N'SELECT /* PerformanceMonitorLite */ @vm = osi.virtual_machine_type_desc FROM sys.dm_os_sys_info AS osi;',
+            N'@vm nvarchar(60) OUTPUT', @vm = @virtual_machine_type OUTPUT;
+
+        /* #10566: an Azure SQL Managed Instance's service tier and vCores, from the newest row of sys.server_resource_stats. The read
+           sits inside the virtual machine type read's TRY, after it: it needs VIEW SERVER STATE like the hardware read, so a login that
+           fails the hardware read would fail it too, and on a Managed Instance the virtual machine type read does not fail. The view
+           exists on a Managed Instance only, so the read is gated on EngineEdition 8 and runs in its own sp_executesql batch inside its
+           own nested TRY/CATCH: a missing view or a refused read leaves both NULL and keeps the hardware and virtual machine values, the
+           edition stays SERVERPROPERTY('Edition') and the vCores stay unknown. The view is named through master (#10891): the connection
+           opens the database the server entry names, master unless one is set, and no Microsoft page says a user database resolves it. */
+        IF CONVERT(integer, SERVERPROPERTY(N'EngineEdition')) = 8
+        BEGIN
+            BEGIN TRY
+                EXEC sys.sp_executesql
+                    N'SELECT TOP (1) /* PerformanceMonitorLite */ @sku = srs.sku, @vcores = srs.virtual_core_count FROM master.sys.server_resource_stats AS srs ORDER BY srs.start_time DESC;',
+                    N'@sku nvarchar(128) OUTPUT, @vcores integer OUTPUT', @sku = @mi_sku OUTPUT, @vcores = @mi_vcores OUTPUT;
+            END TRY
+            BEGIN CATCH
+                SET @mi_sku = NULL;
+                SET @mi_vcores = NULL;
+            END CATCH;
+        END;
+    END TRY
+    BEGIN CATCH
+        SET @virtual_machine_type = NULL;
+    END CATCH;
 END TRY
 BEGIN CATCH
     /* Permission denied (or the DMV is unavailable): leave every hardware value NULL. */
@@ -198,6 +246,11 @@ SELECT /* PerformanceMonitorLite */
                          WHEN N'BusinessCritical' THEN N'Business Critical'
                          ELSE CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), N'Edition'))
                      END + N')', N'')
+            /* #10566: a Managed Instance also reports 'SQL Azure'. With its tier read, store the product name and tier, the shape the
+               Azure SQL Database branch above uses. */
+            WHEN CONVERT(integer, SERVERPROPERTY(N'EngineEdition')) = 8
+            AND  NULLIF(LTRIM(RTRIM(@mi_sku)), N'') IS NOT NULL
+            THEN N'Azure SQL Managed Instance (' + LTRIM(RTRIM(@mi_sku)) + N')'
             ELSE CONVERT(nvarchar(128), SERVERPROPERTY(N'Edition'))
         END,
     product_version =
@@ -244,8 +297,42 @@ SELECT /* PerformanceMonitorLite */
         DATEDIFF(MINUTE, GETUTCDATE(), GETDATE()),
     /* #3653 item 13 (Q8): the gated CURRENT_TIMEZONE_ID() read above; NULL where the engine cannot say. */
     time_zone_id =
-        @time_zone_id
+        @time_zone_id,
+    /* #10573: read by Darling only, after every payload column. */
+    virtual_machine_type =
+        @virtual_machine_type,
+    database_name =
+        CONVERT(nvarchar(128), DB_NAME()),
+    /* #10566: read by ReadAsync into vcore_count on a Managed Instance, after every payload column. */
+    mi_vcore_count =
+        @mi_vcores
 OPTION(RECOMPILE);";
+
+    /* #10935: the database's logical_database_guid, which Microsoft documents as unchanged for the life of a user database, a rename and a
+       service objective change included, so the PerfCast limits can tell a scale from another database under the name. Azure SQL Database
+       only (EngineEdition 5), filtered to the current database because the view can hold the rows of an elastic pool's other databases. The
+       view needs VIEW DATABASE STATE (on Basic, S0, S1 and elastic pool databases the server admin or ##MS_ServerStateReader##), so the read
+       is the Azure SQL Database supplemental query, apart from the main statement: a refused read leaves NULL, which the limits read as
+       unknown, and the row the main statement read is still written with every other column. */
+    private const string DatabaseGuidQueryText = @"
+SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+DECLARE @database_guid uniqueidentifier = NULL;
+
+IF CONVERT(integer, SERVERPROPERTY(N'EngineEdition')) = 5
+BEGIN
+    BEGIN TRY
+        EXEC sys.sp_executesql
+            N'SELECT TOP (1) /* PerformanceMonitorLite */ @g = rg.logical_database_guid FROM sys.dm_user_db_resource_governance AS rg WHERE rg.database_id = DB_ID();',
+            N'@g uniqueidentifier OUTPUT', @g = @database_guid OUTPUT;
+    END TRY
+    BEGIN CATCH
+        SET @database_guid = NULL;
+    END CATCH;
+END;
+
+SELECT /* PerformanceMonitorLite */
+    database_guid = @database_guid;";
 
     private const string ServerHealthQueryText = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
@@ -336,9 +423,12 @@ SELECT /* PerformanceMonitorLite */
 
     public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
 
-    /// <summary>WS5 health probe — meaningless/unavailable on Azure SQL DB, so skipped there.</summary>
+    /// <summary>
+    /// The WS5 health probe off Azure SQL Database (it is meaningless or unavailable there), and on Azure SQL Database the database guid read
+    /// (#10935). Either way a refused read or a failed query leaves its columns NULL and the row is still written.
+    /// </summary>
     public override CollectorQuery? BuildSupplementalQuery(CollectorContext context)
-        => context.Target.IsAzureSqlDb ? null : new CollectorQuery(ServerHealthQueryText);
+        => new(context.Target.IsAzureSqlDb ? DatabaseGuidQueryText : ServerHealthQueryText);
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
@@ -398,6 +488,9 @@ SELECT /* PerformanceMonitorLite */
            CURRENT_TIMEZONE_ID() local — NULL is the expected value on a pre-2022 engine (#3653 item 13). */
         var utcOffsetMinutes = reader.IsDBNull(17) ? (int?)null : reader.GetInt32(17);
         var timeZoneId = reader.IsDBNull(18) ? null : reader.GetString(18);
+        /* #10573: virtual_machine_type (19) and database_name (20), the two non-payload outputs. */
+        var virtualMachineType = reader.FieldCount > 19 && !reader.IsDBNull(19) ? reader.GetString(19) : null;
+        var databaseName = reader.FieldCount > 20 && !reader.IsDBNull(20) ? reader.GetString(20) : null;
 
         /* For Azure SQL DB, sys.dm_os_sys_info.cpu_count returns the compute node's total cores,
            not the per-database vCore allocation. Parse the actual vCore count from the service
@@ -406,6 +499,13 @@ SELECT /* PerformanceMonitorLite */
         if (context.Target.IsAzureSqlDb && !string.IsNullOrEmpty(serviceObjective))
         {
             vcoreCount = ParseVcoreFromServiceObjective(serviceObjective);
+        }
+
+        /* #10566: a Managed Instance's vCores are sys.server_resource_stats.virtual_core_count, the mi_vcore_count output (21), NULL
+           when the view could not be read. */
+        if (reader.GetInt32(5) == ManagedInstanceEngineEdition)
+        {
+            vcoreCount = reader.FieldCount > 21 && !reader.IsDBNull(21) && reader.GetInt32(21) is > 0 and var miVcores ? miVcores : null;
         }
 
         rows.Add(new Row(
@@ -430,7 +530,9 @@ SELECT /* PerformanceMonitorLite */
             HostOsVersion: hostOsVersion,
             AgReplicaRole: agReplicaRole,
             UtcOffsetMinutes: utcOffsetMinutes,
-            TimeZoneId: timeZoneId));
+            TimeZoneId: timeZoneId,
+            VirtualMachineType: virtualMachineType,
+            DatabaseName: databaseName));
 
         return rows;
     }
@@ -439,6 +541,13 @@ SELECT /* PerformanceMonitorLite */
     {
         if (rows.Count == 0 || !await reader.ReadAsync(cancellationToken))
         {
+            return;
+        }
+
+        /* #10935: on Azure SQL Database the supplemental is the database guid read, one column, NULL where the read was refused. */
+        if (context.Target.IsAzureSqlDb)
+        {
+            rows[0] = rows[0] with { DatabaseGuid = reader.IsDBNull(0) ? null : reader.GetGuid(0) };
             return;
         }
 

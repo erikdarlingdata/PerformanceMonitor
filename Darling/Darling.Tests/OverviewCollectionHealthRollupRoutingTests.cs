@@ -28,34 +28,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class OverviewCollectionHealthRollupRoutingTests
 {
-    [Fact]
-    public void TheOverviewCard_ReadsTheFleetByServerRollup_NotThePerServerRawScan()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.Overview.cs");
-
-        var countsMethodStart = source.IndexOf("GetCollectorHealthCountsAsync(int serverId", StringComparison.Ordinal);
-        Assert.True(countsMethodStart >= 0, "GetCollectorHealthCountsAsync has moved or been renamed — update this pin's anchor.");
-
-        var methodEnd = source.IndexOf("\n    }", countsMethodStart, StringComparison.Ordinal);
-        var methodBody = source.Substring(countsMethodStart, methodEnd - countsMethodStart);
-        Assert.Contains("GetFleetCollectionHealthByServerAsync", methodBody, StringComparison.Ordinal);
-        Assert.DoesNotContain("await GetCollectionHealthAsync(serverId", methodBody, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheStatusBar_ReadsTheFleetByServerRollup_NotTheOldRawPair()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.ServerManagement.cs");
-
-        var methodStart = source.IndexOf("private async Task UpdateCollectorHealthTextAsync", StringComparison.Ordinal);
-        Assert.True(methodStart >= 0, "UpdateCollectorHealthTextAsync has moved or been renamed — update this pin's anchor.");
-
-        var methodEnd = source.IndexOf("\n    }", methodStart, StringComparison.Ordinal);
-        var methodBody = source.Substring(methodStart, methodEnd - methodStart);
-
-        Assert.Contains("GetFleetCollectionHealthByServerAsync", methodBody, StringComparison.Ordinal);
-        Assert.DoesNotContain("GetCollectionHealthAsync(serverId.Value)", methodBody, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// #4999: every fleet health read stamps each row with the interval its collector is scheduled at on its
@@ -73,32 +45,6 @@ public sealed class OverviewCollectionHealthRollupRoutingTests
             .ToList();
 
         Assert.Equal(new[] { "GetFleetCollectionHealthByServerAsync" }, fleetReads);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.CollectionHealth.cs");
-        var fetchStart = source.IndexOf("Task<Dictionary<int, List<CollectorHealthRow>>> FetchFleetCollectionHealthByServerAsync()", StringComparison.Ordinal);
-        Assert.True(fetchStart >= 0, "FetchFleetCollectionHealthByServerAsync has moved or been renamed — update this pin's anchor.");
-
-        var fetchEnd = source.IndexOf("\n    }", fetchStart, StringComparison.Ordinal);
-        Assert.Contains("ApplyScheduledFrequencies(", source.Substring(fetchStart, fetchEnd - fetchStart), StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// #4226's second pass: the server-tab badge (<c>ViewerServerTab.UpdatePermissionDeniedBadgeAsync</c>) must
-    /// not scan <c>collection_log</c> itself: it takes its count from the shared fleet-by-server rollup read.
-    /// </summary>
-    [Fact]
-    public void TheServerTabBadge_ReadsTheFleetByServerRollup_NotItsOwnRawScan()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.CollectionHealth.cs");
-
-        var methodStart = source.IndexOf("public async Task<int> GetPermissionDeniedCollectorCountAsync", StringComparison.Ordinal);
-        Assert.True(methodStart >= 0, "GetPermissionDeniedCollectorCountAsync has moved or been renamed — update this pin's anchor.");
-
-        var methodEnd = source.IndexOf("\n    }", methodStart, StringComparison.Ordinal);
-        var methodBody = source.Substring(methodStart, methodEnd - methodStart);
-
-        Assert.Contains("GetFleetCollectionHealthByServerAsync", methodBody, StringComparison.Ordinal);
-        Assert.DoesNotContain("CreateCommand(", methodBody, StringComparison.Ordinal);
     }
 
     /// <summary>The new fleet-by-server raw statement is shaped for

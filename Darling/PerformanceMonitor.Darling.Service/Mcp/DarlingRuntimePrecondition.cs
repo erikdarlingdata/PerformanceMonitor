@@ -185,6 +185,104 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
+    /// #10204: the answer of a read that found nothing from a PostgreSQL target's own collector (one that runs on every PostgreSQL engine, so
+    /// there is no engine gate to ask): the <c>precondition</c> envelope when the collector's newest run recorded a named skip, else
+    /// <c>unavailable</c> with <paramref name="unavailableMessage"/>. Nothing found there is never an all-clear.
+    /// </summary>
+    public static async Task<string> StatusOrUnavailableAsync(
+        NpgsqlDataSource postgres,
+        int serverId,
+        string serverName,
+        string collectorName,
+        string unavailableMessage,
+        CancellationToken cancellationToken = default) =>
+        await StatusAsync(postgres, serverId, serverName, collectorName, cancellationToken)
+            ?? McpHelpers.Status("unavailable", unavailableMessage);
+
+    /// <summary>
+    /// #10250: <paramref name="answer"/>, when it is the read's own <c>empty</c> envelope and the collector has no logged run at all for this
+    /// server, as the <c>unavailable</c> answer (nothing was collected, so it is not an all-clear). Asked AFTER the engine gate, the named skip
+    /// and the offline wrapper, so each of those keeps its own answer; any other answer comes back unchanged. A failed probe gives no verdict,
+    /// so the empty answer stands. Lite's twin is <c>McpRuntimePrecondition.NeverRanAsync</c>.
+    /// </summary>
+    public static Task<string> NeverRanAsync(
+        NpgsqlDataSource postgres,
+        int serverId,
+        string serverName,
+        string collectorName,
+        string answer,
+        CancellationToken cancellationToken = default) =>
+        NeverRanAsync(postgres, serverId, serverName, collectorName, answer, null, cancellationToken);
+
+    /// <summary>
+    /// <see cref="NeverRanAsync(NpgsqlDataSource, int, string, string, string, CancellationToken)"/> for a read whose own empty sentence says more than the
+    /// generic never-ran one (get_pvs_stats, #7699): <paramref name="unavailableMessage"/> is the sentence the <c>unavailable</c> answer carries. Lite's
+    /// twin takes the same text as the optional last argument of <c>McpRuntimePrecondition.NeverRanAsync</c>.
+    /// </summary>
+    public static async Task<string> NeverRanAsync(
+        NpgsqlDataSource postgres,
+        int serverId,
+        string serverName,
+        string collectorName,
+        string answer,
+        string? unavailableMessage,
+        CancellationToken cancellationToken = default)
+    {
+        if (!McpHelpers.IsEmptyEnvelope(answer))
+        {
+            return answer;
+        }
+
+        bool ran;
+        try
+        {
+            ran = await DarlingDataReader.CollectorEverRanAsync(postgres, serverId, collectorName, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return answer;
+        }
+
+        return ran ? answer : McpHelpers.NeverRanUnavailable(answer, serverName, collectorName, unavailableMessage);
+    }
+
+    /// <summary>
+    /// #11044: the <c>empty</c> answer of a read with nothing stored, turned <c>unavailable</c> when the collector has logged runs and none of them
+    /// succeeded (every run timed out or failed), so nothing was ever read from the server. Call it after <see cref="NeverRanAsync(NpgsqlDataSource, int, string, string, string, CancellationToken)"/>:
+    /// a collector with no run at all keeps that answer, and any answer that is not <c>empty</c> (an offline server's among them) comes back
+    /// unchanged. A failed probe gives no verdict, so the empty answer stands.
+    /// </summary>
+    public static async Task<string> NoRunSucceededAsync(
+        NpgsqlDataSource postgres,
+        int serverId,
+        string serverName,
+        string collectorName,
+        string answer,
+        CancellationToken cancellationToken = default)
+    {
+        if (!McpHelpers.IsEmptyEnvelope(answer))
+        {
+            return answer;
+        }
+
+        bool succeeded;
+        try
+        {
+            succeeded = await DarlingDataReader.CollectorEverSucceededAsync(postgres, serverId, collectorName, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return answer;
+        }
+
+        return succeeded
+            ? answer
+            : McpHelpers.NeverRanUnavailable(answer, serverName, collectorName,
+                $"Every {collectorName} run in the retained collection log for {serverName} failed (timed out or errored), so nothing has been read from the server and this is NOT an all-clear. "
+                + "get_collection_log names the failures. Check that the collector can complete against this server before concluding nothing changed.");
+    }
+
+    /// <summary>
     /// #6453: the sentence for a read that found no stored rows while the collector serving it is HEALTHY: its newest
     /// <c>collection_log</c> run is <c>SUCCESS</c> with no note, so the monitored server answered and had nothing for it. Null
     /// when there is no run, the newest run is anything else (a fault, a denial, a missing session, a note that explains the

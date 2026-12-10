@@ -231,6 +231,7 @@ public sealed class McpToolGuideHeadsSqlTailDefaultTraceTests
     private static readonly string[] HeadFacts =
     [
         "file auto-grow/shrink stalls over 1 second",
+        "tempdb auto-grows of any duration, capped per cycle",
         "ErrorLog writes at severity 16+ (a null severity also counts)",
         "over an event_time window ending at as_of, newest first",
         "Config-change events are excluded: use get_server_config_changes / get_database_config_changes / get_trace_flag_changes",

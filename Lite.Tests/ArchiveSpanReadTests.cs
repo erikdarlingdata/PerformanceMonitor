@@ -28,6 +28,7 @@ namespace PerformanceMonitorLite.Tests;
 /// query time, a read whose window starts after the newest archived row never opens an archive file, and the
 /// older-row probe of the data-start floor answers as it did.
 /// </summary>
+[Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public sealed class ArchiveSpanReadTests : IDisposable
 {
     private const int ServerId = 7256;

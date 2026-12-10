@@ -35,6 +35,7 @@ namespace Darling.Tests;
 /// no SQL Server. It only reads: the batch is the collector's own SELECT, and <c>SET STATISTICS XML ON</c> is a session
 /// setting on the test's own connection.</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class DefaultTraceEventsMemoryGrantLiveSqlTests
 {
     /// <summary>

@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis.Baselines;
@@ -666,6 +667,107 @@ WHERE rn = 1";
         return (reader.GetBoolean(0), reader.GetBoolean(1));
     }
         }
+
+    /// <summary>#10842: the plan a (database, query_id) group ran under last in a window: its plan_id and its stored, statement-filtered text
+    /// (null when none is stored).</summary>
+    public sealed record RecentQueryStorePlan(long PlanId, string? PlanXml);
+
+    /// <summary>
+    /// #10842: the recent plan of each (database, query_id) group, in ONE statement for the whole page (get_query_store_regressions reads it
+    /// for every row it returns, so a read per row would grow with the page). The recent plan of a group is the plan_id of its newest
+    /// <c>last_execution_time</c> at or after the window start, among snapshots collected in [window start, window end]; a tie goes to the higher
+    /// plan_id, as Darling's twin does. Its text is the newest stored <c>query_plan_text</c> of that plan in the window, passed through the
+    /// statement filter. Lite's collector captures no plan text, so on a store that holds none the text is null. A group with no snapshot in
+    /// the window is absent from the answer.
+    /// </summary>
+    public async Task<Dictionary<(string DatabaseName, long QueryId), RecentQueryStorePlan>> GetQueryStoreRecentPlansAsync(
+        int serverId, IReadOnlyCollection<(string DatabaseName, long QueryId)> groups, int hoursBack = 24, DateTime? asOfUtc = null)
+    {
+        var found = new Dictionary<(string DatabaseName, long QueryId), RecentQueryStorePlan>();
+        if (groups.Count == 0)
+            return found;
+
+        var (startTime, endTime) = GetTimeRange(hoursBack, null, null, asOfUtc);
+        var databases = groups.Select(g => g.DatabaseName).Distinct(StringComparer.Ordinal).ToList();
+        var queryIds = groups.Select(g => g.QueryId).Distinct().ToList();
+
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = startTime });
+        command.Parameters.Add(new DuckDBParameter { Value = endTime });
+        var dbList = new List<string>();
+        foreach (var name in databases)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = name });
+            dbList.Add("$" + (command.Parameters.Count));
+        }
+
+        var idList = new List<string>();
+        foreach (var id in queryIds)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = id });
+            idList.Add("$" + (command.Parameters.Count));
+        }
+
+        /* The db and id lists are a superset of the page's pairs: a pair outside the page only adds a row the C# side drops. */
+        command.CommandText = @"
+WITH picked AS
+(
+    SELECT database_name, query_id, plan_id
+    FROM
+    (
+        SELECT
+            database_name, query_id, plan_id,
+            ROW_NUMBER() OVER
+            (
+                PARTITION BY database_name, query_id
+                ORDER BY last_execution_time DESC, plan_id DESC
+            ) AS rn
+        FROM v_query_store_stats
+        WHERE server_id = $1
+        AND   collection_time >= $2
+        AND   collection_time <= $3
+        AND   last_execution_time >= $2
+        AND   plan_id IS NOT NULL
+        AND   database_name IN (" + string.Join(", ", dbList) + @")
+        AND   query_id IN (" + string.Join(", ", idList) + @")
+    )
+    WHERE rn = 1
+)
+SELECT
+    p.database_name,
+    p.query_id,
+    p.plan_id,
+    (
+        SELECT t.query_plan_text
+        FROM v_query_store_stats AS t
+        WHERE t.server_id = $1
+        AND   t.database_name = p.database_name
+        AND   t.query_id = p.query_id
+        AND   t.plan_id = p.plan_id
+        AND   t.collection_time >= $2
+        AND   t.collection_time <= $3
+        AND   t.query_plan_text IS NOT NULL
+        ORDER BY t.collection_time DESC
+        LIMIT 1
+    ) AS query_plan_text
+FROM picked AS p";
+
+        var wanted = groups.ToHashSet();
+        using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            var key = (reader.GetString(0), Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture));
+            if (!wanted.Contains(key))
+                continue;
+            var plan = reader.IsDBNull(3) ? null : reader.GetString(3);
+            found[key] = new RecentQueryStorePlan(
+                Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture), SensitiveStatements.Xml(plan) ?? plan);
+        }
+
+        return found;
+    }
 
     /// <summary>#6877: where the server's stored Query Store rows start, for a window that ends before them (the window-floor probe
     /// answers null when a window holds no row). Null when the server has none.</summary>

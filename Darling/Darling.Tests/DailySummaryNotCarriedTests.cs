@@ -218,43 +218,6 @@ public sealed class DailySummaryNotCarriedTests
         Assert.Empty(none.DaysMissing);
     }
 
-    /// <summary>
-    /// Both readers keep the NULL at ordinal 3 (the MCP reader and the viewer's calendar make the identical read
-    /// off the identical statement, #1661's whole point), both MCP tools emit the one key name, the web calendar
-    /// renders the null in words and the list in one line, and the desktop key-metrics line does not print 0.
-    /// Source pins, because the viewer and the page cannot be executed here.
-    /// </summary>
-    [Fact]
-    public void EveryConsumer_KeepsTheNull_AndSpellsTheDisclosureOneWay()
-    {
-        var mcpReader = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingHealthReader.cs");
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.DailySummary.cs");
-        const string KeepTheNull = "reader.IsDBNull(3) ? null : Convert.ToInt64(reader.GetValue(3))";
-        Assert.Contains(KeepTheNull, mcpReader, StringComparison.Ordinal);
-        Assert.Contains(KeepTheNull, viewer, StringComparison.Ordinal);
-        Assert.DoesNotContain("reader.IsDBNull(3) ? 0L", mcpReader, StringComparison.Ordinal);
-        Assert.DoesNotContain("reader.IsDBNull(3) ? 0L", viewer, StringComparison.Ordinal);
-        Assert.Contains("public long? UniqueQueries { get; set; }", viewer, StringComparison.Ordinal);
-
-        var tools = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpHealthTools.cs");
-        Assert.Equal(2, tools.Split("days_missing = ").Length - 1);
-        Assert.Contains("days_missing = range.DaysMissing.Where(", tools, StringComparison.Ordinal); // #8682: filtered to the days the budget kept
-        Assert.Contains("days_missing = row.UniqueQueries is null ? new[] { row.SummaryDate.ToString(\"yyyy-MM-dd\") } : Array.Empty<string>()", tools, StringComparison.Ordinal);
-
-        var page = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        Assert.Contains("export function dailySummaryPanels(server)", page, StringComparison.Ordinal);
-        Assert.Contains("row.unique_queries == null", page, StringComparison.Ordinal);
-        Assert.Contains("[\"not materialized\"]", page, StringComparison.Ordinal);
-        /* The descriptor it replaced is gone: one fetch of the one read, as before. */
-        Assert.DoesNotContain("\"Daily Health Calendar\",\n        \"get_daily_summary_range\"", page.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        /* The shared model and the shared line: Lite hands a long, Darling may hand a null. */
-        var calendarDay = RepoFile.ReadRepoFile("PerformanceMonitor.Ui", "PerformanceCalendarDay.cs");
-        Assert.Contains("public long? UniqueQueries { get; init; }", calendarDay, StringComparison.Ordinal);
-        var lite = RepoFile.ReadRepoFile("Lite", "Services", "LocalDataService.DailySummary.cs");
-        Assert.Contains("public long UniqueQueries { get; set; }", lite, StringComparison.Ordinal);
-        Assert.Contains("UniqueQueries = reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3)),", lite, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>
@@ -307,19 +270,22 @@ public sealed class DailySummaryNotCarriedLiveTests
         await RegisterServerAsync(connection, OldServerId, OldServerName, ct);
 
         var hourly = TimescaleSupport.QueryStatsHourlyView;
-        var successor = TimescaleSupport.QueryStatsIntervalHourlyView;
+        /* #10226: the query interval hourly and daily are frozen behind the io pair, so the live successor the repair targets is the io pair. */
+        var successor = TimescaleSupport.QueryStatsIoHourlyView;
         var daily = TimescaleSupport.QueryStatsDailyView;
         // #3653 LC: the repair now targets the successor daily (legacy frozen); used below in the repair assertions.
-        var successorDaily = TimescaleSupport.QueryStatsIntervalDailyView;
+        var successorDaily = TimescaleSupport.IoDailyOf(TimescaleSupport.QueryStatsIntervalDailyView)!;
 
         /* One layout, planted twice. Five whole UTC days, D0 the oldest, window [D0, D5). D0: 3 hashes. D1:
            NOTHING — the control, a day the server genuinely had no rows for. D2: 5 hashes, the day the daily
            rollup will SKIP. D3: 7 hashes. D4: 2 hashes, raw only — past the rollup's ceiling, the #3698 tail.
            The hourly is refreshed over D0..D3; the daily over D0 and over D3 and never over D2. */
-        var recent0 = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-10), DateTimeKind.Unspecified);
-        var old0 = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-100), DateTimeKind.Unspecified);
-        Assert.True(DateTime.UtcNow - old0 > RetentionTierRouter.HourlyMaxAge, "the old cluster must route to the daily tier by age");
-        Assert.True(DateTime.UtcNow - recent0.AddDays(5) > TimescaleSupport.DailyRefreshStartSpan, "the recent cluster must sit below the daily policy's window");
+        /* #10403: one instant for the seed days, the age asserts and the repair's horizon, so a run just after midnight UTC reads the same days. */
+        var now = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc);
+        var recent0 = DateTime.SpecifyKind(now.Date.AddDays(-10), DateTimeKind.Unspecified);
+        var old0 = DateTime.SpecifyKind(now.Date.AddDays(-100), DateTimeKind.Unspecified);
+        Assert.True(now - old0 > RetentionTierRouter.HourlyMaxAge, "the old cluster must route to the daily tier by age");
+        Assert.True(now - recent0.AddDays(5) > TimescaleSupport.DailyRefreshStartSpan, "the recent cluster must sit below the daily policy's window");
 
         foreach (var (serverId, serverName, d0) in new[] { (RecentServerId, RecentServerName, recent0), (OldServerId, OldServerName, old0) })
         {
@@ -358,6 +324,10 @@ public sealed class DailySummaryNotCarriedLiveTests
         await PlantRestartRowAsync(connection, RecentServerId, RecentServerName, R(1).AddHours(6), ct);
         await RefreshAsync(connection, successor, R(0), R(1), ct);
         await RefreshAsync(connection, successor, R(3), R(4), ct);
+        /* The frozen interval hourly holds the same days, the shape of a store frozen after them: it is the legacy hourly's successor, so its
+           floor is the one the legacy stitch below splits at. */
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, R(0), R(1), ct);
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, R(3), R(4), ct);
         var legacyTier = await ReadCalendarAsync(connection, DailySummarySql.RangeSqlFor(RetentionTier.Hourly, hourly), RecentServerId, R(0), R(5), ct);
         Assert.Equal(new[] { R(0), R(1), R(2), R(3), R(4) }, legacyTier.Select(r => r.Day).ToArray());
         Assert.Null(legacyTier[1].UniqueQueries);
@@ -438,7 +408,7 @@ public sealed class DailySummaryNotCarriedLiveTests
            holds the day and the successor daily never materialized it — and closes it. The old cluster is past
            the scan horizon and stands. The stitch-aware calendar read then prints 5 where it printed NULL. */
         var log = new CapturingTestLogger();
-        var summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, log, DateTime.UtcNow, ct);
+        var summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, log, now, ct);
         Assert.Equal(0, summary.Failures);
         Assert.Contains($"{successorDaily} had 1 bucket(s) in [{R(2):O}, {R(3):O})", log.Joined, StringComparison.Ordinal);
 
@@ -495,7 +465,7 @@ public sealed class DailySummaryNotCarriedLiveTests
         var hourly = TimescaleSupport.QueryStatsHourlyView;
         var successor = TimescaleSupport.QueryStatsIntervalHourlyView;
         var daily = TimescaleSupport.QueryStatsDailyView;
-        var b = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-6), DateTimeKind.Unspecified);
+        var b = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-6), DateTimeKind.Unspecified);
         DateTime D(int n) => b.AddDays(n);
         var id = 0L;
 

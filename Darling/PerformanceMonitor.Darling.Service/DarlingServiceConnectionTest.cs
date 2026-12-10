@@ -389,7 +389,7 @@ public static class DarlingServiceConnectionTest
             {
                 try
                 {
-                    _dataSource = NpgsqlDataSource.Create(
+                    _dataSource = PostgresTlsChainPolicy.CreateDataSource(
                         DarlingStoreConnection.PinSessionTimeZoneUtc(
                             DarlingStoreConnection.WithApplicationName(_connectionString, DarlingManagedPostgres.CliApplicationName)));
                     _inner = new QueuedServiceConnectionTester(

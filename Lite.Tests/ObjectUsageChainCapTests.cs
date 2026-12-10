@@ -32,6 +32,7 @@ namespace PerformanceMonitorLite.Tests;
 /// chain starts at its own oldest snapshot. A trim to the minimum span keeps the baseline of a 7 day window, so the 7 day read comes from the chain, also
 /// when the newest snapshot is earlier in its day than the snapshots a week back.
 /// </summary>
+[Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public sealed class ObjectUsageChainCapTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
     private const string ServerName = "ObjectUsageChainSrv";
@@ -67,7 +68,7 @@ public sealed class ObjectUsageChainCapTests : IClassFixture<SharedDuckDbFixture
         () => capRows * (double)ObjectUsageChainBuilder.EstimatedBytesPerRow / (1048576.0 * ObjectUsageChainBuilder.CapShareOfResetPoint);
 
     private Task<string> ToolAsync(int daysBack) =>
-        McpObjectUsageTools.GetObjectUsage(_dataService, _serverManager, ServerName, Database, daysBack, 500, 0, Now);
+        ObjectUsageChainHistory.UnpathedAsync(McpObjectUsageTools.GetObjectUsage(_dataService, _serverManager, ServerName, Database, daysBack, 500, 0, Now));
 
     private async Task<long> ScalarAsync(string sql)
     {
@@ -221,7 +222,7 @@ public sealed class ObjectUsageChainCapTests : IClassFixture<SharedDuckDbFixture
     private const string SmallDatabase = "Tiny";
 
     private Task<string> ToolAsync(string database, int daysBack) =>
-        McpObjectUsageTools.GetObjectUsage(_dataService, _serverManager, ServerName, database, daysBack, 500, 0, Now);
+        ObjectUsageChainHistory.UnpathedAsync(McpObjectUsageTools.GetObjectUsage(_dataService, _serverManager, ServerName, database, daysBack, 500, 0, Now));
 
     private Task<long> PairRowsAsync(string database) => ScalarAsync(
         $"SELECT (SELECT count(*) FROM object_usage_deltas WHERE database_name = '{database}') "

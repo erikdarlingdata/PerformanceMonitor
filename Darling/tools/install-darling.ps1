@@ -1816,12 +1816,95 @@ function Lock-DarlingInstallTree([string]$root, [string]$serviceAccount, [string
     return $open
 }
 
+# Who owns what this install makes (#10562). A folder or file a process makes is owned by its token's default owner, and one made
+# under a parent that carries CREATOR OWNER (a drive root, C:\Program Files, and the install folder once the lock has made that
+# entry its own) also gets a Full Control grant to that owner. An elevated PowerShell console's default owner is Administrators. An
+# SSH logon's or Git Bash's is the user, elevated or not, and Lock-DarlingInstallTree trusts no user: a folder that account owns or
+# was granted is reset or reported open, and 1b2 stops. So before this script makes anything under the install folder, this makes
+# Administrators the default owner of this process's own token (SetTokenInformation, TokenOwner). Nothing outside this process
+# changes, and the programs this script starts inherit it. The lock is unchanged and trusts no new account: what this process makes
+# is owned by Administrators, whom the lock already trusts. A token whose default owner is already SYSTEM or Administrators is left
+# as it is. Windows takes the change only for a SID the token may assign as an owner, which for Administrators means an elevated
+# token. Returns Problem, $null when what this process makes from here on is owned by SYSTEM or Administrators, otherwise the
+# sentence 1b2's stop adds (the default owner found, why it was not changed, and what to do), and Previous, the owner it replaced
+# ($null when it replaced none), which Restore-DarlingInstallDefaultOwner puts back when the script ends. $owner is the SID to set.
+# The install never passes it.
+function Set-DarlingInstallDefaultOwner([System.Security.Principal.SecurityIdentifier]$owner = (New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null))) {
+    $wk = [System.Security.Principal.WellKnownSidType]
+    $kept = @(
+        (New-Object System.Security.Principal.SecurityIdentifier($wk::LocalSystemSid, $null)),
+        (New-Object System.Security.Principal.SecurityIdentifier($wk::BuiltinAdministratorsSid, $null)))
+    $found = [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner
+    if ($kept -contains $found) { return [pscustomobject]@{ Problem = $null; Previous = $null } }
+    $why = $null
+    $previous = $null
+    try {
+        if (-not ('DarlingNativeDefaultOwner' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class DarlingNativeDefaultOwner {
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    // TOKEN_QUERY | TOKEN_ADJUST_DEFAULT on this process's own token. TokenOwner (4) takes a TOKEN_OWNER, one pointer to the SID,
+    // here placed right after it in the same block. Returns 0, or the Win32 error.
+    public static int SetOwner(byte[] sid) {
+        IntPtr token;
+        if (!OpenProcessToken(GetCurrentProcess(), 0x88, out token)) { return Marshal.GetLastWin32Error(); }
+        IntPtr block = Marshal.AllocHGlobal(IntPtr.Size + sid.Length);
+        try {
+            Marshal.Copy(sid, 0, block + IntPtr.Size, sid.Length);
+            Marshal.WriteIntPtr(block, block + IntPtr.Size);
+            return SetTokenInformation(token, 4, block, IntPtr.Size) ? 0 : Marshal.GetLastWin32Error();
+        }
+        finally { Marshal.FreeHGlobal(block); CloseHandle(token); }
+    }
+}
+'@
+        }
+        $bytes = New-Object byte[] $owner.BinaryLength
+        $owner.GetBinaryForm($bytes, 0)
+        $result = [DarlingNativeDefaultOwner]::SetOwner($bytes)
+        if ($result -ne 0) { $why = "Windows refused the change, error $result" }
+        else { $previous = $found }
+    }
+    catch { $why = $_.Exception.Message }
+    $now = [System.Security.Principal.WindowsIdentity]::GetCurrent().Owner
+    if ($null -eq $why -and $kept -contains $now) { return [pscustomobject]@{ Problem = $null; Previous = $previous } }
+    if ($null -eq $why) { $why = "the default owner is $($now.Value) after the change" }
+    $name = try { $found.Translate([System.Security.Principal.NTAccount]).Value } catch { $found.Value }
+    $ownerName = try { $owner.Translate([System.Security.Principal.NTAccount]).Value } catch { $owner.Value }
+    return [pscustomobject]@{ Previous = $previous; Problem = "This session's default owner is $name ($($found.Value)), so every folder and file this install makes is owned by that account, and the install could not make $ownerName the default owner instead ($why). The lock trusts no user account, so what that account owns or was granted reads as open. Run this script from an elevated PowerShell console (Run as administrator), whose default owner is Administrators. A folder this session extracted already carries its owner's grant, so extract the zip again from an elevated PowerShell console, then run this script there." }
+}
+
+# Puts back the default owner Set-DarlingInstallDefaultOwner replaced (#10562), so the PowerShell session that ran this script keeps
+# its own afterwards: a folder the user makes there later is the user's again, not one only an elevated session can change.
+# $previous is $null when nothing was replaced. It never throws: a failure is a warning, so it cannot hide the install's own
+# result or its stop.
+function Restore-DarlingInstallDefaultOwner($previous) {
+    if ($null -eq $previous) { return }
+    $why = $null
+    try {
+        $bytes = New-Object byte[] $previous.BinaryLength
+        $previous.GetBinaryForm($bytes, 0)
+        $result = [DarlingNativeDefaultOwner]::SetOwner($bytes)
+        if ($result -ne 0) { $why = "error $result" }
+    }
+    catch { $why = $_.Exception.Message }
+    if ($null -ne $why) {
+        try { Write-Warning "Could not put this session's default owner back to $($previous.Value) ($why). Close this PowerShell window: a new one starts with its own." } catch { }
+    }
+}
+
 # Runs Lock-DarlingInstallTree for this script (steps 1b2 and 4b2) and says what it found, with the by-hand fix.
 # -StopOnOpen (1b2) then stops the install: everything after it runs the service exe, elevated, from this
 # folder, and stopping costs nothing yet, the same argument 1b makes. At 4b2 the service already exists, so a
 # failure warns loudly instead of leaving a half-made install. With no account yet the grant line names the
-# virtual account the service is about to get.
-function Invoke-InstallTreeLock([string]$account, [switch]$StopOnOpen) {
+# virtual account the service is about to get. $ownerProblem is what Set-DarlingInstallDefaultOwner returned at 1b2, and the stop
+# carries it.
+function Invoke-InstallTreeLock([string]$account, [switch]$StopOnOpen, [string]$ownerProblem = '') {
     $open = @()
     try {
         $open = @(Lock-DarlingInstallTree $root $account (Get-DarlingExtraServiceWriteDirectories $root $configPath))
@@ -1854,7 +1937,9 @@ function Invoke-InstallTreeLock([string]$account, [switch]$StopOnOpen) {
     Write-Host '  *S-1-5-32-544 /L, then icacls "<path>" /reset /C. Remove any junction or link it names.' -ForegroundColor Red
     Write-Host ''
     if ($StopOnOpen) {
-        Fail 'Stopped before running anything from a folder ordinary users can still change. Fix the paths above, or extract the zip into a fresh folder, then re-run this script.'
+        $stop = 'Stopped before running anything from a folder ordinary users can still change. Fix the paths above, or extract the zip into a fresh folder, then re-run this script.'
+        if ($ownerProblem) { $stop += " $ownerProblem" }
+        Fail $stop
     }
 }
 
@@ -2015,6 +2100,12 @@ $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 
 # Fresh install or upgrade, for 1b, 1c2 and 5a (see Test-DarlingIsUpgrade for why $existing alone is not enough under -MsiPhase).
 $isUpgrade = Test-DarlingIsUpgrade $MsiPhase ([bool]$MsiUpgrade) $existing
+
+# Nothing above makes anything under the install folder, and the first thing below that does is the lock at 1b2 (it makes the
+# runtime folders the service writes), so the default owner is set here, ahead of it (#10562). The rest of the script runs inside
+# the try, not re-indented, and the finally puts the session's own owner back however the script ends, Fail's exit included.
+$defaultOwnerChange = Set-DarlingInstallDefaultOwner
+try {
 
 # PostStart has nothing to check or lock: PreStart did all of it before the service started. The body below is not re-indented,
 # to keep the diff of this long block readable.
@@ -2251,7 +2342,7 @@ if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
     if ($lockAccount -eq 'LocalSystem') { $lockAccount = 'NT AUTHORITY\SYSTEM' }
     else { $lockAccount = $lockAccount -replace '^\.\\', "$env:COMPUTERNAME\" }
 }
-Invoke-InstallTreeLock $lockAccount -StopOnOpen
+Invoke-InstallTreeLock $lockAccount -StopOnOpen -ownerProblem $defaultOwnerChange.Problem
 
 # A first install needs no hand-edited darling.json (#6468). The service starts with no monitored servers, so a
 # missing darling.json is answered with a minimal one (the bundled store only) and the install carries on. The
@@ -3847,3 +3938,6 @@ elseif ($webEnabledInConfig) {
     # Turned on in darling.json but no address was logged during the wait above: say so, and where to look, instead of leaving the line out.
     Write-Host "  3. The web dashboard is turned on in darling.json, but the service did not report its address within 15 seconds. It may still be starting, or it did not start: its log is in $serviceLogDirectory (look for 'web dashboard')."
 }
+
+}
+finally { Restore-DarlingInstallDefaultOwner $defaultOwnerChange.Previous }

@@ -21,7 +21,7 @@ internal static class McpInstructions
     /// <summary>The census of the whole catalog, as <see cref="Text"/> carries it. The count the investigations setting adds is the
     /// size of <see cref="McpInvestigationPolicy.InvestigationTools"/>, so it follows the set (#8463).</summary>
     private static string CatalogCensus =>
-        $"130 tools (104 by default; `{McpWritePolicy.WritesSetting}` adds the twenty-one write tools, `{McpWritePolicy.ServerAdminSetting}` with it the {McpWritePolicy.ServerAdminTools.Count} server admin tools, `{McpInvestigationPolicy.InvestigationsSetting}` the {McpInvestigationPolicy.InvestigationTools.Count} claim and report tools)";
+        $"133 tools (106 by default; `{McpWritePolicy.WritesSetting}` adds the twenty-one write tools, `{McpWritePolicy.ServerAdminSetting}` with it the {McpWritePolicy.ServerAdminTools.Count} server admin tools, `{McpInvestigationPolicy.InvestigationsSetting}` the {McpInvestigationPolicy.InvestigationTools.Count} claim, report and correction tools)";
 
     /// <summary>
     /// #5789: the instructions THIS server sends. The census counts <paramref name="served"/> (the tools left after
@@ -157,7 +157,7 @@ internal static class McpInstructions
     private const string InvestigationClaimFlow = """
 
 
-        Flow: `list_investigation_requests` -> `claim_investigation_request` (brief, `claim_id`, lease; resend it to renew) -> the calls the brief names -> `submit_investigation_report` (verdict, root cause, evidence, summary). `get_investigation_reports` reads reports back: an agent's claim, not a finding. Level 1 proposes no action.
+        Flow: `list_investigation_requests` -> `claim_investigation_request` (brief, `claim_id`, lease; resend it to renew) -> the calls the brief names -> `submit_investigation_report` (verdict, root cause, evidence, summary), later `correct_investigation_report`. `get_investigation_reports` reads reports back: an agent's claim, not a finding. Level 1 proposes no action.
         """;
 
     private const string TailAfterInvestigations = """

@@ -342,7 +342,7 @@
                                           Content="Exclude WAITFOR / BROKER__RECEIVE__WAITFOR"
                                           Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,4"/>
                                 <CheckBox x:Name="LrqExcludeBackupsCheckBox"
-                                          Content="Exclude backup waits (BACKUPTHREAD, BACKUPIO)"
+                                          Content="Exclude backups (BACKUP/RESTORE statements, BACKUPTHREAD/BACKUPIO waits)"
                                           Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,4"/>
                                 <CheckBox x:Name="LrqExcludeMiscWaitsCheckBox"
                                           Content="Exclude miscellaneous waits (XE__LIVE__TARGET__TVF)"
@@ -380,6 +380,30 @@
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <CheckBox x:Name="AlertMemoryDumpsCheckBox" Content="Memory dump created" VerticalAlignment="Center"
                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                </WrapPanel>
+                                <!-- #8890: off by default. Pages on a new error_reported event of severity 20 or higher, or error 823 / 824, from system_health. -->
+                                <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
+                                    <CheckBox x:Name="AlertSevereErrorCheckBox" Content="Severe error (severity 20+, error 823/824)" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource ForegroundBrush}"/>
+                                </WrapPanel>
+                                <!-- #10153: off by default. Pages when one wait type holds at least the Warning bar of active requests in every query_snapshots
+                                     collection of the window. Lock waits are left to the Blocking alert. Critical never sits below Warning. -->
+                                <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
+                                    <CheckBox x:Name="AlertWaitPileupCheckBox" Content="Wait pile-up (active requests on one wait type): Warning at" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource ForegroundBrush}"
+                                              ToolTip="The Wait Pile-up alert fires when one wait type holds at least this many active requests in every active query snapshot of the window (at least 3 collections). Lock waits are left to the Blocking alert. It fires WARNING at the first bar and CRITICAL at the second. Off by default."/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertWaitPileupCheckBox}" x:Name="AlertWaitPileupWarningBox" Width="45" Text="10" Margin="6,0,0,0" VerticalAlignment="Center"
+                                             ToolTip="Warning bar: active requests on one wait type in every collection of the window. At least 1. Default 10."/>
+                                    <TextBlock Text="Critical at" VerticalAlignment="Center" Margin="6,0,0,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBox AutomationProperties.Name="Wait pile-up, critical at" x:Name="AlertWaitPileupCriticalBox" Width="45" Text="20" Margin="6,0,0,0" VerticalAlignment="Center"
+                                             ToolTip="Critical bar: active requests on one wait type in every collection of the window. Never below the Warning bar. Default 20."/>
+                                    <TextBlock Text="for" VerticalAlignment="Center" Margin="6,0,0,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBox AutomationProperties.Name="Wait pile-up, window minutes" x:Name="AlertWaitPileupWindowBox" Width="45" Text="5" Margin="6,0,0,0" VerticalAlignment="Center"
+                                             ToolTip="How many minutes the pile-up has to last: every collection in this window must hold it. 3 to 60. Default 5."/>
+                                    <TextBlock Text="min" VerticalAlignment="Center" Margin="6,0,0,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <CheckBox x:Name="AlertTempDbLogSpaceCheckBox" Content="tempdb log used over" VerticalAlignment="Center"
@@ -441,6 +465,12 @@
                                               Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertLongRunningJobCheckBox}" x:Name="AlertLongRunningJobMultiplierBox" Width="45" Text="3" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="x historical average" VerticalAlignment="Center" Margin="2,0,0,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBlock x:Name="AlertLongRunningJobMaxMinutesLabel" TextWrapping="Wrap" Text="Also alert when a job runs longer than" VerticalAlignment="Center" Margin="12,0,0,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertLongRunningJobMaxMinutesLabel}" x:Name="AlertLongRunningJobMaxMinutesBox" Width="55" Text="0" Margin="6,0,0,0" VerticalAlignment="Center"
+                                             ToolTip="Only jobs with at least one successful run in the last 30 days count. A job with no successful run in that time never fires on this limit."/>
+                                    <TextBlock TextWrapping="Wrap" Text="minutes (0 = off)" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
@@ -603,7 +633,7 @@
                                     <TextBlock TextWrapping="Wrap" Text="GB or one object over" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.Name="Object growth floor in 24 hours, GB" x:Name="AlertSelfStoreGrowthObjectFloorGbBox" Width="45" Text="2" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock TextWrapping="Wrap" Text="GB in 24 hours, and 3 times its typical day (0 GB = no floor)" VerticalAlignment="Center" Margin="2,0,0,0"
+                                    <TextBlock TextWrapping="Wrap" Text="GB a day (day mean), 3 times its typical day, at a new high or two days running (0 GB = no floor)" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <!-- #2136: the store's own background jobs — warn when a run reaches this percent of its cadence. -->

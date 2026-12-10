@@ -243,7 +243,7 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
                 trayShown = _trayGate.Run(() => _showToast(
                     outcome.MetricName,
                     $"{outcome.ServerName}: {outcome.ShortMessage}",
-                    ToastIconFor(outcome.MetricName),
+                    ToastIconFor(outcome.MetricName, outcome.Context),
                     outcome.ServerName,
                     outcome.MetricName));
             }
@@ -293,11 +293,16 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
     }
 
     /// <summary>
-    /// The old loop's toast icon table: Error for the two data-corruption-adjacent conditions
-    /// (deadlocks, poison waits), Warning for everything else.
+    /// The toast icon: Error when the alert fired Critical, Warning when it fired Warning, and only for an alert that
+    /// carries no graded tier the old loop's by-name table (deadlocks, poison waits are Error, everything else Warning).
+    /// #10092: the toast now prints this icon's word, and a Warning-graded Poison Wait must not read "Critical" over a grid
+    /// row that says "Warning". The decision is the one the grid and the Viewer's toast read
+    /// (<see cref="AlertHistoryRowSeverity.DescribeFired"/> over the context's severity override).
     /// </summary>
-    internal static BalloonIcon ToastIconFor(string metricName) =>
-        metricName is "Deadlocks Detected" or "Poison Wait" ? BalloonIcon.Error : BalloonIcon.Warning;
+    internal static BalloonIcon ToastIconFor(string metricName, AlertContext? context) =>
+        AlertHistoryRowSeverity.DescribeFired(metricName, context?.SeverityOverride).Severity == "critical"
+            ? BalloonIcon.Error
+            : BalloonIcon.Warning;
 
     /* #1141: in Per-event mode, deliver one notification per distinct incident (capped at
        AlertPerEventMaxPerCycle, with a trailing "+N more" that still carries the remaining

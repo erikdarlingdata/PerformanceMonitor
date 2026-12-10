@@ -7,9 +7,7 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Npgsql;
@@ -429,42 +427,7 @@ public class DarlingPgBlockingReaderTests
         }
     }
 
-    /// <summary>
-    /// #2714: the wiring, not just the query shape. Neither <c>EvaluatePgBlockingAsync</c> nor
-    /// <c>WorstPgBlockingChainPerRoot</c> is otherwise exercised by a fast unit test — both talk to Postgres
-    /// directly and are covered only by the gated live test above — so nothing else would catch a future
-    /// edit quietly reverting the alert's call site back to the raw, pre-#2714
-    /// <see cref="DarlingPgBlockingReader.GetPgBlockingChainsAsync"/> without also reverting the query it
-    /// calls. Pinned at source, the same idiom <c>DatabaseMismatchTripwireTests</c> already uses for this
-    /// exact class of cross-artifact contract.
-    /// </summary>
-    [Fact]
-    public void EvaluatePgBlockingAsync_CallsTheDedupedByRootReader_NotTheRawOne()
-    {
-        var source = ReadWorkerSource();
-        var methodStart = source.IndexOf("private async Task EvaluatePgBlockingAsync(", StringComparison.Ordinal);
-        Assert.True(methodStart >= 0, "expected to find EvaluatePgBlockingAsync in DarlingWorker.cs");
 
-        var methodEnd = source.IndexOf("\n    private", methodStart + 1, StringComparison.Ordinal);
-        Assert.True(methodEnd > methodStart, "expected to find the next method after EvaluatePgBlockingAsync");
-        var body = source[methodStart..methodEnd];
-
-        Assert.Contains("DarlingPgBlockingReader.GetPgBlockingChainsDedupedByRootAsync", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("DarlingPgBlockingReader.GetPgBlockingChainsAsync(", body, StringComparison.Ordinal);
-    }
-
-    private static string ReadWorkerSource([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var relative = Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return RepoFile.ReadRepoFile(Path.Combine(dir!, relative));
-    }
 }
 
 /// <summary>

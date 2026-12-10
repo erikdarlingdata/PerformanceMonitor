@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using PerformanceMonitor.Notifications;
@@ -42,19 +43,31 @@ public partial class StyledBalloon : UserControl
             case ToastSeverity.Error:
                 SeverityIcon.Text = "⚠"; /* warning sign */
                 SeverityIcon.Foreground = new SolidColorBrush(Color.FromRgb(0xDC, 0x26, 0x26));
+                SayFirst("Critical");
                 break;
             case ToastSeverity.Warning:
                 SeverityIcon.Text = "⚠";
                 SeverityIcon.Foreground = new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B));
+                SayFirst("Warning");
                 break;
             case ToastSeverity.Success:
                 SeverityIcon.Text = "✓"; /* check mark */
                 SeverityIcon.Foreground = new SolidColorBrush(Color.FromRgb(0x16, 0xA3, 0x4A));
+                AutomationProperties.SetName(SeverityIcon, "Resolved");
                 break;
             default:
                 SeverityIcon.Text = "ℹ"; /* info */
                 SeverityIcon.Foreground = new SolidColorBrush(Color.FromRgb(0x3B, 0x82, 0xF6));
+                AutomationProperties.SetName(SeverityIcon, "Information");
                 break;
         }
+    }
+
+    /* #10092: severity was colour alone (the same glyph for Error and Warning). The word leads the title and names the glyph for a
+       screen reader. Resolved and information cards already say what they are, so they get the glyph name only. */
+    private void SayFirst(string severityWord)
+    {
+        TitleText.Text = severityWord + ": " + TitleText.Text;
+        AutomationProperties.SetName(SeverityIcon, severityWord);
     }
 }

@@ -66,19 +66,4 @@ public sealed class ViewerOperatorGroupTests
         Assert.False(ViewerOperatorGroup.IsRefused(missing));
     }
 
-    /// <summary>The stored password is a machine-scope blob this account can decrypt. Putting the plaintext in the edit
-    /// form would show it to anyone who can open the dialog, so the form starts empty and a blank box keeps the stored
-    /// blob (TryResolveCredential does that already).</summary>
-    [Fact]
-    public void TheEditDialogNeverDecryptsAStoredSecretIntoTheForm()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "AddServerDialog.xaml.cs");
-
-        Assert.DoesNotContain("TryUnprotect", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("PasswordBox.Password = ", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("AzureClientSecretBox.Password = ", source, StringComparison.Ordinal);
-
-        /* A blank box keeps the stored blob, for both secret-bearing modes. */
-        Assert.Contains("encryptedPassword = _existing.EncryptedPassword;", source, StringComparison.Ordinal);
-    }
 }

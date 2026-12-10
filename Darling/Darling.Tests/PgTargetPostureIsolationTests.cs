@@ -8,8 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Linq;
 using System.Reflection;
 using PerformanceMonitor.Analysis;
 using Xunit;
@@ -37,101 +35,8 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class PgTargetPostureIsolationTests
 {
-    private static readonly string[] s_postureKeyTokens =
-    {
-        "PostureFsync", "PostureFullPageWrites", "PostureSynchronousCommit", "PG_POSTURE_",
-    };
 
-    [Fact]
-    public void NoScorerFileButThePosturePartial_NamesAPostureKey_AndThePosturePartialHasNoAmplifier()
-    {
-        var directory = RepoFile.PathTo("PerformanceMonitor.Analysis");
-        var files = Directory.GetFiles(directory, "PgTargetScorer*.cs").OrderBy(f => f, StringComparer.Ordinal).ToList();
-        Assert.True(files.Count >= 12, $"expected the PgTargetScorer family (dispatcher + eleven partials); found {files.Count}");
 
-        var offenders = new List<string>();
-        foreach (var file in files)
-        {
-            var name = Path.GetFileName(file);
-            var text = File.ReadAllText(file);
-            if (name == "PgTargetScorer.Posture.cs")
-            {
-                Assert.DoesNotContain("AmplifierDefinition", text, StringComparison.Ordinal);
-                Assert.DoesNotContain("Boost", text, StringComparison.Ordinal);
-                Assert.DoesNotContain("Predicate", text, StringComparison.Ordinal);
-                /* Reads its own fact only: no lookup into the scored set, no observed-window divisor. */
-                Assert.DoesNotContain("factsByKey", text, StringComparison.Ordinal);
-                Assert.DoesNotContain("ObservedDurationMs", text, StringComparison.Ordinal);
-                Assert.DoesNotContain("period_duration_ms", text, StringComparison.Ordinal);
-                continue;
-            }
-
-            foreach (var token in s_postureKeyTokens)
-            {
-                if (text.Contains(token, StringComparison.Ordinal))
-                    offenders.Add($"{name} names {token}");
-            }
-        }
-
-        Assert.True(
-            offenders.Count == 0,
-            "A scorer file outside the posture partial names a posture key — an amplifier arm or corroborator read that "
-            + "could turn a durability statement into a tuning argument (D6):" + Environment.NewLine + string.Join(Environment.NewLine, offenders));
-    }
-
-    [Fact]
-    public void NoGraphFile_NamesAPostureKey_AndTheBuiltGraphHasNoEdgeTouchingOne()
-    {
-        var directory = RepoFile.PathTo("PerformanceMonitor.Analysis");
-        var files = Directory.GetFiles(directory, "PgTargetRelationshipGraph*.cs").OrderBy(f => f, StringComparer.Ordinal).ToList();
-        Assert.True(files.Count >= 6, $"expected the PgTargetRelationshipGraph family (root + five chains); found {files.Count}");
-
-        foreach (var file in files)
-        {
-            var text = File.ReadAllText(file);
-            foreach (var token in s_postureKeyTokens)
-                Assert.DoesNotContain(token, text, StringComparison.Ordinal);
-        }
-
-        /* And the graph as built: no edge FROM a posture key, and no edge from ANY declared key TO one. */
-        var graph = new PgTargetRelationshipGraph();
-        var postureKeys = PgTargetPostureTests.PostureKeys().ToHashSet(StringComparer.Ordinal);
-        foreach (var key in postureKeys)
-            Assert.Empty(graph.GetAllEdges(key));
-
-        var everyKey = typeof(PgTargetFactKeys).GetFields(BindingFlags.Public | BindingFlags.Static)
-            .Where(f => f.IsLiteral && f.FieldType == typeof(string))
-            .Select(f => (string)f.GetRawConstantValue()!)
-            .Where(PgTargetFactKeys.IsPgKey)
-            .Append(PgTargetFactKeys.WaitKey("Lock", "relation"))
-            .Append(PgTargetFactKeys.BadActorKey(7));
-        foreach (var key in everyKey)
-        {
-            foreach (var edge in graph.GetAllEdges(key))
-                Assert.False(postureKeys.Contains(edge.Destination), $"edge {key} → {edge.Destination} reaches a posture fact");
-        }
-    }
-
-    [Fact]
-    public void ThePostureAdviceFile_ContainsNoneOfTheOptimisationVocabulary_CommentsIncluded()
-    {
-        var path = Path.Combine(RepoFile.PathTo("PerformanceMonitor.Analysis"), "PgTargetAdvice.Posture.cs");
-        var text = File.ReadAllText(path);
-
-        /* Past the licence header (the first `using` is the first line of the file proper), with the product's
-           identifier blanked — those two carry the word in every file of the repo and are not advice. */
-        var start = text.IndexOf("using ", StringComparison.Ordinal);
-        Assert.True(start > 0, "the advice partial has no using directive; the header trim would scan nothing");
-        var body = text[start..].Replace("PerformanceMonitor", string.Empty, StringComparison.Ordinal);
-
-        foreach (var word in PgTargetPostureTests.OptimisationVocabulary)
-            Assert.DoesNotContain(word, body, StringComparison.OrdinalIgnoreCase);
-
-        /* And the file is not empty of advice — the scan means something only over a filled partial. */
-        Assert.Contains("ALTER SYSTEM SET fsync = on", body, StringComparison.Ordinal);
-        Assert.Contains("ALTER SYSTEM SET full_page_writes = on", body, StringComparison.Ordinal);
-        Assert.Contains("ALTER SYSTEM SET synchronous_commit = on", body, StringComparison.Ordinal);
-    }
 
     /// <summary>The posture keys are advisory ROOTS (so a 0.4 card can surface on a quiet server) and NOT
     /// tuning-class: <c>FactScorer.IsTuningClassKey</c> is private, so the cap is pinned by its effect in

@@ -148,7 +148,8 @@ SELECT
     holder_log_bytes_used,
     log_truncation_holdup_reason,
     log_total_mb,
-    log_reuse_wait_desc
+    log_reuse_wait_desc,
+    log_used_percent
 FROM v_tempdb_stats
 WHERE server_id = $1
 AND   collection_time > $2
@@ -183,7 +184,110 @@ LIMIT 1";
             reader.IsDBNull(5) ? null : reader.GetInt64(5),
             reader.IsDBNull(6) ? null : reader.GetString(6),
             reader.IsDBNull(7) ? null : ToDouble(reader.GetValue(7)),
-            reader.IsDBNull(8) ? null : reader.GetString(8));
+            reader.IsDBNull(8) ? null : reader.GetString(8),
+            reader.IsDBNull(9) ? null : ToDouble(reader.GetValue(9)));
+    }
+
+    /// <summary>
+    /// The worst tempdb log-pressure sample inside the window (#10350, #10369), gated by the #9247 predicate so
+    /// a reusable log with no holder (Log Reuse Wait NOTHING, no captured holder) never invents noise. An unknown
+    /// (NULL) wait is not reusable, the same as <c>AlertEngine.IsTempDbLogReusableWithNoHolder</c> judges it, so a
+    /// no-holder row at the holder floor with a NULL wait still counts. Ranks by <c>log_used_percent DESC</c> FIRST so a
+    /// 97 percent spike with no holder columns is the peak and a 60 percent row with a holder cannot hide it, then a
+    /// captured holder, <c>holder_log_bytes_used DESC, collection_time DESC</c>. Darling's twin is
+    /// <c>DarlingDataReader.TempDbPeakLogHolderSql</c>. $1 server_id, $2/$3 the UTC window.
+    /// </summary>
+    internal static readonly string TempDbPeakLogHolderSql = $@"
+SELECT
+    collection_time,
+    holder_session_id,
+    holder_login_name,
+    holder_program_name,
+    holder_begin_time,
+    holder_log_bytes_used,
+    log_truncation_holdup_reason,
+    log_total_mb,
+    log_reuse_wait_desc,
+    log_used_percent
+FROM v_tempdb_stats
+WHERE server_id = $1
+AND   collection_time > $2
+AND   collection_time <= $3
+AND (
+    holder_session_id IS NOT NULL
+    OR holder_begin_time IS NOT NULL
+    OR holder_log_bytes_used IS NOT NULL
+    OR (log_used_percent >= {TempDbLogHolderLine.MinLogUsedPercent} AND UPPER(TRIM(COALESCE(log_reuse_wait_desc, ''))) <> 'NOTHING')
+)
+ORDER BY
+    COALESCE(log_used_percent, -1) DESC,
+    CASE WHEN holder_session_id IS NOT NULL OR holder_begin_time IS NOT NULL OR holder_log_bytes_used IS NOT NULL THEN 0 ELSE 1 END,
+    COALESCE(holder_log_bytes_used, -1) DESC,
+    collection_time DESC
+LIMIT 1";
+
+    /// <summary>
+    /// The worst row that carries a captured holder inside the window (#10369), the second result beside
+    /// <see cref="TempDbPeakLogHolderSql"/>. Darling's twin is <c>DarlingDataReader.TempDbWorstHolderSql</c>. $1 server_id, $2/$3 the UTC window.
+    /// </summary>
+    internal const string TempDbWorstHolderSql = @"
+SELECT
+    collection_time,
+    holder_session_id,
+    holder_login_name,
+    holder_program_name,
+    holder_begin_time,
+    holder_log_bytes_used,
+    log_truncation_holdup_reason,
+    log_total_mb,
+    log_reuse_wait_desc,
+    log_used_percent
+FROM v_tempdb_stats
+WHERE server_id = $1
+AND   collection_time > $2
+AND   collection_time <= $3
+AND (holder_session_id IS NOT NULL OR holder_begin_time IS NOT NULL OR holder_log_bytes_used IS NOT NULL)
+ORDER BY
+    COALESCE(log_used_percent, -1) DESC,
+    COALESCE(holder_log_bytes_used, -1) DESC,
+    collection_time DESC
+LIMIT 1";
+
+    internal Task<TempDbLogHolder?> GetPeakTempDbLogHolderAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null) =>
+        ReadTempDbLogRowAsync(TempDbPeakLogHolderSql, serverId, hoursBack, fromDate, toDate, asOfUtc);
+
+    internal Task<TempDbLogHolder?> GetWorstTempDbLogHolderAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null) =>
+        ReadTempDbLogRowAsync(TempDbWorstHolderSql, serverId, hoursBack, fromDate, toDate, asOfUtc);
+
+    private async Task<TempDbLogHolder?> ReadTempDbLogRowAsync(string sql, int serverId, int hoursBack, DateTime? fromDate, DateTime? toDate, DateTime? asOfUtc)
+    {
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+
+        var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
+        command.CommandText = sql;
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = startTime });
+        command.Parameters.Add(new DuckDBParameter { Value = endTime });
+
+        using var reader = await command.ExecuteReaderAsync();
+        if (!await reader.ReadAsync())
+        {
+            return null;
+        }
+
+        /* The collector stamps UTC into DuckDB's tz-less TIMESTAMP, so each value comes back Kind Unspecified and is stamped Utc. */
+        return new TempDbLogHolder(
+            DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
+            reader.IsDBNull(1) ? null : reader.GetInt32(1),
+            reader.IsDBNull(2) ? null : reader.GetString(2),
+            reader.IsDBNull(3) ? null : reader.GetString(3),
+            reader.IsDBNull(4) ? null : DateTime.SpecifyKind(reader.GetDateTime(4), DateTimeKind.Utc),
+            reader.IsDBNull(5) ? null : reader.GetInt64(5),
+            reader.IsDBNull(6) ? null : reader.GetString(6),
+            reader.IsDBNull(7) ? null : ToDouble(reader.GetValue(7)),
+            reader.IsDBNull(8) ? null : reader.GetString(8),
+            reader.IsDBNull(9) ? null : ToDouble(reader.GetValue(9)));
     }
 
     /// <summary>

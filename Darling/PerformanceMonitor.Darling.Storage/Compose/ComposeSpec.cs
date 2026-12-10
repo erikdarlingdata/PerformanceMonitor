@@ -997,9 +997,9 @@ public static class ComposeSpec
                 return (null, $"filter {i} has unknown op '{opWire}'.");
             }
 
-            if (op == ComposeFilterOp.Like && !dimension.Likeable)
+            if ((op is ComposeFilterOp.Like or ComposeFilterOp.NotLike) && !dimension.Likeable)
             {
-                return (null, $"filter {i}: op 'like' is not allowed on dimension '{dimName}'.");
+                return (null, $"filter {i}: op '{opWire}' is not allowed on dimension '{dimName}'.");
             }
 
             var (value, valueError) = ParseFilterValue(obj["value"], op, i, declaredVariables);
@@ -1012,6 +1012,17 @@ public static class ComposeSpec
         }
 
         return (filters, null);
+    }
+
+    private static bool EndsWithUnpairedBackslash(string text)
+    {
+        var trailing = 0;
+        for (var i = text.Length - 1; i >= 0 && text[i] == '\\'; i--)
+        {
+            trailing++;
+        }
+
+        return trailing % 2 == 1;
     }
 
     private static (ComposeFilterValue? Value, string? Error) ParseFilterValue(
@@ -1041,6 +1052,14 @@ public static class ComposeSpec
                 }
 
                 return (new ComposeFilterValue(null, varName), null);
+            }
+
+            /* #10165: PostgreSQL reads a backslash as the LIKE escape, so a pattern that ends in an unpaired one is refused when
+               the query runs ("LIKE pattern must not end with escape character") and the saved view or rule never evaluates.
+               A pair (two backslashes) is a literal backslash and passes. */
+            if (op is ComposeFilterOp.Like or ComposeFilterOp.NotLike && EndsWithUnpairedBackslash(text))
+            {
+                return (null, $"filter {index}: a '{MeasureCatalog.WireName(op)}' pattern cannot end in a single backslash, which is the LIKE escape character. Write two backslashes for a literal one.");
             }
 
             return (new ComposeFilterValue(new[] { text }, null), null);

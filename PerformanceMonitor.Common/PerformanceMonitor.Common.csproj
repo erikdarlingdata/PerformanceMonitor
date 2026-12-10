@@ -8,7 +8,7 @@
     <Company>Darling Data, LLC</Company>
     <Copyright>Copyright © 2026 Darling Data, LLC</Copyright>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
-    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <AnalysisLevel>$(PinnedAnalysisLevel)-recommended</AnalysisLevel>
     <!-- NU1701: CredentialManagement package has no .NET 10 build (matches Dashboard/Lite suppression). -->
     <NoWarn>$(NoWarn);NU1701</NoWarn>
     <WarningsAsErrors>CS4014</WarningsAsErrors>
@@ -18,6 +18,10 @@
     <!-- MCP SDK: required by Mcp/McpSchemaCompat.cs (Gemini-compatible tool registration, issue #1074).
          Brings ModelContextProtocol.Core + Microsoft.Extensions.AI.Abstractions transitively. -->
     <PackageReference Include="ModelContextProtocol" />
+    <!-- #9563: MCP Tasks (alternate-result call-tool filter, tasks/get, tasks/cancel, in-memory store), shared by both SKUs through Mcp/McpTasks.cs. -->
+    <PackageReference Include="ModelContextProtocol.Extensions.Tasks" />
+    <!-- #11112: the reading-guide skill (Mcp/McpGuideSkill.cs). -->
+    <PackageReference Include="ModelContextProtocol.Extensions.Skills" />
     <!-- Windows Credential Manager (DPAPI) for the shared CredentialStore; version matches Dashboard/Lite. -->
     <PackageReference Include="CredentialManagement" />
     <!-- ILogger abstraction used by CredentialStore; version matches the apps' logging stack. -->

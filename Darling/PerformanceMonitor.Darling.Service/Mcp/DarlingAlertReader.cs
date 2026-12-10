@@ -714,7 +714,17 @@ LIMIT 1";
         /* #9000 (V276): the Store Growth switch and its two floors in GB. APPENDED, same reason. */
         bool SelfStoreGrowthEnabled,
         int SelfStoreGrowthFloorGb,
-        int SelfStoreGrowthObjectFloorGb);
+        int SelfStoreGrowthObjectFloorGb,
+        /* #8890 (V328): the Severe Error switch (boolean NOT NULL DEFAULT FALSE). APPENDED, same reason. */
+        bool SevereErrorEnabled,
+        /* #10153 (V342): the Wait Pile-up switch, its two bars (active requests on one wait type in every collection of the window) and the
+           window in minutes, NOT NULL in the store. APPENDED, same reason. Carried as stored: the payload reports them the way the engine reads them. */
+        bool WaitPileupEnabled,
+        int WaitPileupWarningRequests,
+        int WaitPileupCriticalRequests,
+        int WaitPileupWindowMinutes,
+        /* #10165 (V352): the Long-Running Job alert's absolute limit in minutes, 0 off. APPENDED, same reason. */
+        int LongRunningJobMaxMinutes = 0);
 
     /// <summary>The single global alert-settings row (id=1) — the viewer's <c>AlertSettingsSelectSql</c>. The
     /// columns are read in the SAME order the service reads them (<c>StoreConfigProvider</c>), and
@@ -762,7 +772,10 @@ SELECT enabled, cpu_enabled, cpu_threshold_percent, cpu_mode, blocking_enabled, 
        tempdb_log_space_enabled, tempdb_log_space_threshold_percent,
        tempdb_growth_fit_enabled,
        instance_restarted_enabled, memory_dumps_enabled,
-       self_store_growth_enabled, self_store_growth_floor_gb, self_store_growth_object_floor_gb
+       self_store_growth_enabled, self_store_growth_floor_gb, self_store_growth_object_floor_gb,
+       severe_error_enabled,
+       wait_pileup_enabled, wait_pileup_warning_requests, wait_pileup_critical_requests, wait_pileup_window_minutes,
+       long_running_job_max_minutes
 FROM config_alert_settings
 WHERE id = 1";
 
@@ -852,7 +865,11 @@ WHERE id = 1";
             /* #8884 (V271): the Instance Restarted and Memory Dumps switches at 102-103. */
             reader.GetBoolean(102), reader.GetBoolean(103),
             /* #9000 (V276): the Store Growth switch and its two floors at 104-106. */
-            reader.GetBoolean(104), reader.GetInt32(105), reader.GetInt32(106));
+            reader.GetBoolean(104), reader.GetInt32(105), reader.GetInt32(106),
+            /* #8890 (V328): the Severe Error switch at 107. */
+            reader.GetBoolean(107),
+            /* #10153 (V342): the Wait Pile-up switch, bars and window at 108-111. */
+            reader.GetBoolean(108), reader.GetInt32(109), reader.GetInt32(110), reader.GetInt32(111), reader.GetInt32(112));
     }
 
     /* ─────────────────────── delivery cooldown (a SECOND config table) ─────────────────────── */

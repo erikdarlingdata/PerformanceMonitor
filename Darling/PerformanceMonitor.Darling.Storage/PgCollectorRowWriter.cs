@@ -172,6 +172,7 @@ public sealed class PgCollectorRowWriter : ICollectorRowWriter
             case CollectorColumnType.Double: return NpgsqlDbType.Double;
             case CollectorColumnType.Decimal: return NpgsqlDbType.Numeric;
             case CollectorColumnType.Boolean: return NpgsqlDbType.Boolean;
+            case CollectorColumnType.Guid: return NpgsqlDbType.Uuid;
             default:
                 throw new ArgumentOutOfRangeException(nameof(type), type, "Unmapped collector column type");
         }
@@ -421,6 +422,13 @@ public sealed class PgCollectorRowWriter : ICollectorRowWriter
     {
         NextPayloadIndex();
         if (value is null) { Target.WriteNull(); } else { Target.Write(Naive(value.Value), NpgsqlDbType.Timestamp); }
+        return this;
+    }
+
+    public ICollectorRowWriter Value(Guid? value)
+    {
+        NextPayloadIndex();
+        if (value is null) { Target.WriteNull(); } else { Target.Write(value.Value, NpgsqlDbType.Uuid); }
         return this;
     }
 

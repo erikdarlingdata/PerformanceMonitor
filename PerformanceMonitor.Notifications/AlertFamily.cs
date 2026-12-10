@@ -109,6 +109,8 @@ public static class AlertFamily
         ["Deadlocks Detected"] = Performance,
         ["Poison Wait"] = Performance,
         ["Runnable Queue"] = Performance,
+        /* #10153: many requests stuck on one wait is a live performance problem for the on-call. */
+        ["Wait Pile-up"] = Performance,
         [ClientTimeoutsMetric] = Performance,
         ["Long-Running Query"] = Performance,
         ["tempdb Space"] = Performance,
@@ -126,6 +128,8 @@ public static class AlertFamily
         /* #8884: both are events about the monitored instance itself, so the on-call hears them. */
         ["Instance Restarted"] = Performance,
         ["Memory Dumps"] = Performance,
+        /* #8890: a severe engine error (corruption, a fatal error) is for the on-call. */
+        ["Severe Error"] = Performance,
 
         /* ---- performance: the PostgreSQL-only alerts ---- */
         ["PostgreSQL Wraparound Risk"] = Performance,

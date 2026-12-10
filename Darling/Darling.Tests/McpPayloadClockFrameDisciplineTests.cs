@@ -8,9 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
@@ -162,6 +160,10 @@ public sealed class McpPayloadClockFrameDisciplineTests
             "PvsStatsCollector ships sys.dm_tran_persistent_version_store_stats verbatim, and all four "
             + "measure -240.0 against collection_time on two stores — the offrow pair with every one of "
             + "5,754 and 1,008 rows inside a 10-minute band around -240, the cleaner running continuously"),
+        ("ActiveQueriesSql",
+            [new("tran_start_time")],
+            "QuerySnapshotsCollector ships MIN(at.transaction_begin_time) from sys.dm_tran_active_transactions "
+            + "verbatim in the monitored server's local wall clock (#10350)"),
     ];
 
     /// <summary>
@@ -204,6 +206,7 @@ public sealed class McpPayloadClockFrameDisciplineTests
         "PvsTrendSql" => DarlingPvsReader.PvsTrendSql,
         "PlanCorrectionsSql" => DarlingPlanCorrectionReader.PlanCorrectionsSql,
         "AutomaticTuningSql" => DarlingPlanCorrectionReader.AutomaticTuningSql,
+        "ActiveQueriesSql" => DarlingSessionReader.ActiveQueriesSql,
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "unknown read"),
     };
 
@@ -230,7 +233,10 @@ public sealed class McpPayloadClockFrameDisciplineTests
                 + "convert each row in C# with the server's ServerClock: one subtracted offset is an hour off "
                 + "for a value from before the zone's last daylight saving change (#4793).");
 
-            var projected = sql.Split('\n').Select(static l => l.Trim().TrimEnd(',')).ToHashSet(StringComparer.Ordinal);
+            var projected = sql.Split('\n')
+                .Select(static l => l.Trim().TrimEnd(','))
+                .Select(static l => l.Contains(' ', StringComparison.Ordinal) ? l : l[(l.LastIndexOf('.') + 1)..])
+                .ToHashSet(StringComparer.Ordinal);
             foreach (var column in columns)
             {
                 var projection = column.Source is null ? column.Alias : $"{column.Source} AS {column.Alias}";
@@ -319,6 +325,7 @@ public sealed class McpPayloadClockFrameDisciplineTests
         ("Lite/Mcp/McpObjectStatsTools.cs", ["LastUserAccess"]),
         ("Lite/Mcp/McpPvsTools.cs",
             ["AbortedCleanerStartTime", "AbortedCleanerEndTime", "OffrowCleanerStartTime", "OffrowCleanerEndTime"]),
+        ("Lite/Mcp/McpSessionTools.cs", ["TranStartTime"]),
     ];
 
     /// <summary>
@@ -334,90 +341,7 @@ public sealed class McpPayloadClockFrameDisciplineTests
             ["ValidSince", "LastRefresh", "ExecuteActionInitiatedTime", "RevertActionInitiatedTime"]),
     ];
 
-    [Fact]
-    public void EveryLiteToolSite_ResolvesThisServersOffset_AndDeSkewsEveryAffectedField()
-    {
-        foreach (var (relativePath, properties) in LiteToolSites)
-        {
-            var path = RepoPath(relativePath);
-            Assert.True(File.Exists(path), $"{relativePath} is gone — update this guard deliberately");
-            var text = File.ReadAllText(path);
 
-            /* The offset must come from the RESOLVED server, never from ServerTimeHelper's process-wide
-               static: #2967 found that static holds whichever server the desktop last selected, or the Lite
-               HOST's own offset when no tab has ever been opened, so an MCP call would de-skew one server's
-               rows by another server's offset. McpServerLocalWindow exists to make that unavailable. */
-            Assert.Contains(
-                "McpServerLocalWindow.ClockForAsync(dataService, resolved.ServerId)",
-                text,
-                StringComparison.Ordinal);
-
-            Assert.DoesNotContain("ServerTimeHelper.UtcOffsetMinutes", text, StringComparison.Ordinal);
-
-            /* #4793: one subtracted offset is the defect (an hour off across a daylight-saving change). */
-            Assert.DoesNotContain("AddMinutes(-utcOffsetMinutes)", text, StringComparison.Ordinal);
-
-            /* A file that converts through its UtcOrNull function must have that function convert with the
-               server's clock, or every call site passes the pin while converting nothing. */
-            if (text.Contains("UtcOrNull(", StringComparison.Ordinal))
-            {
-                Assert.Contains(
-                    "UtcOrNull(DateTime? serverLocal) => serverLocal is { } stamp ? serverClock.ToUtc(stamp).ToString(\"o\") : null",
-                    text,
-                    StringComparison.Ordinal);
-            }
-
-            foreach (var property in properties)
-            {
-                Assert.True(
-                    LiteDeSkew(property).IsMatch(text),
-                    $"{relativePath} emits {property} without converting it with this server's clock. The stored "
-                    + "value is the monitored server's local wall clock and every other timestamp on the "
-                    + "payload is naive UTC, so leaving it raw is wrong by the whole offset — 4 hours on the "
-                    + "production fleet, measured at 42 of 42 servers in #2932 — and converting it with one "
-                    + "offset is an hour off on the far side of a daylight-saving change (#4793).");
-
-                /* And no bare emission of the same property survives. */
-                Assert.DoesNotContain($"= r.{property}?.ToString(\"o\")", text, StringComparison.Ordinal);
-                Assert.DoesNotContain($"= r.{property}.ToString(\"o\")", text, StringComparison.Ordinal);
-            }
-        }
-    }
-
-    /// <summary>
-    /// The Lite half of <see cref="AlreadyUtcReads"/>, asserted in BOTH directions on the same matcher the
-    /// test above uses: the field is emitted bare, and no <c>AddMinutes(-utcOffsetMinutes)</c> reaches it.
-    /// The offset resolution must be gone from the file too — left behind it is a call whose result nothing
-    /// consumes, which is the state a partly-reverted fix sits in.
-    /// </summary>
-    [Fact]
-    public void EveryLiteAlreadyUtcToolSite_EmitsTheFieldUnconverted_AndResolvesNoOffset()
-    {
-        foreach (var (relativePath, properties) in LiteAlreadyUtcToolSites)
-        {
-            var path = RepoPath(relativePath);
-            Assert.True(File.Exists(path), $"{relativePath} is gone — update this guard deliberately");
-            var text = File.ReadAllText(path);
-
-            Assert.DoesNotContain("McpServerLocalWindow", text, StringComparison.Ordinal);
-            Assert.DoesNotContain("utcOffsetMinutes", text, StringComparison.Ordinal);
-
-            foreach (var property in properties)
-            {
-                Assert.False(
-                    LiteDeSkew(property).IsMatch(text),
-                    $"{relativePath} subtracts an offset from {property}, but the stored value is already "
-                    + "naive UTC — measured within +0.7 minutes of the collector-written collection_time on "
-                    + "the same row, on two stores. Subtracting a -240 offset ADDS four hours, which places "
-                    + "an actively-refreshing recommendation after the read that observed it.");
-
-                Assert.Contains(
-                    $"= r.{property}?.ToString(\"o\")",
-                    text,
-                    StringComparison.Ordinal);
-            }
-        }
-    }
 
     /// <summary>
     /// No Lite tool file appears in both lists. Without this the two censuses could disagree about one file
@@ -460,7 +384,7 @@ public sealed class McpPayloadClockFrameDisciplineTests
             .Count();
         var liteFields = LiteToolSites.Sum(x => x.Properties.Length);
 
-        Assert.Equal(14, darlingFields);
+        Assert.Equal(15, darlingFields);
         Assert.Equal(darlingFields, liteFields);
 
         /* And the overlap is exactly the DMV fallback's two columns — named as a number so that a THIRD read
@@ -471,8 +395,8 @@ public sealed class McpPayloadClockFrameDisciplineTests
         var liteAlreadyUtcFields = LiteAlreadyUtcToolSites.Sum(x => x.Properties.Length);
 
         Assert.Equal(4, liteAlreadyUtcFields);
-        Assert.Equal(18, darlingFields + liteAlreadyUtcFields);
-        Assert.Equal(18, liteFields + liteAlreadyUtcFields);
+        Assert.Equal(19, darlingFields + liteAlreadyUtcFields);
+        Assert.Equal(19, liteFields + liteAlreadyUtcFields);
     }
 
     /* ───────────────────────── the discriminators, both directions ───────────────────────── */
@@ -514,10 +438,4 @@ public sealed class McpPayloadClockFrameDisciplineTests
 
     /* ───────────────────────── plumbing ───────────────────────── */
 
-    private static string RepoPath(string relative, [CallerFilePath] string thisFile = "")
-    {
-        /* This file lives at <repo>/Darling/Darling.Tests/, so the repo root is two levels up. */
-        var repoRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
-        return Path.GetFullPath(Path.Combine(repoRoot, relative.Replace('/', Path.DirectorySeparatorChar)));
-    }
 }

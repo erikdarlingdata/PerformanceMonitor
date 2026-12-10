@@ -77,14 +77,13 @@ public static partial class DuckDbSession
         return connection;
     }
 
-    /// <summary>Deletes a temp database, its WAL and its spill directory. Never throws.</summary>
-    public static void DeleteTempDatabase(string databasePath)
+    /// <summary>
+    /// Deletes the spill directory of an <see cref="OpenInMemory"/> instance, once its connection is disposed. Never throws.
+    /// </summary>
+    public static void DeleteSpillDirectory(string spillDirectory)
     {
-        TryDeleteFile(databasePath);
-        TryDeleteFile(databasePath + ".wal");
         try
         {
-            var spillDirectory = SpillDirectoryFor(databasePath);
             if (Directory.Exists(spillDirectory))
             {
                 Directory.Delete(spillDirectory, recursive: true);
@@ -96,6 +95,14 @@ public static partial class DuckDbSession
         catch (UnauthorizedAccessException)
         {
         }
+    }
+
+    /// <summary>Deletes a temp database, its WAL and its spill directory. Never throws.</summary>
+    public static void DeleteTempDatabase(string databasePath)
+    {
+        TryDeleteFile(databasePath);
+        TryDeleteFile(databasePath + ".wal");
+        DeleteSpillDirectory(SpillDirectoryFor(databasePath));
     }
 
     private static string SpillDirectoryFor(string databasePath) => databasePath + ".spill";

@@ -301,6 +301,9 @@ public sealed class McpHostService : BackgroundService
            so it is a PostConfigure over the SDK's own options and sees the full tool set. */
         services.AddMcpWritePolicy(allowWrites, serving, allowServerAdmin);
 
+        /* #9563: the task caller (TaskCallerOf) reads the request's bearer token through the accessor. */
+        services.AddHttpContextAccessor();
+
         /* Register MCP server with all tool classes */
         services
             .AddMcpServer(options =>
@@ -316,6 +319,10 @@ public sealed class McpHostService : BackgroundService
                Required for clients like Google Antigravity that don't echo the session id,
                which otherwise connect but list zero tools (issue #1074). */
             .WithHttpTransport(options => options.Stateless = true)
+            /* #9563: analyze_server, compare_analysis and analyze_procedure_plan are served as MCP Tasks to a client that sends the Tasks extension, and as a plain call to any other. Before the
+               call-tool filters (AddCallToolFilters), so its filter is the outermost and the task runs through all of them. Task ids are scoped to
+               the caller that made them, and stopping the host cancels the running tasks (McpTasks). */
+            .WithOwnedTasks(TaskTools, TaskCallerOf)
             /* WithGeminiCompatibleTools (not the SDK's WithTools) rewrites parameter schemas into
                the subset Gemini/Antigravity accepts — collapsing nullable type unions and
                dropping the default keyword. The companion to stateless transport for issue #1074. */
@@ -336,6 +343,8 @@ public sealed class McpHostService : BackgroundService
             .WithGeminiCompatibleTools<McpQueryTagUsageTools>()
             /* #6114 get_cpu_by_database, get_load_by_caller and get_query_pileups; twins of Darling's DarlingMcpWhoDroveItTools (#6072). */
             .WithGeminiCompatibleTools<McpWhoDroveItTools>()
+            /* #10353 find_hotspots and analyze_window; twins of Darling's DarlingMcpHotspotTools (#10346). */
+            .WithGeminiCompatibleTools<McpHotspotTools>()
             .WithGeminiCompatibleTools<McpClientTimeoutTools>()
             .WithGeminiCompatibleTools<McpQueryTools>()
             .WithGeminiCompatibleTools<McpCpuTools>()
@@ -375,6 +384,10 @@ public sealed class McpHostService : BackgroundService
             .WithGeminiCompatibleTools<McpToolSearchTools>()
             /* #9423: get_slow_mcp_calls, the MCP calls that took 2 seconds or more and the per-tool figures. */
             .WithGeminiCompatibleTools<McpSlowCallTools>()
+            /* #11112: the reading guides as an MCP skill for clients that support Skills, built from the tools registered above and the topic
+               guides, so it stays after the last tool class. get_tool_guide and the instructions are unchanged. The skill rides this route,
+               behind the same token gate as the tools, and its files are swept by the statement filter (AddReadResourceFilter in AddCallToolFilters). */
+            .WithGuideSkill("lite-reading-guides", "Performance Monitor Lite")
             /* The unknown-argument guard (#3870): ONE call-tool filter, registered once, covering
                every tool with no per-tool change. A call carrying an argument no tool parameter
                declares is refused before dispatch — the refusal names the key and lists what the
@@ -582,8 +595,20 @@ public sealed class McpHostService : BackgroundService
         }
     }
 
+    /// <summary>The tools served as MCP Tasks (#9563): the three that run long, the same three Darling serves.</summary>
+    internal static readonly IReadOnlySet<string> TaskTools = new HashSet<string>(StringComparer.Ordinal) { "analyze_server", "compare_analysis", "analyze_procedure_plan" };
+
+    /// <summary>The caller a task belongs to (#9563): the bearer token the request presented, as a hash so the token is not held. The host admits one
+    /// token, so every admitted caller is the same caller, and a token that is replaced (<see cref="ReplaceToken"/>) is a new one, with no
+    /// view of a task its predecessor started. A host that serves no token has one anonymous caller.</summary>
+    internal static string TaskCallerOf(ModelContextProtocol.Server.MessageContext context)
+    {
+        var authorization = context.Services?.GetService<IHttpContextAccessor>()?.HttpContext?.Request.Headers.Authorization.ToString() ?? "";
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(authorization)));
+    }
+
     /// <summary>
-    /// The call-tool filters, in registration order: the unknown-argument guard (#3870), the <c>database_name</c> resolution
+    /// The call-tool filters, in registration order: the unknown-argument guard (#3870), the write confirmation (#9562), the <c>database_name</c> resolution
     /// (#9065), the data-detail filter (#5820, <c>mcp_data_detail</c>), then the statement filter (#4348). The same objects Darling's host registers, in
     /// its order, from <c>PerformanceMonitor.Common</c>, so the two SKUs cannot answer differently. Lite's write and
     /// investigation gates are not filters: an unserved tool is absent from the served collection. Registered through this one method so a test can start a server with the REAL list.
@@ -601,9 +626,14 @@ public sealed class McpHostService : BackgroundService
         /* #9423: first, so it times the whole call, the other filters included. */
         .AddCallToolFilter(McpCallTimingFilter.Instance)
         .AddCallToolFilter(McpUnknownArgumentGuard.Instance)
+        /* #9562: delete_mute_rule and remove_server ask the user first, when the client negotiated the multi round-trip flow. After the
+           argument guard (a call it refuses is never asked about), inside the timing filter (which does not count the question). */
+        .AddCallToolFilter(McpWriteConfirmationLite.Filter)
         .AddCallToolFilter(McpDatabaseNameFilter.Using(McpDatabaseNames.CandidatesAsync, lookupDeadline))
         .AddCallToolFilter(McpDataDetailFilter.Instance)
-        .AddCallToolFilter(SensitiveStatementOutputFilter.Instance);
+        .AddCallToolFilter(SensitiveStatementOutputFilter.Instance)
+        /* #11112: the same statement filter over a resource read, which is how the reading-guide skill's files are served. */
+        .AddReadResourceFilter(SensitiveStatementOutputFilter.ReadResourceInstance);
 
     public override async Task StopAsync(CancellationToken cancellationToken)
     {

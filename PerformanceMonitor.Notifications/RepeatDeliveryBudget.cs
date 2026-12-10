@@ -105,8 +105,9 @@ public sealed class RepeatDeliveryBudget
 
     /// <summary>
     /// How many folded entries one metric's roster retains. A bound on memory, not a policy: an entry is a
-    /// repeat that was already delivered in full, so dropping the quietest costs a roster line and never an
-    /// announcement. Entries also expire on their own, two windows after they last folded.
+    /// repeat of a key whose last send is on record, so dropping the quietest costs a roster line, not a
+    /// first notice (see <c>Prune</c> for what an expired entry can still cost). Entries also expire on their
+    /// own, two windows after they last folded.
     /// </summary>
     public const int MaxTrackedEntriesPerMetric = 600;
 
@@ -459,8 +460,12 @@ public sealed class RepeatDeliveryBudget
         /// Drops entries untouched for longer than 2x the window, the same bound and the same reasoning as
         /// <c>IncidentCooldown.Evict</c>: past 1x the fingerprint is already re-fire-eligible, so it re-folds
         /// itself if the condition is still live, and doubling only adds clock-skew margin. A stale entry is a
-        /// repeat that was delivered in full and has since gone quiet, so expiring it costs a roster line and
-        /// never an announcement.
+        /// repeat of a key whose last send the cooldown knew of (#10161: for a metric-level key that send is no
+        /// older than two windows, because the seed ignores older ones, so a first notice is never folded). The
+        /// entry can still be the only record of a recurrence, so expiring it can cost an announcement: an edge
+        /// alert that fires once, inside two windows of the key's previous send, and finds no later carrier for
+        /// its metric. That recurrence is a repeat by #3430's definition, and a fingerprinted key whose last send
+        /// is older than that stays one too.
         /// </summary>
         public void Prune(DateTime nowUtc, TimeSpan window)
         {

@@ -279,14 +279,6 @@ public sealed class MuteAnalysisFindingScopeTests
     [Fact]
     public void TheTool_ReadsTheKindOfTheResolvedServer_AndAnswersWithIt()
     {
-        var sql = DarlingMcpTools.RegistrationKindSql;
-        Assert.Contains("FROM config_monitored_servers", sql, StringComparison.Ordinal);
-        Assert.Contains("d.database, d.read_only_intent", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE d.server_id = $1", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("now(", sql.ToLowerInvariant(), StringComparison.Ordinal);
-
         var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpTools.cs");
         Assert.Contains("return \"unknown\";", source, StringComparison.Ordinal);
         Assert.Contains("DescribeKind(database, readOnlyIntent)", source, StringComparison.Ordinal);

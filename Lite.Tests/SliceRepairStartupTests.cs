@@ -86,6 +86,33 @@ public sealed class SliceRepairStartupTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal(1, service.SurveysRun);
     }
 
+    /// <summary>
+    /// The derived newest-row files are rebuilt after the repair has recorded its completion. A shutdown during that build (it is
+    /// cancellable, and on a first run builds every file) must not drop the marker, or the next launch repeats the whole survey.
+    /// </summary>
+    [Fact]
+    public async Task StartupRepair_RecordsItsCompletion_BeforeTheDerivedFilesBuild_SoAShutdownDuringItKeepsTheMarker()
+    {
+        await WriteSplitArchiveAsync(Path.Combine(_archivePath, "202605_query_store_stats.parquet"));
+
+        using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var buildReached = false;
+        var service = new QueryStoreSliceRepairService(_duckDb, _archivePath)
+        {
+            BeforeDerivedFileMoveForTests = _ =>
+            {
+                buildReached = true;
+                shutdown.Cancel();
+                throw new OperationCanceledException(shutdown.Token);
+            },
+        };
+
+        await service.RepairOnStartupAsync(shutdown.Token);
+
+        Assert.True(buildReached, "the repair must reach the derived-file build");
+        Assert.True(await service.AlreadyRepairedAsync(TestContext.Current.CancellationToken));
+    }
+
     /// <summary>The public API still surveys for itself: a caller that hands over no survey gets a fresh one.</summary>
     [Fact]
     public async Task RepairAsync_WithoutASurvey_StillSurveysForItself()

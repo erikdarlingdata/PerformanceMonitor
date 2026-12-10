@@ -225,9 +225,10 @@ public sealed class ReadCallerTests
              .ToList();
 
     /// <summary>Every input the recorder takes (the accumulator's Record overloads, the slow-read Offer and Build, the record
-    /// and drained-row fields, and the caller helpers) and every column the two flush statements write, by name: none may be
+    /// and drained-row fields, and the caller helpers) and every column the slow-read flush statement writes, by name: none may be
     /// named like a cookie, token, authorization, header, remote address or user name. The User-Agent product token is the
-    /// one allowed name, and only on the caller helpers.</summary>
+    /// one allowed name, and only on the caller helpers. The read_latency columns are checked against the migrated store in
+    /// <c>ReadCallerRungTests</c>.</summary>
     [Fact]
     public void NoRecorderInput_OrStoredColumn_IsNamedLikePersonalData()
     {
@@ -250,11 +251,8 @@ public sealed class ReadCallerTests
         names.AddRange(typeof(ReadLatencyAccumulator).GetNestedType("DrainedLatency", BindingFlags.NonPublic)!.GetProperties().Select(p => "DrainedLatency." + p.Name));
 
         names.AddRange(InsertColumns(SlowReadLog.InsertSql).Select(c => "slow_reads." + c));
-        var accumulatorSource = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "ReadLatencyAccumulator.cs");
-        names.AddRange(InsertColumns(accumulatorSource[accumulatorSource.IndexOf("INSERT INTO collect.read_latency", StringComparison.Ordinal)..]).Select(c => "read_latency." + c));
 
         Assert.Contains("slow_reads.caller", names);
-        Assert.Contains("read_latency.distinct_callers", names);
         Assert.Contains("OfMcpClient.userAgent", names);
         Assert.Empty(PersonalDataNames(names));
     }

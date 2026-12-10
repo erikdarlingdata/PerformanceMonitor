@@ -42,6 +42,7 @@ public sealed class DarlingMcpStoreConnectionsTools
                 DarlingWebEndpoints.Str(c, "application"),
                 DarlingWebEndpoints.Str(c, "group_by") ?? "none",
                 DarlingWebEndpoints.AsOf(c),
+                responseByteBudget: null,
                 c.RequestAborted),
             new(
                 DarlingWebEndpoints.CatOverview,
@@ -74,7 +75,7 @@ public sealed class DarlingMcpStoreConnectionsTools
     [FrontDoorClass(FrontDoorToolClass.FanOut)]
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_store_connections"), Description(
-        "Gets the monitoring STORE's OWN connections a minute at a time, not a monitored server's; no server_name. Each minute: client backends by role, "
+        "Gets the monitoring STORE's OWN connections a minute at a time, not a monitored server's. It takes no server_name. Each minute: client backends by role, "
         + "application, state and wait type, and slots_available (max_connections less the reserved slots less the backends counted). "
         + "Use it when a client could not get a connection. Newest minute first. <<GUIDE>> "
         + "Reads collect.store_connection_samples and collect.store_connection_slots, which the service fills once a minute from pg_stat_activity (client backends only) and keeps for 14 days. "
@@ -82,16 +83,30 @@ public sealed class DarlingMcpStoreConnectionsTools
         + "role and application are exact-match filters. With a filter, only minutes that have a matching group are returned, so limit counts those minutes, and each minute's slots block still describes the whole store. "
         + "group_by folds each minute's groups to role, application or state (sums of backends, the other columns null). none keeps the full grain. "
         + "host_load says available or not_available for the returned minutes: available_memory_bytes is filled only for a managed store on the service's own host, cpu_percent and disk_queue are never read, and a figure not read is null. "
-        + "truncated is true when more minutes lie in the window than limit. An out-of-range window, limit or group_by is refused, never clamped.")]
-    public static async Task<string> GetStoreConnections(
+        + "truncated is true when more minutes lie in the window than limit. "
+        + "The reply is held to the 32,768-byte response budget, newest minutes first and whole minutes only: budget_truncated is true when minutes were left off the end for the budget, "
+        + "and budget_note says how many of how many fit and the call that reads the older ones (an as_of earlier than oldest_returned_sample_time, or a group_by fold, or a role or application filter). "
+        + "truncated and budget_truncated are independent, so either or both can be true. minutes_returned is how many minutes the answer holds. "
+        + "An out-of-range window, limit or group_by is refused, never clamped.")]
+    public static Task<string> GetStoreConnections(
         NpgsqlDataSource postgres,
         [Description("Hours of history. Default 1; max 168.")] int hours_back = DefaultHoursBack,
-        [Description("Maximum minutes to return, newest first. Default 60; max 1000.")] int limit = DefaultLimit,
+        [Description("Maximum minutes to return, newest first. Default 60; max 1000. The response budget can cut the page further (budget_truncated).")] int limit = DefaultLimit,
         [Description("Only minutes with backends of this role, and only that role's groups. Exact match. Omit for all.")] string? role = null,
         [Description("Only minutes with backends of this application name, and only its groups. Exact match. Omit for all.")] string? application = null,
         [Description("Fold each minute's groups: none (default), role, application or state.")] string group_by = "none",
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetStoreConnections(postgres, hours_back, limit, role, application, group_by, as_of, McpResponseBudget.DefaultBytes, cancellationToken);
+
+    /// <summary>
+    /// get_store_connections under an explicit <paramref name="responseByteBudget"/> (#10085): the MCP tool passes
+    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest whole minutes that fit it, the web viewer's <c>/api/read</c> mirror
+    /// passes null and keeps every minute of the page.
+    /// </summary>
+    internal static async Task<string> GetStoreConnections(
+        NpgsqlDataSource postgres, int hours_back, int limit, string? role, string? application, string group_by, string? as_of, int? responseByteBudget,
+        CancellationToken cancellationToken)
     {
         var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd);
         if (validation != null)
@@ -158,48 +173,68 @@ public sealed class DarlingMcpStoreConnectionsTools
                 postgres, oldest, newest, roleFilter, applicationFilter, groupBy, cancellationToken);
             var byMinute = groups.ToLookup(g => g.SampleTime);
 
-            var hostLoadAvailable = minutes.Any(m => m.HostCpuPercent != null || m.HostAvailableMemoryBytes != null || m.HostDiskQueue != null);
-
-            return JsonSerializer.Serialize(new
+            /* #10085: the newest minutes that fit the response budget, whole minutes only. Everything that describes the page (the count, the
+               host_load verdict, the oldest minute the note names) is computed over the minutes kept, and truncated stays the row limit's flag. */
+            string Reply(int kept)
             {
-                status = "ok",
-                hours_back,
-                as_of = windowEnd.ToString("o", System.Globalization.CultureInfo.InvariantCulture),
-                retention_days = StoreConnectionSamples.RetentionDays,
-                group_by = groupBy,
-                role = roleFilter,
-                application = applicationFilter,
-                minutes_returned = minutes.Count,
-                truncated,
-                host_load = hostLoadAvailable ? "available" : "not_available",
-                host_load_note = hostLoadAvailable ? null : HostLoadNotAvailableText,
-                minutes = minutes.Select(m => new
+                var shown = minutes.Take(kept).ToList();
+                var cut = kept < minutes.Count;
+                var hostLoadAvailable = shown.Any(m => m.HostCpuPercent != null || m.HostAvailableMemoryBytes != null || m.HostDiskQueue != null);
+                var oldestShownAt = shown[shown.Count - 1].SampleTime;
+                var oldestShown = McpHelpers.FormatEffectiveStart(oldestShownAt);
+
+                return JsonSerializer.Serialize(new
                 {
-                    sample_time = DateTime.SpecifyKind(m.SampleTime, DateTimeKind.Utc).ToString("o", System.Globalization.CultureInfo.InvariantCulture),
-                    slots = new
+                    status = "ok",
+                    hours_back,
+                    as_of = windowEnd.ToString("o", System.Globalization.CultureInfo.InvariantCulture),
+                    retention_days = StoreConnectionSamples.RetentionDays,
+                    group_by = groupBy,
+                    role = roleFilter,
+                    application = applicationFilter,
+                    minutes_returned = shown.Count,
+                    truncated,
+                    budget_truncated = cut,
+                    budget_note = cut
+                        ? McpResponseBudget.PageCutNote(minutes.Count, kept, "newest first", "minutes",
+                            $"Pass an as_of earlier than {oldestShown}, since a window ending at that minute returns it again, to read the older minutes. "
+                            + "Folding each minute's groups with group_by, or filtering by role or application, fits more minutes in one answer.")
+                        : null,
+                    oldest_returned_sample_time = McpHelpers.FormatEffectiveStart(oldestShownAt),
+                    host_load = hostLoadAvailable ? "available" : "not_available",
+                    host_load_note = hostLoadAvailable ? null : HostLoadNotAvailableText,
+                    minutes = shown.Select(m => new
                     {
-                        max_connections = m.MaxConnections,
-                        superuser_reserved_connections = m.SuperuserReserved,
-                        reserved_connections = m.Reserved,
-                        backends_total = m.BackendsTotal,
-                        slots_available = m.SlotsAvailable,
-                    },
-                    host = new
-                    {
-                        cpu_percent = m.HostCpuPercent,
-                        available_memory_bytes = m.HostAvailableMemoryBytes,
-                        disk_queue = m.HostDiskQueue,
-                    },
-                    groups = byMinute[m.SampleTime].Select(g => new
-                    {
-                        role = g.Role,
-                        application = g.Application,
-                        state = g.State,
-                        wait_event_type = g.WaitEventType,
-                        backends = g.Backends,
+                        sample_time = Iso(m.SampleTime),
+                        slots = new
+                        {
+                            max_connections = m.MaxConnections,
+                            superuser_reserved_connections = m.SuperuserReserved,
+                            reserved_connections = m.Reserved,
+                            backends_total = m.BackendsTotal,
+                            slots_available = m.SlotsAvailable,
+                        },
+                        host = new
+                        {
+                            cpu_percent = m.HostCpuPercent,
+                            available_memory_bytes = m.HostAvailableMemoryBytes,
+                            disk_queue = m.HostDiskQueue,
+                        },
+                        groups = byMinute[m.SampleTime].Select(g => new
+                        {
+                            role = g.Role,
+                            application = g.Application,
+                            state = g.State,
+                            wait_event_type = g.WaitEventType,
+                            backends = g.Backends,
+                        }),
                     }),
-                }),
-            }, McpHelpers.JsonOptions);
+                }, McpHelpers.JsonOptions);
+            }
+
+            return responseByteBudget is int budget
+                ? McpResponseBudget.FitPrefix(minutes.Count, Reply, budget, minimum: 1).Json
+                : Reply(minutes.Count);
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
         {
@@ -217,4 +252,8 @@ public sealed class DarlingMcpStoreConnectionsTools
     }
 
     private static string? Normalise(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    /// <summary>A minute's store time (naive UTC) as the ISO text every sample_time on this payload carries.</summary>
+    private static string Iso(DateTime sampleTime) =>
+        DateTime.SpecifyKind(sampleTime, DateTimeKind.Utc).ToString("o", System.Globalization.CultureInfo.InvariantCulture);
 }

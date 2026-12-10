@@ -86,8 +86,8 @@ public sealed class DarlingMcpStoreMetricsTools
         + "answered. job_history is ownership-filtered: empty may mean no visibility, not no jobs; check "
         + "execution_logging/owner_evidence. retention.held policies are PAUSED by the rollup gate; arming by "
         + "hand drops history a short consumer lacks. inventory.reconciled=false flags bytes no row explains. <<GUIDE>> "
-        + "Gets the monitoring store's OWN size and growth metrics, not a monitored SQL Server's. The service records an hourly self-metrics snapshot per store object: each hypertable, and each continuous aggregate (object_kind continuous_aggregate, sized through its materialization, because timescaledb_information.hypertables never lists a materialization), with total and pre/post-compression bytes and chunk count (size_estimated: true when the hourly sweep sized the row from the compression catalog, which leaves out the small relations of compressed chunks and so reads a little low; false for the exact size the sweep writes once a day; the two catch-all rows (object_kind other and system) follow the same split, their hourly figure coming from page counts that lag the files and read a little low, with no flag on the exact daily row; null on the remaining kinds and on rows written before the column existed; a growth never subtracts an estimate from an exact size: it runs from the newest row of the window's first day in the same form as the newest row overall, and growth_mixed_forms is true when that day had no row of that form); the query-text and query-plan payload dimensions (object_kind dimension) with estimated row counts (the planner reltuples estimate, null before the first vacuum or analyze); the named plain tables (object_kind table: collect.query_store_text, collect.query_store_plan_map, config.config_alert_log, collect.oversized_plan_backlog and the four collect.query_store_interval_* tables); two catch-alls with byte total and relation count, object_kind other (user-schema relations no named row accounts for) and object_kind system (catalogs and TimescaleDB bookkeeping); the whole store with the enabled-server count (store.size_estimated: true when the hourly sweep sized it from catalog page counts, which lag the files and read a little low, false for the exact pg_database_size the sweep takes once a day; each daily_growth point carries size_estimated, true when either end of its pair is an estimate); and each TimescaleDB background job (object_kind background_job) with its last run duration, schedule interval, duration_vs_cadence_percent and run/failure totals. SUMMARY FIRST: by default it returns the store-level blocks (inventory, retention, job_history, checkpointer; below), the whole-store daily growth with the per-server ingest rate (daily growth / enabled servers, the number onboarding N servers multiplies; each daily_growth point carries metric_time = that day's last snapshot, span_days = 1 (a pair is left out unless its days are consecutive and its two snapshots are between 12 and 36 hours apart, except that today's partial point skips the 12-hour floor but not the 36-hour ceiling, so a hole in the list is missing snapshots, not zero growth) and partial = true for today, whose day is not over), and four ranked lists, each bounded by limit with its match count and truncated: objects (the largest byte-bearing objects), fastest_growing (by growth_bytes over the window), background_jobs (jobs whose failures grew in the window first, then by duration_vs_cadence_percent) and query_store_compose.hours (the Query Store compose rollup hours whose build failed, newest first). The first three leave out the objects inventory.dropped_objects names as retired, as of inventory.sized_at (one retired after that sweep stays until the next), and an object_kind or object_name read still finds a retired object. Every date and time in the response is UTC: day and delta_since are UTC dates, and each timestamp (metric_time, as_of, sweep_at and the others) is a UTC time, so a day is a UTC day, not the caller's or the server's local one. Each row carries its change over the window from delta_since instead of a per-object series. object_kind lists every object of one kind; object_name drills in: an exact name returns that object's daily series over days_back, a partial name lists the objects whose names contain it. The inventory block RECONCILES the newest sweep against its own pg_database_size, taking the newest exactly-sized sweep (inventory.sized_at) and never the hourly estimate rows, whose shortfall would land in the residual: enumerated_percent is the share under named objects, attributed_percent the share any row accounts for, residual_bytes what no row explains, and reconciled is false, a finding, when that residual exceeds the larger of 1% and 64 MiB. bytes_by_kind answers 'what is driving growth' in one glance, and largest_unenumerated names, live, the biggest relations inside other; asking for one of those names answers view unenumerated_relation with its size read from the catalog at size_read_at and no series, because the sweep keeps no row for it. Each continuous_aggregate row carries, live from the catalog, compression_enabled and its refresh, compression and retention policy job ids. The retention block lists, live, every retention policy the rollup-coverage gate holds PAUSED, with the tier's actual span and how many times its drop_after horizon it is holding: a held policy looks healthy in the stored job telemetry and is a common cause of unexplained growth. Each daily point is that day's LAST snapshot, never its maximum or its mean, so a MAXIMUM question (a job's longest run that day) cannot be answered from it: the day's peak is DROPPED rather than smoothed, and the hourly sample misses a run longer than its offset altogether. The per-run route is timescaledb_information.job_history, which records a SUCCESSFUL run only while timescaledb.enable_job_execution_logging is on, and that setting defaults OFF (a FAILED run's row is written regardless of it), so on a store that never turned it on a maximum over it covers zero rows of successful runs. The job_history block in every response reports that setting's EFFECTIVE value and source: read it before treating an empty job_history as an answer. Whether YOU see rows is a second question, because job_history is ownership-filtered: its rows are visible only to members of the job's owner role or of the database owner, while the jobs and job_stats views show every role every job. So the block reports which role it read as (reader_role), that role's standing under the view's own predicate (visibility: All, Partial or None), the rows it observed over a fixed 24-hour window (rows_observed, newest_row_at) beside the jobs job_stats says started a run in it (jobs_run_in_window), and contradiction, true only when recording is on, a reader admitted to every job's history saw no rows, and jobs ran. In managed mode this tool reads as the least-privilege mcp role, which the view filters out. The role that can see is the service's owner, and the service's hourly self-metrics sweep runs as it and persists the owner's own count over the same 24-hour window, reported as owner_evidence (Observed, Stale, Filtered or Absent), owner_role, owner_observed_at, owner_rows_observed, owner_newest_row_at and owner_jobs_run_in_window: a measurement taken by the service's sweep rather than by this connection. TOAST UTILISATION: each dimension row also carries toast_bytes, toast_live_bytes, toast_utilisation_pct and toast_utilisation_note, because plan XML and statement text do not live in the dimension's heap, they live in its TOAST file, and pg_total_relation_size says how big that file is and nothing about how FULL it is. Row churn leaves free space in that file that ordinary VACUUM returns to the table and never to the operating system. toast_utilisation_pct is toast_live_bytes / toast_bytes (one decimal), null when either is null or the file is empty; toast_live_bytes needs the pg_freespacemap extension, which the bundled store image ships and does not install, and without it the note says 'not measured' and NOTHING is computed from total_bytes or a tuple share. Under 50 % on a file over 10 GiB the note carries the reclaim path: --recompress-plan-dim --vacuum-full, at the MAINTAINER's word in a maintenance window, because VACUUM FULL takes an ACCESS EXCLUSIVE lock on the dimension and needs free disk for a full copy of the live data; the informational Store TOAST Slack self-alert fires daily on the same condition. This tool never reclaims anything by itself. Hypertable, aggregate, table and catch-all objects carry the four TOAST fields as null. CHECKPOINTER: the checkpointer block is the store's OWN checkpointer over the last self-metrics interval: write_ms and sync_ms (milliseconds in its write and sync/fsync phases), requested (checkpoints started by WAL volume reaching max_wal_size, a base backup, or a CHECKPOINT statement rather than by checkpoint_timeout; the counter does not say which), interval_seconds (MEASURED between the two sweeps that bound it, not the assumed cadence), and the cumulative counters beside them. status says whether there IS an interval: Observed, NoPrevious (one row so far), Reset (a counter went backwards, a stats reset or restart between sweeps, so no delta is stated rather than a negative one), Restarted (the store's postmaster restarted between the two sweeps, postmaster_restarted true: PostgreSQL counts the shutdown checkpoint as requested and keeps the count across the restart, and that checkpoint's own write and sync phases land in the same counters, so no delta is stated and the self-alert judges neither arm; the next sweep's interval is judged normally), or Absent; postmaster_start_time is when the store's postmaster that produced the newest row started (null on an older row). longest_sync_ms and longest_sync_at are the interval's longest single sync, found by a once-a-minute sample of the counter and stored on the newer row, and the UTC time of the sample that saw it; both are null on an older row, in an hour with no sample, and whenever status is not Observed. timed (the checkpoints started by checkpoint_timeout inside the interval; cumulative_timed is the counter behind it) and checkpoint_count (timed plus requested, the checkpoints the interval held) are null unless status is Observed and both rows carry the checkpoint counts, average_sync_ms_per_checkpoint is sync_ms divided by checkpoint_count (null when checkpoint_count is null or zero), and sync_bar_ms is the read deadline in milliseconds that the average and longest_sync_ms are set beside: a sync past it can outlast a read, and neither figure is judged against it. sync_bar_ms is also the shortest sync that can carry harm, because a sync shorter than the read deadline cannot cut a read off by itself. harm_inside_sync is how many store operations suffered while a checkpoint sync of at least sync_bar_ms in the interval ran (alert-pass reads that failed or were retried, served reads cut off at their deadline, collector store writes that stalled), counted from the running service's memory: null when the service holds no judgment for the interval, as after a restart. The informational Store Checkpointer Pressure self-alert fires when harm_inside_sync or requested exceeds 0, and pressure is that condition. How long a sync took is attribution: it says why an operation suffered and fires nothing alone. The checkpointer row is never an object row: it carries no bytes. The wal block is the store's OWN write-ahead log as an hourly series, one point per sweep over wal_hours_back hours (default 24, max 168): wal_bytes, wal_records, full_page_images, wal_buffers_full, and write_count, sync_count, write_ms and sync_ms where the server has them (PostgreSQL 18 moved them out of pg_stat_wal, so they are null there, and the two times stay zero unless track_wal_io_timing is on), each the difference between that sweep and the one before it (interval_seconds is measured between the two), plus pg_wal_bytes and pg_wal_files, the size and file count of pg_wal at that sweep (a level, not a difference). A point is observed, reset (pg_stat_wal's stats_reset moved or a counter fell, so no difference is stated, never a negative) or no_previous (the first row the store holds). pg_wal_status is precondition, with the grant in pg_wal_message, when the store's role cannot read pg_ls_waldir(): the pg_wal figures are then null, never zero. status is empty before the first WAL row exists (or on PostgreSQL below 14) and unavailable on a store below schema V305. The wal row is never an object row. build_changes lists the points in the window where the service build changed (service_host, at, from_build, to_build, oldest first; get_service_starts has each start in full), so a step in a series can be read against an upgrade. It is null, with build_changes_note saying why, when the store has no start history yet. table_activity=true returns a different answer: what each store table DID per hour, as differences between hourly captures, with chunks, compressed chunks and partitions rolled up to the hypertable or table (a continuous aggregate is named by its view). It ranks the tables over the hours_back hours (default 24, max 168) ending at as_of (default now; set as_of to the end of a past hour and hours_back to 1 for that hour) by rank_by (rows_written: inserted plus updated plus deleted, the default; blocks_read; blocks_hit) and returns the top limit, each with tuples inserted, updated, HOT-updated and deleted, heap and index blocks read and hit, sequential and index scans, vacuums, analyzes, the most relations scanned in an hour, and hours_active. An exact object_name (the table name, or schema.name) returns that table's hourly series, newest hour first. A table has a row only in an hour it was active, so a missing hour is zero activity, and last_capture_at says captures are running. The first capture on a store writes none (it has nothing to compare with). A counter that fell between captures is a statistics reset and is counted from the reset.")]
-    public static async Task<string> GetStoreMetrics(
+        + "Gets the monitoring store's OWN size and growth metrics, not a monitored SQL Server's. The service records an hourly self-metrics snapshot per store object: each hypertable, and each continuous aggregate (object_kind continuous_aggregate, sized through its materialization, because timescaledb_information.hypertables never lists a materialization), with total and pre/post-compression bytes and chunk count (size_estimated: true when the hourly sweep sized the row from the compression catalog, which leaves out the small relations of compressed chunks and so reads a little low; false for the exact size the sweep writes once a day; the two catch-all rows (object_kind other and system) follow the same split, their hourly figure coming from page counts that lag the files and read a little low, with no flag on the exact daily row; null on the remaining kinds and on rows written before the column existed; a growth never subtracts an estimate from an exact size: it runs from the newest row of the window's first day in the same form as the newest row overall, and growth_mixed_forms is true when that day had no row of that form); the query-text and query-plan payload dimensions (object_kind dimension) with estimated row counts (the planner reltuples estimate, null before the first vacuum or analyze); the named plain tables (object_kind table: collect.query_store_text, collect.query_store_plan_map, config.config_alert_log, collect.oversized_plan_backlog and the four collect.query_store_interval_* tables); two catch-alls with byte total and relation count, object_kind other (user-schema relations no named row accounts for) and object_kind system (catalogs and TimescaleDB bookkeeping); the whole store with the enabled-server count (store.size_estimated: true when the hourly sweep sized it from catalog page counts, which lag the files and read a little low, false for the exact pg_database_size the sweep takes once a day; each daily_growth point carries size_estimated, true when either end of its pair is an estimate); and each TimescaleDB background job (object_kind background_job) with its last run duration, schedule interval, duration_vs_cadence_percent and run/failure totals. SUMMARY FIRST: by default it returns the store-level blocks (inventory, retention, job_history, checkpointer; below), the whole-store daily growth with the per-server ingest rate (daily growth / enabled servers, the number onboarding N servers multiplies; each daily_growth point carries metric_time = that day's last snapshot, span_days = 1 (a pair is left out unless its days are consecutive and its two snapshots are between 12 and 36 hours apart, except that today's partial point skips the 12-hour floor but not the 36-hour ceiling, so a hole in the list is missing snapshots, not zero growth) and partial = true for today, whose day is not over), and four ranked lists, each bounded by limit with its match count and truncated: objects (the largest byte-bearing objects), fastest_growing (by growth_bytes over the window), background_jobs (jobs whose failures grew in the window first, then by duration_vs_cadence_percent) and query_store_compose.hours (the Query Store compose rollup hours whose build failed, newest first). The first three leave out the objects inventory.dropped_objects names as retired, as of inventory.sized_at (one retired after that sweep stays until the next), and an object_kind or object_name read still finds a retired object. Every date and time in the response is UTC: day and delta_since are UTC dates, and each timestamp (metric_time, as_of, sweep_at and the others) is a UTC time, so a day is a UTC day, not the caller's or the server's local one. Each row carries its change over the window from delta_since instead of a per-object series. object_kind lists every object of one kind; object_name drills in: an exact name returns that object's daily series over days_back, a partial name lists the objects whose names contain it. The inventory block RECONCILES the newest sweep against its own pg_database_size, taking the newest exactly-sized sweep (inventory.sized_at) and never the hourly estimate rows, whose shortfall would land in the residual: enumerated_percent is the share under named objects, attributed_percent the share any row accounts for, residual_bytes what no row explains, and reconciled is false, a finding, when that residual exceeds the larger of 1% and 64 MiB. bytes_by_kind answers 'what is driving growth' in one glance, and largest_unenumerated names, live, the biggest relations inside other; asking for one of those names answers view unenumerated_relation with its size read from the catalog at size_read_at and no series, because the sweep keeps no row for it. Each continuous_aggregate row carries, live from the catalog, compression_enabled and its refresh, compression and retention policy job ids. The retention block lists, live, every retention policy the rollup-coverage gate holds PAUSED, with the tier's actual span and how many times its drop_after horizon it is holding: a held policy looks healthy in the stored job telemetry and is a common cause of unexplained growth. Each daily point is that day's LAST snapshot, never its maximum or its mean, so a MAXIMUM question (a job's longest run that day) cannot be answered from it: the day's peak is DROPPED rather than smoothed, and the hourly sample misses a run longer than its offset altogether. The per-run route is timescaledb_information.job_history, which records a SUCCESSFUL run only while timescaledb.enable_job_execution_logging is on, and that setting defaults OFF (a FAILED run's row is written regardless of it), so on a store that never turned it on a maximum over it covers zero rows of successful runs. The job_history block in every response reports that setting's EFFECTIVE value and source: read it before treating an empty job_history as an answer. Whether YOU see rows is a second question, because job_history is ownership-filtered: its rows are visible only to members of the job's owner role or of the database owner, while the jobs and job_stats views show every role every job. So the block reports which role it read as (reader_role), that role's standing under the view's own predicate (visibility: All, Partial or None), the rows it observed over a fixed 24-hour window (rows_observed, newest_row_at) beside the jobs job_stats says started a run in it (jobs_run_in_window), and contradiction, true only when recording is on, a reader admitted to every job's history saw no rows, and jobs ran. In managed mode this tool reads as the least-privilege mcp role, which the view filters out. The role that can see is the service's owner, and the service's hourly self-metrics sweep runs as it and persists the owner's own count over the same 24-hour window, reported as owner_evidence (Observed, Stale, Filtered or Absent), owner_role, owner_observed_at, owner_rows_observed, owner_newest_row_at and owner_jobs_run_in_window: a measurement taken by the service's sweep rather than by this connection. TOAST UTILISATION: each dimension row also carries toast_bytes, toast_live_bytes, toast_utilisation_pct and toast_utilisation_note, because plan XML and statement text do not live in the dimension's heap, they live in its TOAST file, and pg_total_relation_size says how big that file is and nothing about how FULL it is. Row churn leaves free space in that file that ordinary VACUUM returns to the table and never to the operating system. toast_utilisation_pct is toast_live_bytes / toast_bytes (one decimal), null when either is null or the file is empty; toast_live_bytes needs the pg_freespacemap extension, which the bundled store image ships and does not install, and without it the note says 'not measured' and NOTHING is computed from total_bytes or a tuple share. Under 50 % on a file over 10 GiB the note carries the reclaim path: --recompress-plan-dim --vacuum-full, at the MAINTAINER's word in a maintenance window, because VACUUM FULL takes an ACCESS EXCLUSIVE lock on the dimension and needs free disk for a full copy of the live data; the informational Store TOAST Slack self-alert fires daily on the same condition. This tool never reclaims anything by itself. Hypertable, aggregate, table and catch-all objects carry the four TOAST fields as null. CHECKPOINTER: the checkpointer block is the store's OWN checkpointer over the last self-metrics interval: write_ms and sync_ms (milliseconds in its write and sync/fsync phases), requested (checkpoints started by WAL volume reaching max_wal_size, a base backup, or a CHECKPOINT statement rather than by checkpoint_timeout; the counter does not say which), interval_seconds (MEASURED between the two sweeps that bound it, not the assumed cadence), and the cumulative counters beside them. status says whether there IS an interval: Observed, NoPrevious (one row so far), Reset (a counter went backwards, a stats reset or restart between sweeps, so no delta is stated rather than a negative one), Restarted (the store's postmaster restarted between the two sweeps, postmaster_restarted true: PostgreSQL counts the shutdown checkpoint as requested and keeps the count across the restart, and that checkpoint's own write and sync phases land in the same counters, so no delta is stated and the self-alert judges neither arm; the next sweep's interval is judged normally), or Absent; postmaster_start_time is when the store's postmaster that produced the newest row started (null on an older row). longest_sync_ms and longest_sync_at are the interval's longest single sync, found by a once-a-minute sample of the counter and stored on the newer row, and the UTC time of the sample that saw it; both are null on an older row, in an hour with no sample, and whenever status is not Observed. timed (the checkpoints started by checkpoint_timeout inside the interval; cumulative_timed is the counter behind it) and checkpoint_count (timed plus requested, the checkpoints the interval held) are null unless status is Observed and both rows carry the checkpoint counts, average_sync_ms_per_checkpoint is sync_ms divided by checkpoint_count (null when checkpoint_count is null or zero), and sync_bar_ms is the read deadline in milliseconds that the average and longest_sync_ms are set beside: a sync past it can outlast a read, and neither figure is judged against it. sync_bar_ms is also the shortest sync that can carry harm, because a sync shorter than the read deadline cannot cut a read off by itself. harm_inside_sync is how many store operations suffered while a checkpoint sync of at least sync_bar_ms in the interval ran (alert-pass reads that failed or were retried, served reads cut off at their deadline, collector store writes that stalled), counted from the running service's memory: null when the service holds no judgment for the interval, as after a restart. The informational Store Checkpointer Pressure self-alert fires when harm_inside_sync or requested exceeds 0, and pressure is that condition. How long a sync took is attribution: it says why an operation suffered and fires nothing alone. The checkpointer row is never an object row: it carries no bytes. The wal block is the store's OWN write-ahead log as an hourly series, one point per sweep over wal_hours_back hours (default 24, max 168): wal_bytes, wal_records, full_page_images, wal_buffers_full, and write_count, sync_count, write_ms and sync_ms where the server has them (PostgreSQL 18 moved them out of pg_stat_wal, so they are null there, and the two times stay zero unless track_wal_io_timing is on), each the difference between that sweep and the one before it (interval_seconds is measured between the two), plus pg_wal_bytes and pg_wal_files, the size and file count of pg_wal at that sweep (a level, not a difference). A point is observed, reset (pg_stat_wal's stats_reset moved or a counter fell, so no difference is stated, never a negative) or no_previous (the first row the store holds). pg_wal_status is precondition, with the grant in pg_wal_message, when the store's role cannot read pg_ls_waldir(): the pg_wal figures are then null, never zero. status is empty before the first WAL row exists (or on PostgreSQL below 14) and unavailable on a store below schema V305. The wal row is never an object row. build_changes lists the points in the window where the service build changed (service_host, at, from_build, to_build, oldest first; get_service_starts has each start in full), so a step in a series can be read against an upgrade. It is null, with build_changes_note saying why, when the store has no start history yet. table_activity=true returns a different answer: what each store table DID per hour, as differences between hourly captures, with chunks, compressed chunks and partitions rolled up to the hypertable or table (a continuous aggregate is named by its view). It ranks the tables over the hours_back hours (default 24, max 168) ending at as_of (default now; set as_of to the end of a past hour and hours_back to 1 for that hour) by rank_by (rows_written: inserted plus updated plus deleted, the default; blocks_read; blocks_hit) and returns the top limit, each with tuples inserted, updated, HOT-updated and deleted, heap and index blocks read and hit, sequential and index scans, vacuums, analyzes, the most relations scanned in an hour, and hours_active. An exact object_name (the table name, or schema.name) returns that table's hourly series, newest hour first. A table has a row only in an hour it was active, so a missing hour is zero activity, and last_capture_at says captures are running. The first capture on a store writes none (it has nothing to compare with). A counter that fell between captures is a statistics reset and is counted from the reset. RESPONSE BUDGET: the summary is held to the 32,768-byte response budget. When it is over, whole rows are left off its row sections from the end of this order: query_store_compose, background_jobs, fastest_growing, objects, build_changes, daily_growth, wal. A series keeps its newest points and a ranked list keeps its leading rows, and the store blocks are never cut. budget_truncated = true says rows were left off for the budget, and budget_note names each section cut, how many rows it lost and the narrower call for it. view returns one of those sections alone with the header fields: view daily_growth is the store block, view objects the largest objects with their counts, and the others are the blocks of the same name. One section over the budget is cut the same way, and budget_note names the smaller window, limit or filter. view is refused with object_kind, object_name and table_activity. An object_kind or object_name answer is held to the same budget and always carries budget_truncated. Whole rows leave from the end of its sections in the order wal, daily_growth, build_changes, then the exact name's series loses its oldest points or a list loses its last rows, and budget_note says how many were read and how many fit, with the oldest day kept for a series. A name taken from inventory.largest_unenumerated is held to it too: its relations keep their leading rows and carry budget_truncated and budget_note. A smaller days_back or limit returns it whole.")]
+    public static Task<string> GetStoreMetrics(
         NpgsqlDataSource postgres,
         [Description("Days of history the window deltas and series cover. Default 30; max 400 (the series' own retention).")] int days_back = 30,
         [Description("List every object of this kind instead of the summary: hypertable, continuous_aggregate, dimension, table, other, system or background_job. Refused with table_activity.")] string? object_kind = null,
@@ -98,7 +98,20 @@ public sealed class DarlingMcpStoreMetricsTools
         [Description("With table_activity: hours of activity to cover, ending at as_of (default now). Default 24; max 168.")] int hours_back = DarlingStoreTableActivityRead.DefaultHours,
         [Description("With table_activity: rank the tables by rows_written (default), blocks_read or blocks_hit.")] string? rank_by = null,
         [Description("With table_activity: the END of the hours_back window, ISO-8601 UTC (2026-08-18T14:30:00Z), default now. For a past hour set it to that hour's end and hours_back to 1. Refused without table_activity.")] string? as_of = null,
-        CancellationToken cancellationToken = default)
+        [Description("One summary section alone: query_store_compose, background_jobs, fastest_growing, objects, build_changes, daily_growth or wal. Default summary. Refused with object_kind, object_name, table_activity.")] string? view = null,
+        CancellationToken cancellationToken = default) =>
+        GetStoreMetrics(
+            postgres, days_back, object_kind, object_name, limit, wal_hours_back, table_activity, hours_back, rank_by, as_of, view,
+            McpResponseBudget.DefaultBytes, cancellationToken);
+
+    /// <summary>
+    /// The read with its response budget (#10086). The MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>, which holds the
+    /// summary and a one-section <paramref name="summary_section"/> to it through <see cref="FitToBudget"/>. The web route passes null and no view:
+    /// its pages draw every row they asked for, so that reply carries every section whole and no budget fields.
+    /// </summary>
+    internal static async Task<string> GetStoreMetrics(
+        NpgsqlDataSource postgres, int days_back, string? object_kind, string? object_name, int limit, int wal_hours_back, bool table_activity,
+        int hours_back, string? rank_by, string? as_of, string? summary_section, int? responseByteBudget, CancellationToken cancellationToken)
     {
         if (!table_activity && !string.IsNullOrWhiteSpace(as_of))
         {
@@ -111,6 +124,12 @@ public sealed class DarlingMcpStoreMetricsTools
             if (!string.IsNullOrWhiteSpace(object_kind))
             {
                 return McpHelpers.Refusal("object_kind", "object_kind lists the size answers' object kinds and does not filter table_activity, which ranks the store's tables: leave object_kind out, or set table_activity to false.");
+            }
+
+            /* view names a section of the size summary, which the activity answer does not have. */
+            if (!string.IsNullOrWhiteSpace(summary_section))
+            {
+                return McpHelpers.Refusal("view", "view returns one section of the size summary and does not apply to table_activity: leave view out, or set table_activity to false.");
             }
 
             var activityLimitError = McpHelpers.ValidateTop(limit);
@@ -156,6 +175,21 @@ public sealed class DarlingMcpStoreMetricsTools
             : DarlingStoreMetricsReader.ListedKinds.First(k => string.Equals(k, object_kind.Trim(), StringComparison.OrdinalIgnoreCase));
         var name = string.IsNullOrWhiteSpace(object_name) ? null : object_name.Trim();
 
+        /* #10086: one section of the summary alone. Refused like an unknown kind is, and refused beside a filter, which asks for a different answer. */
+        var viewError = McpHelpers.ValidateChoice(summary_section, ViewChoices, "view");
+        if (viewError != null)
+        {
+            return viewError;
+        }
+
+        var section = string.IsNullOrWhiteSpace(summary_section)
+            ? null
+            : SummarySections.FirstOrDefault(s => string.Equals(s.Name, summary_section.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (section is not null && (kind is not null || name is not null))
+        {
+            return McpHelpers.Refusal("view", "view returns one section of the summary, and object_kind and object_name ask for a different answer: leave view out, or leave object_kind and object_name out.");
+        }
+
         try
         {
             var latest = await DarlingStoreMetricsReader.GetLatestAsync(postgres, cancellationToken);
@@ -192,7 +226,13 @@ public sealed class DarlingMcpStoreMetricsTools
                     var sizeReadAt = ClockNowUtc();
                     if (found is { Relations.Count: > 0 })
                     {
-                        return UnenumeratedRelationAnswer(latest.Max(r => r.MetricTime), sizeReadAt, days_back, kind, name, found, limit);
+                        var relationAnswer = UnenumeratedRelationAnswer(latest.Max(r => r.MetricTime), sizeReadAt, days_back, kind, name, found, limit);
+
+                        /* #10086: up to 1,000 relations match a short name, so under a budget the answer is cut like every other one: it keeps the
+                           leading (largest) relations, and budget_truncated and budget_note are on it either way. The web passes no budget and gets every row. */
+                        return responseByteBudget is null
+                            ? relationAnswer
+                            : FitToBudget(System.Text.Json.Nodes.JsonNode.Parse(relationAnswer)!.AsObject(), UnenumeratedAnswerSections, wholeSummary: false, responseByteBudget);
                     }
 
                     unenumeratedLookup = found is null ? UnenumeratedLookupState.Failed : UnenumeratedLookupState.NoMatch;
@@ -202,16 +242,21 @@ public sealed class DarlingMcpStoreMetricsTools
             }
 
             var nowUtc = ClockNowUtc();
-            var daily = await DarlingStoreMetricsReader.GetDailyAsync(
-                postgres, nowUtc.AddDays(-days_back), cancellationToken);
+            var windowStart = nowUtc.AddDays(-days_back);
 
-            /* #9415: where the service's build changed inside the window, from the start history, so a step in a series can be read against an upgrade. */
-            var buildChanges = await DarlingMcpServiceStartTools.ReadBuildChangesAsync(postgres, nowUtc.AddDays(-days_back), logger: null, cancellationToken);
-
-            var storeDaily = daily
-                .Where(p => p.ObjectKind == StoreSelfMetrics.StoreObjectKind)
+            /* #10086: the answer shows one series, the store's own, and each listed object's change between its first and last day of
+               the window. So the reads are the store kind's daily points and every object's two edge days, each a walk of the
+               (kind, name, time) index, and not the whole window's rows sorted to one a day per object, whose cost grows with
+               days_back. An exact object_name reads that one object's series the same way, further down. */
+            var storeDaily = (await DarlingStoreMetricsReader.GetDailyForKindAsync(
+                    postgres, windowStart, StoreSelfMetrics.StoreObjectKind, cancellationToken))
                 .OrderBy(p => p.Day)
                 .ToList();
+            var edgeDays = await DarlingStoreMetricsReader.GetDailyEdgesAsync(postgres, windowStart, cancellationToken);
+
+            /* #9415: where the service's build changed inside the window, from the start history, so a step in a series can be read against an upgrade. */
+            var buildChanges = await DarlingMcpServiceStartTools.ReadBuildChangesAsync(postgres, windowStart, logger: null, cancellationToken);
+
             /* #4734: the same instant that starts the window decides which day is still in progress. */
             var growth = DarlingStoreMetricsReader.ComputeDailyGrowth(storeDaily, nowUtc);
 
@@ -331,7 +376,7 @@ public sealed class DarlingMcpStoreMetricsTools
                was 91% of a 1.9 MB production payload, about 500k tokens on every call. The summary ranks three
                ways, a filter lists its matches one way, and an exact name adds that object's own points. Every
                list is bounded by limit and says so. */
-            var deltas = DarlingStoreMetricsReader.ComputeWindowDeltas(daily);
+            var deltas = DarlingStoreMetricsReader.ComputeWindowDeltas(edgeDays);
             var view = selection.View;
             var summary = view == DarlingStoreMetricsReader.StoreMetricsView.Summary;
 
@@ -384,11 +429,16 @@ public sealed class DarlingMcpStoreMetricsTools
                 };
             }
 
+            /* #10086: an exact name reads that one object's days alone, and the other answers read no per-object series. */
+            var daily = view == DarlingStoreMetricsReader.StoreMetricsView.Object
+                ? await DarlingStoreMetricsReader.GetDailyForObjectAsync(
+                    postgres, windowStart, selection.Matched[0].ObjectKind, selection.Matched[0].ObjectName, cancellationToken)
+                : new List<DarlingStoreMetricsReader.StoreMetricDailyPoint>();
             var series = view == DarlingStoreMetricsReader.StoreMetricsView.Object
                 ? DarlingStoreMetricsReader.SeriesFor(daily, selection.Matched[0]).Select(SeriesPoint).ToList()
                 : null;
 
-            return JsonSerializer.Serialize(new
+            var reply = new
             {
                 as_of = latest.Max(r => r.MetricTime).ToString("o"),
                 days_back,
@@ -648,13 +698,258 @@ public sealed class DarlingMcpStoreMetricsTools
                 background_jobs = backgroundJobs,
                 job_crash_read = crashRead is null ? null : crashRead.Available ? "live" : crashRead.UnavailableReason,
                 note = ViewNote(view, kind, name, ranked.Count, page.Count, truncated, limit, series?.Count),
-            }, McpHelpers.JsonOptions);
+            };
+
+            /* #10086: every answer goes out as it is for a caller with no budget (the web). Under a budget the summary, a one-section view,
+               an exact object's series and an object_kind or name list are each cut to it by whole rows. */
+            if (section is null && responseByteBudget is null)
+            {
+                return JsonSerializer.Serialize(reply, McpHelpers.JsonOptions);
+            }
+
+            var payload = JsonSerializer.SerializeToNode(reply, McpHelpers.JsonOptions)!.AsObject();
+            if (section is not null)
+            {
+                KeepSection(payload, section);
+            }
+
+            var cutSections = section is not null
+                ? new[] { section }
+                : summary
+                    ? SummarySections
+                    : view == DarlingStoreMetricsReader.StoreMetricsView.Object ? ObjectAnswerSections : ListAnswerSections;
+            return FitToBudget(payload, cutSections, wholeSummary: summary && section is null, responseByteBudget);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return McpHelpers.FormatError("get_store_metrics", ex);
         }
     }
+
+    /// <summary>The view word of the default answer, and the word a caller passes to ask for it by name.</summary>
+    internal const string SummaryViewName = "summary";
+
+    /// <summary>
+    /// One row section of the summary (#10086): the part <see cref="FitToBudget"/> can leave rows off, and what <c>view</c> returns alone.
+    /// <c>ArrayPath</c> leads from the reply to the section's rows. <c>ReturnedKey</c> is the count beside those rows, in the same
+    /// object, which is rewritten with its <c>truncated</c> when rows are left off (null for a series, which carries no count).
+    /// <c>KeepNewest</c> is true for a series, whose rows are oldest first, so the rows kept are the last ones. <c>ReplyKeys</c> are
+    /// the top-level keys a one-section view keeps. <c>NarrowerCall</c> finishes the summary's sentence about the section, after the
+    /// view that returns it, and <c>OwnNarrowerCall</c> is the whole advice when the section was asked for alone. <c>CutSentence</c>,
+    /// when set, writes the section's whole sentence in <c>budget_note</c> from the rows read, the rows kept and the oldest row kept
+    /// (null when none are kept).
+    /// </summary>
+    internal sealed record SummarySection(
+        string Name, string[] ArrayPath, string? ReturnedKey, bool KeepNewest, string Noun, string[] ReplyKeys, string NarrowerCall, string OwnNarrowerCall,
+        Func<int, int, System.Text.Json.Nodes.JsonNode?, string>? CutSentence = null);
+
+    /// <summary>
+    /// The summary's row sections in priority order (#10086), the most important first: the budget cut works from the END of this list.
+    /// The cut takes the hourly and daily series first because a smaller window returns them, then the build markers that annotate
+    /// them, then the ranked lists, and the failing compose hours last because they are findings. The store blocks (inventory, retention, job_history,
+    /// checkpointer, the index states) are verdicts and are not on the list, so they are never cut.
+    /// </summary>
+    internal static readonly IReadOnlyList<SummarySection> SummarySections = new SummarySection[]
+    {
+        new("query_store_compose", new[] { "query_store_compose", "hours" }, "hours_returned", false, "hours", new[] { "query_store_compose" },
+            "", "the hours are newest first, so the ones left out are the oldest failures"),
+        new("background_jobs", new[] { "background_jobs", "jobs" }, "jobs_returned", false, "jobs", new[] { "background_jobs", "job_crash_read" },
+            ", or object_kind \"background_job\" to list the jobs", "ask for fewer with limit, or for one job by an exact object_name"),
+        new("fastest_growing", new[] { "fastest_growing", "objects" }, "objects_returned", false, "objects", new[] { "fastest_growing" },
+            "", "ask for fewer with limit, or for one object by an exact object_name"),
+        new("objects", new[] { "objects" }, "objects_returned", false, "objects", new[] { "order", "objects_matched", "objects_returned", "truncated", "objects" },
+            ", or object_kind for one kind, or an exact object_name for one object",
+            "ask for fewer with limit, for one kind with object_kind, or for one object by an exact object_name"),
+        new("build_changes", new[] { "build_changes" }, null, true, "changes", new[] { "build_changes", "build_changes_note" },
+            ", or a smaller days_back", "ask for a smaller days_back"),
+        new("daily_growth", new[] { "store", "daily_growth" }, null, true, "points", new[] { "store" },
+            ", or a smaller days_back", "ask for a smaller days_back"),
+        new("wal", new[] { "wal", "points" }, null, true, "points", new[] { "wal" },
+            ", or a smaller wal_hours_back", "ask for a smaller wal_hours_back"),
+    };
+
+    /// <summary>An exact object's daily series (#10086), oldest first, so the points kept are the newest. Its sentence says how many days were read and how many fit.</summary>
+    internal static readonly SummarySection ObjectSeriesSection = new(
+        "series", new[] { "series" }, null, true, "points", Array.Empty<string>(), "", "ask for a smaller days_back", ObjectSeriesCutSentence);
+
+    /// <summary>The rows of an <c>object_kind</c> list or a partial name list (#10086), cut from the last row.</summary>
+    internal static readonly SummarySection ListObjectsSection = new(
+        "objects", new[] { "objects" }, "objects_returned", false, "objects", Array.Empty<string>(), "",
+        "ask for fewer with limit, narrow the match with object_name, or ask for one object by an exact object_name");
+
+    private static SummarySection NamedSection(string name) => SummarySections.First(s => s.Name == name);
+
+    /// <summary>
+    /// The sections an exact object's answer is cut by (#10086), the first cut last: the failing compose hours, the object's series,
+    /// then the store's build markers, daily growth and WAL, which that answer carries beside it and the series outranks.
+    /// </summary>
+    internal static readonly IReadOnlyList<SummarySection> ObjectAnswerSections = new[]
+    {
+        NamedSection("query_store_compose"), ObjectSeriesSection, NamedSection("build_changes"), NamedSection("daily_growth"), NamedSection("wal"),
+    };
+
+    /// <summary>The sections an <c>object_kind</c> or partial name list is cut by (#10086), in the same order logic as <see cref="ObjectAnswerSections"/>.</summary>
+    internal static readonly IReadOnlyList<SummarySection> ListAnswerSections = new[]
+    {
+        NamedSection("query_store_compose"), ListObjectsSection, NamedSection("build_changes"), NamedSection("daily_growth"), NamedSection("wal"),
+    };
+
+    /// <summary>
+    /// The rows of an un-enumerated relation answer (#10086), largest first as the lookup returns them, so the rows kept are the leading ones.
+    /// The answer has no store blocks beside it, so this is the only section it is cut by.
+    /// </summary>
+    internal static readonly SummarySection UnenumeratedRelationsSection = new(
+        "relations", new[] { "relations" }, "relations_returned", false, "relations", Array.Empty<string>(), "",
+        "ask for fewer with limit, or give a longer name to narrow the match");
+
+    /// <summary>The sections an un-enumerated relation answer is cut by (#10086).</summary>
+    internal static readonly IReadOnlyList<SummarySection> UnenumeratedAnswerSections = new[] { UnenumeratedRelationsSection };
+
+    /// <summary>The <c>series</c> sentence of <c>budget_note</c> (#10086): the days read, the days that fit, and the oldest day kept.</summary>
+    internal static string ObjectSeriesCutSentence(int read, int kept, System.Text.Json.Nodes.JsonNode? oldestKept) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"series: {read:#,0} daily points were read and {kept:#,0} fit")
+        + (kept > 0 && oldestKept?["day"]?.GetValue<string>() is { } day ? $", the oldest day kept is {day}" : "")
+        + " (a smaller days_back returns a shorter series whole).";
+
+    /// <summary>What <c>view</c> accepts: the summary by name, and each of its row sections.</summary>
+    internal static readonly IReadOnlyList<string> ViewChoices =
+        new[] { SummaryViewName }.Concat(SummarySections.Select(s => s.Name)).ToArray();
+
+    /// <summary>The fields every size answer opens with, which a one-section view keeps beside its section.</summary>
+    private static readonly string[] HeaderKeys = { "as_of", "days_back", "view", "object_kind", "object_name" };
+
+    /// <summary>Cuts the summary down to its header and one section (#10086), and names the section as the view.</summary>
+    internal static void KeepSection(System.Text.Json.Nodes.JsonObject payload, SummarySection section)
+    {
+        var keep = new HashSet<string>(HeaderKeys.Concat(section.ReplyKeys), StringComparer.Ordinal);
+        foreach (var key in payload.Select(p => p.Key).ToList())
+        {
+            if (!keep.Contains(key))
+            {
+                payload.Remove(key);
+            }
+        }
+
+        payload["view"] = section.Name;
+    }
+
+    /// <summary>
+    /// Holds a size answer to <paramref name="budgetBytes"/> by leaving whole rows off its row sections (#10086), and writes
+    /// <c>budget_truncated</c> and <c>budget_note</c> either way. The sections are cut from the END of <paramref name="sections"/>:
+    /// the last one loses rows until the answer fits, and only when it is empty and the answer is still over does the one before it
+    /// lose any. So at most one section is partly cut, every section after it is empty and every section before it is whole. A
+    /// ranked list keeps its leading rows and a series its newest points, and a list's own count and <c>truncated</c> are rewritten
+    /// for the rows kept. The answer is measured as it is written, note included, so the size is exact. When every section is empty
+    /// and the blocks alone are over the budget, that answer is returned: the blocks are never cut. A null budget cuts nothing.
+    /// </summary>
+    internal static string FitToBudget(
+        System.Text.Json.Nodes.JsonObject payload, IReadOnlyList<SummarySection> sections, bool wholeSummary, int? budgetBytes)
+    {
+        var parts = new List<(SummarySection Section, System.Text.Json.Nodes.JsonObject Holder, List<System.Text.Json.Nodes.JsonNode?> Rows, bool ListTruncated)>();
+        foreach (var candidate in sections)
+        {
+            System.Text.Json.Nodes.JsonNode? holder = payload;
+            for (var i = 0; i < candidate.ArrayPath.Length - 1 && holder is not null; i++)
+            {
+                holder = holder[candidate.ArrayPath[i]];
+            }
+
+            if (holder is System.Text.Json.Nodes.JsonObject holderObject
+                && holderObject[candidate.ArrayPath[^1]] is System.Text.Json.Nodes.JsonArray rows
+                && rows.Count > 0)
+            {
+                parts.Add((candidate, holderObject, rows.ToList(), candidate.ReturnedKey is not null && holderObject["truncated"]?.GetValue<bool>() == true));
+            }
+        }
+
+        var kept = parts.Select(p => p.Rows.Count).ToArray();
+
+        string Render()
+        {
+            var cuts = new List<string>();
+            for (var i = 0; i < parts.Count; i++)
+            {
+                var (part, holder, rows, listTruncated) = parts[i];
+                var count = kept[i];
+                var keptRows = (part.KeepNewest ? rows.Skip(rows.Count - count) : rows.Take(count)).ToList();
+                holder[part.ArrayPath[^1]] = new System.Text.Json.Nodes.JsonArray(keptRows.Select(r => r?.DeepClone()).ToArray());
+                if (part.ReturnedKey is not null)
+                {
+                    holder[part.ReturnedKey] = count;
+                    holder["truncated"] = listTruncated || count < rows.Count;
+                }
+
+                if (count < rows.Count)
+                {
+                    cuts.Add(part.CutSentence is { } sentence
+                        ? sentence(rows.Count, count, keptRows.FirstOrDefault())
+                        : SectionCutSentence(part, rows.Count - count, rows.Count, wholeSummary));
+                }
+            }
+
+            payload["budget_truncated"] = cuts.Count > 0;
+            payload["budget_note"] = cuts.Count == 0 ? null : BudgetNote(cuts, wholeSummary, budgetBytes ?? McpResponseBudget.DefaultBytes, sections);
+            return payload.ToJsonString(McpHelpers.JsonOptions);
+        }
+
+        var json = Render();
+        if (budgetBytes is not int budget || System.Text.Encoding.UTF8.GetByteCount(json) <= budget)
+        {
+            return json;
+        }
+
+        for (var i = parts.Count - 1; i >= 0; i--)
+        {
+            kept[i] = 0;
+            json = Render();
+            if (System.Text.Encoding.UTF8.GetByteCount(json) > budget)
+            {
+                continue;
+            }
+
+            /* The section fits empty and did not fit whole: the largest count of its rows that fits. */
+            var low = 1;
+            var high = parts[i].Rows.Count - 1;
+            while (low <= high)
+            {
+                var middle = low + ((high - low) / 2);
+                kept[i] = middle;
+                if (System.Text.Encoding.UTF8.GetByteCount(Render()) <= budget)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle - 1;
+                }
+            }
+
+            kept[i] = low - 1;
+            return Render();
+        }
+
+        return json;
+    }
+
+    /// <summary>One section's sentence in <c>budget_note</c> (#10086): how many of its rows were left out, and the call that returns them.</summary>
+    internal static string SectionCutSentence(SummarySection section, int leftOut, int total, bool wholeSummary) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"{section.Name}: {leftOut:#,0} of {total:#,0} {section.Noun} left out{(section.KeepNewest && leftOut < total ? ", the oldest" : "")} (")
+        + (wholeSummary ? $"view \"{section.Name}\" returns the section alone{section.NarrowerCall}" : section.OwnNarrowerCall)
+        + ").";
+
+    /// <summary>The <c>budget_note</c> of a cut answer (#10086), in the wording <see cref="McpResponseBudget.PageCutNote(int, int, string, string)"/> uses.</summary>
+    internal static string BudgetNote(
+        IReadOnlyList<string> cuts, bool wholeSummary, int budgetBytes = McpResponseBudget.DefaultBytes, IReadOnlyList<SummarySection>? order = null) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"TRUNCATED: the answer is over the {budgetBytes:#,0}-byte response budget, so whole rows were left off ")
+        + (wholeSummary
+            ? "the end of the summary's section order (" + string.Join(", ", SummarySections.Select(s => s.Name)) + "). "
+            : order is { Count: > 1 }
+                ? "the end of the answer's section order (" + string.Join(", ", order.Select(s => s.Name)) + "). "
+                : "the end of the section. ")
+        + string.Join(" ", cuts);
 
     /// <summary>The live crash counters for a background_job row, found by the <c>[job_id]</c> suffix <see cref="StoreSelfMetrics.BackgroundJobObjectNameSql"/> ends the name with.</summary>
     private static DarlingStoreJobCrashReader.StoreJobCrash? CrashFor(

@@ -169,7 +169,8 @@ public sealed record InvestigationFeedbackRow(
 
 /// <summary>
 /// One reported request with the feedback people gave it, for a feedback list. <see cref="ReportVerdict"/>,
-/// <see cref="RootCause"/> and <see cref="Summary"/> are the agent's report.
+/// <see cref="RootCause"/> and <see cref="Summary"/> are the agent's report. <see cref="Corrections"/> are the dated corrections the agent
+/// added to it afterwards (#10245), oldest first; null or empty when there are none.
 /// </summary>
 public sealed record InvestigationFeedbackListRow(
     Guid RequestId,
@@ -182,7 +183,8 @@ public sealed record InvestigationFeedbackListRow(
     string ReportVerdict,
     string RootCause,
     string? Summary,
-    IReadOnlyList<InvestigationFeedbackRow> Feedback);
+    IReadOnlyList<InvestigationFeedbackRow> Feedback,
+    IReadOnlyList<InvestigationReportCorrection>? Corrections = null);
 
 /// <summary>
 /// How often one alert family's investigations were false positives (#5913). A request counts when it holds a report.

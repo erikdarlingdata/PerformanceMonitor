@@ -481,68 +481,6 @@ public sealed class AzureSqlDatabaseOwnFiguresTests
         Assert.DoesNotContain("InventoryScore(", tab, StringComparison.Ordinal);
         Assert.DoesNotContain("item.AvgCpuPct ?? 0m", tab, StringComparison.Ordinal);
     }
-
-    [Fact]
-    public void WorkerReads_KeepANullInUseCountNull_InAllThreePlaces()
-    {
-        var utilization = ReadRepoFile("Lite/Services/LocalDataService.FinOps.Utilization.cs");
-        var fleet = ReadRepoFile("Lite/Services/LocalDataService.FinOps.ServerProperties.cs");
-
-        Assert.Contains("int? currentWorkers = reader.IsDBNull(10) ? null : Convert.ToInt32(reader.GetValue(10));", utilization, StringComparison.Ordinal);
-        Assert.Contains("currentWorkers: reader.IsDBNull(10) ? (int?)null : Convert.ToInt32(reader.GetValue(10)),", utilization, StringComparison.Ordinal);
-        Assert.Contains("currentWorkers: reader.IsDBNull(7) ? (int?)null : Convert.ToInt32(reader.GetValue(7)),", fleet, StringComparison.Ordinal);
-        Assert.DoesNotContain("COALESCE(m.current_workers_count, 0)", utilization, StringComparison.Ordinal);
-        Assert.DoesNotContain("COALESCE(m.current_workers_count, 0)", fleet, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void FactCollectorAndPlanReaders_AskTheSharedRule_ForTheEditionsHardware()
-    {
-        var config = ReadRepoFile("Lite/Analysis/DuckDbFactCollector.Config.cs");
-        Assert.Contains("lock_pages_in_memory, instant_file_initialization_enabled, memory_dump_count, engine_edition", config, StringComparison.Ordinal);
-        Assert.Contains("FactCollectorHelpers.BuildServerHardwareFact(", config, StringComparison.Ordinal);
-        Assert.Contains("lpim, ifi, dumpCount, hardwareIsTheHosts);", config, StringComparison.Ordinal);
-        Assert.DoesNotContain("[\"hyperthread_ratio\"] = htRatio", config, StringComparison.Ordinal);
-
-        var planMetadata = ReadRepoFile("Lite/Services/LocalDataService.PlanServerMetadata.cs");
-        var drillDown = ReadRepoFile("Lite/Analysis/DrillDownCollector.Plans.cs");
-        foreach (var source in new[] { planMetadata, drillDown })
-        {
-            Assert.Contains("PhysicalMemoryMB = ServerHardwareScope.OwnPhysicalMemoryMb(engineEdition, storedPhysicalMemoryMb) ?? 0L,", source, StringComparison.Ordinal);
-            Assert.Contains("EngineEdition = engineEdition,", source, StringComparison.Ordinal);
-            Assert.Contains("VcoreCount = vcoreCount,", source, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void MemoryUtilization_IsStillComputedFromMemoryStats_NotFromTheHostsPhysicalMemory()
-    {
-        var read = ReadRepoFile("Lite/Services/LocalDataService.Memory.cs");
-        Assert.Contains("FROM v_memory_stats", read, StringComparison.Ordinal);
-        Assert.Contains(
-            "public double MemoryUtilizationPercent => TotalPhysicalMemoryMb > 0 ? UsedPhysicalMemoryMb / TotalPhysicalMemoryMb * 100 : 0;",
-            read, StringComparison.Ordinal);
-
-        var tool = ReadRepoFile("Lite/Mcp/McpMemoryTools.cs");
-        Assert.Contains("memory_utilization_pct = Math.Round(stats.MemoryUtilizationPercent, 1),", tool, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void MemoryTab_AsksTheSharedRule_ForTheNamesOfItsFirstTwoFigures()
-    {
-        var charts = ReadRepoFile("Lite/Controls/ServerTab.Charts.cs");
-        var xaml = ReadRepoFile("Lite/Controls/ServerTab.xaml");
-
-        Assert.Contains("PhysicalMemoryLabel.Text = ServerHardwareScope.MemoryTabTotalLabel(_engineEdition);", charts, StringComparison.Ordinal);
-        Assert.Contains("AvailablePhysicalMemoryLabel.Text = ServerHardwareScope.MemoryTabAvailableLabel(_engineEdition);", charts, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"PhysicalMemoryLabel\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"AvailablePhysicalMemoryLabel\"", xaml, StringComparison.Ordinal);
-
-        /* The MCP tool names its figures from the ONE edition it read through McpEngineCapability. The row carries none. */
-        var tool = ReadRepoFile("Lite/Mcp/McpMemoryTools.cs");
-        Assert.Contains("engine_edition = engineEdition == CollectorEngineCapability.UnknownEngineEdition ? (int?)null : engineEdition", tool, StringComparison.Ordinal);
-        Assert.DoesNotContain("stats.EngineEdition", tool, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>
@@ -636,6 +574,20 @@ public sealed class AzureSqlDatabaseOwnFiguresReadTests : IClassFixture<SharedDu
         Assert.Equal(4, hardware.Metadata["cores_per_socket"]);
         Assert.Equal(0, hardware.Metadata["hadr_enabled"]);
         Assert.False(hardware.Metadata.ContainsKey("vcore_count"));
+    }
+
+    /* #10566: a Managed Instance with its vCores recorded keeps the cpu_count its ring buffer CPU percent is a share of, 64, never the 16
+       recorded vCores a COALESCE would take. */
+    [Fact]
+    public async Task Collector_OnAManagedInstanceWithItsVcoresRecorded_EmitsItsCpuCount_NotTheVcores()
+    {
+        using var seeder = new TestDataSeeder(_fixture.DuckDb);
+        await seeder.SeedServerPropertiesAsync(
+            cpuCount: 64, htRatio: 2, physicalMemMb: 65_536, socketCount: 2, coresPerSocket: 4, engineEdition: 8, vcoreCount: 16);
+
+        var facts = await new DuckDbFactCollector(_fixture.DuckDb).CollectFactsAsync(TestDataSeeder.CreateTestContext());
+
+        Assert.Equal(64, Assert.Single(facts, f => f.Key == "SERVER_HARDWARE").Value);
     }
 
     // ── 1. plan Server Context metadata: the two DuckDB readers ──

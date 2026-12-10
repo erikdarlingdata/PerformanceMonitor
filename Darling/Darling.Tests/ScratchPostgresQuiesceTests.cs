@@ -30,7 +30,7 @@ public sealed class ScratchPostgresQuiesceLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live scratch-quiesce test (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, scheduler: true);
         using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
@@ -111,7 +111,7 @@ public sealed class ScratchPostgresQuiesceLiveTests
         var tag = "w5549-" + Guid.NewGuid().ToString("N")[..12];
         var tagged = new NpgsqlConnectionStringBuilder(baseConnectionString) { ApplicationName = tag }.ConnectionString;
 
-        var scratch = await ScratchPostgres.CreateAsync(tagged, ct);
+        var scratch = await ScratchPostgres.CreateAsync(tagged, ct, scheduler: true);
         await scratch.DisposeAsync();
 
         await using var probe = new NpgsqlConnection(baseConnectionString);

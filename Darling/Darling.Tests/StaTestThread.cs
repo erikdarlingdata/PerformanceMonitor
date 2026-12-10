@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 /// <summary>
@@ -155,6 +156,47 @@ internal static class StaTestThread
     }
 
     /// <summary>
+    /// #10145: for a body that sized content with <c>Measure</c> and <c>Arrange</c> and never showed it, so nothing in it ever loads or unloads and the accessible-name
+    /// text watchers <see cref="AccessibleNames"/> put on its tabs, rows and cells stay on the thread. Raises <c>Unloaded</c> on every element under <paramref name="root"/>
+    /// (visual and logical trees), as closing a shown window would, once the body's checks are made.
+    /// </summary>
+    internal static void UnloadTree(DependencyObject root)
+    {
+        var seen = new HashSet<DependencyObject>();
+        var pending = new Stack<DependencyObject>();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            var node = pending.Pop();
+            if (!seen.Add(node))
+            {
+                continue;
+            }
+
+            if (node is FrameworkElement element)
+            {
+                element.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
+            }
+
+            if (node is System.Windows.Media.Visual or System.Windows.Media.Media3D.Visual3D)
+            {
+                for (var i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(node); i++)
+                {
+                    pending.Push(System.Windows.Media.VisualTreeHelper.GetChild(node, i));
+                }
+            }
+
+            foreach (var child in LogicalTreeHelper.GetChildren(node))
+            {
+                if (child is DependencyObject dependencyChild)
+                {
+                    pending.Push(dependencyChild);
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// #8289: how a test shows a window. A test window exists so WPF lays out and renders its content; no person looks at it. Shown with WPF's
     /// defaults, each one landed on the developer's screen at the default cascade position with a taskbar button and took keyboard focus: a run of
     /// the 89 WPF classes of Darling.Tests put 143 windows on screen (median 76 ms each) and took the foreground 144 times, so typing in the editor
@@ -194,6 +236,102 @@ internal static class StaTestThread
         window.ShowInTaskbar = false;
         ShowUnactivated(window);
     }
+
+    /// <summary>
+    /// #10515: shows a window off screen (<see cref="ShowOffScreen"/>) and lays its content out at the content area a window of
+    /// <paramref name="outer"/> gets, whatever the desktop is. Windows clamps a shown window to the desktop, so on a desktop smaller than
+    /// <paramref name="outer"/> the shown window and everything in it come up smaller than the test asked for (an 800x600 desktop gives a
+    /// 980 px wide window 820 px). The frame is the window's non-client size: its window rectangle less its client rectangle, read from its
+    /// handle after the show and a first layout pass and converted to device-independent units. That is the size the window's own measure
+    /// and arrange take off its outer size. It stays the same when the window is clamped, and no content can change it. The content is
+    /// given <paramref name="outer"/> less that frame, less its own margin. On a desktop that holds <paramref name="outer"/> that is the size
+    /// the content gets anyway. Returns the frame, for <see cref="LayOutAt"/>, and the content area. A frame below zero, or not smaller than
+    /// <paramref name="outer"/>, fails the test with a message naming the window type.
+    /// </summary>
+    internal static (Size Frame, Size Area) ShowAt(Window window, Size outer)
+    {
+        window.Width = outer.Width;
+        window.Height = outer.Height;
+        ShowOffScreen(window);
+        LayOutPass(window);
+        var read = NonClientFrame(window);
+        Assert.True(
+            read.X >= 0 && read.X < outer.Width && read.Y >= 0 && read.Y < outer.Height,
+            $"ShowAt: the {window.GetType().Name} window's frame, read from its handle, is {read.X:0.##} x {read.Y:0.##}. "
+            + $"A frame is zero or more and smaller than the outer size, {outer.Width:0.##} x {outer.Height:0.##}, in each dimension (#10515).");
+        var frame = new Size(read.X, read.Y);
+        return (frame, LayOutAt(window, outer, frame));
+    }
+
+    /// <summary>
+    /// #10515: resizes a window shown with <see cref="ShowAt"/> to <paramref name="outer"/> and gives its content the content area that size
+    /// leaves inside <paramref name="frame"/> (the frame <see cref="ShowAt"/> read from the window's handle), less the content's own margin,
+    /// then lets it settle. The frame is not read again: a window's non-client size does not depend on its outer size. Returns the content
+    /// area. A window whose content is not a <see cref="FrameworkElement"/> fails the test with a message naming the window type.
+    /// </summary>
+    internal static Size LayOutAt(Window window, Size outer, Size frame)
+    {
+        window.Width = outer.Width;
+        window.Height = outer.Height;
+        var area = new Size(outer.Width - frame.Width, outer.Height - frame.Height);
+        var root = window.Content as FrameworkElement
+            ?? throw new InvalidOperationException(
+                $"LayOutAt: the {window.GetType().Name} window's content is {(window.Content is null ? "null" : $"a {window.Content.GetType().Name}")}, "
+                + "not a FrameworkElement, so it cannot be given the content area (#10515).");
+        root.Width = Math.Max(0, area.Width - root.Margin.Left - root.Margin.Right);
+        root.Height = Math.Max(0, area.Height - root.Margin.Top - root.Margin.Bottom);
+        LayOutPass(window);
+        return area;
+    }
+
+    private static void LayOutPass(Window window)
+    {
+        Step("LayOutPass: the layout pass before the idle frame");
+        window.UpdateLayout();
+        WaitForIdle(window.Dispatcher, IdleLimit);
+        Step("LayOutPass: the layout pass after the idle frame");
+        window.UpdateLayout();
+    }
+
+    /// <summary>
+    /// #10515: a shown window's non-client size, its window rectangle less its client rectangle, in device-independent units. It comes from
+    /// the window's handle, so the content's own size cannot reach it. A <see cref="Vector"/>, not a <see cref="Size"/>, so a negative
+    /// reading reaches the check in <see cref="ShowAt"/> instead of the <see cref="Size"/> constructor's exception.
+    /// </summary>
+    private static Vector NonClientFrame(Window window)
+    {
+        var handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+        var name = window.GetType().Name;
+        Assert.True(handle != IntPtr.Zero, $"ShowAt: the {name} window has no handle after its show (#10515).");
+        Assert.True(
+            GetWindowRect(handle, out var outerRect),
+            $"ShowAt: GetWindowRect failed for the {name} window, error {System.Runtime.InteropServices.Marshal.GetLastPInvokeError()} (#10515).");
+        Assert.True(
+            GetClientRect(handle, out var clientRect),
+            $"ShowAt: GetClientRect failed for the {name} window, error {System.Runtime.InteropServices.Marshal.GetLastPInvokeError()} (#10515).");
+        var source = PresentationSource.FromVisual(window)
+            ?? throw new InvalidOperationException($"ShowAt: the {name} window has no presentation source after its show (#10515).");
+        var width = outerRect.Right - outerRect.Left - clientRect.Right + clientRect.Left;
+        var height = outerRect.Bottom - outerRect.Top - clientRect.Bottom + clientRect.Top;
+        return source.CompositionTarget.TransformFromDevice.Transform(new Vector(width, height));
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr hWnd, out NativeRect rect);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool GetClientRect(IntPtr hWnd, out NativeRect rect);
 
     private static void ShowUnactivated(Window window)
     {
@@ -288,8 +426,12 @@ internal sealed class StaHost
     /// #7600: how long the render engine start-up ahead of the first body may take before the calling test fails naming the start-up. Separate from
     /// <see cref="HangGuard"/>, which a host's own test shortens to prove the guard on a body: the start-up costs seconds on a cold runner, so a body
     /// guard of 300 ms must never have to cover it. Settable so a test can force the overrun.
+    /// <para>#10461: 420 s. The start takes 0.1 s to 12.5 s on a green hosted leg, and on 12-04 two hosted starts took 192 s and 274 s and then returned.
+    /// 420 s clears the slowest by more than 1.5 times. A leg runs a Darling.Tests process and then a Lite.Tests process, each paying its own start, so
+    /// two starts at the guard (840 s) and the slowest green leg's test step (1,018 s) still end inside the step's 32 minutes (1,920 s). A start that
+    /// never returns still trips the guard, at 420 s.</para>
     /// </summary>
-    internal TimeSpan StartUpGuard { get; set; } = TimeSpan.FromSeconds(180);
+    internal TimeSpan StartUpGuard { get; set; } = TimeSpan.FromSeconds(420);
 
     /// <summary>
     /// #8433: whether this host's start-up creates the process's <see cref="Application"/> on its own thread, ahead of the first body, so the theme
@@ -305,6 +447,13 @@ internal sealed class StaHost
     /// it, the window shows and closes in 0 ms, inside even a 1 ms guard. Null for the suites' shared host.
     /// </summary>
     internal ManualResetEventSlim? StartUpHold { get; init; }
+
+    /// <summary>
+    /// #10145: how the guard reads the watcher count, on the host thread, before a body and after its drain. The suites' shared host reads the real
+    /// <see cref="AccessibleNames.WatcherCount"/>. A host's own test gives a reader it moves by hand, to prove the guard fails a body that leaves the
+    /// count up without a product path that leaks one (#10148 closed the last).
+    /// </summary>
+    internal Func<int> WatcherCount { get; init; } = () => AccessibleNames.WatcherCount;
 
     /* A SemaphoreSlim, not a Monitor: a test may be async, so the releasing thread is not promised to be the taking one. */
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -492,12 +641,15 @@ internal sealed class StaHost
     private async Task Job(Func<Task> body, Action<ExceptionDispatchInfo> fail)
     {
         t_running = this;
+        var watchersBefore = WatcherCount();
+        var bodyFailed = false;
         try
         {
             await body();
         }
         catch (Exception ex)
         {
+            bodyFailed = true;
             fail(ExceptionDispatchInfo.Capture(ex));
         }
 
@@ -508,6 +660,12 @@ internal sealed class StaHost
             Step("the host's drain after the body: closing leftover windows, then waiting for application idle");
             CloseLeftoverWindows();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+
+            /* #10145: a body that failed on its own may have stopped before its cleanup, so its leftovers are not judged. */
+            if (!bodyFailed)
+            {
+                StaWatcherGuard.Judge(watchersBefore, WatcherCount(), CurrentTestClass());
+            }
         }
         catch (Exception ex)
         {
@@ -555,6 +713,8 @@ internal sealed class StaHost
                 + "That body has not returned yet (#6632), and a later test runs once it does (#7600).");
         }
     }
+
+    private static string? CurrentTestClass() => TestContext.Current.TestClass?.TestClassName;
 
     private static string CurrentTestName() => TestContext.Current.Test?.TestDisplayName ?? "(test name unavailable)";
 
@@ -819,5 +979,35 @@ internal sealed class StaHost
                 gate.Release();
             }
         }
+    }
+}
+
+/// <summary>
+/// #10145: state a WPF body leaves on the shared STA thread stays there for every body after it, so a later test that reads that state as an
+/// absolute count passes or fails with the class order. <see cref="AccessibleNames.WatcherCount"/> is such state: it is per thread, rises when a
+/// row or cell is first sized, and falls only when that element unloads. A tab laid out with <c>Measure</c> and <c>Arrange</c> and no window never
+/// loads, so never unloads, and its watchers stay (583 from one picker class, which turned #10142 red). <see cref="Judge"/> runs on the host
+/// thread after each body and its drain and fails the test that raised the count. The fix is to host the content in a <c>Window</c> and close it,
+/// or to unload what the body sized. A test class that has to leave watchers for a reason goes on <see cref="Allowed"/>, with the reason.
+/// </summary>
+internal static class StaWatcherGuard
+{
+    /// <summary>Test class names (as xunit reports them) that may leave watchers on the shared thread, each with why.</summary>
+    internal static readonly Dictionary<string, string> Allowed = new(StringComparer.Ordinal)
+    {
+    };
+
+    internal static void Judge(int before, int after, string? testClass, IReadOnlyDictionary<string, string>? allowed = null)
+    {
+        if (after <= before || (testClass is not null && (allowed ?? Allowed).ContainsKey(testClass)))
+        {
+            return;
+        }
+
+        throw new InvalidOperationException(
+            $"This WPF test body left {after - before} accessible-name text watchers on the shared STA thread ({before} before, {after} after its drain) (#10145). "
+            + "They stay for every test that runs after it, and a test that reads the count as an absolute number then depends on class order. "
+            + "Host the content in a Window and Close it in a finally, or raise Unloaded on what the body sized, so the count returns to where it started. "
+            + "A test that must leave them goes on StaWatcherGuard.Allowed with the reason.");
     }
 }

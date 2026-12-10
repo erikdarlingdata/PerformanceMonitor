@@ -78,7 +78,7 @@ public partial class ViewerServerTab
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in place of the driver's text. */
-            LatestSnapshotIndicator.Text = ViewerRefreshFailure.Report($"{_server.DisplayName}: Active Queries", null, clock.ElapsedMilliseconds, ex);
+            LatestSnapshotIndicator.Text = ViewerRefreshFailure.Report($"{_server.DisplayName}: Active Queries", null, clock.ElapsedMilliseconds, ex, hasRange: true);
         }
     }
 
@@ -101,7 +101,7 @@ public partial class ViewerServerTab
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in place of the driver's text. */
-            LongQueriesDisabledWarning.Text = ViewerRefreshFailure.Report($"{_server.DisplayName}: Long Query Completions", null, clock.ElapsedMilliseconds, ex);
+            LongQueriesDisabledWarning.Text = ViewerRefreshFailure.Report($"{_server.DisplayName}: Long Query Completions", null, clock.ElapsedMilliseconds, ex, hasRange: true);
             LongQueriesDisabledWarning.Visibility = Visibility.Visible;
         }
     }

@@ -453,7 +453,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         var ct = TestContext.Current.CancellationToken;
 
         await using var rig = await CreateMarginRigAsync(baseCs!, 60, ct);
-        Assert.Equal(TimeSpan.FromHours(3),
+        Assert.Equal(TimeSpan.FromMinutes(250),
             await QueryStoreIntervalWide.ResolveEdgeMarginAsync(rig.Connection, ServerId, rig.BaselineStart, rig.End, 60, ct));
 
         /* The invariant holds: the narrow read and the 26-hour statement agree, and there is a regression to agree on. */

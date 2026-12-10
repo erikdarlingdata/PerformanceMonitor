@@ -125,9 +125,20 @@ SELECT EXISTS (
     /// </summary>
     internal static readonly int HourlyLists = (int)DarlingMcpFindDatabaseTools.LookBack.TotalHours - 1;
 
-    /// <summary>The <see cref="McpDatabaseNameSource"/> the host registers: the store is the request's <see cref="NpgsqlDataSource"/>.</summary>
-    public static async Task<McpDatabaseNameLookup?> CandidatesAsync(
-        IServiceProvider? services, string? serverName, string databaseName, bool changesState, CancellationToken cancellationToken)
+    /// <summary>
+    /// The <see cref="McpDatabaseNameSource"/> the service's host registers: the store is the request's <see cref="NpgsqlDataSource"/>, and
+    /// each statement has <see cref="McpDatabaseNameFilter.LookupDeadline"/>.
+    /// </summary>
+    public static Task<McpDatabaseNameLookup?> CandidatesAsync(
+        IServiceProvider? services, string? serverName, string databaseName, bool changesState, CancellationToken cancellationToken) =>
+        CandidatesAsync(services, serverName, databaseName, changesState, McpDatabaseNameFilter.LookupDeadline, cancellationToken);
+
+    /// <summary>
+    /// The same lookup with each statement given <paramref name="lookupDeadline"/>, the deadline the host's filter gives the whole lookup, so
+    /// no statement ends before the filter stops waiting (#10556).
+    /// </summary>
+    internal static async Task<McpDatabaseNameLookup?> CandidatesAsync(
+        IServiceProvider? services, string? serverName, string databaseName, bool changesState, TimeSpan lookupDeadline, CancellationToken cancellationToken)
     {
         if (services?.GetService<NpgsqlDataSource>() is not { } postgres)
         {
@@ -137,28 +148,30 @@ SELECT EXISTS (
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(
             postgres, serverName, cancellationToken, changesState ? NameClash.Refuse : NameClash.StoredNameWins).ConfigureAwait(false);
         return error is null
-            ? await CandidatesAsync(postgres, resolved.ServerId, databaseName, DateTime.UtcNow, cancellationToken).ConfigureAwait(false)
+            ? await CandidatesAsync(postgres, resolved.ServerId, databaseName, DateTime.UtcNow, cancellationToken, lookupDeadline).ConfigureAwait(false)
             : null;
     }
 
     /// <summary>
     /// The read itself, for one resolved server: null for no list, empty for a list without the name, else the newest list's
-    /// spellings of it plus the given spelling when an earlier hourly list holds it. The time is the newest list's.
+    /// spellings of it plus the given spelling when an earlier hourly list holds it. The time is the newest list's. Each statement has
+    /// <paramref name="lookupDeadline"/>, <see cref="McpDatabaseNameFilter.LookupDeadline"/> when none is given.
     /// </summary>
     internal static async Task<McpDatabaseNameLookup?> CandidatesAsync(
-        NpgsqlDataSource postgres, int serverId, string databaseName, DateTime nowUtc, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, string databaseName, DateTime nowUtc, CancellationToken cancellationToken, TimeSpan? lookupDeadline = null)
     {
+        var timeoutSeconds = StatementSeconds(lookupDeadline ?? McpDatabaseNameFilter.LookupDeadline);
         var floor = nowUtc - DarlingMcpFindDatabaseTools.LookBack;
         foreach (var (candidatesSql, seenSql) in new[] { (CandidatesSql, SeenSql), (PgCandidatesSql, PgSeenSql) })
         {
-            if (await ReadAsync(postgres, candidatesSql, serverId, floor, databaseName, cancellationToken).ConfigureAwait(false) is not { } list)
+            if (await ReadAsync(postgres, candidatesSql, serverId, floor, databaseName, timeoutSeconds, cancellationToken).ConfigureAwait(false) is not { } list)
             {
                 continue;
             }
 
             var (names, taken) = list;
             if (names.Count > 0 && !names.Contains(databaseName, StringComparer.Ordinal)
-                && await SeenAsync(postgres, seenSql, serverId, floor, databaseName, cancellationToken).ConfigureAwait(false))
+                && await SeenAsync(postgres, seenSql, serverId, floor, databaseName, timeoutSeconds, cancellationToken).ConfigureAwait(false))
             {
                 names.Add(databaseName);
             }
@@ -169,10 +182,13 @@ SELECT EXISTS (
         return null;
     }
 
-    private static NpgsqlCommand Command(NpgsqlDataSource postgres, string sql, int serverId, DateTime floor, string databaseName)
+    /// <summary>A statement's timeout for a lookup given <paramref name="lookupDeadline"/>: whole seconds, rounded up, at least one (Npgsql reads 0 as none).</summary>
+    internal static int StatementSeconds(TimeSpan lookupDeadline) => Math.Max(1, (int)Math.Ceiling(lookupDeadline.TotalSeconds));
+
+    private static NpgsqlCommand Command(NpgsqlDataSource postgres, string sql, int serverId, DateTime floor, string databaseName, int timeoutSeconds)
     {
         var command = postgres.CreateCommand(sql);
-        command.CommandTimeout = (int)McpDatabaseNameFilter.LookupDeadline.TotalSeconds;
+        command.CommandTimeout = timeoutSeconds;
         DarlingMcpReadParameters.AddInt(command, serverId);
         DarlingMcpReadParameters.AddTimestamp(command, floor);
         DarlingMcpReadParameters.AddText(command, databaseName);
@@ -180,9 +196,9 @@ SELECT EXISTS (
     }
 
     private static async Task<(List<string> Names, DateTime Taken)?> ReadAsync(
-        NpgsqlDataSource postgres, string sql, int serverId, DateTime floor, string databaseName, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, string sql, int serverId, DateTime floor, string databaseName, int timeoutSeconds, CancellationToken cancellationToken)
     {
-        await using var command = Command(postgres, sql, serverId, floor, databaseName);
+        await using var command = Command(postgres, sql, serverId, floor, databaseName, timeoutSeconds);
 
         List<string>? names = null;
         var taken = default(DateTime);
@@ -201,9 +217,9 @@ SELECT EXISTS (
     }
 
     private static async Task<bool> SeenAsync(
-        NpgsqlDataSource postgres, string sql, int serverId, DateTime floor, string databaseName, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, string sql, int serverId, DateTime floor, string databaseName, int timeoutSeconds, CancellationToken cancellationToken)
     {
-        await using var command = Command(postgres, sql, serverId, floor, databaseName);
+        await using var command = Command(postgres, sql, serverId, floor, databaseName, timeoutSeconds);
         DarlingMcpReadParameters.AddInt(command, HourlyLists);
         return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
     }

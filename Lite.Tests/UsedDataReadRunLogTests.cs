@@ -26,6 +26,7 @@ namespace PerformanceMonitorLite.Tests;
 /// writes the first failure of a run, a count every <see cref="UsedDataReadRunLog.ReportEvery"/> failed reads, and one line when a
 /// read works again. The first group drives the tracker, the second drives the real archival step over a real store whose lock is held.
 /// </summary>
+[Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public sealed class UsedDataReadRunLogTests : IDisposable
 {
     private static readonly HotStoreResetLimit Limit = new(512, HotStoreResetSetting.SourceDefault);

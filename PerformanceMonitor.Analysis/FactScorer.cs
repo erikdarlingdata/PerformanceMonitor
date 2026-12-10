@@ -414,6 +414,9 @@ public class FactScorer
             "TEMPDB_USAGE" => Math.Max(
                 ApplyThresholdFormula(fact.Value, 0.75, 0.90),
                 ScoreTempDbVersionStore(fact)),
+            // #10352: tempdb transaction log usage (gated by #9247 at collection time so small active-VLF
+            // logs with log_reuse_wait_desc = 'NOTHING' and no holder do not emit).
+            "TEMPDB_LOG_USAGE" => ApplyThresholdFormula(fact.Value, 0.75, 0.90),
             _ => 0.0
         };
     }

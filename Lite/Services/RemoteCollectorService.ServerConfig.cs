@@ -24,7 +24,7 @@ public partial class RemoteCollectorService
 {
     /// <summary>
     /// Collects server configuration via the shared <see cref="ServerConfigCollector"/> definition.
-    /// On-load only, not scheduled.
+    /// #10999: runs at connect, hourly (Lite's default schedule row), and on the server tab's manual Refresh.
     /// </summary>
     private Task<int> CollectServerConfigAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(ServerConfigCollector.Instance, server, cancellationToken);

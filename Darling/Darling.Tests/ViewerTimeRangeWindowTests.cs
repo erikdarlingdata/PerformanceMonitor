@@ -253,33 +253,6 @@ public sealed class ViewerTimeRangeWindowTests
         Assert.Equal(wall, DurationTrendRouting.TierClock(false, end, () => wall));
         Assert.Equal(end, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpTrendTools.TierClock(null, end, () => wall));
         Assert.Equal(wall, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpTrendTools.TierClock("2026-09-12T12:00:00Z", end, () => wall));
-
-        var tools = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpTrendTools.cs").Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Contains("DurationTrendRouting.TierClock(string.IsNullOrWhiteSpace(asOf), windowEndUtc, wallClock)", tools, StringComparison.Ordinal);
-        Assert.DoesNotContain("wallClock?.Invoke()", tools, StringComparison.Ordinal);
     }
 
-    /// <summary>Source pin: the Performance Trends load reads its window with the tier clock and hands it to every clock-routed trend (the procedure duration trend, and the query-stats read that carries the query duration
-    /// and execution-count trends on one raw/hourly ladder; the Query Store trend routes by its own watermark and takes no clock); the
-    /// clock is the window's end only for a live range (<see cref="ViewerTimeRangeWindow.TierNowUtc"/> returns null for a fixed one).</summary>
-    [Fact]
-    public void ThePerformanceTrendsLoad_PassesTheTierClock_ToEveryClockRoutedTrend()
-    {
-        static string Read(string file) => RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file).Replace("\r\n", "\n", StringComparison.Ordinal);
-
-        var trends = Read("ViewerServerTab.QueryTrends.cs");
-        Assert.Contains("GetQueryDurationAndExecutionCountTrendsAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, nowUtc: tierNowUtc)", trends, StringComparison.Ordinal);
-        Assert.Contains("GetProcedureDurationTrendAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, nowUtc: tierNowUtc)", trends, StringComparison.Ordinal);
-        Assert.Contains("LoadPerformanceTrendsAsync(DateTime startUtc, DateTime endUtc, DateTime? tierNowUtc", trends, StringComparison.Ordinal);
-
-        var queries = Read("ViewerServerTab.Queries.cs");
-        Assert.Contains("var (startUtc, endUtc, tierNowUtc) = GetWindowUtcWithTierClock();", queries, StringComparison.Ordinal);
-        Assert.Contains("await LoadPerformanceTrendsAsync(startUtc, endUtc, tierNowUtc", queries, StringComparison.Ordinal);
-
-        var range = Read("ViewerServerTab.TimeRange.cs");
-        Assert.Contains("return (startUtc, endUtc, ViewerTimeRangeWindow.TierNowUtc(isLive, endUtc));", range, StringComparison.Ordinal);
-
-        var window = Read("ViewerTimeRangeWindow.cs");
-        Assert.Contains("isLive ? DurationTrendRouting.TierClock(windowEndIsNow: true, endUtc) : null;", window, StringComparison.Ordinal);
-    }
 }

@@ -25,7 +25,8 @@ internal static class MuteRulePatternFields
     internal static bool AllowsDatabase(string? metric) =>
         Any(metric) || metric is "Blocking Detected" or "Blocking Wait Time" or "Deadlocks Detected" or "Long-Running Query" or "Database State" or AlertFamily.ClientTimeoutsMetric;
 
-    internal static bool AllowsWaitType(string? metric) => Any(metric) || metric is "Poison Wait" or "Long-Running Query";
+    /* #10153: Wait Pile-up carries the wait type it fired on (the worst one), the same key the engine mutes on. */
+    internal static bool AllowsWaitType(string? metric) => Any(metric) || metric is "Poison Wait" or "Long-Running Query" or "Wait Pile-up";
 
     internal static bool AllowsQueryText(string? metric) => Any(metric) || metric is "Blocking Detected" or "Blocking Wait Time" or "Long-Running Query";
 

@@ -123,12 +123,35 @@ public sealed class DarlingMcpObjectUsageTools
 
                 if (Array.TrueForAll(sides, s => s.Tables.SnapshotCount == 0 && s.Executions is not { Modules.Count: > 0 } && s.Inventory is null))
                 {
-                    return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "index_object_stats", cancellationToken)
-                        ?? McpHelpers.Status(
-                            "empty",
-                            $"No index/object stats, module executions or object list for database '{database}' on {resolved.DisplayName} since "
-                            + $"{windowStart:yyyy-MM-dd}. Check the name against get_database_sizes: it matches exactly, and an excluded or renamed "
-                            + "database looks the same as one never collected. Index/object stats are collected daily.");
+                    var skipped = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "index_object_stats", cancellationToken)
+                        /* #10202: a newest run that recorded a named skip (the Azure grant a database lacks) is the answer, not a name check. */
+                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "index_object_stats", cancellationToken)
+                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "object_inventory", cancellationToken);
+                    if (skipped is not null)
+                    {
+                        return skipped;
+                    }
+
+                    var empty = McpHelpers.Status(
+                        "empty",
+                        $"No index/object stats, module executions or object list for database '{database}' on {resolved.DisplayName} since "
+                        + $"{windowStart:yyyy-MM-dd}. Check the name against get_database_sizes: it matches exactly, and an excluded or renamed "
+                        + "database looks the same as one never collected. Index/object stats are collected daily.");
+
+                    /* #10250: a server where neither collector has a run ever logged looked at nothing, so the empty answer is unavailable. The empty arm
+                       above also covers the object list, so a run of object_inventory means the server was looked at and the name check
+                       (a misspelled database) is the useful answer: it stays empty. A failed probe gives no verdict, so the empty answer stands. Lite's
+                       twin has no object_inventory collector and asks index_object_stats alone. */
+                    var indexAnswer = await DarlingRuntimePrecondition.NeverRanAsync(
+                        postgres, resolved.ServerId, resolved.DisplayName, "index_object_stats", empty, cancellationToken);
+                    if (McpHelpers.IsEmptyEnvelope(indexAnswer))
+                    {
+                        return indexAnswer;
+                    }
+
+                    var inventoryAnswer = await DarlingRuntimePrecondition.NeverRanAsync(
+                        postgres, resolved.ServerId, resolved.DisplayName, "object_inventory", empty, cancellationToken);
+                    return McpHelpers.IsEmptyEnvelope(inventoryAnswer) ? inventoryAnswer : indexAnswer;
                 }
 
                 evidence = new ObjectUsageEvidence(windowStart, nowUtc, sides);

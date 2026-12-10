@@ -3654,21 +3654,30 @@ public sealed class DarlingStoreUpgradeTests
     }
 
     /// <summary>
-    /// A live process whose image is named postgres (the stand-in program on Windows, a copy of /bin/sleep
-    /// elsewhere, either one idling for a minute), which is all the liveness check can see of a real postmaster. Killed on dispose.
+    /// A live process whose image is named postgres, idling for up to a minute, which is all the liveness check can see of a real
+    /// postmaster: the stand-in program on Windows, a copy of /bin/sleep on macOS, and a copy of /bin/bash on Linux that waits in a
+    /// builtin read on a pipe nothing writes to. Not /bin/sleep on Linux: on Ubuntu 26.04 it is the uutils multicall binary, which
+    /// picks its tool by its own file name, so a copy named postgres exits at once with "unknown program". The read is a builtin, so
+    /// the shell starts no child, and killing it leaves nothing behind. A stand-in that has already exited throws here, naming the
+    /// stand-in, so a fixture that cannot run on the machine never reads as a product result. Killed on dispose.
     /// </summary>
     private static ProcessHandle StartProcessNamedPostgres(string directory)
     {
         Directory.CreateDirectory(directory);
         var windows = OperatingSystem.IsWindows();
+        var linux = OperatingSystem.IsLinux();
         var image = Path.Combine(directory, windows ? "postgres.exe" : "postgres");
+        string standin;
         if (windows)
         {
             StandinProcess.CopyTo(directory, "postgres.exe");
+            standin = "a copy of Darling.Tests.Standin";
         }
         else
         {
-            File.Copy("/bin/sleep", image, overwrite: true);
+            var source = linux ? "/bin/bash" : "/bin/sleep";
+            File.Copy(source, image, overwrite: true);
+            standin = "a copy of " + source;
         }
 
         if (OperatingSystem.IsMacOS())
@@ -3677,15 +3686,46 @@ public sealed class DarlingStoreUpgradeTests
             sign!.WaitForExit();
         }
 
-        var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(image, windows ? StandinProcess.SleepArguments(60) : "60")
+        var start = new System.Diagnostics.ProcessStartInfo(image)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-        }) ?? throw new InvalidOperationException("Could not start " + image);
+        };
+        if (linux)
+        {
+            /* The pipe on stdin stays open, unwritten, until the process is disposed, so the read waits out its 60 s. BASH_ENV
+               is dropped so no startup file runs before it. */
+            start.ArgumentList.Add("-c");
+            start.ArgumentList.Add("read -t 60");
+            start.RedirectStandardInput = true;
+            start.Environment.Remove("BASH_ENV");
+        }
+        else
+        {
+            start.Arguments = windows ? StandinProcess.SleepArguments(60) : "60";
+        }
+
+        var process = System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException("Could not start " + image);
+
+        /* A stand-in that cannot run exits within milliseconds of its start, and one that works idles for a minute, so this
+           wait never fails a working stand-in. */
+        if (process.WaitForExit(StandinSettleMilliseconds))
+        {
+            var error = process.StandardError.ReadToEnd().Trim();
+            var code = process.ExitCode;
+            process.Dispose();
+            throw new InvalidOperationException(
+                $"The stand-in postmaster ({standin}, started as {image}) exited at once with code {code} and stderr '{error}'. "
+                + "A test that needs a live process named postgres cannot run on this machine with that stand-in.");
+        }
+
         return new ProcessHandle(process);
     }
+
+    /// <summary>How long <see cref="StartProcessNamedPostgres"/> watches its stand-in for an exit before handing it to the test.</summary>
+    private const int StandinSettleMilliseconds = 500;
 
     private sealed class ProcessHandle(System.Diagnostics.Process process) : IDisposable
     {

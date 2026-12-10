@@ -123,6 +123,94 @@ public sealed class PlanCorrectionBudgetLiveTests
         }
     }
 
+    /// <summary>#10845: query_id narrows the recommendation rows in the read, before the row limit, so an old row past the default page is
+    /// the whole answer, and the payload echoes it. An id that matches no row lists no recommendation beside the per-database automatic
+    /// tuning state, which ignores it, and an id below 1 is refused.</summary>
+    [Fact]
+    public async Task QueryId_NarrowsTheRowsBeforeTheLimit_AnUnmatchedIdListsNone_AndZeroIsRefused()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live plan-correction query_id test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await SeedAsync(connection, ct);
+
+            /* Row 3 is the fourth oldest of 51, so the default page of 25 newest rows does not hold it. */
+            const long oldQueryId = 1_000_000_003L;
+            var narrowed = await DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, ServerName, query_id: oldQueryId, cancellationToken: ct);
+            Assert.False(McpHelpers.IsErrorEnvelope(narrowed), narrowed);
+            using (var doc = JsonDocument.Parse(narrowed))
+            {
+                var root = doc.RootElement;
+                var row = Assert.Single(root.GetProperty("recommendations").EnumerateArray());
+                Assert.Equal(oldQueryId, row.GetProperty("query_id").GetInt64());
+                Assert.Equal(1, root.GetProperty("recommendations_returned").GetInt32());
+                Assert.False(root.GetProperty("truncated").GetBoolean());
+                Assert.Equal(oldQueryId, root.GetProperty("query_id").GetInt64());
+                Assert.Equal(4, root.GetProperty("automatic_tuning").GetArrayLength());
+                Assert.Equal(JsonValueKind.Null, root.GetProperty("query_id_note").ValueKind);
+            }
+
+            var unmatched = await DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, ServerName, query_id: 42, cancellationToken: ct);
+            Assert.False(McpHelpers.IsErrorEnvelope(unmatched), unmatched);
+            using (var doc = JsonDocument.Parse(unmatched))
+            {
+                var root = doc.RootElement;
+                Assert.Equal(0, root.GetProperty("recommendations").GetArrayLength());
+                Assert.Equal(0, root.GetProperty("recommendations_returned").GetInt32());
+                Assert.Equal(4, root.GetProperty("automatic_tuning").GetArrayLength());
+                Assert.Equal("No plan correction rows matched query_id 42 in the window.", root.GetProperty("query_id_note").GetString());
+            }
+
+            /* A database with no tuning state either is the empty answer, and its message names the query_id too. */
+            using (var doc = JsonDocument.Parse(await DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, ServerName, query_id: 42, database_name: "no_such_db", cancellationToken: ct)))
+            {
+                Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+                Assert.Equal("No plan correction rows matched query_id 42 for the database no_such_db in the window.", doc.RootElement.GetProperty("message").GetString());
+            }
+
+            var refused = await DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, ServerName, query_id: 0, cancellationToken: ct);
+            using (var doc = JsonDocument.Parse(refused))
+            {
+                Assert.Equal("invalid", doc.RootElement.GetProperty("status").GetString());
+                Assert.Equal("query_id", doc.RootElement.GetProperty("hints").GetProperty("parameter").GetString());
+            }
+
+            /* Without query_id the echo is null and the default page is the newest 25. */
+            using (var doc = JsonDocument.Parse(await DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, ServerName, cancellationToken: ct)))
+            {
+                Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("query_id").ValueKind);
+                Assert.Equal(25, doc.RootElement.GetProperty("recommendations_returned").GetInt32());
+            }
+
+            /* With no plan correction row left for the server, a query_id over every database is the empty answer: the query_id
+               sentence, then the server-wide sentence the same call without a query_id gives. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM plan_correction WHERE server_id = $1", ServerId);
+            var serverWide = JsonDocument.Parse(await DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, ServerName, cancellationToken: ct)).RootElement;
+            Assert.Equal("empty", serverWide.GetProperty("status").GetString());
+            var noRows = JsonDocument.Parse(await DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, ServerName, query_id: 42, cancellationToken: ct)).RootElement;
+            Assert.Equal("empty", noRows.GetProperty("status").GetString());
+            Assert.Equal("No plan correction rows matched query_id 42 in the window. " + serverWide.GetProperty("message").GetString(), noRows.GetProperty("message").GetString());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     /// <summary>
     /// Fifty-one recommendation rows, twenty minutes apart so all fall inside the default 24-hour window, the
     /// newest 51 of which is also all of them. The last four collapse onto one shared newest

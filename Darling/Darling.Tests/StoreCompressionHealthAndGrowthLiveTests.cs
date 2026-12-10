@@ -336,7 +336,7 @@ public sealed class StoreCompressionHealthAndGrowthLiveTests
         var memberRoleName = "ch9428_member_" + Guid.NewGuid().ToString("N")[..8];
         const string RolePassword = "ch9428-test-pw";
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, scheduler: true);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "the dev fixture is expected to have TimescaleDB installed");

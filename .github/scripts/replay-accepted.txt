@@ -30,7 +30,6 @@ ExternalAlertGrantLiveTests 39967189743  # the same missing function in the same
 StoreDatabaseSizeEstimateLiveTests 41499725603  # depends on the size of the run's store
 QueryTagRollupHashRouteLiveTests 40578568528  # rows examined 20,542 against 15,336: a plan that depends on the store
 QueryTagRollupHashRouteLiveTests 40561794271  # rows examined 20,542 against 15,336: a plan that depends on the store
-ManagedConfVerdictsLiveTests 40913992095  # operation canceled on the run's store
 
 # A WPF test thread that stalls for 60 seconds.
 CurrentWaitsStackedBarTests 42052646621  # the known STA test thread stall

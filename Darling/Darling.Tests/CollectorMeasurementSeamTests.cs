@@ -629,6 +629,9 @@ public class CollectorMeasurementSeamTests
                    DefaultTraceEventsCollector.cs; the expectation names the label the readers parse (DefaultTraceOffNote.Label), so the
                    collector's const drifting from it fails here. */
                 PerformanceMonitor.Common.DefaultTraceOffNote.Label,
+                /* #10351: excess sub-1-second tempdb auto-grow rows dropped by the per-cycle burst cap in default_trace_events' ReadAsync.
+                   Written only when a cycle exceeds MaxSubSecondTempDbAutoGrowRowsPerCycle. */
+                DefaultTraceEventsCollector.SubSecondTempDbAutoGrowsDroppedMeasurement,
                 /* #9518: the server's blocked process threshold is 0, so no report can be raised and the run read nothing of its session. Measured by
                    blocked_process_report's own ReadAsync from a const in BlockedProcessReportCollector.cs; the expectation names the label the readers
                    parse (BlockedProcessThresholdOffNote.Label), so the collector's const drifting from it fails here. */

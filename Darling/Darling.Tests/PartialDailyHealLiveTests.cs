@@ -184,6 +184,124 @@ public sealed class PartialDailyHealLiveTests
         }
     }
 
+    /// <summary>
+    /// #10809: the heal of a Query Store daily whose refresh floor leaves the short day out. The interval daily's source is the interval hourly,
+    /// and every source chunk of this store is months older than the wall clock, so the retention could drop each one and the floor skips a
+    /// forced refresh over a day the aggregate holds (#10720 item 6). One day of the interval daily holds fewer samples than its source, so the
+    /// heal judges it short and asks for a refresh, which runs nothing. The heal then names the day as not refreshed, does not count it as
+    /// refreshed, and chains nothing on to the day-grain daily. A heal that counted the day would report a repair that never ran, and would chain
+    /// a refresh of the day-grain daily over a day the interval daily was never rebuilt for.
+    /// </summary>
+    [Fact]
+    public async Task TheHeal_OfADayTheRefreshFloorLeavesOut_SaysItWasNotRefreshed_AndCountsAndChainsNothing()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live partial-daily heal test.");
+
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
+        Assert.SkipWhen(!timescaleEnabled, "The live partial-daily heal test needs TimescaleDB.");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
+
+        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
+        {
+            await stop.ExecuteNonQueryAsync(ct);
+        }
+
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+
+        var hourly = TimescaleSupport.QueryStoreStatsIntervalHourlyView;
+        var daily = TimescaleSupport.QueryStoreStatsIntervalDailyView;
+
+        var bodySucceeded = false;
+        try
+        {
+            var d2 = D0.AddDays(2);
+
+            /* Five whole days of raw, both views over all of them. */
+            for (var i = 0; i < 5; i++)
+            {
+                await InsertIntervalDayAsync(connection, D0.AddDays(i), ct);
+            }
+
+            await RefreshAsync(connection, hourly, D0, D0.AddDays(5), ct);
+            await RefreshAsync(connection, daily, D0, D0.AddDays(5), ct);
+
+            /* The defect the heal exists for: a row lands in one hour of D2 below the hourly's watermark, and only the hourly is refreshed. */
+            await InsertIntervalRowAsync(connection, d2, hour: 5, ct);
+            await RefreshAsync(connection, hourly, d2, d2.AddDays(1), ct);
+
+            var hourlyMaterialization = await ResolveAsync(connection, hourly, ct);
+            var dailyMaterialization = await ResolveAsync(connection, daily, ct);
+            var (sourceBefore, dailyBefore) = (await SamplesAsync(connection, hourlyMaterialization, d2, ct), await SamplesAsync(connection, dailyMaterialization, d2, ct));
+            Assert.True(dailyBefore < sourceBefore, $"the interval daily must hold fewer samples of {d2:yyyy-MM-dd} than its source: {dailyBefore} against {sourceBefore}");
+
+            var log = new CapturingTestLogger();
+            var outcome = await TimescaleSupport.HealPartialDailyAsync(
+                connection, log, new RefreshDisclosure(_ => { }), daily, hourly, D0.AddDays(12), ct);
+
+            Assert.True(outcome.Completed);
+            Assert.Equal(1, outcome.DaysPartial);
+            Assert.Equal(0, outcome.DaysRefreshed);
+            Assert.Equal(0, outcome.DaysChained);
+
+            var skipLine = Assert.Single(log.Lines, l => l.Contains("Partial-daily heal (#4716):", StringComparison.Ordinal) && l.Contains("was not refreshed", StringComparison.Ordinal));
+            Assert.Contains(daily, skipLine, StringComparison.Ordinal);
+            Assert.Contains(d2.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), skipLine, StringComparison.Ordinal);
+            Assert.DoesNotContain(log.Lines, l => l.Contains("Partial-daily heal (#4716): refreshed", StringComparison.Ordinal));
+
+            /* The day was left as it was. */
+            Assert.Equal(dailyBefore, await SamplesAsync(connection, dailyMaterialization, d2, ct));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>One whole day of raw for the interval pair: 24 hours, two queries an hour, each hour its own Query Store interval.</summary>
+    private static async Task InsertIntervalDayAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct)
+    {
+        await using var seed = new NpgsqlCommand(@"
+INSERT INTO collect.query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
+    execution_type_desc, first_execution_time, module_name, query_hash, execution_count, avg_duration_us, avg_cpu_time_us,
+    max_duration_us, max_cpu_time_us, replica_role, runtime_stats_interval_id, interval_start_time_utc)
+SELECT (extract(epoch FROM $1::timestamp)::bigint * 100) + h * 10 + q, $1::timestamp + (h * interval '1 hour') + interval '30 minutes', $2::int, $3::text, 'HealDb', 100 + q, 1000 + q,
+    'Regular', $1::timestamp, 'mod', md5('heal' || q), 10 + h, 500 + h, 300, 900, 700, 'PRIMARY', (extract(epoch FROM $1::timestamp)::bigint / 3600) + h, $1::timestamp + (h * interval '1 hour')
+FROM generate_series(0, 23) AS h CROSS JOIN generate_series(0, 1) AS q", connection);
+        seed.Parameters.AddWithValue(day);
+        seed.Parameters.AddWithValue(ServerId);
+        seed.Parameters.AddWithValue(ServerName);
+        await seed.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>One more raw row in the Query Store interval that <see cref="InsertIntervalDayAsync"/> gave <paramref name="hour"/> of <paramref name="day"/>, for the first query.</summary>
+    private static async Task InsertIntervalRowAsync(NpgsqlConnection connection, DateTime day, int hour, CancellationToken ct)
+    {
+        await using var seed = new NpgsqlCommand(@"
+INSERT INTO collect.query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
+    execution_type_desc, first_execution_time, module_name, query_hash, execution_count, avg_duration_us, avg_cpu_time_us,
+    max_duration_us, max_cpu_time_us, replica_role, runtime_stats_interval_id, interval_start_time_utc)
+SELECT (extract(epoch FROM $1::timestamp)::bigint * 100) + 99, $1::timestamp + ($4::int * interval '1 hour') + interval '45 minutes', $2::int, $3::text, 'HealDb', 100, 1000,
+    'Regular', $1::timestamp, 'mod', md5('heal0'), 10, 500, 300, 900, 700, 'PRIMARY', (extract(epoch FROM $1::timestamp)::bigint / 3600) + $4::int, $1::timestamp + ($4::int * interval '1 hour')", connection);
+        seed.Parameters.AddWithValue(day);
+        seed.Parameters.AddWithValue(ServerId);
+        seed.Parameters.AddWithValue(ServerName);
+        seed.Parameters.AddWithValue(hour);
+        await seed.ExecuteNonQueryAsync(ct);
+    }
+
     /// <summary>Raw rows for hours <paramref name="fromHour"/> to <paramref name="toHour"/> of <paramref name="day"/>: two queries an hour, at <paramref name="minute"/> past the hour.</summary>
     private static async Task InsertAsync(
         NpgsqlConnection connection, DateTime day, int fromHour, int toHour, int minute, long collectionIdBase, CancellationToken ct)

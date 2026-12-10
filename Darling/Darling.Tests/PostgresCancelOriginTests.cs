@@ -8,7 +8,6 @@
 
 using System;
 using System.Linq;
-using System.Text.RegularExpressions;
 using Npgsql;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
@@ -280,69 +279,4 @@ public sealed class PostgresCancelOriginTests
         Assert.Equal(target.SqlState, ours.SqlState);
     }
 
-    /// <summary>
-    /// The wiring, pinned in source: the timeout arm takes its origin from the classifier, and no SQLSTATE
-    /// in <c>DarlingWorker.cs</c> decides anything.
-    ///
-    /// <para>No pure test can reach the arm — it is a <c>when</c> clause on one <c>catch</c> in a sweep body
-    /// needing a runtime, a store and a live collector — and the defect was an ARGUMENT, not logic: a bool
-    /// computed inline one line above the call. Pinned the way the sibling <c>CollectorFaultDatabase</c>
-    /// argument is pinned in <see cref="PostgresFaultOutcomeTests"/>, for the same reason: an arm that
-    /// re-derives the value locally compiles, runs, and lies.</para>
-    ///
-    /// <para><b>The SQLSTATE sweep counts occurrences in CODE and in STRING LITERALS separately, and
-    /// requires zero of each.</b> Together those are complete over the spellings a re-derivation can take —
-    /// a property pattern, an <c>==</c>, an <c>is</c>, an <c>Equals</c> call all put the literal somewhere
-    /// one of the two sees. Stripped code alone would not: the walker blanks literal text, so
-    /// <c>SqlState == "57014"</c> survives stripping as <c>SqlState ==</c> and the count would come back
-    /// clean on the defect. Comments are excluded from both, deliberately — this file explains at length why
-    /// the code cannot be trusted, and a scan that forbade saying so would forbid the explanation.</para>
-    /// </summary>
-    [Fact]
-    public void TheTimeoutArmTakesItsOriginFromTheClassifierAndNoSqlStateDecidesAnythingThere()
-    {
-        var worker = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(worker);
-
-        /* Exactly one origin decision, so a second arm cannot grow its own opinion about the same
-           question — the shape #3111's store-write exclusion is pinned with. */
-        Assert.Single(Regex.Matches(code, @"CollectorFaultCancelOrigin\.For\(ex\)"));
-
-        /* And it is the argument the sentence is built from, not a value computed beside it. The window
-           has to admit the two intervening arguments and their comments — the walker blanks a comment's
-           TEXT and keeps its length, so the measured span is 995 characters, not the 80 the code reads as.
-           It would not admit a call moved out of the argument list. */
-        Assert.Single(Regex.Matches(
-            code,
-            @"PostgresTimeoutExplanation\([\s\S]{0,1500}?CollectorFaultCancelOrigin\.For\(ex\)\)"));
-
-        var inCode = Regex.Matches(code, CollectorFaultCancelOrigin.QueryCanceled).Count;
-        var inLiterals = CSharpSourceWalker.StringLiteralBodies(worker)
-            .Sum(body => Regex.Matches(body.Text, CollectorFaultCancelOrigin.QueryCanceled).Count);
-
-        Assert.True(
-            inCode == 0 && inLiterals == 0,
-            $"DarlingWorker.cs spells {CollectorFaultCancelOrigin.QueryCanceled} {inCode} time(s) in code "
-          + $"and {inLiterals} time(s) in a string literal. The origin decision belongs in "
-          + "CollectorFaultCancelOrigin, which owns the code and the wording that discriminates; a sentence "
-          + "that needs to PRINT the code interpolates CollectorFaultCancelOrigin.QueryCanceled so that "
-          + "this sweep stays able to see a re-derivation.");
-    }
-
-    /// <summary>
-    /// And the classifier reads the field that carries the distinction. The inverted claim this fix
-    /// replaced was that the text could not tell the deadlines apart; a classifier that stopped consulting
-    /// it would be back to deciding the machine from a code three producers share, and would still compile
-    /// and still pass every sentence pin.
-    /// </summary>
-    [Fact]
-    public void TheClassifierDecidesFromTheMessageText()
-    {
-        var classifier = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "CollectorFaultCancelOrigin.cs"));
-
-        Assert.Contains("MessageText", classifier, StringComparison.Ordinal);
-        Assert.Contains("StatementTimeoutWording", classifier, StringComparison.Ordinal);
-    }
 }

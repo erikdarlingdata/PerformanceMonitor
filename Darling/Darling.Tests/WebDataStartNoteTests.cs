@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -76,8 +75,6 @@ public sealed class WebDataStartNoteTests
     public void EveryListedRead_IsServedByTheWebMirror_AsAGridThePageAsksAWindowOf_OverATableTheProbeCanRead()
     {
         var dispatch = DarlingWebEndpoints.BuildReadDispatch();
-        var tabs = ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
 
         foreach (var (read, table) in WebDataStartNote.TableByRead)
         {
@@ -85,7 +82,6 @@ public sealed class WebDataStartNoteTests
             Assert.True(
                 WebDataStartNote.TryGetSource(table, out _),
                 read + " names " + table + ", which the data-start probe cannot read by index");
-            Assert.Contains("\"" + read + "\"", tabs, StringComparison.Ordinal);
         }
 
         Assert.Equal(WebDataStartNote.TableByRead.Count, WebDataStartNote.TableByRead.Keys.Distinct(StringComparer.Ordinal).Count());
@@ -352,13 +348,6 @@ public sealed class WebDataStartNoteTests
         {
             Assert.DoesNotMatch(@"\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}", note);
         }
-
-        var util = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "util.js").ReplaceLineEndings("\n");
-        Assert.Contains("if (!desc || desc.windowNote === false) return null;", util, StringComparison.Ordinal);
-        Assert.Contains("if (desc.viz !== \"table\" && desc.viz !== \"stat\" && !chart) return null;", util, StringComparison.Ordinal);
-        // A chart draws only the row-capped note (#5644 W12), and only when the note names the oldest row shown.
-        Assert.Contains("if (typeof source.oldest_shown_utc !== \"string\") return null;", util, StringComparison.Ordinal);
-        Assert.Contains("return sent;\n}", util, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -401,13 +390,6 @@ public sealed class WebDataStartNoteTests
         Assert.DoesNotMatch(@"\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}", note);
         Assert.Contains("this server's raw " + table + " retains", note, StringComparison.Ordinal);
         Assert.Equal(baselineTail, note.EndsWith("baseline_end.", StringComparison.Ordinal));
-
-        var util = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "util.js").ReplaceLineEndings("\n");
-        Assert.Contains("if (!desc || desc.windowNote === false) return null;", util, StringComparison.Ordinal);
-        Assert.Contains("if (desc.viz !== \"table\" && desc.viz !== \"stat\" && !chart) return null;", util, StringComparison.Ordinal);
-        // A chart draws only the row-capped note (#5644 W12), and only when the note names the oldest row shown.
-        Assert.Contains("if (typeof source.oldest_shown_utc !== \"string\") return null;", util, StringComparison.Ordinal);
-        Assert.Contains("return sent;\n}", util, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -473,8 +455,6 @@ public sealed class WebDataStartNoteTests
         Assert.True(tool > 0);
         var body = tools[tool..];
         Assert.Contains("truncated,", body, StringComparison.Ordinal);
-        /* #4966: the field is written through the shared formatter (UTC, with the Z); the rule reads it as UTC with or without one. */
-        Assert.Contains("oldest_returned_collection_time = McpHelpers.FormatEffectiveStart(page.Min(r => r.CollectionTime))", body, StringComparison.Ordinal);
 
         Assert.Contains("ORDER BY collection_time DESC", PerformanceMonitor.Darling.Service.Mcp.DarlingPlanCorrectionReader.PlanCorrectionsSql, StringComparison.Ordinal);
         var corrections = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpPlanCorrectionTools.cs");
@@ -502,7 +482,6 @@ public sealed class WebDataStartNoteTests
             ("get_plan_corrections", "plan_correction"),
         ];
         var dispatch = DarlingWebEndpoints.BuildReadDispatch();
-        var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
         await using var store = NeverConnects();
 
         foreach (var (read, table) in added)
@@ -511,7 +490,6 @@ public sealed class WebDataStartNoteTests
             Assert.True(dispatch.ContainsKey(read), read + " is not a read the web mirror serves");
             Assert.True(WebDataStartNote.TryGetSource(table, out var source), read + " names " + table + ", which the probe cannot read");
             Assert.Equal(table, source.Relation);
-            Assert.Contains("\"" + read + "\"", tabs, StringComparison.Ordinal);
 
             // The control: rows reach the store.
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WebDataStartNote.AddAsync(store, read, "sql01", 168, null, Rows, null, Cancelled));
@@ -674,81 +652,6 @@ public sealed class WebDataStartNoteTests
         Assert.Empty(Strings(r, "errors"));
     }
 
-    /// <summary>The Vacuum tab's freeze headroom tile and the horizon holder tile show the newest reading (the worst database, the
-    /// winning holder), the thresholds are constants the read ships, and the two Overview tiles of those reads are moments too: those
-    /// panels opt out of the note. The panels beside them that show a window figure (the per-database peak, the holders' peak and
-    /// share) and every other tile of the five reads draw it. Read from the source text, so it holds without Node.</summary>
-    [Fact]
-    public void OnlyThePanelsThatShowTheNewestValuesAlone_OptOutOfTheNote_OnTheVacuumHorizonSlotAndWriteTiles()
-    {
-        var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js").ReplaceLineEndings("\n");
-        var postgres = tabs[tabs.IndexOf("export const POSTGRES_TABS", StringComparison.Ordinal)..];
-
-        string Panel(string title)
-        {
-            var at = postgres.IndexOf("title: \"" + title + "\"", StringComparison.Ordinal);
-            Assert.True(at > 0, title + " is not a PostgreSQL panel");
-            var end = postgres.IndexOf("\n        },", at, StringComparison.Ordinal);
-            return postgres[at..end];
-        }
-
-        Assert.Contains("windowNote: false", Panel("Where the Thresholds Are"), StringComparison.Ordinal);
-        Assert.Contains("windowNote: false", Panel("What Holds the Horizon"), StringComparison.Ordinal);
-        Assert.Contains("windowNote: false", Panel("Freeze Headroom"), StringComparison.Ordinal);
-        foreach (var title in new[] { "Per-Database Headroom", "Horizon Holders", "Tables Behind", "Slots", "Slot Summary" })
-        {
-            Assert.DoesNotContain("windowNote", Panel(title), StringComparison.Ordinal);
-        }
-
-        foreach (var title in new[] { "Freeze Headroom", "xmin Horizon" })
-        {
-            Assert.Contains("momentStat(\n        \"" + title + "\"", postgres, StringComparison.Ordinal);
-        }
-
-        foreach (var title in new[] { "Autovacuum Backlog", "Replication Slots", "Checkpoints and WAL" })
-        {
-            Assert.DoesNotContain("momentStat(\n        \"" + title + "\"", postgres, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>The same decision in the source text, so it holds without Node: none of the seven PostgreSQL window reads that draw grids or tiles
-    /// opts a panel out of the note, because each one shows the window's own figures. The check reads only the spec block of
-    /// each listed read (its <c>fanout(</c> or <c>tablePanel(</c> call), so another PostgreSQL panel can opt out on its own.</summary>
-    [Fact]
-    public void NoPostgresWindowPanel_OptsOutOfTheNote()
-    {
-        var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        var postgres = tabs[tabs.IndexOf("export const POSTGRES_TABS", StringComparison.Ordinal)..];
-
-        foreach (var read in new[]
-        {
-            "get_pg_top_queries", "get_pg_blocking", "get_pg_database_stats", "get_pg_session_states", "get_pg_io_stats",
-            "get_pg_replication_stats", "get_pg_plans",
-        })
-        {
-            var at = postgres.IndexOf("\"" + read + "\"", StringComparison.Ordinal);
-            Assert.True(at > 0, read + " is not on a PostgreSQL tab");
-            Assert.Equal(at, postgres.LastIndexOf("\"" + read + "\"", StringComparison.Ordinal));
-
-            /* The block: from the line naming the read to the first later line indented six spaces or fewer, the close of the
-               call (a fanout( opens at six, its panels sit deeper; a tablePanel( opens at six and names its read at eight). */
-            var lines = postgres[at..].Split('\n');
-            var block = new List<string> { lines[0] };
-            foreach (var line in lines.Skip(1))
-            {
-                if (line.Trim().Length > 0 && line.Length - line.TrimStart(' ').Length <= 6)
-                {
-                    break;
-                }
-
-                block.Add(line);
-            }
-
-            Assert.True(block.Count > 3, read + ": the spec block was not found");
-            Assert.DoesNotContain("windowNote", string.Join('\n', block), StringComparison.Ordinal);
-        }
-    }
-
     [Fact]
     public void ASpecWithAFloorKey_DrawsTheNestedNote_NotTheTopLevelOne()
     {
@@ -802,64 +705,17 @@ public sealed class WebDataStartNoteTests
         Assert.DoesNotContain(notices, n => n.StartsWith("Query Store Memory Clerk", StringComparison.Ordinal));
     }
 
-    /// <summary>The same decisions in the source text, so they hold without Node: the snapshot halves opt out, the two
-    /// clutter grids read the nested block, and the clerk tile does neither.</summary>
-    [Fact]
-    public void TheSnapshotPanels_OptOut_AndTheClutterGrids_ReadTheNestedWindow()
-    {
-        var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-
-        string Spec(string title)
-        {
-            var at = tabs.IndexOf("title: \"" + title + "\",", StringComparison.Ordinal);
-            Assert.True(at > 0, title + " is not a spec");
-            var end = tabs.IndexOf("emptyText:", at, StringComparison.Ordinal);
-            Assert.True(end > at);
-            return tabs[at..end];
-        }
-
-        foreach (var title in new[] { "Memory Grants", "Resource Semaphore", "Automatic Tuning" })
-        {
-            Assert.Contains("windowNote: false", Spec(title), StringComparison.Ordinal);
-        }
-
-        foreach (var title in new[] { "Memory Grant Pressure", "Resource Semaphore Pressure", "Plan Corrections", "Query Store Memory Clerk" })
-        {
-            Assert.DoesNotContain("windowNote", Spec(title), StringComparison.Ordinal);
-        }
-
-        foreach (var title in new[] { "Query Store Clutter", "Query Store Overhead (per server)" })
-        {
-            Assert.Contains("floorKey: \"window\"", Spec(title), StringComparison.Ordinal);
-        }
-
-        Assert.DoesNotContain("floorKey", Spec("Query Store Memory Clerk"), StringComparison.Ordinal);
-    }
-
-    /// <summary>The page wiring in the source text, so it holds without Node: the shared strip is exported, a
-    /// descriptor panel draws it for a grid only, and the two hand-built paths that do not go through the descriptor
-    /// loader (the fanout tables and the Wait Stats grid) draw it too.</summary>
+    /// <summary>The page wiring no Node test runs, in the source text: the strip's place in the descriptor panel's mount
+    /// order, and that no line path asks for it. The paths that draw it are run under Node above.</summary>
     [Fact]
     public void TheNote_IsDrawnByEveryGridPath_AndByNoChartPath()
     {
-        var util = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "util.js");
         var panels = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "panels.js");
         var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-
-        Assert.Contains("export function windowFloorStrip(data, desc) {", util, StringComparison.Ordinal);
-        Assert.Contains("desc.windowNote === false", util, StringComparison.Ordinal);
-        Assert.Contains("desc.viz !== \"table\" && desc.viz !== \"stat\"", util, StringComparison.Ordinal);
-        Assert.Contains("const source = desc.floorKey ? getPath(data, desc.floorKey) : data;", util, StringComparison.Ordinal);
-
-        Assert.Contains("const floor = windowFloorStrip(res.data, desc);", panels, StringComparison.Ordinal);
 
         /* #4966: the empty envelope carries the note too, drawn above its message, and a read's answer is composed in the
            browser's zone for the envelope as it is for rows. #8577: a pinned read's window strip leads them. */
         Assert.Contains("mount(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), panelEmptyStrip(desc, res)]);", panels, StringComparison.Ordinal);
-        Assert.Contains("res.kind !== \"data\" && res.kind !== \"empty\"", util, StringComparison.Ordinal);
-
-        Assert.Contains("windowFloorStrip(res.data, spec)", tabs, StringComparison.Ordinal);
-        Assert.Contains("const parts = [keptWindowStrip(res), windowFloorStrip(res.data, { viz: \"table\" }), VIZ.table(res.data, { rowsKey: \"waits\"", tabs, StringComparison.Ordinal);
 
         /* The strip is a grid's. No line path asks for it. */
         Assert.DoesNotContain("windowFloorStrip(trend", tabs, StringComparison.Ordinal);

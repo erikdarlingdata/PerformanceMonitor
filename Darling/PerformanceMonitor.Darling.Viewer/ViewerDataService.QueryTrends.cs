@@ -364,7 +364,7 @@ public sealed partial class ViewerDataService
     /// is a key column of that unique key, so <c>first_execution_time &gt;= $2 - </c>
     /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> filters its entries before the heap, and it drops no
     /// row: every stored row has
-    /// <c>first_execution_time &gt; collection_time - (IntervalSpanMargin + MaxCatchup)</c>, and
+    /// <c>first_execution_time &gt; collection_time - (IntervalSpanMargin + MaxCatchup + MaxLookBack)</c>, and
     /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> is that bound plus an hour (the argument is in
     /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>'s summary). Arm 2 keeps that floor.</para>
     /// <para><b>Arm 1's range comes from the window itself (#5523).</b> Its rows are placed by
@@ -562,10 +562,13 @@ public sealed partial class ViewerDataService
     /// still runs), or the successor view or the stitched form of both. The legacy view is frozen at the upgrade,
     /// so a read that names it alone has nothing past that date. Every chart that reads this tier goes through here, so
     /// the Executions chart cannot read a different relation than the Query Duration chart beside it.
+    /// #10226: where the interval hourly alone serves the window and the io hourly reaches it (<see cref="RollupCoverage.IoServedHourlyFor"/>), the
+    /// FROM-clause item is the io hourly, the relation <see cref="DarlingTrendReader"/>'s trend reads walk, so a chart beside the MCP trend reads the same rows.
+    /// The io hourly's text is never byte-equal to the legacy's, so it is always the builder's statement.
     /// </summary>
     private static string HourlyTrendSqlFor(RollupCoverage coverage, string hourlyView, string hourlySql, DateTime startUtc, bool coverIdleHours)
     {
-        var hourlyFromClause = coverage.StitchedRelationSql(hourlyView, "f", startUtc, RollupCoverage.StitchTier.Hourly);
+        var hourlyFromClause = coverage.StitchedRelationSql(coverage.IoServedHourlyFor(hourlyView, startUtc), "f", startUtc, RollupCoverage.StitchTier.Hourly);
         return string.Equals(hourlyFromClause, $"collect.{hourlyView} AS f", StringComparison.Ordinal)
             ? hourlySql
             : DurationTrendRouting.BuildHourlyTrendSql(hourlyFromClause, withDatabaseFilter: true, coverIdleHours);

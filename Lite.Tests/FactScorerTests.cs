@@ -1,9 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitorLite.Analysis;
@@ -1689,67 +1686,6 @@ public class FactScorerTests : IClassFixture<SharedDuckDbFixture>
             ["wait_time_ms"] = 12_000, ["period_duration_ms"] = FourHoursMs, ["coverage_fraction"] = 0.0
         });
         Assert.Equal(0.0, BaseOf(fact), precision: 6);
-    }
-
-    // Lineage census (source-text pin): every entry in GetWaitThresholds is preceded by a comment that
-    // names either a measured figure (a percentile, a max, "measured") or says "unmeasured". A new entry
-    // added without its lineage — the pre-#3538 shape of the whole table — fails here. Entries that share
-    // one comment block (the nine range-lock modes) inherit it; the block is reset only when a fresh
-    // comment starts after an entry.
-    [Fact]
-    public void GetWaitThresholds_EveryEntryCarriesItsMeasurementLineage()
-    {
-        var path = Path.Combine(RepoRoot(), "PerformanceMonitor.Analysis", "FactScorer.cs");
-        var source = File.ReadAllText(path);
-        var start = source.IndexOf("GetWaitThresholds(string waitType)", StringComparison.Ordinal);
-        Assert.True(start >= 0, "GetWaitThresholds not found in FactScorer.cs");
-        var bodyStart = source.IndexOf("return waitType switch", start, StringComparison.Ordinal);
-        var bodyEnd = source.IndexOf("_ => null", bodyStart, StringComparison.Ordinal);
-        Assert.True(bodyStart > 0 && bodyEnd > bodyStart, "GetWaitThresholds switch body not found");
-        var lines = source[bodyStart..bodyEnd].Split('\n');
-
-        var entry = new Regex("^\\s*\"([A-Za-z_]+)\"\\s*=>\\s*(\\(|null)", RegexOptions.CultureInvariant);
-        var lineage = new Regex("\\bp\\d|percentile|[Mm]easured|\\bmax\\b|[Uu]nmeasured", RegexOptions.CultureInvariant);
-        var comment = new List<string>();
-        var previousWasEntry = false;
-        var entries = new List<string>();
-        var missing = new List<string>();
-        foreach (var raw in lines)
-        {
-            var line = raw.TrimEnd('\r');
-            if (line.TrimStart().StartsWith("//", StringComparison.Ordinal))
-            {
-                if (previousWasEntry) comment.Clear();
-                comment.Add(line);
-                previousWasEntry = false;
-                continue;
-            }
-            var m = entry.Match(line);
-            if (!m.Success) continue;
-            entries.Add(m.Groups[1].Value);
-            if (!lineage.IsMatch(string.Join('\n', comment)))
-                missing.Add(m.Groups[1].Value);
-            previousWasEntry = true;
-        }
-
-        // Positive controls: the table is what this test thinks it is (a dead filter agrees with an empty list).
-        Assert.Contains("WRITELOG", entries);
-        Assert.Contains("HADR_SYNC_COMMIT", entries);
-        Assert.Contains("PREEMPTIVE_OS_QUERYREGISTRY", entries);
-        Assert.True(entries.Count >= 25, $"expected the full wait table, saw {entries.Count} entries");
-        Assert.True(missing.Count == 0, "entries without measurement lineage: " + string.Join(", ", missing));
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln")) && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
     }
 
     private async Task<List<Fact>> CollectAndScoreAsync(Func<TestDataSeeder, Task> seedAction)

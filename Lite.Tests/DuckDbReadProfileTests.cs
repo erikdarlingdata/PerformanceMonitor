@@ -82,12 +82,15 @@ public sealed class DuckDbReadProfileTests : IDisposable
         }
     }
 
-    private string StoreRow(DateTime collected, long queryId, string text) =>
+    /// <summary>One Query Store row. The plan is the query id with no plan hash, 5 runs of 100 µs CPU, unless the caller names them.</summary>
+    private string StoreRow(DateTime collected, long queryId, string text, long? planId = null, string? planHash = null, long executions = 5,
+        long avgCpuUs = 100) =>
         $@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
-     execution_type_desc, first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_cpu_time_us,
+     execution_type_desc, first_execution_time, last_execution_time, query_text, query_hash, query_plan_hash, execution_count, avg_cpu_time_us,
      avg_duration_us, avg_logical_io_reads, avg_logical_io_writes, avg_physical_io_reads, runtime_stats_interval_id, interval_start_time_utc)
-VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db', {queryId}, {queryId}, 'Regular', {Ts(collected.AddMinutes(-10))}, {Ts(collected)},
-     '{text}', '0x00000000000000{queryId}', 5, 100, 200, 1, 1, 1, 1, {Ts(collected.AddMinutes(-10))})";
+VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db', {queryId}, {planId ?? queryId}, 'Regular', {Ts(collected.AddMinutes(-10))}, {Ts(collected)},
+     '{text}', '0x00000000000000{queryId}', {(planHash is null ? "NULL" : $"'{planHash}'")}, {executions}, {avgCpuUs}, 200, 1, 1, 1, 1,
+     {Ts(collected.AddMinutes(-10))})";
 
     private void SeedQueryStore() =>
         Execute(
@@ -148,10 +151,12 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db', {queryId}, {q
             ? Directory.GetFiles(_profiles, readName + "-*.json").OrderBy(f => f, StringComparer.Ordinal).ToArray()
             : [];
 
-    /// <summary>Whether the profile JSON holds an operator with a timing field: DuckDB names it operator_timing (timing before 1.2).</summary>
+    /// <summary>Whether the profile JSON holds an operator with a timing field: DuckDB names it operator_timing (timing before 1.2).
+    /// Each operator's children sit in an array inside it, two JSON levels a step, so the plan regression statement's profile is
+    /// deeper than the parser's default limit of 64.</summary>
     private static bool HasOperatorTiming(string file)
     {
-        using var doc = JsonDocument.Parse(File.ReadAllText(file));
+        using var doc = JsonDocument.Parse(File.ReadAllText(file), new JsonDocumentOptions { MaxDepth = 1024 });
         return Find(doc.RootElement);
 
         static bool Find(JsonElement e)
@@ -201,6 +206,13 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db', {queryId}, {q
     public async Task PlanRegressionRead_WritesAProfileForTheCostAndFailuresReads_AndTheTrailNamesThem()
     {
         SeedQueryStore();
+        /* The cost read runs its statement only for a database that holds a query with two plan hashes and at least 10 s of CPU in the
+           window (#11174), so one query here has two plans and 30 s of CPU (2 rows of 100 runs at 150,000 µs). The rows go straight into
+           the table, so the store is marked not ready and the cost read takes them raw. */
+        Execute(
+            StoreRow(Whole(NowUtc.AddHours(-3)), 21, "SELECT three", planId: 211, planHash: "0xPLAN211", executions: 100, avgCpuUs: 150_000),
+            StoreRow(Whole(NowUtc.AddMinutes(-20)), 21, "SELECT three", planId: 212, planHash: "0xPLAN212", executions: 100, avgCpuUs: 150_000));
+        global::Lite.Tests.RawQueryStoreReads.Mark(_duckDb);
         var end = Whole(NowUtc);
 
         using var scope = DuckDbReadProfile.ScopeForTests(on: true, _profiles);

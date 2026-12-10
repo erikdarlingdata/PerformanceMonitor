@@ -13,6 +13,7 @@ namespace PerformanceMonitorLite.Tests;
 /// Tests that dismiss operations use batched UPDATEs within transactions
 /// and that the write lock prevents race conditions.
 /// </summary>
+[Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public class DismissReliabilityTests : IDisposable
 {
     private readonly string _tempDir;

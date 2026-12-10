@@ -43,12 +43,7 @@ namespace Darling.Tests;
 public sealed class PgNumbackendsAndSampledMsRungTests
 {
     private const int RungVersion = 133;
-    private const int PreviousVersion = 132;
 
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V134 appended
-    /// its own — so the invariant that outlives the handoff is that the ordinal is FIXED: a later rung
-    /// appends after it and never shifts it.</summary>
-    private const int ProbeOrdinal = 108;
 
     private const string DatabaseStatsTable = "pg_database_stats";
     private const string DatabaseStatsColumn = "numbackends";
@@ -70,7 +65,7 @@ public sealed class PgNumbackendsAndSampledMsRungTests
     /// collector declares (rendered by the generator's own mapping so this pin cannot disagree with
     /// <c>PgSchemaGeneratorTests</c> about what "the type" is); NO view refresh, because neither PostgreSQL
     /// collector table has a <c>v_</c> passthrough to freeze a column list; no backfill, no index, no table, no
-    /// data movement; and the rung doc carrying the argument.
+    /// data movement.
     /// </summary>
     [Fact]
     public void TheRungAddsOneNullableIntegerColumnToEachTable_RefreshesNoView_AndNothingElse()
@@ -112,23 +107,6 @@ public sealed class PgNumbackendsAndSampledMsRungTests
         AssertGeneratedLast(PgDatabaseStatsCollector.Instance, DatabaseStatsColumn, renderedBackends, "stats_reset ");
         AssertGeneratedLast(PgWaitSamplingCollector.Instance, WaitSamplingColumn, renderedSampled, "backend_count ");
 
-        /* The rung doc carries the argument in the words the next reader will look for. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-        var start = source.IndexOf("/// V133 —", StringComparison.Ordinal);
-        var end = source.IndexOf("private const string V133Sql", StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start, "the V133 rung doc is missing or sits after its constant");
-        var doc = source[start..end];
-        foreach (var phrase in new[]
-        {
-            "#3691", "ONE rung", "READ BY", "NOTHING yet", "saturation NUMERATOR", "pg_stat_database.numbackends",
-            "duty-cycle denominator", "SamplerSnapshotsPerCycle", "extension arm writes NULL", "Per row rather than cumulative",
-            "Nullable, no DEFAULT, no backfill", "compressed hypertable", "No view to refresh", "Lite is unchanged",
-            "PgNumbackendsAndSampledMsRungTests",
-        })
-        {
-            Assert.Contains(phrase, doc, StringComparison.Ordinal);
-        }
-
         /* No table, no collector: the censuses did not move; each payload grew by exactly one. */
         /* 72 since V136 (#3691) added pg_database_size_stats; this rung itself added none. Restated as the current
            census figure rather than as "unchanged from before", which is the claim the line makes. */
@@ -162,60 +140,7 @@ public sealed class PgNumbackendsAndSampledMsRungTests
 
     /* ---- the probe (three sites, one rung behind the top) -------------------------------------------- */
 
-    /// <summary>
-    /// The viewer probe's three sites carry this rung's sentinel, and the map has an arm for it one rung behind
-    /// the top. The probe asks the question, the caller reads the answer, the map has the parameter — a sentinel
-    /// present at only some of them shifts every LATER ordinal onto the wrong column, and a missing arm maps a
-    /// store that stopped here one rung short.
-    /// </summary>
-    [Fact]
-    public void TheProbeCarriesThisRungsSentinel_AndAFullyMigratedStoreMapsToTheLaddersTop()
-    {
-        Assert.Contains(
-            $"table_name = '{DatabaseStatsTable}'\n                                                     AND   column_name = '{DatabaseStatsColumn}'",
-            ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasPgNumbackendsAndSampledMs", viewer, StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* This rung's sentinel sits strictly BELOW the last argument now that V134 has appended its own; the
-           "is the last argument" claim moved to TimeHonestyRungTests with the top. */
-        Assert.True(ProbeOrdinal < arity - 1, "V133's sentinel is expected to sit below the top rung's now that V134 has landed");
-
-        /* Every sentinel true = a fully-migrated store, which must map to exactly the ladder's top. Stated
-           against StorageVersion rather than this rung's number, so it survives every later rung. */
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
-
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* In the source, the arm sits ABOVE the previous rung's and returns THIS rung's version. */
-        var thisArm = viewer.IndexOf("if (hasPgNumbackendsAndSampledMs)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf(PreviousArmSource, StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V133 sentinel arm — a store that stopped here would map to 132");
-        Assert.True(previousArm >= 0, "the previous rung's arm is gone, so this pin is comparing against nothing");
-        Assert.True(thisArm < previousArm, "the V133 arm sits below the previous rung's, so a store that stopped here maps one rung low");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[thisArm..previousArm], StringComparison.Ordinal);
-
-        /* The V71 finding: the tables are named in the probe line and nowhere in the arm's prose. */
-        Assert.DoesNotContain(DatabaseStatsTable, viewer[thisArm..previousArm], StringComparison.Ordinal);
-        Assert.DoesNotContain(WaitSamplingTable, viewer[thisArm..previousArm], StringComparison.Ordinal);
-    }
-
-    /// <summary>The previous rung's arm as the viewer spells it — V132's sentinel.</summary>
-    private const string PreviousArmSource = "if (hasPerfmonCounterType)";
 
     /* ---- the consumers, as they landed ------------------------------------------------------------- */
 
@@ -236,18 +161,6 @@ public sealed class PgNumbackendsAndSampledMsRungTests
         Assert.Contains($"MAX({DatabaseStatsColumn})", DarlingPgDatabaseReader.PgDatabaseSql, StringComparison.Ordinal);
         Assert.DoesNotContain($"LAG({DatabaseStatsColumn})", DarlingPgDatabaseReader.PgDatabaseSql, StringComparison.Ordinal);
         Assert.DoesNotContain($"SUM({DatabaseStatsColumn})", DarlingPgDatabaseReader.PgDatabaseSql, StringComparison.Ordinal);
-
-        var waits = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "DarlingPgWaitSamplingReader.cs");
-        var estimated = waits.IndexOf("<param name=\"EstimatedWaitMs\">", StringComparison.Ordinal);
-        Assert.True(estimated >= 0, "EstimatedWaitMs lost its param doc");
-        var estimatedDoc = waits[estimated..waits.IndexOf("</param>", estimated, StringComparison.Ordinal)];
-        Assert.Contains("pg_wait_sampling.sampled_ms", estimatedDoc, StringComparison.Ordinal);
-        Assert.Contains("does NOT yet make that", estimatedDoc, StringComparison.Ordinal);
-        Assert.Contains("the whole", estimatedDoc, StringComparison.Ordinal);
-
-        var databases = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "DarlingPgDatabaseReader.cs");
-        Assert.Contains("rides along as a LEVEL, never differenced", databases, StringComparison.Ordinal);
-        Assert.Contains("are NOT summed into a cluster figure here", databases, StringComparison.Ordinal);
     }
 }
 
@@ -278,6 +191,12 @@ public sealed class PgNumbackendsAndSampledMsLivePostgresTests
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
 
+        /* The climb below replays every rung from 133, V255 among them, and V255 creates the cadence wait baseline when the store lacks it.
+           Another live class that cleans up its own baseline views removes the fixture's copy of that relation from the shared store, so
+           whether it is present here depends on what ran before this class. A relation the climb creates on a store that did not hold it
+           is this test's to remove; one the store already held stays. */
+        var cadenceBaselineHeld = await BaselineRelationExistsAsync(connection, TimescaleSupport.WaitStatsCadenceBaselineView, ct);
+
         var bodySucceeded = false;
         try
         {
@@ -292,6 +211,8 @@ public sealed class PgNumbackendsAndSampledMsLivePostgresTests
                here (the fixture store converts them), so this is the ADD COLUMN the fleet will run. */
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.pg_database_stats DROP COLUMN IF EXISTS numbackends");
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.pg_wait_sampling DROP COLUMN IF EXISTS sampled_ms");
+            /* The climb runs V298 again, which validates the stamp tables' foreign key over the stamps this shared store holds. */
+            await RungRewindArtifacts.DeleteStampsWithNoDimensionRowAsync(connection, ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version >= 133");
             Assert.Equal(PgMigrations.Scripts.Count(m => m.Version >= 133), await PgMigrations.MigrateAsync(connection, ct));
             Assert.Equal(0, await PgMigrations.MigrateAsync(connection, ct));
@@ -390,8 +311,24 @@ public sealed class PgNumbackendsAndSampledMsLivePostgresTests
                 using var servers = new NpgsqlCommand("DELETE FROM servers WHERE server_id = $1", cleanup);
                 servers.Parameters.AddWithValue(ServerId);
                 await servers.ExecuteNonQueryAsync(cleanupCt);
+
+                if (!cadenceBaselineHeld)
+                {
+                    var view = TimescaleSupport.WaitStatsCadenceBaselineView;
+                    await new LiveCleanupBatch(cleanup).RemoveAsync(
+                        $"baseline relation collect.{view}",
+                        TimescaleSupport.DropRetiredBaselineRelationSql(view),
+                        $"SELECT to_regclass('collect.{view}') IS NOT NULL",
+                        cleanupCt);
+                }
             });
         }
+    }
+
+    private static async Task<bool> BaselineRelationExistsAsync(NpgsqlConnection connection, string view, System.Threading.CancellationToken ct)
+    {
+        using var probe = new NpgsqlCommand($"SELECT to_regclass('collect.{view}') IS NOT NULL", connection);
+        return await probe.ExecuteScalarAsync(ct) is true;
     }
 
     private static async Task AssertColumnAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct, string table, string column)

@@ -8,8 +8,10 @@
 # therefore needs one command, run on Windows, before it can go green:
 #
 #     dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --force-evaluate
+#     dotnet restore tools/ui-smoke-wpf/walk/UiWalk.csproj --force-evaluate
 #
-# then a commit of tools/ui-smoke-wpf/packages.lock.json. Without it the red step is PR CI's "Restore the
+# then a commit of tools/ui-smoke-wpf/packages.lock.json and tools/ui-smoke-wpf/walk/packages.lock.json (the walk driver's, #10490,
+# is outside the solution in the same way). Without it the red step is PR CI's "Restore the
 # WPF smoke harness (locked)". If "Restore the test projects" or the Exporter's restore is red with NU1004
 # as well, the solution's lock files are behind too (#6777 carried a hand commit that regenerated them after
 # Dependabot's), and the pull request also needs:
@@ -29,29 +31,35 @@
 # does not issue, and a push made with GITHUB_TOKEN triggers no workflow run — so the healed commit would
 # carry no checks at all, which is a worse place to be than one red check that names its own remedy (#3143).
 #
-# ── Reviewing a Microsoft.Data.SqlClient or Azure.Identity bump ────────────────────────────────────────
+# ── Reviewing a Microsoft.Data.SqlClient or Azure.Core bump ────────────────────────────────────────────
 #
-# Read this before approving one. Lite's EntraDefaultCredential mode is broker-free only because
-# Azure.Identity.Broker is absent from the dependency graph: DefaultAzureCredential's chain DOES contain a
-# broker link (ExcludeBrokerCredential defaults to false, and SqlClient sets only
+# Read this before approving one. Lite's EntraDefaultCredential mode is broker-free only because the
+# Azure.Identity.Broker package is absent from the dependency graph. DefaultAzureCredential's chain DOES
+# contain a broker link (ExcludeBrokerCredential defaults to false, and SqlClient sets only
 # ExcludeInteractiveBrowserCredential), and that link is inert solely because it resolves its options by
-# reflection and gives up when the separate package is not referenced.
+# reflection and gives up when that separate package is not referenced. The call is
+# Type.GetType("Azure.Identity.Broker.DevelopmentBrokerOptions, Azure.Identity.Broker", false) in
+# DefaultAzureCredentialFactory.TryCreateDevelopmentBrokerOptions, read in Azure.Core 1.65.0 (#9869).
 #
-# Azure.Identity is not pinned in Directory.Packages.props. It arrives transitively through
-# Microsoft.Data.SqlClient.Extensions.Azure's version range, at one resolved version across the seven lock
-# files that carry it — so a SqlClient bump can move it without a props diff mentioning it, which is the
-# same transitive-closure blind spot the --force-evaluate step above exists for.
+# SqlClient 8.0.0 dropped the Azure.Identity package. The credential types (still in the Azure.Identity
+# namespace) and AzureIdentityEventSource now ship inside Azure.Core, which reaches the graph through
+# Microsoft.Data.SqlClient, then Microsoft.Data.SqlClient.Extensions.Azure, then Azure.Core. Azure.Core is
+# not pinned in Directory.Packages.props, so a SqlClient bump can move it without a props diff mentioning
+# it, which is the same transitive-closure blind spot the --force-evaluate step above exists for.
 #
 # Two pins in Lite.Tests/EntraDefaultCredentialTests.cs assert that absence, each with a positive control,
-# and BOTH of them assert the absence of that PACKAGE — today's mechanism, not the outcome. So check, by
-# hand, whether the bump changed either of:
+# and BOTH assert the absence of that ASSEMBLY, today's mechanism, not the outcome. So check, by hand,
+# whether the bump changed any of:
 #
-#   * ExcludeBrokerCredential's default, or which exclusions SqlClient sets when it builds the options.
-#     A default flipping to true, or SqlClient starting to set it, would make the pins redundant rather
-#     than wrong — worth knowing, and worth deleting them for.
-#   * the broker's PACKAGING. If a future Azure.Identity carries the broker options type itself, or
-#     resolves them from somewhere other than an Azure.Identity.Broker assembly, both pins stay green and
-#     the guarantee is gone with nothing to notice it.
+#   * the probe. Decompile the Azure.Core the bump resolves and read the call above. If it names another
+#     assembly or type, both pins stay green and the guarantee is gone with nothing to notice it.
+#   * ExcludeBrokerCredential's default, or which exclusions SqlClient sets when it builds the options
+#     (ActiveDirectoryAuthenticationProvider.CreateTokenCredentialInstance). A default flipping to true, or
+#     SqlClient starting to set it, would make the pins redundant rather than wrong, worth knowing, and
+#     worth deleting them for.
+#   * a package carrying Azure.Identity.Broker.DevelopmentBrokerOptions itself, or any assembly named
+#     Azure.Identity.Broker. Two things in the graph look like it and are not: Azure.Core's own internal
+#     Azure.Identity.DevelopmentBrokerOptions, and Microsoft.Identity.Client.Broker, which is MSAL's broker.
 #
 # Deliberately prose and not a check. Nothing in the graph can be asserted about a mechanism that does not
 # exist yet, and a test asserting today's shape harder is what is already there.
@@ -84,13 +92,25 @@ updates:
     ignore:
       - dependency-name: "WixToolset.*"
         update-types: ["version-update:semver-major"]
+      # The projects target net10.0, whose shared framework carries the 10.x set, and #9871 showed an 11.0 bump
+      # changing the service's exit code on a hosted-service failure and failing ViewerSettingsMemberRecoveryTests.
+      # Lift both entries when the projects move target framework. Microsoft.Extensions.Logging.Abstractions is
+      # already 11.0.0 on dev and stays there.
+      - dependency-name: "Microsoft.Extensions.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.AspNetCore.*"
+        update-types: ["version-update:semver-major"]
   # The .NET SDK that global.json pins (#3906). This is the .NET RUNTIME for everything published
   # self-contained (Lite and the Viewer's Setup/Portable builds pack the runtime of whichever SDK built
   # them), so a runtime security release reaches users only through this pin. The NuGet group above
   # never moves it. After 10.0.12 (2026-09-08, three CVEs in Microsoft.DiaSymReader.Native among
   # others), Dependabot moved Microsoft.Extensions.* to 10.0.12, but global.json stayed on 10.0.302,
-  # whose latestPatch roll-forward never leaves the 3xx band. That band ended at 10.0.303, so 3.8.0
+  # and its then roll-forward never left the 3xx band. That band ended at 10.0.303, so 3.8.0
   # shipped runtime 10.0.11 and a security scan flagged it.
+  #
+  # global.json now says rollForward latestMajor, so a source build works on any newer SDK. CI does not:
+  # the setup-pinned-dotnet action installs exactly the pinned version, and fails the job when
+  # `dotnet --version` reports anything else, so the pin alone decides the runtime CI publishes.
   #
   # Each pull request needs one more line by hand: the FROM line in Darling/Dockerfile has to name
   # the same SDK. DockerfileSdkPinTests fails the pull request, with the version to use, until it

@@ -257,6 +257,11 @@ VALUES (-9999, $1, $2, $3, $4, 42, 10)";
         cmd.Parameters.Add(new DuckDBParameter { Value = TestDataSeeder.TestPeriodEnd.AddMinutes(-30) });
         await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
 
+        /* #11055: the seeding hold ends before the collector runs. The collector takes its own read locks, and a read lock this
+           thread still held made them a no-op only while the collector stayed on this thread. Its split read yields to a polling
+           writer and resumes on another thread, where it waits behind a writer that waits for this hold: a deadlock with no deadline. */
+        readLock.Dispose();
+
         var collector = new DuckDbFactCollector(_duckDb);
         var context = TestDataSeeder.CreateTestContext();
         var facts = await collector.CollectFactsAsync(context);
@@ -672,6 +677,11 @@ VALUES (-99999, $1, $2, $3, 1118, true, false, true)";
         cmd.Parameters.Add(new DuckDBParameter { Value = TestDataSeeder.TestServerName });
         await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
 
+        /* #11055: the seeding hold ends before the collector runs. The collector takes its own read locks, and a read lock this
+           thread still held made them a no-op only while the collector stayed on this thread. Its split read yields to a polling
+           writer and resumes on another thread, where it waits behind a writer that waits for this hold: a deadlock with no deadline. */
+        readLock.Dispose();
+
         var collector = new DuckDbFactCollector(_duckDb);
         var context = TestDataSeeder.CreateTestContext();
         var facts = await collector.CollectFactsAsync(context);
@@ -709,6 +719,11 @@ VALUES (-99998, $1, $2, $3, '0xSTALE0001', 500, 16, 0, 0, 0)";
         cmd.Parameters.Add(new DuckDBParameter { Value = TestDataSeeder.TestServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = TestDataSeeder.TestServerName });
         await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+
+        /* #11055: the seeding hold ends before the collector runs. The collector takes its own read locks, and a read lock this
+           thread still held made them a no-op only while the collector stayed on this thread. Its split read yields to a polling
+           writer and resumes on another thread, where it waits behind a writer that waits for this hold: a deadlock with no deadline. */
+        readLock.Dispose();
 
         var collector = new DuckDbFactCollector(_duckDb);
         var context = TestDataSeeder.CreateTestContext();

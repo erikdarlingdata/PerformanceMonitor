@@ -288,6 +288,7 @@ VALUES (1, $1, 9138, 'probe-covered-raw', 'TestDb', decode(md5('1b2cov'), 'hex')
 
             await RefreshAsync(TimescaleSupport.QueryStatsIntervalHourlyView, seeded.AddDays(-1), seeded.AddDays(1));
             await RefreshAsync(TimescaleSupport.QueryStatsDbIntervalHourlyView, seeded.AddDays(-1), seeded.AddDays(1));
+            await RefreshAsync(TimescaleSupport.QueryStatsIoHourlyView, seeded.AddDays(-1), seeded.AddDays(1));
             await RefreshAsync(TimescaleSupport.QueryStatsIntervalDailyView, seeded.AddDays(-2), seeded.AddDays(2));
             await RefreshAsync(TimescaleSupport.QueryStatsDbIntervalDailyView, seeded.AddDays(-2), seeded.AddDays(2));
 

@@ -31,9 +31,10 @@ public sealed class ChangeStateStore : IDisposable
 
     /// <summary>
     /// Opens (creating if needed) the state file at `&lt;stateDir&gt;/change_state.duckdb` and ensures
-    /// its tables exist. If the existing file is corrupt or unreadable, it is renamed to
+    /// its tables exist. If the existing file is corrupt (see <see cref="IsCorruption"/>), it and its `.wal` are renamed to
     /// `change_state.duckdb.corrupt-&lt;utc&gt;` and a fresh file is created in its place, with
-    /// <see cref="WasRecreated"/> set to true so callers can force a baseline window.
+    /// <see cref="WasRecreated"/> set to true so callers can force a baseline window. Any other open failure, such as
+    /// a lock held by another process, is rethrown and the file is left in place.
     /// </summary>
     public static ChangeStateStore Open(string stateDir)
     {
@@ -50,25 +51,34 @@ public sealed class ChangeStateStore : IDisposable
 
         if (File.Exists(path))
         {
+            DuckDBConnection? probe = null;
             try
             {
-                var probe = new DuckDBConnection($"Data Source={path}");
+                probe = new DuckDBConnection($"Data Source={path}");
                 probe.Open();
                 EnsureSchema(probe);
                 return (probe, wasRecreated);
             }
-            catch
+            catch (DuckDBException ex) when (IsCorruption(ex))
             {
+                probe?.Dispose();
+
+                // Move the WAL with the main file: a fresh database must not replay the old file's WAL.
                 var corruptPath = $"{path}.corrupt-{DateTime.UtcNow:yyyyMMddHHmmssfff}";
-                try
+                File.Move(path, corruptPath);
+                if (File.Exists(path + ".wal"))
                 {
-                    File.Move(path, corruptPath);
-                }
-                catch
-                {
-                    // The file may be locked or already gone; fall through and create a fresh one regardless.
+                    File.Move(path + ".wal", corruptPath + ".wal");
                 }
                 wasRecreated = true;
+            }
+            catch
+            {
+                // Anything else (another process holds the file lock, disk full, permissions) is not corruption.
+                // Renaming here would orphan a file another process still has open and lose its state, so fail
+                // loudly and let the caller retry.
+                probe?.Dispose();
+                throw;
             }
         }
 
@@ -76,6 +86,28 @@ public sealed class ChangeStateStore : IDisposable
         connection.Open();
         EnsureSchema(connection);
         return (connection, wasRecreated);
+    }
+
+    /// <summary>
+    /// True only for DuckDB errors that say the file's contents are damaged. A lock conflict ("Could not set lock on
+    /// file ... Conflicting lock is held in ...") is an IO Error too, so the match is on the corruption wording, not on
+    /// the error class. Unknown errors are not corruption: the caller rethrows them.
+    /// </summary>
+    internal static bool IsCorruption(Exception exception) =>
+        exception is DuckDBException && IsCorruptionMessage(exception.Message);
+
+    internal static bool IsCorruptionMessage(string message)
+    {
+        if (message.Contains("Could not set lock on file", StringComparison.Ordinal)
+            || message.Contains("Conflicting lock", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return message.Contains("is not a valid DuckDB database file", StringComparison.Ordinal)
+            || message.Contains("Corrupt database file", StringComparison.Ordinal)
+            || message.Contains("Could not read enough bytes from file", StringComparison.Ordinal)
+            || message.Contains("Failure while replaying WAL file", StringComparison.Ordinal);
     }
 
     private static void EnsureSchema(DuckDBConnection connection)

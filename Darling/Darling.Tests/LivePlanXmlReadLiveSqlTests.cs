@@ -34,6 +34,7 @@ namespace Darling.Tests;
 /// <c>DARLING_TEST_SQL_PASSWORD</c> for SQL auth), so it skips where the runner has no SQL Server. It only runs
 /// SELECT statements over literals and parameters: it reads no table and creates nothing.</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class LivePlanXmlReadLiveSqlTests
 {
     private const string SkipReason =

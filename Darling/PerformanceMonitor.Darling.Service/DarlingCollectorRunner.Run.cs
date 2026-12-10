@@ -634,6 +634,8 @@ public sealed partial class DarlingCollectorRunner
             DatabaseScope = databaseScope,
             PerfmonCounterOverride = null,
             LongQuerySessionName = LongQuerySessionName(),
+            /* #9895: the client-timeout read names this install's own session on every engine; the Azure per-database loop sets it again, to the same name. */
+            AlwaysOnSessionName = definition is AttentionCollector ? AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.Attention) : null,
             /* #9529: only query_snapshots reads it. Only this path holds plans: FetchRowsAsync, the on-demand live
                read, passes none, so it reuses nothing and fetches under the cap. */
             SnapshotPlanCache = _snapshotPlanCache,
@@ -798,6 +800,10 @@ public sealed partial class DarlingCollectorRunner
                that matters is in the collected set or the skipped one. */
             var failedDatabases = new List<string>();
 
+            /* #10202: the grant probe's accounting. master's missing grant is not a failed database, and the run is all-failed
+               when every user database lacks it. Mirrors Lite. */
+            var grantFanout = new AzureGrantFanout();
+
             /* #1875: this path reads the trailing probe-failure set once PER DATABASE, so the note and the
                log cap are decided for the cycle after the loop rather than inside it — see
                CycleProbeFailures for why neither generalizes from the single-read plain path. */
@@ -832,6 +838,7 @@ public sealed partial class DarlingCollectorRunner
 
                 azureLastStarted = databaseName;
                 attempted++;
+                grantFanout.Attempted(databaseName);
 
                 /* #2150: THE path the field report is on — Azure SQL DB collects query_store per database
                    here, not through the enumerated driver, so the wall-clock ceiling has to be applied on
@@ -1462,12 +1469,20 @@ public sealed partial class DarlingCollectorRunner
                        last database, rethrow it as an ERROR run. The same arm the shared driver has. */
                     throw new OperationCanceledException(ex.Message, ex, cancellationToken);
                 }
+                catch (Exception ex) when (AzureGrantFanout.IsMastersMissingGrant(databaseName, ex))
+                {
+                    /* #10202: master holds no user objects there, so its missing grant hides nothing and is no failure: not counted
+                       as a failed database, not as an attempt, and not in the note. Mirrors Lite. */
+                    attempted--;
+                    FoldFailedSlice(sqlSlice, sliceFolded, ref sqlMs);
+                }
                 catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
                 {
                     /* OOM is filtered OUT of this per-database skip and propagates: it is fatal, not a
                        routine one-database miss. */
                     failed++;
                     failedDatabases.Add(databaseName);
+                    grantFanout.Failed(databaseName, ex);
                     /* #2997: which database this was, carried ON the exception. When every database fails
                        the loop rethrows firstFailure bare, and the fault handlers upstream have only
                        ServerRuntime.ConnectedDatabase to fall back on - an init-only field stamped once at
@@ -1567,14 +1582,16 @@ public sealed partial class DarlingCollectorRunner
                classification (RunXeTolerantAsync → the Capture Down self-alert) unreachable on Azure.
                Rethrow the first failure so RunOneAsync classifies it (SESSION_MISSING / PERMISSIONS /
                ERROR) instead. Mirrors Lite's definition runner. */
-            if (attempted > 0 && failed == attempted && firstFailure is not null)
+            /* #10202: or every USER database lacks the grant while master's empty answer counted as a success. */
+            var allFailed = attempted > 0 && failed == attempted ? firstFailure : grantFanout.EveryUserDatabaseLacksGrant;
+            if (allFailed is not null)
             {
-                LogFailedInAllDatabases(server, definition.Name, attempted, firstFailure);
+                LogFailedInAllDatabases(server, definition.Name, attempted, allFailed);
 
                 /* #5813: the fan-out rides on the rethrown failure, so the worker's ERROR row names a database whose
                    Query Store read timed out. On a one-database server that is the only row the timeout ever writes. */
-                CollectorFaultFanout.Stamp(firstFailure, fanout.Result);
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstFailure).Throw();
+                CollectorFaultFanout.Stamp(allFailed, fanout.Result);
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(allFailed).Throw();
             }
         }
         else
@@ -1840,12 +1857,44 @@ public sealed partial class DarlingCollectorRunner
 
                 /* #6254: one database's Query Store read from the given connection: the replica's, or the server's own. The body the
                    readItem step always ran, moved here so a replica read that fails can run again on the primary in the same run. */
+                /* #10800: a divide by zero raised inside a Query Store view fails the normal read for the whole database. The read runs
+                   once more in the shape where that average reads as NULL (BuildDivideByZeroTolerantPerItemQuery), so the database ships
+                   its rows. A second failure, or any other one, fails the database as before. The normal read's text is unchanged. */
                 async Task<List<TRow>> ReadQueryStoreItemAsync(
                     string item, DbConnection readConnection, QueryStoreRouteDecision? decision, CancellationToken ct)
                 {
+                    try
+                    {
+                        return await ReadQueryStoreItemInShapeAsync(item, readConnection, decision, ct, divideByZeroTolerant: false);
+                    }
+                    catch (Exception ex) when (!ct.IsCancellationRequested
+                        && string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
+                        && QueryStoreReadFault.IsDivideByZero(ex)
+                        && QueryStoreReadFault.Stage(ex) is not null)
+                    {
+                        /* Only a fault the open and drain stamped with its stage is read again, as Lite reads again only a fault of
+                           its open and drain: the plan and text fetches and the watermark after them gain nothing from the retry. */
+                        _logger?.LogWarning(
+                            "query_store on '{Server}' database [{Database}]: the {Stage} stage raised a divide by zero inside a Query Store view; reading once more with each average taken over the slices Query Store can compute.",
+                            server.Config.DisplayName, item, QueryStoreReadFault.Stage(ex));
+                    }
+
+                    var rows = await ReadQueryStoreItemInShapeAsync(item, readConnection, decision, ct, divideByZeroTolerant: true);
+                    _logger?.LogWarning(
+                        "query_store on '{Server}' database [{Database}]: read {Rows} row(s) on the retry, before the store write; each average is the mean of the slices Query Store could compute, and 0 where it could compute none.",
+                        server.Config.DisplayName, item, rows.Count);
+                    return rows;
+                }
+
+                async Task<List<TRow>> ReadQueryStoreItemInShapeAsync(
+                    string item, DbConnection readConnection, QueryStoreRouteDecision? decision, CancellationToken ct, bool divideByZeroTolerant)
+                {
     var batch = new List<TRow>();
     context.DropStagedItemState();
-    using var itemCommand = CreateCollectorCommand(targetProvider, definition.BuildPerItemQuery(item, context), readConnection, itemTimeout);
+    var itemQuery = divideByZeroTolerant
+        ? QueryStoreCollector.Instance.BuildDivideByZeroTolerantPerItemQuery(item, context)
+        : definition.BuildPerItemQuery(item, context);
+    using var itemCommand = CreateCollectorCommand(targetProvider, itemQuery, readConnection, itemTimeout);
     /* #2164: time the OPEN separately from the drain. ExecuteReaderAsync returns only
        when the first rowset is available, so for query_store's staged batch this is the
        #pm_qs_slice aggregate plus time-to-first-row — the part no client-side budget can
@@ -1895,11 +1944,18 @@ public sealed partial class DarlingCollectorRunner
         openedReader?.Dispose();
         throw new QueryStoreReadTimeoutException(item, QueryStoreReadBudgetSpan, ex);
     }
-    catch
+    catch (Exception ex)
     {
         /* The reader keeps the scope it always had on success (the fetches below run with it
            still open); on any other fault it is closed here, as its `using` used to close it. */
         openedReader?.Dispose();
+        /* #10800: the stage the server's error line falls in, for the failure line. Only query_store's batch has stages, so
+           the other enumerated collectors that read through here keep their failure line as it was. */
+        if (string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal))
+        {
+            QueryStoreReadFault.StampStage(ex, itemQuery);
+        }
+
         throw;
     }
     using var itemReader = openedReader;
@@ -2197,6 +2253,14 @@ public sealed partial class DarlingCollectorRunner
                            and warns once per database per UTC day rather than on every pass. */
                         if (NoteQueryStoreReadTimeout(server, ex, fanout))
                         {
+                            return;
+                        }
+
+                        /* #10800: a query_store read names the stage of its batch that threw. */
+                        if (QueryStoreReadFault.Stage(ex) is string stage)
+                        {
+                            _logger?.LogWarning("Failed to collect {Collector} from [{Database}] on '{Server}' in the {Stage} stage: {Message}",
+                                definition.Name, item, server.Config.DisplayName, stage, ex.Message);
                             return;
                         }
 

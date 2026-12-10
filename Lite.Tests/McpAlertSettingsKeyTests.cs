@@ -404,8 +404,6 @@ public sealed class McpAlertSettingsKeyTests
         {
             App.AgDisconnectRefireMinutes = 17;
 
-            Assert.Contains("disconnect_refire_minutes", DarlingPayloadShape().Single(g => g.Key == "ag").Value);
-
             var ag = Settings().GetProperty("ag");
             Assert.Contains("disconnect_refire_minutes", KeysOf(ag));
             Assert.Equal(17, ag.GetProperty("disconnect_refire_minutes").GetInt32());

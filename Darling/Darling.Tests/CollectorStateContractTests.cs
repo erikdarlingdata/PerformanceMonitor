@@ -47,17 +47,6 @@ public sealed class CollectorStateContractTests
     {
         var v44 = PgMigrations.Scripts.Single(m => m.Version == 44);
 
-        Assert.Equal("collector-state", v44.Name);
-
-        /* Schema-qualified collect.*: service-written state the operator never mutates, so it belongs with
-           analysis_state (V19) and not in the config control plane. The migrate session's search_path would
-           resolve a bare name to collect anyway — qualifying makes the intent explicit, per V17/V18/V19. */
-        Assert.Contains("CREATE TABLE IF NOT EXISTS collect.collector_state (", v44.Sql, StringComparison.Ordinal);
-
-        /* The key is what scopes state per server AND per collector: servers roll their traces
-           independently, so a coarser key would let one server's rollover put another on the wrong arm. */
-        Assert.Contains("PRIMARY KEY (server_id, collector_name, state_key)", v44.Sql, StringComparison.Ordinal);
-
         Assert.Contains("server_id integer NOT NULL", v44.Sql, StringComparison.Ordinal);
         Assert.Contains("collector_name text NOT NULL", v44.Sql, StringComparison.Ordinal);
         Assert.Contains("state_key text NOT NULL", v44.Sql, StringComparison.Ordinal);

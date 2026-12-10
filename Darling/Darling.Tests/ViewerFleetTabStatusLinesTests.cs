@@ -48,6 +48,7 @@ public sealed class ViewerFleetTabStatusLinesTests
         yield return new object[] { "FleetSweepsTabItem", "FleetSweepsContent", " did not load" };
         yield return new object[] { "StoreHealthTabItem", "StoreHealthContent", " did not load" };
         yield return new object[] { "IdentityCapacityTabItem", "IdentityCapacityContent", " did not load" };
+        yield return new object[] { "PerfCastTabItem", "PerfCastContent", " did not load" };
         yield return new object[] { "AvailabilityGroupsTabItem", "AvailabilityGroupsContent", " did not load" };
         yield return new object[] { "FinOpsTab", "FinOpsContent", " did not load" };
     }
@@ -124,6 +125,9 @@ public sealed class ViewerFleetTabStatusLinesTests
                 t.Initialize(service);
                 break;
             case IdentityCapacityTab t:
+                t.Initialize(service);
+                break;
+            case PerfCastTab t:
                 t.Initialize(service);
                 break;
             case AvailabilityGroupsTab t:

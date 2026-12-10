@@ -175,9 +175,21 @@ WHERE s.is_enabled
   AND NOT EXISTS
       (SELECT 1 FROM config.config_monitored_servers c WHERE c.server_id = s.server_id);";
 
+    /* The commit mode of the row. A SUCCESS row ($7) commits without waiting for the WAL flush: set_config's local flag keeps the
+       setting to this one transaction, so the pooled connection goes back with its own. The row is visible to every reader the moment
+       the commit returns, and the WAL writer flushes it within a few hundred milliseconds. What it can lose is a SUCCESS row of the
+       last few hundred milliseconds when the store itself crashes, which is the same row a service crash between the run's data
+       commit and this write loses. Every other status (ERROR, PERMISSIONS, SESSION_MISSING, WARNING, ABANDONED and the rest) keeps
+       the session's own setting, so a failure outcome is on disk when the write returns, and a flush it triggers also covers the
+       SUCCESS rows before it. The three writers of this statement share it, and the retention and backlog sweep rows follow the
+       same rule. */
     private const string InsertCollectionLogSql = @"
+WITH commit_mode AS MATERIALIZED (
+    SELECT pg_catalog.set_config('synchronous_commit',
+                                 CASE WHEN $7 = 'SUCCESS' THEN 'off' ELSE pg_catalog.current_setting('synchronous_commit') END, true))
 INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms, fanout_item_count, slowest_item, slowest_item_ms, sql_open_ms, sql_drain_ms, watermark_ms, drain_rows_read, drain_bytes_read, drain_last_read_ms, target_session_id, sweep_peer_max_ms, plan_fetch_probe_ms, plan_fetch_target_ms, plan_fetch_write_ms, plan_fetch_ids_attempted, plan_fetch_probe_ids, text_fetch_probe_ms, text_fetch_target_ms, text_fetch_write_ms, text_fetch_ids_attempted, text_fetch_probe_ids, read_source)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33);";
+SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33
+FROM commit_mode;";
 
     /* The fleet-sentinel server_id the daily retention purge writes its run-record under. collection_log's
        server_id is NOT NULL and Collection Health reads per real server_id, but the purge is fleet-wide (per

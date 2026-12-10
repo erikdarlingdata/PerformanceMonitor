@@ -22,6 +22,11 @@ public sealed partial class PgFactCollector
     // a row per capture, so LIMIT-N-ORDER-BY-time returns the newest N ROWS — which collapses to
     // one config when captures are frequent, silently dropping settings. Partition by name and
     // take rn = 1 so each requested setting is its latest value at or before $2, the analysis window's end.
+    // #11009: the read takes only the newest capture for each server within the bound, which is why unchanged hours (no rows
+    // written) do not hide the current values: the newest capture still holds every setting as it stands.
+    // #11009: the read is held to the server's newest capture at or before $2 (a capture writes every setting), through a
+    // scalar subquery TimescaleDB runs as an InitPlan so it drops the older chunks at run time. Without it the only index is on
+    // capture_time, so the read walked every capture the server had ever written to return seven rows.
     public const string ServerConfigSql = @"
 WITH latest AS (
     SELECT
@@ -31,6 +36,7 @@ WITH latest AS (
     FROM server_config
     WHERE server_id = $1
     AND   capture_time <= $2
+    AND   capture_time = (SELECT MAX(capture_time) FROM server_config WHERE server_id = $1 AND capture_time <= $2)
     AND   configuration_name IN (
         'cost threshold for parallelism',
         'max degree of parallelism',
@@ -389,10 +395,11 @@ ORDER BY trace_flag";
     /// fact), not the stored cpu_count: that is the number of schedulers the database can see, which can be higher than its vCores
     /// (a 1-vCore database reads 2). There hyperthread_ratio, physical_memory_mb, socket_count and cores_per_socket describe the
     /// HOST, and <see cref="FactCollectorHelpers.BuildServerHardwareFact"/> carries none of them; the recommended MAXDOP is taken
-    /// from the vCores. Every other edition reads as it always did. Lite's DuckDbFactCollector carries the same CASE.
+    /// from the vCores. A Managed Instance (engine_edition 8) keeps its cpu_count with its vCores recorded (#10566), the count its ring
+    /// buffer CPU percent is a share of. Every other edition reads as it always did. Lite's DuckDbFactCollector carries the same CASE.
     /// </summary>
     public const string ServerPropertiesSql = @"
-SELECT CASE WHEN engine_edition = 5 THEN vcore_count ELSE COALESCE(vcore_count, cpu_count) END AS cpu_count, hyperthread_ratio, physical_memory_mb,
+SELECT CASE WHEN engine_edition = 5 THEN vcore_count WHEN engine_edition = 8 THEN cpu_count ELSE COALESCE(vcore_count, cpu_count) END AS cpu_count, hyperthread_ratio, physical_memory_mb,
        socket_count, cores_per_socket, is_hadr_enabled, edition, product_version,
        lock_pages_in_memory, instant_file_initialization_enabled, memory_dump_count, engine_edition
 FROM server_properties

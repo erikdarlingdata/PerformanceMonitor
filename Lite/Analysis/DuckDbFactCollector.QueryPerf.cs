@@ -409,7 +409,33 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         public TimeSpan Statement;
         public TimeSpan Held;
         public int Rows;
+
+        /// <summary>#9888: the rows the statement returned beyond the cost cap, which the read did not price further.</summary>
+        public int LeftOut;
+
+        /// <summary>#9888: true when the rows came from the kept result of an earlier read, so no statement ran.</summary>
+        public bool FromKeep;
+
+        /// <summary>#9957: on a read that ran the statement, how many reads the keep answered since the previous statement was stored (the hit rate, since a keep answer is too fast to log).</summary>
+        public int KeepHitsSincePreviousStatement;
+
+        /// <summary>#9994: on a compare's two-window read, how the first hold priced its batch and how long it took. Null when the read priced no batch.</summary>
+        public FirstBatchPricing? FirstBatch;
+
+        /// <summary>
+        /// #9994: on a window of a compare whose failures came from the compare's one read of both windows, how long the pass waited for
+        /// that read. The pass ran no statement for them, so <see cref="Statement"/>, <see cref="Wait"/> and <see cref="Held"/> stay zero.
+        /// Null on a read the pass made itself.
+        /// </summary>
+        public TimeSpan? WaitedForCompareFailures;
     }
+
+    /// <summary>
+    /// #9994: the first hold of a compare's two-window read as priced and as it ran: the rows the database list returned (what the
+    /// estimate is priced from), the estimated hold (the time held before the statement plus the statement's estimate, per row) and the
+    /// first hold's actual time. The estimate is scaled by <c>PriceFactor</c> (<see cref="PlanRegressionHoldPrice"/>, 1 or more).
+    /// </summary>
+    internal readonly record struct FirstBatchPricing(long ListedRows, TimeSpan EstimatedHold, TimeSpan ActualHold, double PriceFactor = 1.0);
 
     /// <summary>
     /// A test seam: runs after the failures read has let go of the store's read lock and before the cost read asks for it, so a
@@ -422,6 +448,12 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     /// writer gets in between the databases (#9353). Null in production.
     /// </summary>
     internal Action? AfterPlanRegressionDatabaseReadForTests { get; set; }
+
+    /// <summary>
+    /// A test seam: runs inside each hold of the store's read lock in a compare's two-window read, before the batch's statement (#9994),
+    /// so a test can have a writer arrive while the read holds the lock. Null in production.
+    /// </summary>
+    internal Action? InPlanRegressionComparePairHoldForTests { get; set; }
 
     /// <summary>A test seam: the longest hold a batch of databases aims for (#9353), so a test can make every database a batch of its own (zero) or none. Null in production.</summary>
     internal TimeSpan? PlanRegressionHoldTargetForTests { get; set; }
@@ -443,10 +475,34 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         AppLogger.Info("DuckDbFactCollector",
             string.Create(CultureInfo.InvariantCulture,
                 $"Plan regression read took {Ms(total)} ms for {context.ServerName} (server {context.ServerId}): archive read plan {Ms(archivePlan)} ms, " +
-                $"failures read {Ms(failures.Statement)} ms for {failures.Rows} rows (read lock wait {Ms(failures.Wait)} ms), " +
-                $"cost read {Ms(cost.Statement)} ms for {cost.Rows} candidates (read lock wait {Ms(cost.Wait)} ms), " +
+                $"{DescribeFailuresRead(failures)}, " +
+                $"cost read {Ms(cost.Statement)} ms for {cost.Rows} candidates{DescribeCostRead(cost)} (read lock wait {Ms(cost.Wait)} ms), " +
                 $"longest single read lock hold {Ms(longestHold)} ms, plan check {Ms(verify)} ms with {planFetches} plan fetches{profiles.Describe()}"));
     }
+
+    /// <summary>
+    /// #9994: the slow line's account of the failures read. A window whose failures came from the compare's one read of both windows
+    /// ran no statement for them, so the line says it waited for that read and leaves the read's own time to the compare's line.
+    /// </summary>
+    internal static string DescribeFailuresRead(PlanRegressionStatementTime failures)
+    {
+        static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
+        return failures.WaitedForCompareFailures is { } waited
+            ? string.Create(CultureInfo.InvariantCulture, $"failures taken from the compare's one read of both windows for {failures.Rows} rows (waited {Ms(waited)} ms for it)")
+            : string.Create(CultureInfo.InvariantCulture, $"failures read {Ms(failures.Statement)} ms for {failures.Rows} rows (read lock wait {Ms(failures.Wait)} ms)");
+    }
+
+    /// <summary>#9888: the reply's sentence for a cost read that found no candidate: the statement still scanned the window, and that is its time.</summary>
+    private static string PlanRegressionCostFloorNote(PlanRegressionStatementTime cost) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"The plan regression cost read found no candidate and its scan of the archive window took {cost.Statement.TotalMilliseconds:0} ms, a floor that stays on a server with nothing to price.");
+
+    /// <summary>#9888: what the cost read did beyond its time: the rows left out by the cap, an answer from the kept result, or a read that found nothing.</summary>
+    private static string DescribeCostRead(PlanRegressionStatementTime cost) =>
+        (cost.FromKeep ? " answered from an earlier read" : "")
+        + (cost.KeepHitsSincePreviousStatement > 0 ? $" (the keep answered {cost.KeepHitsSincePreviousStatement} reads since the previous statement)" : "")
+        + (cost.LeftOut > 0 ? $", {cost.LeftOut} left out past the cap of {PlanRegressionCostCap}" : "")
+        + (cost.Rows == 0 && !cost.FromKeep ? " (found no candidate, so this is the floor of the statement's scan)" : "");
 
     /// <summary>
     /// Detects plan regressions: a query whose currently-active plan has per-execution
@@ -465,6 +521,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
            than a list some earlier pass stamped on a reused context. */
         context.PlanRegressionOffenders = null;
         context.PlanRegressionFailures = null;
+        context.PlanRegressionCostNote = null;
 
         try
         {
@@ -476,12 +533,27 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             var failuresRead = default(PlanRegressionStatementTime);
             var costRead = default(PlanRegressionStatementTime);
 
-            var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-14), context.CancellationToken);
+            /* #9957: the cost statement's window first, because the archive plan must be taken for its start: a read whose end is the clock
+               ends at the newest row the store holds, so its start is earlier than the context's. */
+            var costWindow = await ResolvePlanRegressionCostWindowAsync(context);
+            var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", costWindow.ScanStart, context.CancellationToken);
             var archivePlanTime = Stopwatch.GetElapsedTime(passStarted);
+
+            /* #9994: a window of a compare takes its failures from the compare's one read of both windows, which runs beside the
+               compare's cost read, so the window waits here for that one read and makes none of its own. A window with none handed
+               over reads its own. */
+            var handed = await TakeCompareFailuresAsync(context);
+            if (handed is not null)
+            {
+                failures = handed.Value.Rows;
+                failuresRead.WaitedForCompareFailures = handed.Value.Waited;
+                failuresRead.Rows = failures.Count;
+            }
 
             /* #9353: one lock acquisition and one connection per statement, not one across both. The two reads are independent
                facts, so a write that lands between them changes neither's meaning, and a housekeeping writer waiting on its 5 s
                budget now gets in between the statements instead of waiting out both. */
+            if (handed is null)
             {
                 var waitStarted = Stopwatch.GetTimestamp();
                 using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
@@ -493,6 +565,8 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
                 /* #6267: the queries whose timeouts or errors rose. The cost read below counts Regular runs only, so a plan
                    that regresses into timeouts or errors is found here. A failed read costs the failure half only. */
                 var statementFrom = Stopwatch.GetTimestamp();
+                System.Threading.Interlocked.Increment(ref _planRegressionFailureOwnReads);
+                InPlanRegressionFailuresOwnHoldForTests?.Invoke();
                 try
                 {
                     failures = await ReadPlanRegressionFailuresAsync(connection, context, plan);
@@ -509,9 +583,19 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
 
             AfterPlanRegressionFailuresReadForTests?.Invoke();
 
+            BeforePlanRegressionCostReadForTests?.Invoke(context);
+
+            /* #9994: one window of a compare takes its cost rows from the compare's two-window read, and the second window's
+               check follows the first's. The read lock is not held here. */
+            await WaitForCompareOverlapAsync(context);
+
             /* #9353: the cost statement is the pass's longest hold of the read lock, so it is read one database at a time. */
-            (candidates, costRead) = await ReadPlanRegressionCostAsync(context, plan);
+            (candidates, costRead) = await ReadPlanRegressionCostAsync(context, plan, costWindow);
             costRead.Rows = candidates.Count;
+
+            /* #9888: a read that found nothing raises no fact, so the reply carries the floor of its scan through the context. */
+            if (candidates.Count == 0 && !costRead.FromKeep)
+                context.PlanRegressionCostNote = PlanRegressionCostFloorNote(costRead);
 
             /* #5630: the lock and the connection are released before any plan is fetched: a fetch is a network
                call to the monitored server and must not hold the store's read lock. */
@@ -555,8 +639,8 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
                 }
 
                 /* #3902: both keys are join keys of the comparison above, so neither is ever NULL here. Two
-                   replicas of one query are two rows and one offender. */
-                var offender = new PlanRegressionOffender(row.DatabaseName, row.QueryId);
+                   replicas of one query are two rows and one offender. #10262: two statements of one query are two. */
+                var offender = new PlanRegressionOffender(row.DatabaseName, row.QueryId, row.QueryHash);
                 if (!offenders.Contains(offender))
                     offenders.Add(offender);
             }
@@ -590,6 +674,9 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
                        changed between the compiles, 0 not checked. The advice reads it so it claims no cause the
                        data does not show. */
                     ["worst_input_basis"] = offenderCount > 0 ? kept[0].InputBasis : 0,
+                    /* #9888: the cost read's candidates this fact priced, and the rows it left out past the cap. */
+                    ["cost_candidates_priced"] = costRead.Rows,
+                    ["cost_candidates_left_out"] = costRead.LeftOut,
                 }
             };
 
@@ -624,6 +711,11 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
                facts — but WHY it degraded is reported, not assumed (#2826): a cancelled query is
                not "no data". An abandonment is NOT swallowed here (#2443). */
             ReportCollectionFailure(ex, context);
+        }
+        finally
+        {
+            /* #9994: the second window of a compare starts its plan check when the first window's has ended, however it ended. */
+            if (_compareOverlaps.TryGetValue(context, out var overlap)) overlap.PlanCheckEnded(context);
         }
     }
 

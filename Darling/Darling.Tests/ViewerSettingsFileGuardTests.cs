@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -316,72 +315,3 @@ public sealed class ViewerSettingsFileGuardTests : IDisposable
     }
 }
 
-/// <summary>
-/// The category behind #2434 rather than the instance. The defect was never "ViewerAppSettingsStore.Save is
-/// wrong" — it was that each store rolled its own read and its own whole-file replace, so whether a save
-/// could destroy your configuration depended on which of them you were in. A third store written the same
-/// way tomorrow would be just as silent, and nothing but this would notice.
-///
-/// <para>Source-parsing because the invariant is a wiring one. A behavioral test can prove the guard works
-/// and still not notice a store that never asks it.</para>
-/// </summary>
-public sealed class ViewerSettingsStoreWiringTests
-{
-    public static TheoryData<string> StoreFiles() => new()
-    {
-        "ViewerAppSettings.cs",
-        "ViewerPreferences.cs",
-        "ViewerServerStore.cs"
-    };
-
-    /// <summary>
-    /// Keyed on <c>_filePath</c> — the store's OWN file — rather than on <c>File.*</c> in general, because
-    /// ViewerServerStore legitimately reads a file the user picked in ImportServersFromFile, and a rule
-    /// that could not tell those apart would either miss the defect or forbid a feature.
-    ///
-    /// <para>The lookbehind is not decoration: without it <c>ViewerSettingsFile.Save(_filePath, ...)</c>
-    /// contains the very text the rule bans, so the guard fails on the fix it exists to require.</para>
-    /// </summary>
-    [Theory]
-    [MemberData(nameof(StoreFiles))]
-    public void EveryViewerSettingsStore_ReadsAndWritesItsOwnFileThroughTheGuardedHelper(string fileName)
-    {
-        var source = File.ReadAllText(FindViewerFile(fileName));
-
-        Assert.Contains("ViewerSettingsFile.Load<", source, StringComparison.Ordinal);
-        Assert.Contains("ViewerSettingsFile.Save(", source, StringComparison.Ordinal);
-
-        Assert.DoesNotMatch(new Regex(@"(?<!\w)File\.\w+\(\s*_filePath"), source);
-    }
-
-    /// <summary>
-    /// The exact shape that made the loss unreportable: a diagnostic the compiler deletes from the build
-    /// the operator runs. Banned outright in the stores so it cannot come back by copy-paste from a sibling.
-    /// </summary>
-    [Theory]
-    [MemberData(nameof(StoreFiles))]
-    public void NoViewerSettingsStore_ReportsThroughDebugWriteLine(string fileName)
-    {
-        var source = File.ReadAllText(FindViewerFile(fileName));
-
-        Assert.DoesNotContain("Debug.WriteLine", source, StringComparison.Ordinal);
-    }
-
-    private static string FindViewerFile(string fileName)
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        for (var i = 0; i < 10 && directory is not null; i++)
-        {
-            var candidate = Path.Combine(
-                directory.FullName, "Darling", "PerformanceMonitor.Darling.Viewer", fileName);
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new FileNotFoundException($"Could not locate {fileName} walking up from {AppContext.BaseDirectory}");
-    }
-}

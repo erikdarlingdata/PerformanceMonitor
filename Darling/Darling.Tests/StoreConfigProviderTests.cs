@@ -185,10 +185,11 @@ public sealed class StoreConfigProviderTests
             }
         }
 
-        /* The five named in #3929/#3930: server_config, database_config, database_scoped_config, trace_flags,
-           server_properties. A floor, not an exact count pinned by name, so a future sixth on-load collector
-           does not need this test edited - it would just also get the substitution. */
-        Assert.True(onLoadCount >= 5, $"expected at least 5 on-load (frequency 0) collectors, found {onLoadCount}");
+        /* The five named in #3929/#3930 were server_config, database_config, database_scoped_config, trace_flags,
+           server_properties. #11009 moved server_config to an hourly default, so four remain on load. A floor, not an
+           exact count pinned by name, so a future on-load collector does not need this test edited - it would just also
+           get the substitution. */
+        Assert.True(onLoadCount >= 4, $"expected at least 4 on-load (frequency 0) collectors, found {onLoadCount}");
     }
 
     /// <summary>
@@ -212,7 +213,7 @@ public sealed class StoreConfigProviderTests
     /// on-load recapture interval - exactly what the worker's connect loop, reload recompute and due-collector
     /// sweep now do for a frequency-0 collector - never lets the gap between two captures exceed
     /// <see cref="CollectorScheduleDefaults.OnLoadRecaptureMinutes"/> (a day), which is far inside every
-    /// on-load collector's 30-day (or server_properties's 365-day) retention. A server connected for 45 days
+    /// on-load collector's 30-day (or server_properties's 396-day) retention. A server connected for 45 days
     /// straight (one connect, then 44 simulated daily due cycles with no reconnect) therefore never goes more
     /// than a day without a fresh database_config/trace_flags/etc. capture, so its newest snapshot always
     /// stays inside retention - the #3930 field defect (30+ days connected loses the on-load config entirely)

@@ -198,4 +198,29 @@ ORDER BY server_name";
             return names;
         }
     }
+
+    /// <summary>
+    /// #10279: the registry ids of <paramref name="servers"/>, read once in a read only transaction on a connection of its own (the
+    /// transaction every compose read runs in), for a caller that evaluates several statements over the same scope: one server's rules in
+    /// a sweep, the steps of a backtest. The caller binds the answer to each statement (<see cref="ComposePanelRunner.BindServerIds"/>), so
+    /// the lookup is made once per server and not once per statement. Null when the lookup faulted: each statement then
+    /// resolves its own ids in its own transaction. A cancelled run is not a fault and propagates. A registry change between this read
+    /// and a statement is the same gap as <see cref="FindUnregisteredAsync"/>'s, and the next sweep is right.
+    /// </summary>
+    public static async Task<IReadOnlyList<int>?> ResolveServerIdsAsync(
+        NpgsqlDataSource postgres, IReadOnlyList<string> servers, CancellationToken cancellationToken, ILogger? logger = null)
+    {
+        try
+        {
+            await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+            await using var transaction = await ComposePanelRunner.BeginComposeReadOnlyTransactionAsync(connection, cancellationToken);
+            return await ComposePanelRunner.ResolveServerIdsAsync(connection, servers, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(
+                "Compose server-id lookup failed ({Message}); each read resolves its own server ids", ex.Message);
+            return null;
+        }
+    }
 }

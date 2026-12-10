@@ -1050,6 +1050,122 @@ ALTER TABLE IF EXISTS config.investigation_requests DROP COLUMN IF EXISTS held_w
             END $fn$;
             DROP FUNCTION IF EXISTS config.set_web_access_advanced(boolean,text,boolean);
             """),
+        // V320 (#9705): the slim query-tag sightings table. It is the probe's newest sentinel. The rewind drops it, so a re-run of V320 makes it again, empty. Safe on a
+        // store that never had it.
+        new(320, "hasQueryTagSlimSightings", "DROP TABLE IF EXISTS collect.query_tag_sightings_slim;"),
+        // V321 (#9923): the connection open count and time on the slow read record. The slow read column is the probe's newest sentinel. The rewind drops both columns, so a re-run of V321 adds them again, empty. Safe on a store that never had them.
+        new(321, "hasSlowReadConnectionOpens", "ALTER TABLE collect.slow_reads DROP COLUMN IF EXISTS connection_opens, DROP COLUMN IF EXISTS connection_open_ms;"),
+        // V322 (#9863): the hash index of the hourly host rollup is gone. It is the probe's newest sentinel, and the sentinel is the index's absence. The rewind makes the index again, empty, so a re-run of V322 drops it. Safe on a store that never had the rollup: the statement does nothing.
+        new(322, "hasHostHourlyHashIndexDropped", "DO $$ BEGIN IF to_regclass('collect.query_stats_host_hourly') IS NOT NULL THEN CREATE INDEX IF NOT EXISTS idx_query_stats_host_hourly_hash ON collect.query_stats_host_hourly (server_id, query_hash, bucket); END IF; END $$;"),
+        // V323 (#9960): the hourly sample-count children of the two interval hourlies. The sentinel is each child present or its parent absent, so the rewind drops the
+        // children, and the probe reads the rung below on a store whose parents exist. A store with no parent rollup keeps the sentinel, and its V322 rewind removes the mark the arm also needs.
+        new(323, "hasIntervalHourlySampleCounts", "DROP MATERIALIZED VIEW IF EXISTS collect.query_stats_interval_hour_counts; DROP MATERIALIZED VIEW IF EXISTS collect.procedure_stats_interval_hour_counts;"),
+        // V324 (#10007): the outcome index on the compression order history. It is the probe's newest sentinel. The rewind drops it, so a re-run of V324 makes it again
+        // and re-applies the plan cache daily order, which is idempotent. Safe on a store that never had it.
+        new(324, "hasPlanCacheDailyHashOrder", "DROP INDEX IF EXISTS collect.ix_aggregate_compression_order_history_outcome;"),
+        // V325 (#9993): the Query Heatmap's hourly cell table and its built table. The built table is the probe's newest sentinel. The rewind drops both, so a re-run of V325 creates them
+        // empty and the service builds the hours again. Safe on a store that never had them.
+        new(325, "hasQueryHeatmapHourly", @"DROP TABLE IF EXISTS collect.query_heatmap_hourly;
+DROP TABLE IF EXISTS collect.query_heatmap_hourly_built;"),
+        // V326 (#10025): the foreign key of each payload dimension's stamp table is gone. It is the probe's newest sentinel, and the sentinel is the keys' absence. The rewind deletes
+        // the stamps that have no dimension row, as a store that holds the keys has none, puts both keys back NOT VALID, and a re-run of V326 drops them. Safe on a store that never had the stamp tables: the block does nothing.
+        new(326, "hasPayloadDimensionSeenForeignKeyDropped", "DO $$ BEGIN\n" + DeleteStampsWithNoDimensionRowBody + @"    IF to_regclass('collect.query_text_dim_seen') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('collect.query_text_dim_seen') AND conname = 'query_text_dim_seen_dim_fkey') THEN
+        ALTER TABLE collect.query_text_dim_seen ADD CONSTRAINT query_text_dim_seen_dim_fkey FOREIGN KEY (digest) REFERENCES collect.query_text_dim (digest) ON DELETE CASCADE NOT VALID;
+    END IF;
+    IF to_regclass('collect.query_plan_dim_seen') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('collect.query_plan_dim_seen') AND conname = 'query_plan_dim_seen_dim_fkey') THEN
+        ALTER TABLE collect.query_plan_dim_seen ADD CONSTRAINT query_plan_dim_seen_dim_fkey FOREIGN KEY (digest) REFERENCES collect.query_plan_dim (digest) ON DELETE CASCADE NOT VALID;
+    END IF;
+END $$;"),
+        // V327 (#10099): the stamp table of the query-tag sightings. It is the probe's newest sentinel. The rewind drops it, so a re-run of V327 makes it again, empty.
+        new(327, "hasQueryTagSightingStamps", "DROP TABLE IF EXISTS collect.query_tag_sighting_stamps;"),
+        // V328 (#8890): the Severe Error switch on the alert settings. It is the probe's newest sentinel. The rewind drops the column, so a re-run of V328 adds it again, off.
+        new(328, "hasSevereErrorAlertSwitch", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS severe_error_enabled;"),
+        // V329 (#10163): the group_database_id column on collect.database_protection. It is the probe's newest sentinel. The rewind drops it, so a re-run of V329 adds it back, NULL.
+        new(329, "hasDatabaseProtectionGroupDatabaseId", "ALTER TABLE IF EXISTS collect.database_protection DROP COLUMN IF EXISTS group_database_id;"),
+        // V330 (#10262): the query_hash column on collect.plan_regression_daily and collect.plan_regression_block. The daily table's column is the probe's newest sentinel.
+        // The rewind drops both, so a re-run of V330 adds them back, NULL.
+        new(330, "hasPlanRegressionDailyQueryHash", "ALTER TABLE IF EXISTS collect.plan_regression_daily DROP COLUMN IF EXISTS query_hash; ALTER TABLE IF EXISTS collect.plan_regression_block DROP COLUMN IF EXISTS query_hash;"),
+        // V331 (#10226): the hourly sample-count children of the two io hourlies. The sentinel is each child present or its parent absent, so the rewind drops the children,
+        // and the probe reads the rung below on a store whose parents exist. A store with no parent rollup keeps the sentinel, and the earlier rung's rewind removes the marks the arm also needs.
+        // The query io hourly's covering hash index stays: a re-run of V331 finds it covering and builds nothing.
+        new(331, "hasIoHourlySampleCounts", "DROP MATERIALIZED VIEW IF EXISTS collect.query_stats_io_hour_counts; DROP MATERIALIZED VIEW IF EXISTS collect.procedure_stats_io_hour_counts;"),
+        // V332 (#10245): the report corrections table. It is the probe's newest sentinel. The rewind drops it, so a re-run of V332 makes it again, empty.
+        new(332, "hasInvestigationReportCorrections", "DROP TABLE IF EXISTS config.investigation_report_corrections;"),
+        // V333 (#10354): the log_reuse_wait_desc column on collect.database_states. It is the probe's newest sentinel. The rewind drops it, so a re-run of V333 adds it back, NULL.
+        new(333, "hasDatabaseStateLogReuseWait", "ALTER TABLE IF EXISTS collect.database_states DROP COLUMN IF EXISTS log_reuse_wait_desc;"),
+        // V334 (#10435): the Overview baseline table. The rewind drops it, so a re-run of V334 creates it again, empty.
+        new(334, "hasOverviewBaselineEntries", "DROP TABLE IF EXISTS collect.overview_baseline_entries;"),
+        // V335 (#10442): the procedure plan locator and its state table. The state table is the probe's newest sentinel. The rewind drops both, so a re-run of V335 creates them again, empty, with a NULL mark.
+        new(335, "hasProcedurePlanLocator", "DROP TABLE IF EXISTS collect.procedure_plan_locator_state; DROP TABLE IF EXISTS collect.procedure_plan_locator;"),
+        // V336 (#10154): the Identity Capacity exclusions table. The rewind drops it, so a re-run of V336 creates it again, empty.
+        new(336, "hasIdentityCapacityExclusions", "DROP TABLE IF EXISTS config.identity_capacity_exclusions;"),
+        // V337 (#10530): the two hourly CPU rollups, the probe's sentinel. Each is a continuous aggregate or a plain view, so the rewind drops whichever it is,
+        // and a re-run of V337 creates them again.
+        new(337, "hasCpuHourlyRollup", @"DO $$
+DECLARE
+    v_view text;
+    v_cagg boolean;
+BEGIN
+    FOREACH v_view IN ARRAY ARRAY['cpu_utilization_hourly', 'pg_cpu_utilization_hourly'] LOOP
+        v_cagg := false;
+        IF to_regclass('timescaledb_information.continuous_aggregates') IS NOT NULL THEN
+            EXECUTE 'SELECT EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_schema = ''collect'' AND view_name = $1)'
+            INTO v_cagg USING v_view;
+        END IF;
+        IF v_cagg THEN
+            EXECUTE format('DROP MATERIALIZED VIEW collect.%I', v_view);
+        ELSE
+            EXECUTE format('DROP VIEW IF EXISTS collect.%I', v_view);
+        END IF;
+    END LOOP;
+END $$;"),
+        // V338 (#10531): the saved PerfCast projections, their four child tables and the marks of resolved. The header table is the probe's sentinel. The rewind drops all five, so a re-run of V338 creates them again, empty.
+        new(338, "hasPerfCastSavedProjections", "DROP TABLE IF EXISTS config.perfcast_projection_hours; DROP TABLE IF EXISTS config.perfcast_projection_consumers; DROP TABLE IF EXISTS config.perfcast_projection_headroom; DROP TABLE IF EXISTS config.perfcast_saved_projections; DROP TABLE IF EXISTS config.perfcast_problem_marks;"),
+        // V339 (#10527): the PerfCast maintenance job tags table, the probe's sentinel. The rewind drops it, so a re-run of V339 creates it again, empty.
+        new(339, "hasPerfCastMaintenanceJobs", "DROP TABLE IF EXISTS config.perfcast_maintenance_jobs;"),
+        // V340 (#10531): the PerfCast projection checks table, the probe's sentinel, and the two outcome columns on the saved projections. The rewind
+        // drops the table and the columns, so a re-run of V340 creates them again, empty. The columns' table is V338's, which V338's entry drops, so the
+        // column drop is guarded on it: safe on a store that never had it and on a second rewind after V338's entry ran.
+        new(340, "hasPerfCastProjectionChecks", @"DROP TABLE IF EXISTS config.perfcast_projection_checks;
+DO $$ BEGIN IF to_regclass('config.perfcast_saved_projections') IS NOT NULL THEN ALTER TABLE config.perfcast_saved_projections DROP COLUMN IF EXISTS outcome_called_right, DROP COLUMN IF EXISTS outcome_at; END IF; END $$;"),
+        // V341 (#10573): the server_properties host type and database name columns, the probe's sentinel. The rewind drops both, so a re-run of
+        // V341 adds them again, NULL on every row.
+        new(341, "hasServerPropertiesHostFacts", "ALTER TABLE collect.server_properties DROP COLUMN IF EXISTS database_name; ALTER TABLE collect.server_properties DROP COLUMN IF EXISTS virtual_machine_type;"),
+        // V342 (#10153): the Wait Pile-up settings on the alert settings. The switch column is the probe's newest sentinel. The rewind drops the four columns, so a re-run of V342 adds them again, off, at 10 / 20 / 5.
+        new(342, "hasWaitPileupAlertSettings", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS wait_pileup_enabled, DROP COLUMN IF EXISTS wait_pileup_warning_requests, DROP COLUMN IF EXISTS wait_pileup_critical_requests, DROP COLUMN IF EXISTS wait_pileup_window_minutes;"),
+        // V343 (#10597): the database_size_stats service objective and max size columns, the probe's sentinel. The rewind drops the view, both columns and re-creates the view (V270's shape), so a re-run of V343
+        // adds them again, NULL on every row.
+        new(343, "hasDatabaseSizeStatsObjective", @"DROP VIEW IF EXISTS collect.v_database_size_stats;
+ALTER TABLE IF EXISTS collect.database_size_stats DROP COLUMN IF EXISTS max_size_bytes, DROP COLUMN IF EXISTS service_objective;
+CREATE OR REPLACE VIEW collect.v_database_size_stats AS SELECT * FROM collect.database_size_stats;"),
+        // V344 (#10539): the resource_governor_stats table, the probe's sentinel. The rewind drops it, so a re-run of V344 creates it again, empty.
+        new(344, "hasResourceGovernorStats", "DROP TABLE IF EXISTS collect.resource_governor_stats;"),
+        // V345 (#10929): the top-hourly start_hour and the ledger's top_start_built_seq, the probe's sentinel. The rewind drops both columns, so a re-run
+        // of V345 adds them again, NULL on every row.
+        new(345, "hasQueryStoreTopStartHour", "ALTER TABLE IF EXISTS collect.query_store_top_hourly DROP COLUMN IF EXISTS start_hour; ALTER TABLE IF EXISTS collect.query_store_compose_stamp_built DROP COLUMN IF EXISTS top_start_built_seq;"),
+        // V346 (#10536): the PerfCast applied changes table, the probe's sentinel. The rewind drops it, so a re-run of V346 creates it again, empty.
+        new(346, "hasPerfCastAppliedChanges", "DROP TABLE IF EXISTS config.perfcast_applied_changes;"),
+        // V347 (#10935): the server_properties and database_size_stats database guid columns, the probe's sentinel. The rewind drops the view, both
+        // columns and re-creates the view (V270's shape), so a re-run of V347 adds them again, NULL on every row.
+        new(347, "hasDatabaseGuidFacts", @"DROP VIEW IF EXISTS collect.v_database_size_stats;
+ALTER TABLE IF EXISTS collect.database_size_stats DROP COLUMN IF EXISTS database_guid;
+ALTER TABLE IF EXISTS collect.server_properties DROP COLUMN IF EXISTS database_guid;
+CREATE OR REPLACE VIEW collect.v_database_size_stats AS SELECT * FROM collect.database_size_stats;"),
+        // V348 (#11050): the query_stats spills index, the probe's sentinel. The rewind drops it, so a re-run of V348 builds it again.
+        new(348, "hasQueryStatsSpillsIndex", "DROP INDEX IF EXISTS collect.idx_query_stats_spills;"),
+        // V349 (#11042): the resource_governor_stats request_max_memory_grant_percent column, the probe's sentinel. The rewind drops it, so a re-run of
+        // V349 adds it again, NULL on every row.
+        new(349, "hasResourceGovernorGrantPercent", "ALTER TABLE IF EXISTS collect.resource_governor_stats DROP COLUMN IF EXISTS request_max_memory_grant_percent;"),
+        // V350 (#10165): the query_snapshots command column, the probe's sentinel. The rewind drops it, so a re-run of V350 adds it again, NULL on every row.
+        new(350, "hasQuerySnapshotCommand", @"DROP VIEW IF EXISTS collect.v_query_snapshots;
+ALTER TABLE IF EXISTS collect.query_snapshots DROP COLUMN IF EXISTS command;
+CREATE OR REPLACE VIEW collect.v_query_snapshots AS SELECT * FROM collect.query_snapshots;"),
+        // V351 (#11061): the slicer's per-hour rollup table and the built table's slicer_hour_built_at column, the probe's sentinel. The rewind drops
+        // both, so a re-run of V351 creates the table again, empty, and adds the column again, NULL on every row.
+        new(351, "hasQueryStoreSlicerHourRollup", "DROP TABLE IF EXISTS collect.query_store_slicer_hour_rollup; ALTER TABLE IF EXISTS collect.query_store_closed_day_built DROP COLUMN IF EXISTS slicer_hour_built_at;"),
+        // V352 (#10165): the alert settings' long_running_job_max_minutes column, the probe's sentinel. The rewind drops it, so a re-run of V352 adds it
+        // again, 0 (off) on the settings row.
+        new(352, "hasLongRunningJobMaxMinutes", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS long_running_job_max_minutes;"),
     ];
 
     /// <summary>
@@ -1063,5 +1179,31 @@ ALTER TABLE IF EXISTS config.investigation_requests DROP COLUMN IF EXISTS held_w
             await using var command = new NpgsqlCommand(rung.DropSql, connection);
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
+    }
+
+    /* The deletes of DeleteStampsWithNoDimensionRowSql, as the body of a DO block. A store with no stamp tables does nothing. */
+    private const string DeleteStampsWithNoDimensionRowBody =
+        "    IF to_regclass('collect.query_text_dim_seen') IS NOT NULL THEN\n" +
+        "        DELETE FROM collect.query_text_dim_seen AS s WHERE NOT EXISTS (SELECT 1 FROM collect.query_text_dim AS d WHERE d.digest = s.digest);\n" +
+        "    END IF;\n" +
+        "    IF to_regclass('collect.query_plan_dim_seen') IS NOT NULL THEN\n" +
+        "        DELETE FROM collect.query_plan_dim_seen AS s WHERE NOT EXISTS (SELECT 1 FROM collect.query_plan_dim AS d WHERE d.digest = s.digest);\n" +
+        "    END IF;\n";
+
+    /// <summary>Deletes every payload dimension stamp that has no dimension row, in both stamp tables.</summary>
+    internal const string DeleteStampsWithNoDimensionRowSql = "DO $$ BEGIN\n" + DeleteStampsWithNoDimensionRowBody + "END $$;";
+
+    /// <summary>
+    /// Deletes every payload dimension stamp that has no dimension row (#10025). A store at V326 holds no foreign key from a
+    /// stamp table to its dimension, so a delete of a dimension row that is not the GC's leaves the stamp. V298's rung adds
+    /// that key when it is absent and validates it over the stamps that are there, so one stamp with no row fails a climb
+    /// that runs V298 again with the stamp tables in place. A test that lowers a store's version rows below V298 and keeps the
+    /// tables calls this before the climb, and the V326 entry of <see cref="Ladder"/> runs the same deletes before it puts
+    /// the keys back.
+    /// </summary>
+    internal static async Task DeleteStampsWithNoDimensionRowAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(DeleteStampsWithNoDimensionRowSql, connection);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 }

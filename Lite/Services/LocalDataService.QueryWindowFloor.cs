@@ -202,6 +202,29 @@ public partial class LocalDataService
         return await command.ExecuteScalarAsync() is not null and not DBNull;
     }
 
+    /// <summary>#11044: whether one collector has EVER logged a <c>SUCCESS</c> run for this server, ignoring any window. Asked after
+    /// <see cref="HasCollectorRunAsync"/> found a run, to tell a collector whose every run failed from one that ran and stored nothing.
+    /// Darling's twin is <c>DarlingDataReader.CollectorEverSucceededSql</c>.</summary>
+    public async Task<bool> HasCollectorSucceededAsync(int serverId, string collectorName)
+    {
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT 1 FROM v_collection_log WHERE server_id = $1 AND collector_name = $2 AND status = 'SUCCESS' LIMIT 1";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = collectorName });
+        return await command.ExecuteScalarAsync() is not null and not DBNull;
+    }
+
+    /// <summary>#11044: whether any server configuration capture is stored for this server.</summary>
+    public async Task<bool> HasServerConfigCaptureAsync(int serverId)
+    {
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT 1 FROM v_server_config WHERE server_id = $1 LIMIT 1";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        return await command.ExecuteScalarAsync() is not null and not DBNull;
+    }
+
     /// <summary>The scope a fleet-form probe adds for a read over some servers (<c>get_resource_use_by_tag</c> with a server, or with the enabled ones): an AND clause over the ids, which are ints, so nothing a caller passes reaches the SQL as text. Empty for no scope (every server).</summary>
     private static string ServerScopeSql(IReadOnlyCollection<int>? serverIds) =>
         serverIds is null ? "" : $" AND server_id IN ({(serverIds.Count == 0 ? "NULL" : string.Join(",", serverIds.Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture))))})";
@@ -355,8 +378,7 @@ public partial class LocalDataService
     /// (<c>get_top_queries_by_cpu</c>, <c>get_top_procedures_by_cpu</c>, <c>get_query_store_top</c>), so there is
     /// one place that computes the floor rather than near-identical copies that can drift apart. Twin of Darling's
     /// <c>DarlingDataReader.GetQueryStoreWindowFloorAsync</c> (#2364) and of #4953's <c>DataWindowFloor</c>: Lite's
-    /// <c>retention_days</c> is user-settable (lower it and the raw table is shorter than a "Last 7 days" ask), a
-    /// custom range can start before the archive's oldest month
+    /// a custom range can start before the archive's oldest month
     /// (<see cref="RetentionService.ArchiveRetentionMonths"/>), and a server added mid-window has less history than
     /// the window asks for regardless of the setting. The silent cut #2364 fixed on Darling's
     /// <c>query_store_stats</c> can happen on any of these relations.

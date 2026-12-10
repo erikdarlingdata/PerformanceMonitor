@@ -8,7 +8,7 @@
     <Company>Darling Data, LLC</Company>
     <Copyright>Copyright © 2026 Darling Data, LLC</Copyright>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
-    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <AnalysisLevel>$(PinnedAnalysisLevel)-recommended</AnalysisLevel>
   </PropertyGroup>
 
   <ItemGroup>

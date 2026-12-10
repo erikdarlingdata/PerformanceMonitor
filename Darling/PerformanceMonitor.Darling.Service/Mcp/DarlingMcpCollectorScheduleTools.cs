@@ -119,7 +119,7 @@ public sealed class DarlingMcpCollectorScheduleTools
 
     [DarlingToolAccess(ToolAccess.Write)]
     [McpServerTool(Name = "set_collector_retention"), Description(
-        "Sets, or clears, how many days one collector's data is kept. Retention is fleet-wide: the purge reads one value per collector for every server, so a number with server_name is refused (frequency and enabled can still be set per server). clear=true removes the fleet-wide override so the code default applies; clear=true with server_name removes a per-server value an older build stored, which the purge never used. Same bound as the Viewer's schedule editor: at least 1 day. Only retention changes; the enabled flag and frequency on the row are kept, and a new row never switches a collector on or off. A shorter retention lets the next purge delete older rows on every server. The answer gives the previous value and the exact call that undoes it, except that a clear with server_name answers undo: null, because the purge never used that per-server value and saving it back would only store an unused row. Needs mcp.allowWrites or a named operator token; never offered to an investigation agent.")]
+        "Sets, or clears, how many days one collector's data is kept. Retention is fleet-wide: the purge reads one value per collector for every server, so a number with server_name is refused (frequency and enabled can still be set per server). clear=true removes the fleet-wide override so the code default applies; clear=true with server_name removes a per-server value an older build stored, which the purge never used. Same bound as the Viewer's schedule editor: at least 1 day, and at least 30 days for a collector whose raw rows the anomaly baselines read (cpu_utilization, file_io_stats and the pg_* raw collectors), which the purge keeps that long whatever is stored. Only retention changes; the enabled flag and frequency on the row are kept, and a new row never switches a collector on or off. A shorter retention lets the next purge delete older rows on every server. The answer gives the previous value and the exact call that undoes it, except that a clear with server_name answers undo: null, because the purge never used that per-server value and saving it back would only store an unused row. Needs mcp.allowWrites or a named operator token; never offered to an investigation agent.")]
     public static Task<string> SetCollectorRetention(
         NpgsqlDataSource postgres,
         [Description("Collector name, as get_collection_health reports it.")] string collector_name,
@@ -132,7 +132,7 @@ public sealed class DarlingMcpCollectorScheduleTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_collector_schedules"), Description(
-        "Lists the schedule overrides stored for one collector, or for every collector: enabled, frequency_minutes, retention_days, run_at and the database scope, fleet-wide or per server (the purge applies only the fleet-wide retention_days). A server's own value wins over the fleet-wide one, column by column, for the other columns; a missing value means the next level applies, and the code default applies where there is no row; an enabled flag stored as NULL shows as inherited. With collector_name the answer also gives that collector's code default. Use it before and after disable_collector / enable_collector / set_collector_frequency / set_collector_run_at / set_collector_retention. Read only.")]
+        "Lists the schedule overrides stored for one collector, or for every collector: enabled, frequency_minutes, retention_days, run_at and the database scope, fleet-wide or per server (the purge applies only the fleet-wide retention_days, and a fleet row's retention_kept_days is the days it actually keeps: a stored value under 30 days is raised to 30 for a collector whose raw rows the anomaly baselines read. On a TimescaleDB store query_stats, procedure_stats and query_store keep raw rows for raw_kept_days (4) and their rollups keep the store's own rollup policy, whatever retention says, with or without a row here). A server's own value wins over the fleet-wide one, column by column, for the other columns; a missing value means the next level applies, and the code default applies where there is no row; an enabled flag stored as NULL shows as inherited. With collector_name the answer also gives that collector's code default. Use it before and after disable_collector / enable_collector / set_collector_frequency / set_collector_run_at / set_collector_retention. Read only.")]
     public static async Task<string> GetCollectorSchedules(
         NpgsqlDataSource postgres,
         [Description("Optional collector name. Omit to list every collector that has an override.")] string? collector_name = null,
@@ -171,14 +171,28 @@ public sealed class DarlingMcpCollectorScheduleTools
                 .Where(e => serverId is null || e.ServerId is null || e.ServerId == serverId)
                 .ToList();
 
+            /* #11043: the store is asked which raw relations the gated raw purge owns only when a fleet row names a collector that writes one.
+               A catalog read that fails shows no raw figure and says so, never a figure for a store it could not identify. */
+            IReadOnlySet<string> gatedRawRelations = new HashSet<string>();
+            var gatedRawUnreadable = false;
+            if (entries.Any(e => e.ServerId is null && DarlingRetention.TargetsRawRelation(e.Collector)))
+            {
+                (gatedRawRelations, gatedRawUnreadable) = await DarlingRetention.ReadGatedRawForDisplayAsync(postgres, cancellationToken);
+            }
+
             var node = new JsonObject
             {
                 ["status"] = entries.Count == 0 ? "empty" : "ok",
                 ["collector"] = canonical,
                 ["server"] = serverLabel,
-                ["overrides"] = new JsonArray(entries.Select(EntryJson).ToArray<JsonNode?>()),
+                ["overrides"] = new JsonArray(entries.Select(e => EntryJson(e, gatedRawRelations)).ToArray<JsonNode?>()),
                 ["note"] = "A server's own value wins over the fleet-wide one, column by column. null = no value at that level, so the next level applies; with no row the code default applies.",
             };
+            if (gatedRawUnreadable)
+            {
+                node["raw_kept_days_note"] = "raw_kept_days is not shown: " + DarlingRetention.GatedRawUnreadableNote + ".";
+            }
+
             if (canonical is not null && CollectorScheduleDefaults.All.TryGetValue(canonical, out var def))
             {
                 node["code_default"] = new JsonObject
@@ -233,7 +247,10 @@ public sealed class DarlingMcpCollectorScheduleTools
             .ToList();
     }
 
-    private static JsonNode EntryJson(Entry e) => new JsonObject
+    /* #11043: the rows a reset removed are gone from the store, so no raw span is read for them. */
+    private static readonly IReadOnlySet<string> NoGatedRawRelations = new HashSet<string>();
+
+    private static JsonObject EntryJson(Entry e, IReadOnlySet<string> gatedRawRelations) => new JsonObject
     {
         ["collector"] = e.Collector,
         ["scope"] = e.ServerId is null ? "fleet-wide" : "server",
@@ -242,6 +259,13 @@ public sealed class DarlingMcpCollectorScheduleTools
         ["enabled"] = e.Enabled is bool enabled ? enabled : e.HasScheduleRow ? "inherited" : null,
         ["frequency_minutes"] = e.FrequencyMinutes,
         ["retention_days"] = e.RetentionDays,
+        /* #11043: the purge raises a stored fleet retention under the baseline window for a collector the anomaly baselines read raw, so a
+           fleet row says the days it keeps. A server row's retention is never read by the purge, so it carries none. */
+        ["retention_kept_days"] = e.ServerId is null && e.RetentionDays is int stored ? DarlingRetention.EffectivePurgeRetentionDays(e.Collector, stored) : null,
+        /* #11043: on a TimescaleDB store the gated raw purge, not the schedule, ages out query_stats, procedure_stats and query_store_stats
+           raw rows, so a fleet row of such a collector says the raw days. Their rollups follow the store's own rollup policy, which
+           retention_days does not govern either, so no figure is given for them. */
+        ["raw_kept_days"] = e.ServerId is null ? DarlingRetention.RawKeptDays(e.Collector, gatedRawRelations) : null,
         ["run_at"] = e.RunAtMinute is int m ? RunAtText(m) : null,
         ["databases"] = e.Databases is null ? null : new JsonArray(e.Databases.Select(d => (JsonNode?)JsonValue.Create(d)).ToArray()),
     };
@@ -543,7 +567,10 @@ public sealed class DarlingMcpCollectorScheduleTools
                     {
                         /* A value stored before today's limits (or written straight into the store) is one this tool now refuses, so the
                            undo it names must not be that call. */
-                        notes.Add($"The previous {name} ({tooBig}) is above what this tool accepts today, so the old value cannot be put back with it; the undo clears the override, and the {(serverId is null ? "code default" : "fleet-wide value, else the code default")} applies.");
+                        var why = !freq && tooBig < CollectorScheduleBounds.RetentionFloorDays(collector)
+                            ? $"below the {CollectorScheduleBounds.RetentionFloorDays(collector)} days this collector keeps"
+                            : "above what this tool accepts today";
+                        notes.Add($"The previous {name} ({tooBig}) is {why}, so the old value cannot be put back with it; the undo clears the override, and the {(serverId is null ? "code default" : "fleet-wide value, else the code default")} applies.");
                     }
                 }
 
@@ -777,7 +804,7 @@ public sealed class DarlingMcpCollectorScheduleTools
                     ? $"No schedule override or run time was stored {scopeText}; nothing was removed."
                     : $"Removed {CountText.Plural(scheduleRows, "schedule override row")} and {CountText.Plural(runTimeRows, "run time")} {scopeText}; the {(scope.ServerId is null ? "shipped defaults" : "fleet-wide rows, else the shipped defaults,")} apply now.",
                 ["removed"] = new JsonObject { ["schedule_rows"] = scheduleRows, ["run_times"] = runTimeRows },
-                ["removed_overrides"] = new JsonArray(removedBefore.Select(EntryJson).ToArray<JsonNode?>()),
+                ["removed_overrides"] = new JsonArray(removedBefore.Select(e => EntryJson(e, NoGatedRawRelations)).ToArray<JsonNode?>()),
                 ["notes"] = new JsonArray(
                     (JsonNode?)JsonValue.Create(scope.ServerId is null
                         ? "Per-server rows and run times were not touched."

@@ -250,7 +250,10 @@ public sealed class PayloadDimensionSeenLiveTests
             /* The trigger is armed: a dimension row inserted with no thought for the stamp table gets its stamp row. */
             var added = await InsertAsync(connection, dimTable, "rung-armed", now.AddHours(-2), ct);
             Assert.Equal(now.AddHours(-2), await StampAsync(connection, dimTable, added, ct));
-            await ExecuteAsync(connection, $"DELETE FROM collect.{dimTable} WHERE digest = $1", ct, Bytea(added));
+            await ExecuteAsync(
+                connection,
+                $"WITH stamps AS (DELETE FROM {PayloadDimensionSeen.TableName(dimTable)} WHERE digest = $1) DELETE FROM collect.{dimTable} WHERE digest = $1",
+                ct, Bytea(added));
 
             /* The GC retires exactly the rows the dimension's own stamp put behind the cutoff, as the old statement did. */
             var gone = await GcAsync(connection, dimTable, cutoff, cap: 100, cursor: null, ct);

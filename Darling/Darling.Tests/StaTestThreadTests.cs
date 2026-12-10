@@ -14,7 +14,9 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Threading;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace Darling.Tests;
@@ -544,6 +546,62 @@ public sealed class StaTestThreadTests
 
         Assert.True(queuedRan, "work the body queued must run before the next test, not during it");
         Assert.False(StaTestThread.Run(() => left!.IsVisible), "a window the body left open must be closed by the drain");
+    }
+
+    /* #10145: the guard fails a body that ends with more watchers than it began with. #10148 stopped a cell sized with no window from taking a watcher,
+       so no product path leaves one for the fact to use: the first half gives the host a reader it moves by hand. The second half is the real count: a
+       cell in a shown window loads and takes its watcher, and closing the window unloads it. A host of its own, so the thread ends with the test. */
+    [Fact]
+    public void ABodyThatLeavesWatchersOnTheThread_FailsItsOwnTest_NamingTheCount_AndOneThatUnloadsThemPasses()
+    {
+        var fake = 5;
+        var leaking = new StaHost { WatcherCount = () => fake };
+        var host = new StaHost();
+        try
+        {
+            var leak = Assert.Throws<InvalidOperationException>(() => leaking.Run(() => { fake += 3; }));
+            Assert.Contains("left 3 ", leak.Message, StringComparison.Ordinal);
+
+            var before = host.Run(() => AccessibleNames.WatcherCount);
+            host.Run(() =>
+            {
+                var cell = new DataGridCell();
+                var window = new Window { Content = cell, Width = 100, Height = 100, ShowInTaskbar = false };
+                try
+                {
+                    StaTestThread.Settle(window);
+                    AccessibleNames.OnCellSized(cell, new RoutedEventArgs(FrameworkElement.SizeChangedEvent));
+                    Assert.Equal(before + 1, AccessibleNames.WatcherCount);
+                }
+                finally
+                {
+                    window.Close();
+                }
+
+                StaTestThread.WaitForIdle(Dispatcher.CurrentDispatcher, StaTestThread.IdleLimit);
+            });
+
+            Assert.Equal(before, host.Run(() => AccessibleNames.WatcherCount));
+        }
+        finally
+        {
+            leaking.Shutdown();
+            host.Shutdown();
+        }
+    }
+
+    [Fact]
+    public void AClassOnTheWatcherAllowList_MayLeaveWatchers_AndEveryEntryGivesAReason()
+    {
+        Assert.Throws<InvalidOperationException>(() => StaWatcherGuard.Judge(2, 3, "Some.Class"));
+        StaWatcherGuard.Judge(3, 3, "Some.Class");
+        StaWatcherGuard.Judge(3, 1, "Some.Class");
+
+        var allowed = new Dictionary<string, string> { ["Some.Class"] = "a reason of some length, for the test" };
+        StaWatcherGuard.Judge(2, 9, "Some.Class", allowed);
+        Assert.Throws<InvalidOperationException>(() => StaWatcherGuard.Judge(2, 9, "Other.Class", allowed));
+
+        Assert.All(StaWatcherGuard.Allowed, entry => Assert.True(entry.Value.Length >= 20, entry.Key + " is on the watcher allow list without a reason"));
     }
 
     [Fact]

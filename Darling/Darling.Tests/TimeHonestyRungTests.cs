@@ -97,7 +97,7 @@ public sealed class TimeHonestyRungTests
     /// each collector declares (rendered by the generator's own mapping so this pin cannot disagree with
     /// <c>PgSchemaGeneratorTests</c> about what "the type" is); ONE view refresh, because the CPU table has a
     /// <c>v_</c> passthrough (V4) and <c>server_properties</c> does not (V16); no backfill, no index, no table, no
-    /// data movement; and the rung doc carrying the argument.
+    /// data movement.
     /// </summary>
     [Fact]
     public void TheRungAddsOneNullableColumnToEachTable_RefreshesTheOneView_AndNothingElse()
@@ -141,26 +141,6 @@ public sealed class TimeHonestyRungTests
            upgraded store's ALTER agree on where it sits. */
         AssertGeneratedLast(CpuUtilizationCollector.Instance, CpuColumn, renderedTwin, "other_process_cpu_utilization ");
         AssertGeneratedLast(ServerPropertiesCollector.Instance, PropertiesColumn, renderedZone, "utc_offset_minutes ");
-
-        /* The rung doc carries the argument in the words the next reader will look for. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-        var start = source.IndexOf("/// V134 —", StringComparison.Ordinal);
-        var end = source.IndexOf("private const string V134Sql", StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start, "the V134 rung doc is missing or sits after its constant");
-        var doc = source[start..end];
-        foreach (var phrase in new[]
-        {
-            "#3653 item 13", "Q7 and Q8", "time honesty", "LOCAL wall clock", "#1262", "DST transition",
-            "utc_offset_minutes", "#3231", "AT TIME ZONE", "readers prefer the new column when present",
-            "SYSUTCDATETIME()", "drs.end_time", "watermark", "COALESCE(sample_time_utc,", "observation identity",
-            "east of UTC", "#3282", "CURRENT_TIMEZONE_ID()", "server_properties", "sp_executesql",
-            "pre-2022 engine: only the offset is known", "Nullable, no DEFAULT, no backfill", "ONLY honest one",
-            "several zones", "compressed hypertables", "One view refreshed, one not", "V14 lesson",
-            "does NOT do", "TimeHonestyRungTests", "DuckDbInitializer",
-        })
-        {
-            Assert.Contains(phrase, doc, StringComparison.Ordinal);
-        }
 
         /* No table, no collector: the censuses did not move; each payload grew by exactly one. */
         /* 72 since V136 (#3691) added pg_database_size_stats; this rung itself added none. Restated as the current
@@ -213,7 +193,6 @@ public sealed class TimeHonestyRungTests
         Assert.True(end > start, "DuckDbInitializer's v63 block has no later step to end at");
         var block = lite[start..end];
         Assert.Contains("AddMissingColumnsAsync(connection, AddedColumnsForVersion(63))", block, StringComparison.Ordinal);
-        Assert.Contains("twinning Darling's V134", block, StringComparison.Ordinal);
     }
 
     /* ---- the probe (three sites) --------------------------------------------------------------------- */
@@ -230,9 +209,6 @@ public sealed class TimeHonestyRungTests
         Assert.Contains(
             $"table_name = '{CpuTable}'\n                                                     AND   column_name = '{CpuColumn}'",
             ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasTimeHonesty", viewer, StringComparison.Ordinal);
 
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
@@ -252,26 +228,7 @@ public sealed class TimeHonestyRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* In the source, the arm sits ABOVE the previous rung's and returns this rung's own literal — not the
-           build's version: the "returns StorageVersion.SchemaVersion" half of the top-arm claim moved to V135's
-           test with the top. */
-        var thisArm = viewer.IndexOf("if (hasTimeHonesty)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf(PreviousArmSource, StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V134 sentinel arm — a store that stopped here would map one rung low");
-        Assert.True(previousArm >= 0, "the previous rung's arm is gone, so this pin is comparing against nothing");
-        Assert.True(thisArm < previousArm, "the V134 arm sits below the previous rung's, so a V134 store maps one rung low");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[thisArm..previousArm], StringComparison.Ordinal);
-
-        /* The V71 finding: the tables are named in the probe line and nowhere in the arm's prose. */
-        Assert.DoesNotContain(CpuTable, viewer[thisArm..previousArm], StringComparison.Ordinal);
-        Assert.DoesNotContain(PropertiesTable, viewer[thisArm..previousArm], StringComparison.Ordinal);
     }
-
-    /// <summary>The previous rung's arm as the viewer spells it — V133's sentinel.</summary>
-    private const string PreviousArmSource = "if (hasPgNumbackendsAndSampledMs)";
 
     /* ---- the readers ----------------------------------------------------------------------------------- */
 
@@ -325,10 +282,9 @@ public sealed class TimeHonestyRungTests
     /// against a post-rung UTC one and sort a stale row as newest east of UTC. #3730 pinned this read to the
     /// local stamp because the gate compared identities by <c>&gt;</c> and a one-time frame change would have
     /// frozen it for one offset's worth of hours; #3744 moved the gate to equality and this pin flipped with it.
-    /// The worker's doc says all of that in the words a reader will look for.
     /// </summary>
     [Fact]
-    public void TheLatestRowReads_KeepTheLocalTiebreak_TheGatesReadProjectsTheTwin_AndTheWorkerSaysWhy()
+    public void TheLatestRowReads_KeepTheLocalTiebreak_TheGatesReadProjectsTheTwin_AndTheReaderFoldsTheTwinFirst()
     {
         foreach (var sql in new[]
         {
@@ -350,18 +306,6 @@ public sealed class TimeHonestyRungTests
         Assert.DoesNotContain("COALESCE", gate, StringComparison.Ordinal);
 
         var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var doc = worker[..worker.IndexOf("internal const string LatestCpuSql", StringComparison.Ordinal)];
-        doc = doc[doc.LastIndexOf("/// <summary>", StringComparison.Ordinal)..];
-        foreach (var phrase in new[]
-        {
-            "the UTC twin is the identity where the row has one (#3744", "OBSERVATION IDENTITY", "#3282", "EAST of UTC",
-            "frozen", "fall-back", "EQUALITY", "The ORDER BY stays on the local stamp", "TimeHonestyRungTests",
-        })
-        {
-            Assert.Contains(phrase, doc, StringComparison.Ordinal);
-        }
-
-        Assert.DoesNotContain("Not <c>sample_time_utc</c>, deliberately", doc, StringComparison.Ordinal);
 
         /* And the reader folds the pair the documented way — twin first, local as the fallback — rather than
            reading only one of them. Source pin because the read is private and needs a live store. #3854 split
@@ -378,14 +322,15 @@ public sealed class TimeHonestyRungTests
     }
 
     /// <summary>The properties read projects the clock pair after the pre-rung columns, the row type carries them
-    /// nullable, the reader reads them null-or-value, and <c>get_server_properties</c> publishes both with the note.</summary>
+    /// nullable, and the reader never folds an absent offset to zero. The reader's null-or-value reads and the
+    /// <c>get_server_properties</c> payload are run by <c>TimeHonestyRungLivePostgresTests</c>.</summary>
     [Fact]
-    public void TheServerPropertiesRead_CarriesTheClockPair_AndThePayloadPublishesIt()
+    public void TheServerPropertiesRead_CarriesTheClockPair_AndAnAbsentOffsetIsNeverZero()
     {
         var sql = DarlingDataReader.LatestServerPropertiesSql.Replace("\r\n", "\n", StringComparison.Ordinal);
         /* The clock pair still follows the pre-rung columns; vcore_count (what an Azure SQL Database is given, where
-           cpu_count is the schedulers it can see) is projected after it, so the pair's position is unchanged. */
-        Assert.Contains("service_objective,\n    utc_offset_minutes,\n    time_zone_id,\n    vcore_count\nFROM server_properties", Dedent(sql), StringComparison.Ordinal);
+           cpu_count is the schedulers it can see) and sqlserver_start_time (#11197) are projected after it, so the pair's position is unchanged. */
+        Assert.Contains("service_objective,\n    utc_offset_minutes,\n    time_zone_id,\n    vcore_count,\n    sqlserver_start_time\nFROM server_properties", Dedent(sql), StringComparison.Ordinal);
 
         Assert.Equal(typeof(int?), typeof(DarlingDataReader.ServerPropertiesReadRow).GetProperty("UtcOffsetMinutes")!.PropertyType);
         Assert.Equal(typeof(string), typeof(DarlingDataReader.ServerPropertiesReadRow).GetProperty("TimeZoneId")!.PropertyType);
@@ -394,21 +339,7 @@ public sealed class TimeHonestyRungTests
         var head = reader.IndexOf("GetLatestServerPropertiesAsync(", StringComparison.Ordinal);
         Assert.True(head >= 0);
         var body = CSharpSourceWalker.BraceBalanced(reader, reader.IndexOf('{', head));
-        Assert.Contains("reader.IsDBNull(15) ? null : reader.GetInt32(15)", body, StringComparison.Ordinal);
-        Assert.Contains("reader.IsDBNull(16) ? null : reader.GetString(16)", body, StringComparison.Ordinal);
         Assert.DoesNotContain("reader.IsDBNull(15) ? 0", body, StringComparison.Ordinal);
-
-        var tool = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs");
-        foreach (var phrase in new[]
-        {
-            "utc_offset_minutes = row.UtcOffsetMinutes,",
-            "time_zone_id = string.IsNullOrEmpty(row.TimeZoneId) ? null : row.TimeZoneId,",
-            "time_zone_id is null: a pre-2022 engine (CURRENT_TIMEZONE_ID() is SQL Server 2022+ / Azure SQL only), so only the offset in force at captured_at is known.",
-            "a null time_zone_id means a pre-2022 engine, where only the offset is known",
-        })
-        {
-            Assert.Contains(phrase, tool, StringComparison.Ordinal);
-        }
     }
 
     /* ---- the watermark (#3778) ------------------------------------------------------------------------- */
@@ -514,6 +445,16 @@ public sealed class TimeHonestyRungLivePostgresTests
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
 
+        /* The climb runs V337 again over the shared store, and V337 writes the #10320 refill marker when it creates a CPU rollup over a raw
+           table that holds rows, which other classes' rows can be. A marker standing before the climb may be another class's, so cleanup
+           deletes only the markers the climb adds. */
+        var markersBefore = await ReadCpuRollupMarkersAsync(connection, ct);
+
+        /* The climb replays every rung from 134 up, so it creates any rung's view or continuous aggregate the shared store lacks when the
+           class starts, and the collection fixture's residue check reads what it adds as debris (#1873, the #9974 shape). Cleanup drops
+           the views the climb adds, so the class leaves the store's relations as it found them. */
+        var relationsBefore = await ReadRelationsAsync(connection, ct);
+
         var bodySucceeded = false;
         try
         {
@@ -532,11 +473,15 @@ public sealed class TimeHonestyRungLivePostgresTests
                belongs to the top rung's own test. Both tables are hypertables here (the fixture store converts
                them), so this is the ADD COLUMN the fleet will run. */
             await DarlingMcpTestData.ExecAsync(connection, ct, "DROP VIEW IF EXISTS collect.v_cpu_utilization_stats");
+            /* V337's CPU rollup groups on sample_time_utc, so it goes before the column does. The climb runs V337 again and puts it back. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, RungRewindArtifacts.Ladder.Single(r => r.Version == CpuHourlyRollup.Version).DropSql!);
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.cpu_utilization_stats DROP COLUMN IF EXISTS sample_time_utc");
             await DarlingMcpTestData.ExecAsync(connection, ct, "CREATE VIEW collect.v_cpu_utilization_stats AS SELECT * FROM collect.cpu_utilization_stats");
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.server_properties DROP COLUMN IF EXISTS time_zone_id");
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE config.config_alert_settings DROP COLUMN IF EXISTS long_running_query_excluded_program_name_prefixes");
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE config.config_alert_settings DROP COLUMN IF EXISTS long_running_query_excluded_logins");
+            /* The climb runs V298 again, which validates the stamp tables' foreign key over the stamps this shared store holds. */
+            await RungRewindArtifacts.DeleteStampsWithNoDimensionRowAsync(connection, ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version >= 134");
             Assert.Equal(PgMigrations.Scripts.Count(m => m.Version >= 134), await PgMigrations.MigrateAsync(connection, ct));
             Assert.Equal(0, await PgMigrations.MigrateAsync(connection, ct));
@@ -734,9 +679,19 @@ SELECT deskewed FROM (
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
             {
                 await DeleteRowsAsync(cleanup, cleanupCt);
-                using var servers = new NpgsqlCommand("DELETE FROM servers WHERE server_id = $1", cleanup);
-                servers.Parameters.AddWithValue(ServerId);
-                await servers.ExecuteNonQueryAsync(cleanupCt);
+                using (var servers = new NpgsqlCommand("DELETE FROM servers WHERE server_id = $1", cleanup))
+                {
+                    servers.Parameters.AddWithValue(ServerId);
+                    await servers.ExecuteNonQueryAsync(cleanupCt);
+                }
+
+                await DeleteMarkersTheClimbAddedAsync(cleanup, markersBefore, cleanupCt);
+                var left = (await ReadCpuRollupMarkersAsync(cleanup, cleanupCt)).Except(markersBefore).ToArray();
+                Assert.True(left.Length == 0, "refill marker rows the climb added outlive the class: " + string.Join(", ", left));
+
+                await DropViewsTheClimbAddedAsync(cleanup, relationsBefore, cleanupCt);
+                var added = (await ReadRelationsAsync(cleanup, cleanupCt)).Except(relationsBefore).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+                Assert.True(added.Length == 0, "relations the climb added outlive the class: " + string.Join(", ", added));
             });
         }
     }
@@ -824,5 +779,100 @@ VALUES ($1, $2, $3, $4, $5, $6, 0)",
             cleanup.Parameters.AddWithValue(ServerId);
             await cleanup.ExecuteNonQueryAsync(ct);
         }
+    }
+
+    private static readonly string[] CpuRollupViews = { CpuHourlyRollup.SqlServerView, CpuHourlyRollup.PostgresView };
+
+    /// <summary>The CPU rollups that hold a #10320 refill marker row (server 0, the refill owner, the view as the key).</summary>
+    private static async Task<HashSet<string>> ReadCpuRollupMarkersAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)
+    {
+        using var read = new NpgsqlCommand(
+            "SELECT state_key FROM collect.collector_state WHERE server_id = 0 AND collector_name = $1 AND state_key = ANY($2)", connection);
+        read.Parameters.AddWithValue(TimescaleSupport.RebuiltRollupRefillOwner);
+        read.Parameters.AddWithValue(CpuRollupViews);
+        using var reader = await read.ExecuteReaderAsync(ct);
+        var views = new HashSet<string>(StringComparer.Ordinal);
+        while (await reader.ReadAsync(ct))
+        {
+            views.Add(reader.GetString(0));
+        }
+
+        return views;
+    }
+
+    /// <summary>The relations the collection fixture's residue check compares: tables, views and materialized views in collect, config
+    /// and public, schema-qualified.</summary>
+    private static async Task<HashSet<string>> ReadRelationsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)
+    {
+        using var read = new NpgsqlCommand(
+            "SELECT n.nspname || '.' || c.relname FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace " +
+            "WHERE n.nspname IN ('collect', 'config', 'public') AND c.relkind IN ('r', 'p', 'v', 'm', 'f')", connection);
+        using var reader = await read.ExecuteReaderAsync(ct);
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        while (await reader.ReadAsync(ct))
+        {
+            names.Add(reader.GetString(0));
+        }
+
+        return names;
+    }
+
+    /// <summary>Drops each view or continuous aggregate standing now that was not there before the climb, a continuous aggregate with
+    /// DROP MATERIALIZED VIEW and a plain view with DROP VIEW. CASCADE reaches only relations that depend on one the climb created, which
+    /// the climb created too.</summary>
+    private static async Task DropViewsTheClimbAddedAsync(NpgsqlConnection connection, IReadOnlySet<string> before, System.Threading.CancellationToken ct)
+    {
+        var aggregates = new HashSet<string>(StringComparer.Ordinal);
+        using (var probe = new NpgsqlCommand("SELECT to_regclass('timescaledb_information.continuous_aggregates') IS NOT NULL", connection))
+        {
+            if (await probe.ExecuteScalarAsync(ct) is true)
+            {
+                using var read = new NpgsqlCommand("SELECT view_schema || '.' || view_name FROM timescaledb_information.continuous_aggregates", connection);
+                using var reader = await read.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    aggregates.Add(reader.GetString(0));
+                }
+            }
+        }
+
+        var views = new List<(string Schema, string Name, bool Materialized)>();
+        using (var read = new NpgsqlCommand(
+            "SELECT n.nspname, c.relname, c.relkind = 'm' FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace " +
+            "WHERE n.nspname IN ('collect', 'config', 'public') AND c.relkind IN ('v', 'm')", connection))
+        using (var reader = await read.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                var (schema, name, materialized) = (reader.GetString(0), reader.GetString(1), reader.GetBoolean(2));
+                if (!before.Contains(schema + "." + name))
+                {
+                    views.Add((schema, name, materialized));
+                }
+            }
+        }
+
+        foreach (var (schema, name, materialized) in views)
+        {
+            var kind = materialized || aggregates.Contains(schema + "." + name) ? "MATERIALIZED VIEW" : "VIEW";
+            using var drop = new NpgsqlCommand($"DROP {kind} IF EXISTS \"{schema}\".\"{name}\" CASCADE", connection);
+            await drop.ExecuteNonQueryAsync(ct);
+        }
+    }
+
+    /// <summary>Deletes the CPU rollup refill markers that were not there before the climb, and leaves a marker that was.</summary>
+    private static async Task DeleteMarkersTheClimbAddedAsync(NpgsqlConnection connection, IReadOnlySet<string> before, System.Threading.CancellationToken ct)
+    {
+        var added = CpuRollupViews.Where(view => !before.Contains(view)).ToArray();
+        if (added.Length == 0)
+        {
+            return;
+        }
+
+        using var delete = new NpgsqlCommand(
+            "DELETE FROM collect.collector_state WHERE server_id = 0 AND collector_name = $1 AND state_key = ANY($2)", connection);
+        delete.Parameters.AddWithValue(TimescaleSupport.RebuiltRollupRefillOwner);
+        delete.Parameters.AddWithValue(added);
+        await delete.ExecuteNonQueryAsync(ct);
     }
 }

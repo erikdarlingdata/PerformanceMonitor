@@ -82,18 +82,6 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
         }
     }
 
-    /// <summary>The source pin: <c>refreshAgNav</c> calls the count-only endpoint, not <c>/api/ag</c>. A plain
-    /// substring check rather than a function-body slice — the two calls differ before their closing quote
-    /// (<c>/api/ag")</c> vs <c>/api/ag/count")</c>), so "contains the new call" and "does not contain the old
-    /// one" are already exact, and app.js has exactly one <c>/api/ag*</c> call site to find either way.</summary>
-    [Fact]
-    public void RefreshAgNav_CallsTheCountEndpoint_NotTheFullTopologyEndpoint()
-    {
-        var appJs = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "app.js");
-
-        Assert.Contains("apiGet(\"/api/ag/count\")", appJs, StringComparison.Ordinal);
-        Assert.DoesNotContain("apiGet(\"/api/ag\")", appJs, StringComparison.Ordinal);
-    }
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {

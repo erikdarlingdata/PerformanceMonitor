@@ -25,6 +25,7 @@ namespace Darling.Tests;
 /// auth), so it skips where the runner has no SQL Server; <c>DARLING_TEST_SQL_READONLY=1</c> skips it too, because it creates a
 /// session. It drops its session at the end.</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class LongQuerySessionRecreateLiveSqlTests
 {
     private const string InstallId = "8146b0b0";

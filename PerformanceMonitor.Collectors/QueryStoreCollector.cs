@@ -564,7 +564,7 @@ END;
     /// comparison — the #1960 invariant, mirror-imaged. Everything else (columns, slice aggregation,
     /// version gates) is byte-identical, so the reader contract cannot drift between live and backfill.</para>
     /// </summary>
-    internal static string BuildPayloadBody(CollectorContext context, bool backfill = false, string? databaseName = null)
+    internal static string BuildPayloadBody(CollectorContext context, bool backfill = false, string? databaseName = null, bool divideByZeroTolerant = false)
     {
         /* Detect server version for version-gated columns.
            isNew = true for SQL Server 2017+ (product version > 13) or Azure SQL DB/MI.
@@ -693,15 +693,15 @@ END;
            comma and sit at the END of the inner select list precisely because they can be empty; the
            outer ones keep their original trailing-comma form because they are never empty. */
         string numPhysIoReadsAgg = isNew
-            ? $",\n    {WeightedAverage("avg_num_physical_io_reads")},\n    min_num_physical_io_reads = MIN(qsrs.min_num_physical_io_reads),\n    max_num_physical_io_reads = MAX(qsrs.max_num_physical_io_reads)"
+            ? $",\n    {WeightedAverage(divideByZeroTolerant, "avg_num_physical_io_reads")},\n    min_num_physical_io_reads = MIN(qsrs.min_num_physical_io_reads),\n    max_num_physical_io_reads = MAX(qsrs.max_num_physical_io_reads)"
             : "";
 
         string logBytesAgg = isNew
-            ? $",\n    {WeightedAverage("avg_log_bytes_used")},\n    min_log_bytes_used = MIN(qsrs.min_log_bytes_used),\n    max_log_bytes_used = MAX(qsrs.max_log_bytes_used)"
+            ? $",\n    {WeightedAverage(divideByZeroTolerant, "avg_log_bytes_used")},\n    min_log_bytes_used = MIN(qsrs.min_log_bytes_used),\n    max_log_bytes_used = MAX(qsrs.max_log_bytes_used)"
             : "";
 
         string tempdbAgg = isNew
-            ? $",\n    {WeightedAverage("avg_tempdb_space_used")},\n    min_tempdb_space_used = MIN(qsrs.min_tempdb_space_used),\n    max_tempdb_space_used = MAX(qsrs.max_tempdb_space_used)"
+            ? $",\n    {WeightedAverage(divideByZeroTolerant, "avg_tempdb_space_used")},\n    min_tempdb_space_used = MIN(qsrs.min_tempdb_space_used),\n    max_tempdb_space_used = MAX(qsrs.max_tempdb_space_used)"
             : "";
 
         string numPhysIoReadsCols = isNew
@@ -1007,30 +1007,30 @@ SELECT /* PerformanceMonitorLite */
     first_execution_time = MIN(qsrs.first_execution_time),
     last_execution_time = MAX(qsrs.last_execution_time),
     count_executions = SUM(qsrs.count_executions),
-    {WeightedAverage("avg_duration")},
+    {WeightedAverage(divideByZeroTolerant, "avg_duration")},
     min_duration = MIN(qsrs.min_duration),
     max_duration = MAX(qsrs.max_duration),
-    {WeightedAverage("avg_cpu_time")},
+    {WeightedAverage(divideByZeroTolerant, "avg_cpu_time")},
     min_cpu_time = MIN(qsrs.min_cpu_time),
     max_cpu_time = MAX(qsrs.max_cpu_time),
-    {WeightedAverage("avg_logical_io_reads")},
+    {WeightedAverage(divideByZeroTolerant, "avg_logical_io_reads")},
     min_logical_io_reads = MIN(qsrs.min_logical_io_reads),
     max_logical_io_reads = MAX(qsrs.max_logical_io_reads),
-    {WeightedAverage("avg_logical_io_writes")},
+    {WeightedAverage(divideByZeroTolerant, "avg_logical_io_writes")},
     min_logical_io_writes = MIN(qsrs.min_logical_io_writes),
     max_logical_io_writes = MAX(qsrs.max_logical_io_writes),
-    {WeightedAverage("avg_physical_io_reads")},
+    {WeightedAverage(divideByZeroTolerant, "avg_physical_io_reads")},
     min_physical_io_reads = MIN(qsrs.min_physical_io_reads),
     max_physical_io_reads = MAX(qsrs.max_physical_io_reads),
-    {WeightedAverage("avg_clr_time")},
+    {WeightedAverage(divideByZeroTolerant, "avg_clr_time")},
     min_clr_time = MIN(qsrs.min_clr_time),
     max_clr_time = MAX(qsrs.max_clr_time),
     min_dop = MIN(qsrs.min_dop),
     max_dop = MAX(qsrs.max_dop),
-    {WeightedAverage("avg_query_max_used_memory")},
+    {WeightedAverage(divideByZeroTolerant, "avg_query_max_used_memory")},
     min_query_max_used_memory = MIN(qsrs.min_query_max_used_memory),
     max_query_max_used_memory = MAX(qsrs.max_query_max_used_memory),
-    {WeightedAverage("avg_rowcount")},
+    {WeightedAverage(divideByZeroTolerant, "avg_rowcount")},
     min_rowcount = MIN(qsrs.min_rowcount),
     max_rowcount = MAX(qsrs.max_rowcount){numPhysIoReadsAgg}{logBytesAgg}{tempdbAgg}
 INTO #pm_qs_slice
@@ -1211,9 +1211,16 @@ DROP TABLE IF EXISTS #pm_qs_slice;";
     /// <c>avg * count</c> is how a slice's total is recovered, and the quotient of the summed totals
     /// over the summed counts is the interval's true average. Pinned by test: every <c>avg_</c> column
     /// the payload emits must match this shape.</para>
+    ///
+    /// <para>#10800: in the divide-by-zero retry shape (<see cref="BuildDivideByZeroTolerantPerItemQuery"/>) a slice's average
+    /// can read NULL, and the denominator counts only the executions of the slices whose average is not NULL. The result is the
+    /// mean of the slices Query Store could compute, NULL when it could compute none. The form stays on one line, so no line of
+    /// the batch moves.</para>
     /// </summary>
-    private static string WeightedAverage(string column) =>
-        $"{column} = SUM(qsrs.{column} * qsrs.count_executions) / NULLIF(SUM(qsrs.count_executions), 0)";
+    private static string WeightedAverage(bool divideByZeroTolerant, string column) =>
+        divideByZeroTolerant
+            ? $"{column} = SUM(qsrs.{column} * qsrs.count_executions) / NULLIF(SUM(CASE WHEN qsrs.{column} IS NOT NULL THEN qsrs.count_executions END), 0)"
+            : $"{column} = SUM(qsrs.{column} * qsrs.count_executions) / NULLIF(SUM(qsrs.count_executions), 0)";
 
     /// <summary>
     /// The incremental cutoff both paths bind as <c>@cutoff_time</c>: only runtime_stats intervals
@@ -1259,10 +1266,18 @@ DROP TABLE IF EXISTS #pm_qs_slice;";
     /// database. The single <c>Replace</c> is the whole difference between the two paths' SQL — there
     /// is no second copy of the payload to keep in step (the IndexObjectStatsCollector precedent).
     /// </summary>
-    public override CollectorQuery BuildPerItemQuery(string item, CollectorContext context)
+    public override CollectorQuery BuildPerItemQuery(string item, CollectorContext context) =>
+        BuildPerItemQueryInShape(item, context, divideByZeroTolerant: false);
+
+    /// <summary>
+    /// <see cref="BuildPerItemQuery"/>, or with <paramref name="divideByZeroTolerant"/> the payload whose averages read the
+    /// divide-by-zero retry form of <see cref="WeightedAverage"/> (#10800).
+    /// </summary>
+    private CollectorQuery BuildPerItemQueryInShape(string item, CollectorContext context, bool divideByZeroTolerant)
     {
         /* Double single quotes so the body survives nesting inside [db].sys.sp_executesql N'...' */
-        var escapedBody = BuildPayloadBody(context, databaseName: item).Replace("'", "''", StringComparison.Ordinal);
+        var escapedBody = BuildPayloadBody(context, databaseName: item, divideByZeroTolerant: divideByZeroTolerant)
+            .Replace("'", "''", StringComparison.Ordinal);
         var escapedDbName = item.Replace("]", "]]", StringComparison.Ordinal);
 
         var text = $@"

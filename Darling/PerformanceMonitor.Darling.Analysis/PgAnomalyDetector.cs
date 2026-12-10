@@ -80,7 +80,26 @@ public class PgAnomalyDetector : IAnomalyDetector
 {
     private readonly NpgsqlDataSource _postgres;
     private readonly PgBaselineProvider _baselineProvider;
-    private readonly ILogger? _logger;
+    private readonly ILogger? _passLogger;
+
+    /* #9879: the log the current async flow writes to. A detector that runs beside the others writes to a held log of
+       its own, which the pass then writes out in detector order. Every other flow writes to the pass's logger. */
+    private readonly AsyncLocal<ILogger?> _flowLogger = new();
+
+    internal ILogger? Logger => _flowLogger.Value ?? _passLogger;
+
+    /// <summary>The provider this detector reads its baselines from.</summary>
+    internal PgBaselineProvider Baselines => _baselineProvider;
+
+    /// <summary>
+    /// The most detectors one pass runs at once (#9879). A detector holds one pooled connection at a time: it reads its
+    /// baseline's bucket map before it opens its own connection, and the baseline it looks up afterwards is the entry
+    /// that read cached. The I/O detector is the one exception: it asks for the write-latency bucket map while its own
+    /// connection is open, and on a cache miss that compute opens a second one. So the detectors of one pass hold at
+    /// most this many connections and one more. On a pass with a detector deadline a baseline compute holds its
+    /// connection until it ends, which can be after the pass (<see cref="KeptBaselineComputes"/> limits how many).
+    /// </summary>
+    internal const int MaxDetectorParallelism = 4;
 
     /// <summary>
     /// Per-metric deviation thresholds. Metrics not listed use DefaultDeviationThreshold.
@@ -91,7 +110,7 @@ public class PgAnomalyDetector : IAnomalyDetector
     {
         _postgres = postgres ?? throw new ArgumentNullException(nameof(postgres));
         _baselineProvider = baselineProvider ?? throw new ArgumentNullException(nameof(baselineProvider));
-        _logger = logger;
+        _passLogger = logger;
     }
 
     /// <summary>
@@ -157,23 +176,252 @@ public class PgAnomalyDetector : IAnomalyDetector
            in the 30 days before now" while the baseline reads the 30 days before an anchored window was
            the one place the two could disagree. Identical for an unanchored pass, whose TimeRangeEnd IS
            now. */
-        if (!await HasBaselineDataAsync(context.ServerId, context.TimeRangeEnd, context.CancellationToken))
+        /* #9879: on an on-demand pass the gate reads under the detector deadline, as the detectors do. A gate the deadline
+           stopped, or one not started because it had fired, ran no detector, so each is named as left out. */
+        var hasBaseline = await StageDeadline.RunDetectorGateAsync(
+            context, token => HasBaselineDataAsync(context.ServerId, context.TimeRangeEnd, token));
+
+        /* The nine detectors, in the order their facts and their failure lines are reported. */
+        Func<AnalysisContext, List<Fact>, Task>[] detectors =
+        [
+            DetectCpuAnomalies,
+            DetectWaitAnomalies,
+            DetectBlockingAnomalies,
+            DetectIoAnomalies,
+            DetectBatchRequestAnomalies,
+            DetectSessionAnomalies,
+            DetectQueryDurationAnomalies,
+            DetectMemoryAnomalies,
+            DetectObjectStatsAnomalies
+        ];
+
+        if (hasBaseline is null)
+        {
+            foreach (var detector in detectors)
+                context.DetectorsLeftOutForTime.Add(DetectorName(detector));
+            return anomalies;
+        }
+
+        if (hasBaseline is false)
             return anomalies;
 
-        // Existing detection methods (upgraded to time-bucketed baselines)
-        await DetectCpuAnomalies(context, anomalies);
-        await DetectWaitAnomalies(context, anomalies);
-        await DetectBlockingAnomalies(context, anomalies);
-        await DetectIoAnomalies(context, anomalies);
-
-        // New detection methods
-        await DetectBatchRequestAnomalies(context, anomalies);
-        await DetectSessionAnomalies(context, anomalies);
-        await DetectQueryDurationAnomalies(context, anomalies);
-        await DetectMemoryAnomalies(context, anomalies);
-        await DetectObjectStatsAnomalies(context, anomalies);
-
+        await RunDetectorsAsync(context, anomalies, detectors);
         return anomalies;
+    }
+
+    /// <summary>
+    /// Runs the detectors of one pass (#9879): at the pass's <see cref="AnalysisContext.DetectorParallelism"/>, capped at
+    /// <see cref="MaxDetectorParallelism"/>, and on the families' gate for as long as a collector runs this read beside
+    /// its family reads (<see cref="AnomalyReadBesideFamilies.FamilyGate"/>).
+    /// </summary>
+    internal Task RunDetectorsAsync(
+        AnalysisContext context, List<Fact> anomalies, IReadOnlyList<Func<AnalysisContext, List<Fact>, Task>> detectors) =>
+        RunDetectorsAsync(
+            context, anomalies, detectors, Math.Clamp(context.DetectorParallelism, 1, MaxDetectorParallelism),
+            context.AnomalyReadBesideFamilies?.FamilyGate);
+
+    /// <summary>
+    /// Runs the detectors and appends their facts to <paramref name="anomalies"/> in the order the detectors are listed,
+    /// whatever order they finish in (#9879). The detectors do not read each other's facts and each opens its own
+    /// connection, so on a long window the wait for nine of them one after another is the sum of their store reads.
+    ///
+    /// <para>With <paramref name="parallelism"/> at 1 each detector runs against the shared list in turn. Above 1, that
+    /// many workers each take the next detector in the list until none is left, so at most that many run at once, each
+    /// with a list and a held log of its own, and both are merged in detector order
+    /// once every detector has settled: a failing detector's line is written where it is when the detectors run in
+    /// turn, and the others still add their facts. If a detector throws (only a stop from the pass's own token gets out
+    /// of one), the pass waits for the detectors already running, starts none it has not started, keeps what the
+    /// detectors before the failing one produced, and rethrows the failure of the earliest detector in the list.</para>
+    ///
+    /// <para>With a <paramref name="familyGate"/> the caller is the anomaly read a collector runs beside its family
+    /// reads, and it holds one slot of that gate. The first worker runs on that slot, so the first detector starts
+    /// without waiting. Every other worker first waits for a slot of the same gate, behind the family reads already
+    /// waiting for one, and keeps it until no detector is left. So the family reads and the detectors together never
+    /// hold more than the gate's slots, and a second detector runs beside the first only once a family read has given
+    /// up its slot. A worker waits only for a slot the family reads or another worker release, and neither of those
+    /// waits on a worker, so nothing waits in a circle. A worker still waiting when the last detector is taken stops
+    /// waiting, so the anomaly read ends when its detectors have and gives its own slot back to the families. Without a
+    /// gate (the detectors after collection, when the family reads are finished) no worker waits for a slot, and the
+    /// number of workers is the detectors' own limit.</para>
+    ///
+    /// <para>When the context carries a <see cref="AnalysisContext.DetectorDeadline"/> (an on-demand pass), each detector
+    /// reads through a token that also ends at the deadline. One that has not finished when it fires is stopped, adds no
+    /// fact and no failure line, and is named in <see cref="AnalysisContext.DetectorsLeftOutForTime"/>, in detector
+    /// order. One not yet started by then is not started and is named the same way. A baseline compute the detector was
+    /// waiting for goes on, on the provider's own token (<see cref="PgBaselineProvider.GetOrComputeKeptAsync"/>), and is
+    /// stored when it finishes, so the next pass finds it. At most <see cref="KeptBaselineComputes.MaxInFlight"/> such
+    /// computes run at once over the store: one past that runs on the detector's token, stops with it and stores nothing.
+    /// With no deadline (the scheduled pass) every detector runs to its end on the pass's token, and that token cancels
+    /// its baseline computes.</para>
+    /// </summary>
+    internal async Task RunDetectorsAsync(
+        AnalysisContext context,
+        List<Fact> anomalies,
+        IReadOnlyList<Func<AnalysisContext, List<Fact>, Task>> detectors,
+        int parallelism,
+        SemaphoreSlim? familyGate = null)
+    {
+        var deadline = context.DetectorDeadline;
+        var leftOut = new bool[detectors.Count];
+
+        /* Under a deadline the baseline computes this flow's detectors start belong to the provider, not to the detector
+           the deadline stops. */
+        _baselineProvider.KeepComputesForThisFlow(deadline.CanBeCanceled);
+
+        if (parallelism <= 1 || detectors.Count < 2)
+        {
+            await StageDeadline.RunDetectorsInTurnAsync(context, anomalies, detectors);
+            return;
+        }
+
+        var lists = new List<Fact>?[detectors.Count];
+        var logs = new HeldLog?[detectors.Count];
+        var runs = new Task?[detectors.Count];
+        var workers = new Task[Math.Min(parallelism, detectors.Count)];
+        var stopStarting = 0;
+        var taken = 0;
+        using var noneLeft = new CancellationTokenSource();
+
+        /* The first worker runs on the slot the caller holds. Beside the families every other worker takes a slot from
+           their gate first. With no gate no worker waits for one. */
+        for (var w = 0; w < workers.Length; w++)
+            workers[w] = Work(takesFamilySlot: familyGate is not null && w > 0);
+
+        /* Waits for every worker, and so every detector it started, to settle, failed or not. (A continuation, not a
+           catch: this is not a read.) */
+        await Task.WhenAll(workers).ContinueWith(static _ => { }, TaskScheduler.Default);
+
+        var firstFailed = Array.FindIndex(runs, r => r is { IsCompletedSuccessfully: false });
+        var merged = firstFailed < 0 ? detectors.Count : firstFailed + 1;
+        for (var i = 0; i < merged; i++)
+        {
+            if (logs[i] is { } held && _passLogger is { } passLogger)
+                held.WriteTo(passLogger);
+            if (leftOut[i])
+                context.DetectorsLeftOutForTime.Add(DetectorName(detectors[i]));
+            else if (i != firstFailed && lists[i] is { } detectorFacts)
+                anomalies.AddRange(detectorFacts);
+        }
+
+        if (firstFailed >= 0)
+            await runs[firstFailed]!;
+
+        /* One worker: the detectors it takes run one after another, on the slot it holds for all of them. */
+        async Task Work(bool takesFamilySlot)
+        {
+            if (takesFamilySlot && !await SlotFromTheFamilies())
+                return;
+            try
+            {
+                for (var index = Next(); index >= 0; index = Next())
+                {
+                    var run = runs[index] = RunOne(index);
+                    await run.ContinueWith(static _ => { }, TaskScheduler.Default);
+                    if (!run.IsCompletedSuccessfully)
+                        StopStarting();
+                }
+            }
+            finally
+            {
+                if (takesFamilySlot)
+                    familyGate!.Release();
+            }
+        }
+
+        /* The next detector in the list, or -1 when every one is taken or a detector has stopped the pass. Taking the
+           last one ends the wait of every worker that has no slot yet: it has nothing left to run. */
+        int Next()
+        {
+            if (Volatile.Read(ref stopStarting) != 0)
+                return -1;
+            var index = Interlocked.Increment(ref taken) - 1;
+            if (index >= detectors.Count - 1)
+                noneLeft.Cancel();
+            return index < detectors.Count ? index : -1;
+        }
+
+        /* Only a stop from the pass's own token gets out of a detector. After one, no worker starts another detector and
+           none goes on waiting for a slot. */
+        void StopStarting()
+        {
+            Volatile.Write(ref stopStarting, 1);
+            noneLeft.Cancel();
+        }
+
+        /* Waits for a slot of the families' gate: true with the slot held, false with none once no detector is left to
+           start. The wait either takes the slot or is cancelled, never both. (A continuation, not a catch: this is not a
+           read.) */
+        Task<bool> SlotFromTheFamilies() =>
+            familyGate!.WaitAsync(Timeout.Infinite, noneLeft.Token)
+                .ContinueWith(static wait => wait.IsCompletedSuccessfully, TaskScheduler.Default);
+
+        async Task RunOne(int index)
+        {
+            lists[index] = [];
+            if (_passLogger is { } passLogger)
+                _flowLogger.Value = logs[index] = new HeldLog(passLogger);
+            if (deadline.CanBeCanceled)
+                await RunUnderDeadline(index, lists[index]!);
+            else
+                await detectors[index](context, lists[index]!);
+        }
+
+        /* Runs one detector through a token that ends at the deadline as well as at the pass's own token
+           (StageDeadline). A detector the budget stopped, or one not started because it had ended, is not a failed
+           read: it is named in the left-out record and logs no failure line. */
+        async Task RunUnderDeadline(int index, List<Fact> detectorFacts)
+        {
+            if (!await StageDeadline.RunAsync(context, () => detectors[index](context, detectorFacts), deadline))
+                RecordBudgetCut(index);
+        }
+
+        /* The one writer of the left-out record. The reply's detectors_left_out is built from it, in detector order, once
+           the detectors settle. */
+        void RecordBudgetCut(int index) => leftOut[index] = true;
+    }
+
+    /// <summary>
+    /// The name a reply gives a detector the time budget left out (#9879): the words of its method between
+    /// <c>Detect</c> and <c>Anomalies</c>, in snake case (<c>query_duration</c> for <c>DetectQueryDurationAnomalies</c>).
+    /// </summary>
+    internal static string DetectorName(Func<AnalysisContext, List<Fact>, Task> detector)
+    {
+        ArgumentNullException.ThrowIfNull(detector);
+        var name = detector.Method.Name;
+        if (name.StartsWith("Detect", StringComparison.Ordinal))
+            name = name["Detect".Length..];
+        if (name.EndsWith("Anomalies", StringComparison.Ordinal))
+            name = name[..^"Anomalies".Length];
+
+        var words = new System.Text.StringBuilder(name.Length + 4);
+        for (var i = 0; i < name.Length; i++)
+        {
+            if (char.IsUpper(name[i]) && i > 0)
+                words.Append('_');
+            words.Append(char.ToLowerInvariant(name[i]));
+        }
+
+        return words.ToString();
+    }
+
+    /* #9879: holds the lines one detector logs while the detectors run side by side. One detector writes to it, on its own
+       async flow, and the pass reads it after that detector has settled. */
+    private sealed class HeldLog(ILogger target) : ILogger
+    {
+        private readonly List<Action<ILogger>> _lines = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => target.IsEnabled(logLevel);
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            _lines.Add(logger => logger.Log(logLevel, eventId, state, exception, formatter));
+
+        public void WriteTo(ILogger logger)
+        {
+            foreach (var line in _lines)
+                line(logger);
+        }
     }
 
     /* ---------------- SQL (Lite-verbatim, PG dialect only where forced) ---------------- */
@@ -687,7 +935,7 @@ ORDER BY ms_delta DESC LIMIT 1";
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
-            _logger?.LogError("[PgAnomalyDetector] Object stats anomaly detection failed: {Message}", ex.Message);
+            Logger?.LogError("[PgAnomalyDetector] Object stats anomaly detection failed: {Message}", ex.Message);
         }
     }
 
@@ -820,7 +1068,7 @@ ORDER BY ms_delta DESC LIMIT 1";
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
-            _logger?.LogError("[PgAnomalyDetector] CPU anomaly detection failed: {Message}", ex.Message);
+            Logger?.LogError("[PgAnomalyDetector] CPU anomaly detection failed: {Message}", ex.Message);
         }
     }
 
@@ -1047,7 +1295,7 @@ ORDER BY ms_delta DESC LIMIT 1";
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
-            _logger?.LogError("[PgAnomalyDetector] Wait anomaly detection failed: {Message}", ex.Message);
+            Logger?.LogError("[PgAnomalyDetector] Wait anomaly detection failed: {Message}", ex.Message);
         }
     }
 
@@ -1155,7 +1403,7 @@ ORDER BY ms_delta DESC LIMIT 1";
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
-            _logger?.LogError("[PgAnomalyDetector] Blocking anomaly detection failed: {Message}", ex.Message);
+            Logger?.LogError("[PgAnomalyDetector] Blocking anomaly detection failed: {Message}", ex.Message);
         }
     }
 
@@ -1359,7 +1607,7 @@ ORDER BY ms_delta DESC LIMIT 1";
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
-            _logger?.LogError("[PgAnomalyDetector] I/O anomaly detection failed: {Message}", ex.Message);
+            Logger?.LogError("[PgAnomalyDetector] I/O anomaly detection failed: {Message}", ex.Message);
         }
     }
 
@@ -1459,7 +1707,7 @@ ORDER BY ms_delta DESC LIMIT 1";
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
-            _logger?.LogError("[PgAnomalyDetector] Batch request anomaly detection failed: {Message}", ex.Message);
+            Logger?.LogError("[PgAnomalyDetector] Batch request anomaly detection failed: {Message}", ex.Message);
         }
     }
 
@@ -1559,7 +1807,7 @@ ORDER BY ms_delta DESC LIMIT 1";
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
-            _logger?.LogError("[PgAnomalyDetector] Session anomaly detection failed: {Message}", ex.Message);
+            Logger?.LogError("[PgAnomalyDetector] Session anomaly detection failed: {Message}", ex.Message);
         }
     }
 
@@ -1660,7 +1908,7 @@ ORDER BY ms_delta DESC LIMIT 1";
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
-            _logger?.LogError("[PgAnomalyDetector] Query duration anomaly detection failed: {Message}", ex.Message);
+            Logger?.LogError("[PgAnomalyDetector] Query duration anomaly detection failed: {Message}", ex.Message);
         }
     }
 
@@ -1762,7 +2010,7 @@ ORDER BY ms_delta DESC LIMIT 1";
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
-            _logger?.LogError("[PgAnomalyDetector] Memory anomaly detection failed: {Message}", ex.Message);
+            Logger?.LogError("[PgAnomalyDetector] Memory anomaly detection failed: {Message}", ex.Message);
         }
     }
 

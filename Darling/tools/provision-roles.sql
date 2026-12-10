@@ -57,7 +57,8 @@
 --
 -- PREREQUISITE: the V8 migration (which the service applies on startup) must already have created
 -- the collect and config schemas and moved the tables into them. Run this AFTER the service has
--- started at least once against your store. Re-running after a later schema upgrade is safe and
+-- started at least once against your store. Against a database with no config or collect schema the script stops at
+-- its first guard with one error, creates nothing and psql exits 3 (#10737). Re-running after a later schema upgrade is safe and
 -- idempotent: the GRANT ... ON ALL TABLES statements below re-cover every table that now exists
 -- (including the V17 control-plane tables config_monitored_servers / config_alert_settings /
 -- config_notification / config_collector_schedules / config_service / config_command), and the
@@ -285,6 +286,12 @@ BEGIN
    IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)
       AND NOT (SELECT rolcreaterole FROM pg_roles WHERE rolname = current_user) THEN
       RAISE EXCEPTION 'The role running this script, %, is not a superuser and does not have CREATEROLE. It cannot change the passwords of the roles admin, viewer, web and mcp. The script created and changed nothing. It stopped here so that a failed ALTER ROLE line does not write a password to the server log. Run this script again as a superuser, or as a role that has CREATEROLE.', quote_ident(current_user);
+   END IF;
+   -- The store must exist (#10737). Before the service has started once against this database there is no config or collect
+   -- schema, and every grant below fails: about 200 errors, a psql exit code of 0, and four logins with no grants. This
+   -- stops the run first, before any role is created. It runs with ON_ERROR_STOP on, so psql ends here with exit code 3.
+   IF to_regnamespace('config') IS NULL OR to_regnamespace('collect') IS NULL THEN
+      RAISE EXCEPTION 'The config or collect schema does not exist in this database, so the service has not created the store here yet. Start the service once so that it creates the store, then run this script again. Nothing was changed.';
    END IF;
    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'admin') THEN
       CREATE ROLE admin LOGIN NOSUPERUSER;
@@ -3084,6 +3091,109 @@ GRANT EXECUTE ON FUNCTION config.record_custom_alert_resolution(integer, text, t
 --      STORES: an existing store must RE-RUN this script to add the grant; until then the tool answers a permission error.
 GRANT INSERT, UPDATE, DELETE ON config.database_state_expected TO mcp;
 
+-- 3e3. Identity Capacity exclusions (#10154): the MCP set_identity_capacity_exclusion tool upserts (INSERT, UPDATE) one
+--      config.identity_capacity_exclusions row and remove_identity_capacity_exclusion deletes one (DELETE). Their read,
+--      get_identity_capacity_exclusions, and every read that applies them run on SELECT on all of config (step 2). The table
+--      is created by V336: on a store below it the block warns and skips, so the rest of the script still runs; re-run the script
+--      once the service has migrated the store. Until then the two writes answer a permission error.
+DO $do$
+BEGIN
+   IF pg_catalog.to_regclass('config.identity_capacity_exclusions') IS NULL THEN
+      RAISE WARNING 'The Identity Capacity exclusions table was not found, so its grant was skipped. Run this script again after the service has upgraded the store.';
+      RETURN;
+   END IF;
+
+   GRANT INSERT, UPDATE, DELETE ON config.identity_capacity_exclusions TO mcp;
+END $do$;
+
+-- 3e4. PerfCast marks of resolved (#10531): the MCP mark_perfcast_problem_resolved tool inserts one
+--      config.perfcast_problem_marks row and dismiss_perfcast_problem sets one's second dismissal. UPDATE is by column: only the
+--      dismissal's three, since no MCP statement sets the sighting and check columns. remove_perfcast_problem_mark
+--      deletes one mark: DELETE has no column form, so it is on this one table only. Their read, get_saved_perfcast_projections,
+--      runs on SELECT on all of config (step 2). The table is created by V338: on a store below it the block warns and skips, so
+--      the rest of the script still runs. Re-run the script once the service has migrated the store. Until then the three writes
+--      answer a permission error.
+DO $do$
+BEGIN
+   IF pg_catalog.to_regclass('config.perfcast_problem_marks') IS NULL THEN
+      RAISE WARNING 'The PerfCast marks table was not found, so its grant was skipped. Run this script again after the service has upgraded the store.';
+      RETURN;
+   END IF;
+
+   GRANT INSERT, UPDATE (dismissed_again_at, dismissed_again_by, dismissed_again_reason) ON config.perfcast_problem_marks TO mcp;
+   GRANT DELETE ON config.perfcast_problem_marks TO mcp;
+END $do$;
+
+-- 3e5. PerfCast maintenance job tags (#10527): the MCP set_maintenance_job tool upserts (INSERT, UPDATE) one
+--      config.perfcast_maintenance_jobs row and remove_maintenance_job deletes one (DELETE). get_maintenance_jobs and the
+--      projection that reads the tags run on SELECT on all of config (step 2). The table is created by V339: on a store below
+--      it the block warns and skips, so the rest of the script still runs. Run the script again once the service has migrated
+--      the store. Until then the two writes answer a permission error.
+DO $do$
+BEGIN
+   IF pg_catalog.to_regclass('config.perfcast_maintenance_jobs') IS NULL THEN
+      RAISE WARNING 'The PerfCast maintenance jobs table was not found, so its grant was skipped. Run this script again after the service has upgraded the store.';
+      RETURN;
+   END IF;
+
+   GRANT INSERT, UPDATE, DELETE ON config.perfcast_maintenance_jobs TO mcp;
+END $do$;
+
+-- 3e6. PerfCast projection checks (#10531): get_saved_perfcast_projections and get_headroom_projection's guardrail read
+--      config.perfcast_projection_checks, so mcp and the read roles get SELECT on it (step 2's SELECT on all of config reaches it
+--      too once the table exists). The writer is the service's hourly check pass, which runs as the owner, so no role gets a write.
+--      The table is created by V340: on a store below it the block warns and skips, so the rest of the script still runs. Run the
+--      script again once the service has migrated the store.
+DO $do$
+BEGIN
+   IF pg_catalog.to_regclass('config.perfcast_projection_checks') IS NULL THEN
+      RAISE WARNING 'The PerfCast projection checks table was not found, so its grant was skipped. Run this script again after the service has upgraded the store.';
+      RETURN;
+   END IF;
+
+   GRANT SELECT ON config.perfcast_projection_checks TO mcp, admin, viewer, web;
+END $do$;
+
+-- 3e7. PerfCast saved projections (#10531): the MCP save_perfcast_projection tool inserts one config.perfcast_saved_projections
+--      header and its hours, consumers and headroom rows in one transaction. INSERT only: a saved projection is never changed or
+--      removed over MCP, and the retention purge runs as the owner. The ids are GENERATED ALWAYS AS IDENTITY, so no sequence grant,
+--      and the header's RETURNING projection_id reads on SELECT on all of config (step 2). The tables are created by V338: on a
+--      store below it the block warns and skips, so the rest of the script still runs. Re-run the script once the service has
+--      migrated the store. Until then the save answers a permission error.
+DO $do$
+BEGIN
+   IF pg_catalog.to_regclass('config.perfcast_saved_projections') IS NULL THEN
+      RAISE WARNING 'The PerfCast saved projections table was not found, so its grant was skipped. Run this script again after the service has upgraded the store.';
+      RETURN;
+   END IF;
+
+   GRANT INSERT ON config.perfcast_saved_projections TO mcp;
+   GRANT INSERT ON config.perfcast_projection_hours TO mcp;
+   GRANT INSERT ON config.perfcast_projection_consumers TO mcp;
+   GRANT INSERT ON config.perfcast_projection_headroom TO mcp;
+END $do$;
+
+-- 3e8. PerfCast applied changes (#10536): the MCP record_perfcast_applied_change tool inserts one config.perfcast_applied_changes row,
+--      and get_change_watches reads the table, so mcp gets INSERT and mcp and the read roles get SELECT (step 2's SELECT on all of
+--      config reaches it too once the table exists). remove_perfcast_applied_change deletes one row and returns the rows its record
+--      may have changed to measuring, so mcp gets DELETE and UPDATE on state and measured_at only (COLUMN-level: no other column of a
+--      record changes over MCP). The hourly applied-change pass that writes the control set and the result runs as the owner. The id
+--      is GENERATED ALWAYS AS IDENTITY, so no sequence grant. The table is created by V346: on a store below it the block warns and
+--      skips, so the rest of the script still runs. Re-run the script once the service has migrated the store. Until then the record
+--      and the remove answer a permission error.
+DO $do$
+BEGIN
+   IF pg_catalog.to_regclass('config.perfcast_applied_changes') IS NULL THEN
+      RAISE WARNING 'The PerfCast applied changes table was not found, so its grant was skipped. Run this script again after the service has upgraded the store.';
+      RETURN;
+   END IF;
+
+   GRANT INSERT ON config.perfcast_applied_changes TO mcp;
+   GRANT DELETE ON config.perfcast_applied_changes TO mcp;
+   GRANT UPDATE (state, measured_at) ON config.perfcast_applied_changes TO mcp;
+   GRANT SELECT ON config.perfcast_applied_changes TO mcp, admin, viewer, web;
+END $do$;
+
 -- 3f. The rest of the MCP tools' writes, mirroring managed provisioning's grants exactly:
 --     analyze_server persists its findings and mute_analysis_finding records a mute (INSERT, and DELETE for
 --     unmute_analysis_finding, #6383); update_alert_settings writes the singleton alert-settings row and the ONE non-secret
@@ -3966,6 +4076,22 @@ BEGIN
    REVOKE ALL ON config.investigation_change_windows FROM PUBLIC, admin, viewer, web, mcp CASCADE;
    GRANT SELECT ON config.investigation_change_windows TO admin, viewer, web;
    GRANT SELECT ON config.investigation_change_windows TO mcp;
+END $do$;
+
+-- 3j9. The dated corrections an agent adds to its own report (V332, #10245), mirroring managed provisioning's section 10e9: REVOKE ALL ... CASCADE, then SELECT back
+--     to every role and INSERT to mcp, so no role may change or remove a correction. It is created by V332: on a store below it the block warns and skips, so the
+--     rest of the script still runs.
+DO $do$
+BEGIN
+   IF pg_catalog.to_regclass('config.investigation_report_corrections') IS NULL THEN
+      RAISE WARNING 'The report corrections table was not found, so its grants were skipped. Run this script again after the service has upgraded the store.';
+      RETURN;
+   END IF;
+
+   REVOKE ALL ON config.investigation_report_corrections FROM PUBLIC, admin, viewer, web, mcp CASCADE;
+   GRANT SELECT ON config.investigation_report_corrections TO admin, viewer, web;
+   GRANT SELECT ON config.investigation_report_corrections TO mcp;
+   GRANT INSERT ON config.investigation_report_corrections TO mcp;
 END $do$;
 
 -- 3k. Query-tag tables (V192, #5977), mirroring managed provisioning's grants for them. mcp writes the three tables a person

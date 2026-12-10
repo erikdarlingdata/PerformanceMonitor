@@ -212,6 +212,16 @@ public static partial class DarlingWebEndpoints
         /* #6397: the Database State expectations are edited in the Viewer's override editor; the web has no route for them. */
         "get_database_state_expectations",
         "set_database_state_expected",
+        /* #10154: the Identity Capacity exclusions are set and listed over MCP only; the web shows an excluded column through get_identity_capacity. */
+        "get_identity_capacity_exclusions",
+        "set_identity_capacity_exclusion",
+        "remove_identity_capacity_exclusion",
+        /* #10524: the headroom projection is read over MCP only; the web has no page for it. */
+        "get_headroom_projection",
+        /* #10527: the PerfCast maintenance job tags are set and listed over MCP only. */
+        "get_maintenance_jobs",
+        "set_maintenance_job",
+        "remove_maintenance_job",
         /* #6400: the web has its own routes for these seven (PUT /api/investigation-notes, .../approve, .../reject,
            /api/investigation-requests/{id}/close, /api/investigation-practice-requests/{id}, /api/environment-profiles and
            /api/investigation-feedback/{id}); the MCP tools are not dispatched through /api/read. */
@@ -227,6 +237,7 @@ public static partial class DarlingWebEndpoints
         "claim_investigation_request",
         "submit_investigation_report",
         "post_investigation_message",
+        "correct_investigation_report",
         "delete_notification_route",
         "create_mute_rule",
         "update_mute_rule",
@@ -325,6 +336,18 @@ public static partial class DarlingWebEndpoints
         "find_schema_objects",
         "get_object_definition",
         "get_schema_changes",
+        /* #10531: a PerfCast mark of resolved, its second dismissal and its removal are MCP writes under mcp.allowWrites. The web has no route for them. */
+        "mark_perfcast_problem_resolved",
+        "dismiss_perfcast_problem",
+        "remove_perfcast_problem_mark",
+        /* #10531: saving a PerfCast projection is an MCP write under mcp.allowWrites. The web has no route for it. */
+        "save_perfcast_projection",
+        /* #10536: recording a PerfCast applied change is an MCP write under mcp.allowWrites. The web has no route for it. */
+        "record_perfcast_applied_change",
+        /* #10536: removing a PerfCast applied change is an MCP write under mcp.allowWrites. The web has no route for it. */
+        "remove_perfcast_applied_change",
+        /* #10531: the saved PerfCast projections and their marks are read over MCP only. No web page shows them yet. */
+        "get_saved_perfcast_projections",
     };
 
     /// <summary>
@@ -619,6 +642,9 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
 
                 using var readScope = ReadScope.Open(logger);
                 readScope.Scope.CaptureStatements = true;
+                /* #9882: a read this request starts and leaves running (the fleet reference of get_query_store_clutter) offers its
+                   own slow-read row to the same log, as this caller's. */
+                readScope.Scope.RecordsTo(readLatencyRecorder.SlowReads, ReadSurface.Web, WebReadCaller(context));
                 var admissionBand = WebWindowBand(name, key => First(context, key));
                 /* #5506 part 3: a heavy cacheable read is answered from the read cache, joins an identical read running now,
                    or runs once and is stored (the text before the statement sweep, which ToHttpResult runs on every answer).

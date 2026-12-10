@@ -789,12 +789,21 @@ public static partial class DarlingCliCommands
     /// <summary>The usage text for <c>--help</c> and the unknown-option error. Pure ASCII, one verb per line.</summary>
     public static string UsageText() => UsageText(OperatorVerbForm.EntryPointHere());
 
+    /// <summary>#9851: what starts the service on the host the help is printed for, named in the first usage line. The Windows form is the one
+    /// whose entry point is <see cref="OperatorVerbForm.WindowsEntryPoint"/> (<see cref="OperatorVerbForm.EntryPoint"/> returns it for every
+    /// Windows folder), so the Service Control Manager is named only there. Every other form is the <c>dotnet</c> one, which the systemd unit
+    /// of the Linux tarball starts on a host and the image's entry point starts in a container, so both are named.</summary>
+    private static string ServiceStarterText(string entryPoint) =>
+        string.Equals(entryPoint, OperatorVerbForm.WindowsEntryPoint, StringComparison.Ordinal)
+            ? "the Windows Service Control Manager"
+            : "the darling.service systemd unit or the container's entry point";
+
     /// <summary>The same text for an entry point given by the caller, so a test can ask for the Windows and the Linux form without changing the platform (#9751). Every usage line starts with <paramref name="entryPoint"/>, and the descriptions keep their relative spacing because every line shares that prefix.</summary>
     public static string UsageText(string entryPoint) =>
         "PerformanceMonitor Darling service." + Environment.NewLine +
         Environment.NewLine +
         "Usage:" + Environment.NewLine +
-        "  " + entryPoint + "                     Run the service (also how the Windows Service Control Manager starts it)." + Environment.NewLine +
+        "  " + entryPoint + "                     Run the service (also how " + ServiceStarterText(entryPoint) + " starts it)." + Environment.NewLine +
         "  " + entryPoint + " --version, -v       Print the product version and exit." + Environment.NewLine +
         "  " + entryPoint + " --help, -h          Print this help and exit." + Environment.NewLine +
         "  " + entryPoint + " --test-connection   Validate darling.json and probe every configured server (the store's registry when it is reachable, otherwise the file's list). A Windows-authentication server is tested by the running service, as its own account; if the service is not running the test runs as you and says so." + Environment.NewLine +
@@ -1016,7 +1025,7 @@ public static partial class DarlingCliCommands
             return findings;
         }
 
-        var exposed = DarlingWebHostService.ResolveWebBind(config.Web, config.Postgres.Managed, inContainer).Mode
+        var exposed = DarlingWebHostService.ResolveWebBind(config.Web, config.Postgres, inContainer, frontDoor: config.IsFrontDoor).Mode
             == DarlingHostBinding.BindMode.NetworkAndLoopback;
         if (DarlingWebHostService.TokenSignInStartProblem(oidc.TokenSignIn, oidc.IsConfigured, exposed, oidcClientPresent: oidc.IsConfigured) is { } problem)
         {
@@ -1182,7 +1191,7 @@ public static partial class DarlingCliCommands
             return config.Servers;
         }
 
-        await using var connection = new NpgsqlConnection(
+        await using var connection = PostgresTlsChainPolicy.CreateConnection(
             DarlingStoreConnection.PinSessionTimeZoneUtc(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
         try
@@ -1349,7 +1358,7 @@ public static partial class DarlingCliCommands
                 connectionString = DarlingStoreConnection.EnsureStoreSearchPath(connectionString);
             }
 
-            using var proof = new NpgsqlConnection(
+            using var proof = PostgresTlsChainPolicy.CreateConnection(
                 DarlingStoreConnection.PinSessionTimeZoneUtc(
                     DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
             return true;
@@ -1508,7 +1517,7 @@ public static partial class DarlingCliCommands
                 NpgsqlDataSource? opened = null;
                 try
                 {
-                    opened = NpgsqlDataSource.Create(
+                    opened = PostgresTlsChainPolicy.CreateDataSource(
                         DarlingStoreConnection.PinSessionTimeZoneUtc(
                             DarlingStoreConnection.WithApplicationName(attemptString, DarlingManagedPostgres.CliApplicationName)));
                     using var probeBudget = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -1686,7 +1695,7 @@ public static partial class DarlingCliCommands
             return CheckSettingsExitCode.StoreUnreachable;
         }
 
-        await using var connection = new NpgsqlConnection(
+        await using var connection = PostgresTlsChainPolicy.CreateConnection(
             DarlingStoreConnection.PinSessionTimeZoneUtc(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
         try
@@ -3053,13 +3062,13 @@ public static partial class DarlingCliCommands
            service's own truth (including any fail-closed degrade), not the wizard's guess. */
         var (storeCertPath, storeKeyPath) = ResolveStoreCertPaths(postgres);
         var storeNow = DarlingManagedPostgres.ResolveNetworkExposure(postgres.Network, storeCertPath, storeKeyPath);
-        var mcpNow = DarlingMcpHostService.ResolveMcpBind(config.Mcp, postgres.Managed);
+        var mcpNow = DarlingMcpHostService.ResolveMcpBind(config.Mcp, postgres, frontDoor: config.IsFrontDoor);
         var mcpNowExposed = mcpNow.Mode == DarlingMcpHostService.McpBindMode.NetworkAndLoopback;
         var mcpNowDegrade =
             mcpNow.Reason is DarlingMcpHostService.McpBindReason.NetworkExposed or DarlingMcpHostService.McpBindReason.LoopbackByDefault
                 ? null
                 : McpDegradeText(mcpNow.Reason, config.Mcp);
-        var webNow = DarlingWebHostService.ResolveWebBind(config.Web, postgres.Managed);
+        var webNow = DarlingWebHostService.ResolveWebBind(config.Web, postgres, frontDoor: config.IsFrontDoor);
         var webNowExposed = webNow.Mode == DarlingHostBinding.BindMode.NetworkAndLoopback;
         var webNowDegrade =
             webNow.Reason is DarlingHostBinding.BindReason.NetworkExposed or DarlingHostBinding.BindReason.LoopbackByDefault
@@ -3099,18 +3108,21 @@ public static partial class DarlingCliCommands
         output.WriteLine($"  Service: {await DescribeServiceStateAsync(cancellationToken)}");
         output.WriteLine();
 
-        /* BYO guard — exposure is managed-mode only (same refusal shape as PrintViewerConnectionAsync). */
+        /* BYO guard — the wizard writes the bundled store's exposure (same refusal shape as PrintViewerConnectionAsync). */
         if (!postgres.Managed)
         {
-            output.WriteLine("Network exposure is MANAGED-MODE ONLY.");
-            output.WriteLine("This darling.json uses bring-your-own PostgreSQL (postgres.connectionString), so your own");
-            output.WriteLine("PostgreSQL / reverse proxy governs network exposure — the wizard cannot open the endpoints here.");
+            output.WriteLine("The wizard configures network exposure for the bundled store only.");
+            output.WriteLine("This darling.json uses bring-your-own PostgreSQL (postgres.connectionString). Your own PostgreSQL governs the");
+            output.WriteLine("store's exposure, and the wizard cannot open the MCP or web endpoints here. To expose one by hand, set its");
+            output.WriteLine("network block (listen, allowFrom and a token) in darling.json, and set postgres.mcpConnectionString or");
+            output.WriteLine("postgres.webConnectionString to a login other than the owner's: the mcp or web role that");
+            output.WriteLine("provision-roles.sql creates. Without that login the endpoint stays on loopback.");
 
-            /* #9571: a token alone is honored here, so only the fields this mode ignores make a block worth offering to remove. */
+            /* The store's own postgres.network block is ignored here, and the mcp and web exposure keys are the ones this verb removes. */
             var hasBlocks = (postgres.Network?.IsConfigured ?? false)
-                || (config.Mcp.Network?.ByoIgnoredFields.Count > 0)
-                || (config.Web.Network?.ByoIgnoredFields.Count > 0);
-            if (hasBlocks && AskYesNo(input, output, "A network block is present but IGNORED in this mode. Remove it from darling.json?", defaultYes: false))
+                || !string.IsNullOrWhiteSpace(config.Mcp.Network?.Listen) || !string.IsNullOrWhiteSpace(config.Mcp.Network?.AllowFrom)
+                || !string.IsNullOrWhiteSpace(config.Web.Network?.Listen) || !string.IsNullOrWhiteSpace(config.Web.Network?.AllowFrom);
+            if (hasBlocks && AskYesNo(input, output, "Network exposure is set in darling.json (the postgres.network block is ignored in this mode). Remove it, so the MCP and web endpoints go back to loopback?", defaultYes: false))
             {
                 return await DisableExposureAsync(resolvedPath, originalText, input, output, error, cancellationToken);
             }
@@ -3268,7 +3280,7 @@ public static partial class DarlingCliCommands
 
         if (mcp is not null)
         {
-            var check = DarlingMcpHostService.ResolveMcpBind(reparsed.Mcp, reparsed.Postgres.Managed);
+            var check = DarlingMcpHostService.ResolveMcpBind(reparsed.Mcp, reparsed.Postgres, frontDoor: reparsed.IsFrontDoor);
             if (check.Mode != DarlingMcpHostService.McpBindMode.NetworkAndLoopback)
             {
                 error.WriteLine($"Internal error: the MCP block would fail-close ({McpDegradeText(check.Reason, reparsed.Mcp)}). No changes were written.");
@@ -3278,7 +3290,7 @@ public static partial class DarlingCliCommands
 
         if (web is not null)
         {
-            var check = DarlingWebHostService.ResolveWebBind(reparsed.Web, reparsed.Postgres.Managed);
+            var check = DarlingWebHostService.ResolveWebBind(reparsed.Web, reparsed.Postgres, frontDoor: reparsed.IsFrontDoor);
             if (check.Mode != DarlingHostBinding.BindMode.NetworkAndLoopback)
             {
                 error.WriteLine($"Internal error: the web block would fail-close ({WebDegradeText(check.Reason, reparsed.Web)}). No changes were written.");
@@ -3726,8 +3738,10 @@ public static partial class DarlingCliCommands
             "no access token is set (the wizard should have supplied one — this is unexpected).",
         DarlingHostBinding.BindReason.AllowFromInvalid =>
             $"web.network.allowFrom '{web.Network?.AllowFrom}' is not a valid CIDR list or an entry's address family does not match listen. Use one CIDR (e.g. 192.168.1.0/24) or several separated by commas (e.g. 10.8.0.0/16,192.168.1.5/32): every entry in CIDR form (/32 for one address), with each IPv4 address written as four plain decimal numbers (no leading zeros) and no IPv6 zone index, and of the same family as listen (a :: listen takes IPv6 entries only). Host bits are masked, not refused (192.168.1.5/24 means 192.168.1.0/24).",
-        DarlingHostBinding.BindReason.ManagedModeRequired =>
-            "network exposure is managed-mode only.",
+        DarlingHostBinding.BindReason.DedicatedLoginRequired =>
+            DarlingStoreLogins.DedicatedLoginRequiredText(DarlingStoreLogins.Surface.Web, refusing: true),
+        DarlingHostBinding.BindReason.OwnerUserUnknown =>
+            DarlingStoreLogins.OwnerUserUnknownText(DarlingStoreLogins.Surface.Web),
         _ => "the web bind resolver rejected these values.",
     };
 
@@ -3740,8 +3754,10 @@ public static partial class DarlingCliCommands
             "no bearer token is set (the wizard should have supplied one — this is unexpected).",
         DarlingMcpHostService.McpBindReason.AllowFromInvalid =>
             $"mcp.network.allowFrom '{mcp.Network?.AllowFrom}' is not a valid CIDR list or an entry's address family does not match listen. Use one CIDR (e.g. 192.168.1.0/24) or several separated by commas (e.g. 10.8.0.0/16,192.168.1.5/32): every entry in CIDR form (/32 for one address), with each IPv4 address written as four plain decimal numbers (no leading zeros) and no IPv6 zone index, and of the same family as listen (a :: listen takes IPv6 entries only). Host bits are masked, not refused (192.168.1.5/24 means 192.168.1.0/24).",
-        DarlingMcpHostService.McpBindReason.ManagedModeRequired =>
-            "network exposure is managed-mode only.",
+        DarlingMcpHostService.McpBindReason.DedicatedLoginRequired =>
+            DarlingStoreLogins.DedicatedLoginRequiredText(DarlingStoreLogins.Surface.Mcp, refusing: true),
+        DarlingMcpHostService.McpBindReason.OwnerUserUnknown =>
+            DarlingStoreLogins.OwnerUserUnknownText(DarlingStoreLogins.Surface.Mcp),
         _ => "the MCP resolver rejected these values.",
     };
 
@@ -3784,9 +3800,9 @@ public static partial class DarlingCliCommands
 
         var (certPath, keyPath) = ResolveStoreCertPaths(reparsed.Postgres);
         var storeStillExposed = DarlingManagedPostgres.ResolveNetworkExposure(reparsed.Postgres.Network, certPath, keyPath).Exposed;
-        var mcpStillExposed = DarlingMcpHostService.ResolveMcpBind(reparsed.Mcp, reparsed.Postgres.Managed).Mode
+        var mcpStillExposed = DarlingMcpHostService.ResolveMcpBind(reparsed.Mcp, reparsed.Postgres, frontDoor: reparsed.IsFrontDoor).Mode
             == DarlingMcpHostService.McpBindMode.NetworkAndLoopback;
-        var webStillExposed = DarlingWebHostService.ResolveWebBind(reparsed.Web, reparsed.Postgres.Managed).Mode
+        var webStillExposed = DarlingWebHostService.ResolveWebBind(reparsed.Web, reparsed.Postgres, frontDoor: reparsed.IsFrontDoor).Mode
             == DarlingHostBinding.BindMode.NetworkAndLoopback;
         if (storeStillExposed || mcpStillExposed || webStillExposed)
         {
@@ -4305,10 +4321,9 @@ public static partial class DarlingCliCommands
     /// </summary>
     private static string LoopbackScheme(bool mcp, DarlingConfig config)
     {
-        var managed = config.Postgres.Managed;
         var exposed = mcp
-            ? DarlingMcpHostService.ResolveMcpBind(config.Mcp, managed).Mode == DarlingMcpHostService.McpBindMode.NetworkAndLoopback
-            : DarlingWebHostService.ResolveWebBind(config.Web, managed).Mode == DarlingHostBinding.BindMode.NetworkAndLoopback;
+            ? DarlingMcpHostService.ResolveMcpBind(config.Mcp, config.Postgres, frontDoor: config.IsFrontDoor).Mode == DarlingMcpHostService.McpBindMode.NetworkAndLoopback
+            : DarlingWebHostService.ResolveWebBind(config.Web, config.Postgres, frontDoor: config.IsFrontDoor).Mode == DarlingHostBinding.BindMode.NetworkAndLoopback;
         var listen = mcp ? config.Mcp.Network?.Listen : config.Web.Network?.Listen;
         var tls = mcp ? config.Mcp.Network?.Tls : config.Web.Network?.Tls;
         /* A block Describe refuses (a store name that is a path, say) is not served: the listener stays on loopback http. */
@@ -4526,7 +4541,7 @@ public static partial class DarlingCliCommands
         object? returnedPort;
         try
         {
-            await using var connection = new NpgsqlConnection(
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(
                 DarlingStoreConnection.PinSessionTimeZoneUtc(
                     DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
             await connection.OpenAsync(cancellationToken);
@@ -4665,6 +4680,30 @@ public static partial class DarlingCliCommands
     };
 
     /// <summary>
+    /// #9894: whether the host keeps an endpoint on loopback only because the own store gives it no login of its own: the resolver's
+    /// <c>DedicatedLoginRequired</c>, or <c>OwnerUserUnknown</c> (postgres.connectionString names no user, so the names cannot prove the two
+    /// logins differ). Either holds whenever the listen is a network address, whatever else is missing from the block. The name-level rule,
+    /// since the CLI does not connect to the store: the host refuses the same two, and also refuses a login its probe finds privileged.
+    /// </summary>
+    internal static bool DedicatedLoginRefusesExposure(DarlingConfig config, bool mcp) =>
+        (mcp
+            ? (DarlingHostBinding.BindReason)(int)DarlingMcpHostService.ResolveMcpBind(config.Mcp, config.Postgres, frontDoor: config.IsFrontDoor).Reason
+            : DarlingWebHostService.ResolveWebBind(config.Web, config.Postgres, frontDoor: config.IsFrontDoor).Reason)
+        is DarlingHostBinding.BindReason.DedicatedLoginRequired or DarlingHostBinding.BindReason.OwnerUserUnknown;
+
+    /// <summary>The line for the refusal <see cref="DedicatedLoginRefusesExposure(DarlingConfig, bool)"/> found: which of its two causes it is.</summary>
+    private static string DedicatedLoginRefusalText(DarlingConfig config, bool mcp)
+    {
+        var surface = mcp ? DarlingStoreLogins.Surface.Mcp : DarlingStoreLogins.Surface.Web;
+        return DarlingStoreLogins.CheckLoginNames(surface, config.Postgres) == DarlingStoreLogins.LoginNameCheck.OwnerUserUnknown
+            ? DarlingStoreLogins.OwnerUserUnknownText(surface)
+            : DarlingStoreLogins.DedicatedLoginRequiredText(surface, refusing: true);
+    }
+
+    private static bool DedicatedLoginRefusesExposure(EndpointKind endpoint, DarlingConfig config) =>
+        DedicatedLoginRefusesExposure(config, endpoint == EndpointKind.Mcp);
+
+    /// <summary>
     /// The firewall half of a toggle (defense-in-depth, never the boundary — pg_hba/token + the in-app CIDR
     /// check are). Only acts when the endpoint's darling.json network block opts into LAN exposure (a non-loopback
     /// listen, via the shared <see cref="DarlingNetwork.IsExposedListenAddress"/>). Uses the SAME scoped,
@@ -4693,16 +4732,23 @@ public static partial class DarlingCliCommands
             ? DarlingMcpHostService.McpFirewallRuleName(port)
             : DarlingWebHostService.WebFirewallRuleName(port);
 
-        var exposed = DarlingNetwork.IsExposedListenAddress(listen);
+        /* #9894: a rule is planned for a surface the host will expose. On a store the service does not manage the host keeps a surface on
+           loopback when it has no login of its own, so ENABLE plans nothing for it, by the resolver's name-level answer (the CLI does not
+           connect). A disable still sweeps by the listen address: a rule opened before the refusal began is removed. */
+        var dedicatedLoginRefuses = enable && DedicatedLoginRefusesExposure(endpoint, config);
+        var exposed = DarlingNetwork.IsExposedListenAddress(listen) && !dedicatedLoginRefuses;
         var plan = ClassifyFirewallPlan(exposed, IsElevated());
 
         output.WriteLine();
         if (plan == EndpointFirewallPlan.LoopbackNoAction)
         {
-            output.WriteLine(enable
-                ? "Firewall: this endpoint has no LAN-exposure block, so it binds LOOPBACK ONLY — no firewall change is " +
-                  "needed. To expose it on the LAN, run --configure-network (which writes the listen/allowFrom/token block)."
-                : "Firewall: this endpoint is loopback-only — there is no scoped firewall rule to remove.");
+            output.WriteLine(dedicatedLoginRefuses
+                ? "Firewall: the service keeps this endpoint on LOOPBACK ONLY, so no firewall change is needed. "
+                  + DedicatedLoginRefusalText(config, endpoint == EndpointKind.Mcp)
+                : enable
+                    ? "Firewall: this endpoint has no LAN-exposure block, so it binds LOOPBACK ONLY — no firewall change is " +
+                      "needed. To expose it on the LAN, run --configure-network (which writes the listen/allowFrom/token block)."
+                    : "Firewall: this endpoint is loopback-only — there is no scoped firewall rule to remove.");
             return;
         }
 
@@ -4890,6 +4936,7 @@ public static partial class DarlingCliCommands
     {
         var plans = new List<FirewallRulePlan>();
         var managed = config.Postgres?.Managed ?? false;
+        var postgresConfig = config.Postgres ?? new PostgresConfig();
 
         if (managed && config.Postgres is not null)
         {
@@ -4912,7 +4959,7 @@ public static partial class DarlingCliCommands
            port the endpoint serves. A null store answer resolves to the file value with Origin = File, which the
            describer turns into the loud fallback disclosure rather than a silent guess. */
         var mcpToggle = DarlingHostBinding.ResolveEndpointToggle(mcpStore, config.Mcp.Enabled, config.Mcp.Port);
-        var mcpBind = DarlingMcpHostService.ResolveMcpBind(config.Mcp, managed);
+        var mcpBind = DarlingMcpHostService.ResolveMcpBind(config.Mcp, postgresConfig, frontDoor: config.IsFrontDoor);
         var mcpExposed = mcpBind.Mode == DarlingMcpHostService.McpBindMode.NetworkAndLoopback;
         var mcpOpen = mcpExposed && mcpToggle.Enabled;
         plans.Add(new FirewallRulePlan(
@@ -4936,7 +4983,7 @@ public static partial class DarlingCliCommands
             SweepOtherPorts: !mcpExposed || mcpToggle.Origin == DarlingHostBinding.EndpointToggleOrigin.ControlPlane));
 
         var webToggle = DarlingHostBinding.ResolveEndpointToggle(webStore, config.Web.Enabled, config.Web.Port);
-        var webBind = DarlingWebHostService.ResolveWebBind(config.Web, managed);
+        var webBind = DarlingWebHostService.ResolveWebBind(config.Web, postgresConfig, frontDoor: config.IsFrontDoor);
         var webExposed = webBind.Mode == DarlingHostBinding.BindMode.NetworkAndLoopback;
         var webOpen = webExposed && webToggle.Enabled;
         plans.Add(new FirewallRulePlan(
@@ -5015,8 +5062,11 @@ public static partial class DarlingCliCommands
                 $"{section}.network is set but its token is missing or unreadable, so the service fail-closes this endpoint to loopback",
             DarlingMcpHostService.McpBindReason.AllowFromInvalid =>
                 $"{section}.network.allowFrom is missing, is not a valid CIDR list (every entry in CIDR form, with each IPv4 address written as four plain decimal numbers (no leading zeros) and no IPv6 zone index), or has an entry whose address family does not match listen, so the service fail-closes this endpoint to loopback",
-            DarlingMcpHostService.McpBindReason.ManagedModeRequired =>
-                $"{section}.network is set but postgres.managed = false; LAN exposure is managed-mode only and is ignored",
+            DarlingMcpHostService.McpBindReason.DedicatedLoginRequired =>
+                DarlingStoreLogins.DedicatedLoginRequiredText(
+                    section == "mcp" ? DarlingStoreLogins.Surface.Mcp : DarlingStoreLogins.Surface.Web, refusing: true),
+            DarlingMcpHostService.McpBindReason.OwnerUserUnknown =>
+                DarlingStoreLogins.OwnerUserUnknownText(section == "mcp" ? DarlingStoreLogins.Surface.Mcp : DarlingStoreLogins.Surface.Web),
             _ => null,
         };
 
@@ -5802,7 +5852,7 @@ public static partial class DarlingCliCommands
 
         try
         {
-            return Directory.EnumerateFiles(directory, pattern).ToList();
+            return Directory.EnumerateFiles(directory, pattern, DarlingConfigBackup.ListingOptions).ToList();
         }
         catch (Exception)
         {
@@ -6246,7 +6296,7 @@ public static partial class DarlingCliCommands
 
         try
         {
-            await using var connection = new NpgsqlConnection(
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(
                 DarlingStoreConnection.PinSessionTimeZoneUtc(
                     DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
             await connection.OpenAsync(budget.Token);
@@ -6400,7 +6450,7 @@ public static partial class DarlingCliCommands
             return 1;
         }
 
-        await using var connection = new NpgsqlConnection(
+        await using var connection = PostgresTlsChainPolicy.CreateConnection(
             DarlingStoreConnection.PinSessionTimeZoneUtc(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
         try
@@ -6572,15 +6622,19 @@ public static partial class DarlingCliCommands
            already carries — a rollup refreshed before its source materializes nothing, reports success, and
            consumes the invalidations that covered the range. The window is the collapsed rows' own span,
            widened to whole buckets so a partially-covered bucket is recomputed rather than left half-old. */
-        var affected = RollupBackfill.Targets
-            .Where(t => string.Equals(t.RawTable, QueryStoreSliceRepair.Table, StringComparison.Ordinal))
-            .ToList();
+        var freeze = await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, DateTime.UtcNow, cancellationToken);
+        var affected = QueryStoreSliceRepairRefreshTargets(freeze);
+        if (RollupBackfill.FrozenLegacyQueryStoreHourlySkipLine(freeze) is string sliceSkip)
+        {
+            output.WriteLine($"  [SKIP] {sliceSkip}");
+        }
 
         /* ONE disclosure for the whole run, so a pre-2.21 store's missing `options` parameter is reported once
            rather than per rollup — and reported at all, which is the point of it being required (#1797). */
         var disclosure = new RefreshDisclosure(message => output.WriteLine($"  [NOTE] {message}"));
 
         var refreshed = 0;
+        var floorSkipped = 0;
         foreach (var target in affected)
         {
             var from = Floor(survey.OldestUtc!.Value, target.BucketWidth);
@@ -6588,9 +6642,18 @@ public static partial class DarlingCliCommands
 
             try
             {
-                await RollupBackfill.RepairAsync(connection, target.View, from, to, disclosure, cancellationToken);
+                var repair = await RollupBackfill.RepairResultAsync(connection, target.View, from, to, disclosure, cancellationToken);
+                if (repair.SkippedBelowFloor is DateTime skippedFloor)
+                {
+                    /* #10692: the rollup's refresh floor left the whole range out, so nothing was re-materialized. It is not a failure to
+                       retry: a re-run clamps the same way. */
+                    floorSkipped++;
+                    output.WriteLine(RepairSkipLine(target.View, from, to, skippedFloor, PartialDayReason(repair)));
+                    continue;
+                }
+
                 refreshed++;
-                output.WriteLine($"  [OK]   {target.View}: re-materialized {from:yyyy-MM-dd HH:mm} .. {to:yyyy-MM-dd HH:mm} UTC");
+                output.WriteLine(RepairOkLine(target.View, from, to, repair.RefreshedFrom, repair.LeftAloneDays));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -6599,12 +6662,126 @@ public static partial class DarlingCliCommands
         }
 
         output.WriteLine();
-        output.WriteLine(refreshed == affected.Count
-            ? $"  DONE — {CountText.Plural(removed, "row")} collapsed, {CountText.Plural(refreshed, "rollup")} re-materialized."
-            : $"  PARTIAL — {CountText.Plural(removed, "row")} collapsed, {refreshed} of {CountText.Plural(affected.Count, "rollup")} re-materialized. The collapse itself is committed; re-run to retry the rollups.");
+        output.WriteLine(refreshed + floorSkipped == affected.Count
+            ? $"  DONE — {CountText.Plural(removed, "row")} collapsed, {CountText.Plural(refreshed, "rollup")} re-materialized" + (floorSkipped > 0 ? $", {CountText.Plural(floorSkipped, "rollup")} skipped below the refresh floor." : ".")
+            : $"  PARTIAL — {CountText.Plural(removed, "row")} collapsed, {refreshed} of {CountText.Plural(affected.Count, "rollup")} re-materialized" + (floorSkipped > 0 ? $", {CountText.Plural(floorSkipped, "rollup")} skipped below the refresh floor" : "") + ". The collapse itself is committed; re-run to retry the rollups.");
 
         return 0;
     }
+
+    /// <summary>The slice repair's line for a rollup the refresh floor left out entirely (#10692). The reason names what the view holds
+    /// below its floor: the corrected daily holds days copied from the legacy daily, and the interval daily and the day-grain daily hold days
+    /// their source's retention has dropped or is about to drop. A floor of <see cref="DateTime.MaxValue"/> is a source that holds no
+    /// row, which is said as that and not as a date. <paramref name="partialDayReason"/> is the skip's own reason when the range was only
+    /// the partial day (<see cref="PartialDayReason"/>, #10809), and replaces the floor's reason, which is not what
+    /// stopped the refresh. A floor on an hour (the corrected hourly's) prints with its hour.</summary>
+    internal static string RepairSkipLine(string view, DateTime from, DateTime to, DateTime floor, string? partialDayReason = null)
+    {
+        var span = $"{from:yyyy-MM-dd HH:mm} .. {to:yyyy-MM-dd HH:mm} UTC";
+        if (partialDayReason is not null)
+        {
+            return $"  [SKIP] {view}: not re-materialized. {span}: {partialDayReason}.";
+        }
+
+        if (floor == DateTime.MaxValue)
+        {
+            return $"  [SKIP] {view}: not re-materialized. {span}: its source holds no rows, so a refresh would delete the rows it holds.";
+        }
+
+        var holds = string.Equals(view, TimescaleSupport.QueryStoreStatsCorrectedDailyView, StringComparison.Ordinal)
+            ? "it holds the days copied from the legacy daily and the days its source's retention drops, and a refresh would delete them"
+            : "its source's retention has dropped or is about to drop the hours behind its days, and a refresh would delete them";
+        return $"  [SKIP] {view}: not re-materialized. {span} lies below this rollup's refresh floor of {FloorText(floor)}, where {holds}.";
+    }
+
+    /// <summary>The slice repair's line for a rollup that was re-materialized (#10692): the bounds the refresh ran over. When the refresh
+    /// floor moved the start up, <paramref name="refreshedFrom"/> is that start and the line says the part below it was left as it is.
+    /// <paramref name="leftAloneDays"/> (#10809) are the days of the window a day-grain split left as they were, because the interval daily
+    /// holds them in part. They are named after the bounds, so the line does not claim a day that was not rebuilt.</summary>
+    internal static string RepairOkLine(string view, DateTime from, DateTime to, DateTime? refreshedFrom, IReadOnlyList<DateTime>? leftAloneDays = null)
+    {
+        var start = refreshedFrom is DateTime clamped && clamped > from ? clamped : from;
+        var line = $"  [OK]   {view}: re-materialized {start:yyyy-MM-dd HH:mm} .. {to:yyyy-MM-dd HH:mm} UTC";
+        if (start > from)
+        {
+            line += $" ({from:yyyy-MM-dd HH:mm} .. {start:yyyy-MM-dd HH:mm} UTC lies below its refresh floor and was left as it is)";
+        }
+
+        var inside = (leftAloneDays ?? Array.Empty<DateTime>()).Where(day => day >= start && day < to).OrderBy(day => day).ToList();
+        return inside.Count > 0
+            ? line + $" (left as it was: {string.Join(", ", inside.Select(day => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)))})"
+            : line;
+    }
+
+    /// <summary>The skip's own cause when the range was only the partial day the interval daily holds in part (#10809), which
+    /// <see cref="RefreshResult.SkipReason"/> says, and null when the cause is the refresh floor, which the caller words per view and per
+    /// hour. The skip's floor is the day after the partial day, so naming it as a refresh floor blames the wrong thing.</summary>
+    internal static string? PartialDayReason(RefreshResult skipped)
+        => skipped.SkippedBelowFloor is DateTime floor && !string.Equals(skipped.SkipReason, RollupBackfill.FloorSkipReason(floor), StringComparison.Ordinal)
+            ? skipped.SkipReason
+            : null;
+
+    /// <summary>The reason a skipped <c>--backfill-rollups</c> slice adds to the short-cause list (#10809 review): the partial day, or the
+    /// refresh floor worded through <see cref="FloorReason"/>, so the SHORT line names an hourly floor's hour the way the slice line does.</summary>
+    internal static string SliceSkipReason(RefreshResult slice)
+        => PartialDayReason(slice) ?? FloorReason(slice.SkippedBelowFloor!.Value);
+
+    /// <summary>A refresh floor as text: the day for a midnight, which every daily's floor is, and the day with its hour for the corrected
+    /// hourly's floor, which is the interval hourly's oldest bucket and can fall on any hour (#10809).</summary>
+    internal static string FloorText(DateTime floor)
+        => floor.ToString(floor.TimeOfDay == TimeSpan.Zero ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+    /// <summary>The reason text for a skip at the refresh floor: <see cref="RollupBackfill.FloorSkipReason"/>, with an hourly floor's hour.</summary>
+    internal static string FloorReason(DateTime floor)
+        => floor == DateTime.MaxValue ? RollupBackfill.FloorSkipReason(floor) : "it lies below its refresh floor of " + FloorText(floor);
+
+    /// <summary>The <c>--backfill-rollups</c> slice line's skip text (#10692), with no date for a source that holds no rows. A skip that was
+    /// only the partial day says so through <paramref name="partialDayReason"/> (#10809).</summary>
+    internal static string SliceSkipText(DateTime floor, string? partialDayReason = null)
+        => partialDayReason is not null
+            ? $", skipped: {partialDayReason}"
+            : floor == DateTime.MaxValue
+                ? ", skipped: its source holds no rows"
+                : $", skipped: below this rollup's refresh floor of {FloorText(floor)}";
+
+    /// <summary>The <c>--backfill-rollups</c> line for the forced whole-range refresh the floor left out entirely (#10720): it says the
+    /// refresh was skipped and why, so the shortfall that follows is not read as a refresh that ran and reached nothing.</summary>
+    internal static string EscalationSkipLine(string view, DateTime floor, string? partialDayReason = null)
+        => $"    {view}: the forced refresh did not run, {partialDayReason ?? FloorReason(floor)}.";
+
+    /// <summary>Why a <c>--backfill-rollups</c> rollup is still short after its slices (#10809). A failed slice is named first. Slices the
+    /// refresh floor skipped are counted apart from the batch cap, with the reason each gave, because a skipped slice added no coverage
+    /// and a re-run skips it the same way. Only when no slice was skipped is the silent batch cap the suspect.</summary>
+    internal static string SliceShortCause(bool sliceFailed, long slicesRun, int floorSkippedSlices, IReadOnlyList<string> skipReasons)
+    {
+        if (sliceFailed)
+        {
+            return " (a slice failed above).";
+        }
+
+        if (floorSkippedSlices > 0)
+        {
+            var text = $" ({floorSkippedSlices:N0} of {slicesRun:N0} slices were skipped, {string.Join(" and ", skipReasons)}, so they added no coverage, and a re-run skips them the same way)";
+            return floorSkippedSlices < slicesRun
+                ? text + ". The other slices reported success, and a refresh that stops on its internal batch cap is silent to the client."
+                : text + ".";
+        }
+
+        return " even though every slice reported success: a refresh that stops on its internal batch cap is silent to the client. Re-run to continue.";
+    }
+
+    /// <summary>The rollups the Query Store slice repair re-materializes after its collapse: those fed by query_store_stats, in
+    /// <see cref="RollupBackfill.Targets"/>' dependency order, without the frozen legacy hourly on a frozen store
+    /// (<see cref="RollupBackfill.TargetsFor"/>).</summary>
+    internal static List<RollupBackfillTarget> QueryStoreSliceRepairRefreshTargets(LegacyQueryStoreFreeze freeze)
+        => RollupBackfill.TargetsFor(freeze)
+            .Where(t => string.Equals(t.RawTable, QueryStoreSliceRepair.Table, StringComparison.Ordinal))
+            .ToList();
+
+    /// <summary>The rollups <c>--backfill-rollups</c> plans, without the frozen legacy Query Store hourly on a frozen store
+    /// (<see cref="RollupBackfill.TargetsFor"/>).</summary>
+    internal static IReadOnlyList<RollupBackfillTarget> BackfillRollupsTargets(LegacyQueryStoreFreeze freeze)
+        => RollupBackfill.TargetsFor(freeze);
 
     /// <summary>Floors an instant to its bucket, so a refresh window covers whole buckets on both edges.</summary>
     private static DateTime Floor(DateTime value, TimeSpan bucket)
@@ -6924,7 +7101,7 @@ public static partial class DarlingCliCommands
             return 1;
         }
 
-        await using var connection = new NpgsqlConnection(
+        await using var connection = PostgresTlsChainPolicy.CreateConnection(
             DarlingStoreConnection.PinSessionTimeZoneUtc(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
         try
@@ -7332,11 +7509,13 @@ public static partial class DarlingCliCommands
     /// </summary>
     public sealed record AddServerFlags(
         string? Host = null, string? DisplayName = null, string? Auth = null, string? Username = null,
-        string? Engine = null, string? Database = null, int? Port = null)
+        string? Engine = null, string? Database = null, int? Port = null, bool? TrustServerCertificate = null,
+        string? EncryptMode = null, bool? ReadOnlyIntent = null, bool? MultiSubnetFailover = null)
     {
         /// <summary>True when any flag was given, so the verb builds the one entry itself instead of reading JSON from stdin.</summary>
         public bool Any => Host is not null || DisplayName is not null || Auth is not null || Username is not null
-            || Engine is not null || Database is not null || Port is not null;
+            || Engine is not null || Database is not null || Port is not null || TrustServerCertificate is not null
+            || EncryptMode is not null || ReadOnlyIntent is not null || MultiSubnetFailover is not null;
     }
 
     /// <summary>The <c>--auth</c> word <c>--add-server</c> hands on: "integrated" (the word <c>--grant-script</c> takes) is Windows authentication,
@@ -7347,8 +7526,10 @@ public static partial class DarlingCliCommands
     /// <summary>
     /// Parses the arguments after <c>--add-server</c> (#6476): at most one bare argument, the config path (as before), or
     /// <c>--config &lt;path&gt;</c>, and the flags <c>--host</c>, <c>--name</c>, <c>--auth</c>, <c>--username</c> (or <c>--login</c>),
-    /// <c>--engine</c>, <c>--database</c> and <c>--port</c> (a whole number from 1 to 65535, #9750), each as <c>--flag value</c> or
-    /// <c>--flag=value</c>. A password flag is refused with the reason.
+    /// <c>--engine</c>, <c>--database</c>, <c>--port</c> (a whole number from 1 to 65535, #9750) and <c>--encrypt-mode</c> (optional, mandatory or
+    /// strict, #9893), each as <c>--flag value</c> or <c>--flag=value</c>, and the switches <c>--trust-server-certificate</c>,
+    /// <c>--read-only-intent</c> and <c>--multi-subnet-failover</c> (#9893), each alone for true or with true or false as Lite's add reads them.
+    /// A password flag is refused with the reason.
     /// Anything else starting with '-' is refused rather than taken as a path. Pure so the grammar pins.
     /// </summary>
     public static bool TryParseAddServerArgs(string[] rest, out string? configPath, out AddServerFlags flags, out string? errorMessage)
@@ -7357,6 +7538,8 @@ public static partial class DarlingCliCommands
         errorMessage = null;
         string? host = null, displayName = null, auth = null, username = null, engine = null, database = null;
         int? port = null;
+        string? encryptMode = null;
+        bool? trustCertificate = null, readOnlyIntent = null, multiSubnetFailover = null;
 
         for (var i = 0; i < rest.Length; i++)
         {
@@ -7389,11 +7572,39 @@ public static partial class DarlingCliCommands
                 break;
             }
 
+            if (name.Equals("--trust-server-certificate", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("--read-only-intent", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("--multi-subnet-failover", StringComparison.OrdinalIgnoreCase))
+            {
+                /* #9893: a switch alone means true, as Lite's add reads it. The next argument is its value only when it is true or false,
+                   so "--trust-server-certificate --auth sql" and "--trust-server-certificate sql01" are never swallowed. */
+                if (value is null && i + 1 < rest.Length && TrueOrFalseWord(rest[i + 1]) is not null)
+                {
+                    value = rest[++i];
+                }
+
+                var switchValue = value is null ? true : TrueOrFalseWord(value);
+                if (switchValue is null)
+                {
+                    errorMessage = $"{name} takes true or false, or no value for true.";
+                    break;
+                }
+
+                switch (name.ToLowerInvariant())
+                {
+                    case "--trust-server-certificate": trustCertificate = switchValue; break;
+                    case "--read-only-intent": readOnlyIntent = switchValue; break;
+                    default: multiSubnetFailover = switchValue; break;
+                }
+
+                continue;
+            }
+
             if (name.Equals("--config", StringComparison.OrdinalIgnoreCase) || name.Equals("--host", StringComparison.OrdinalIgnoreCase)
                 || name.Equals("--name", StringComparison.OrdinalIgnoreCase) || name.Equals("--auth", StringComparison.OrdinalIgnoreCase)
                 || name.Equals("--username", StringComparison.OrdinalIgnoreCase) || name.Equals("--login", StringComparison.OrdinalIgnoreCase)
                 || name.Equals("--engine", StringComparison.OrdinalIgnoreCase) || name.Equals("--database", StringComparison.OrdinalIgnoreCase)
-                || name.Equals("--port", StringComparison.OrdinalIgnoreCase))
+                || name.Equals("--port", StringComparison.OrdinalIgnoreCase) || name.Equals("--encrypt-mode", StringComparison.OrdinalIgnoreCase))
             {
                 if (value is null)
                 {
@@ -7429,6 +7640,15 @@ public static partial class DarlingCliCommands
                         }
 
                         break;
+                    case "--encrypt-mode":
+                        /* #9893: the word the add core's encrypt_mode reads, in any letter case, refused here with the word that failed. */
+                        encryptMode = EncryptModeWord(value);
+                        if (encryptMode is null)
+                        {
+                            errorMessage = $"--encrypt-mode '{value.Trim()}' is not supported. Use optional, mandatory or strict.";
+                        }
+
+                        break;
                     default: database = value; break;
                 }
 
@@ -7440,13 +7660,27 @@ public static partial class DarlingCliCommands
                 continue;
             }
 
-            errorMessage = $"Unknown option '{name}'. --add-server takes --host, --name, --auth, --username (--login), --engine, --database, --port and --config.";
+            errorMessage = $"Unknown option '{name}'. --add-server takes --host, --name, --auth, --username (--login), --engine, --database, --port, --encrypt-mode, --trust-server-certificate, --read-only-intent, --multi-subnet-failover and --config.";
             break;
         }
 
-        flags = new AddServerFlags(host, displayName, auth, username, engine, database, port);
+        flags = new AddServerFlags(host, displayName, auth, username, engine, database, port, trustCertificate, encryptMode, readOnlyIntent, multiSubnetFailover);
         return errorMessage is null;
     }
+
+    /// <summary>The <c>encrypt_mode</c> word the add core reads ("Optional", "Mandatory" or "Strict") for a word given in any letter case, or null for any other word.</summary>
+    private static string? EncryptModeWord(string? text) => text?.Trim().ToUpperInvariant() switch
+    {
+        "OPTIONAL" => "Optional",
+        "MANDATORY" => "Mandatory",
+        "STRICT" => "Strict",
+        _ => null
+    };
+
+    private static bool? TrueOrFalseWord(string? text) =>
+        string.Equals(text?.Trim(), "true", StringComparison.OrdinalIgnoreCase) ? true
+        : string.Equals(text?.Trim(), "false", StringComparison.OrdinalIgnoreCase) ? false
+        : null;
 
     /// <summary>
     /// Builds the one-entry JSON array the add core reads from the flags (#6476), asking <paramref name="readPassword"/> for the password
@@ -7476,6 +7710,30 @@ public static partial class DarlingCliCommands
         if (flags.Port is { } port)
         {
             entry["port"] = port;
+        }
+
+        /* #9893: the JSON form's trust_server_certificate, so the add core reads it exactly as it does there. Left out when the flag was not
+           given, which is the entry's own fail-closed default (false). */
+        if (flags.TrustServerCertificate is { } trustCertificate)
+        {
+            entry["trust_server_certificate"] = trustCertificate;
+        }
+
+        /* #9893: the JSON form's encrypt_mode, read_only_intent and multi_subnet_failover, left out when not given so the entry keeps
+           its own defaults (Mandatory, false, false). */
+        if (flags.EncryptMode is not null)
+        {
+            entry["encrypt_mode"] = flags.EncryptMode;
+        }
+
+        if (flags.ReadOnlyIntent is { } readOnlyIntent)
+        {
+            entry["read_only_intent"] = readOnlyIntent;
+        }
+
+        if (flags.MultiSubnetFailover is { } multiSubnetFailover)
+        {
+            entry["multi_subnet_failover"] = multiSubnetFailover;
         }
 
         var auth = flags.Auth?.Trim();
@@ -7578,8 +7836,10 @@ public static partial class DarlingCliCommands
         Environment.NewLine +
         "For ONE server, no JSON is needed; give the non-secret fields as flags and a SQL login is asked for its password with nothing echoed:" + Environment.NewLine +
         "  " + entryPoint + " --add-server --host sql01 --auth windows      (integrated means the same)" + Environment.NewLine +
-        "  " + entryPoint + " --add-server --host sql01 --auth sql --username darling_monitor [--name <display name>] [--database <db>] [--engine postgres] [--port <1-65535>]" + Environment.NewLine +
+        "  " + entryPoint + " --add-server --host sql01 --auth sql --username darling_monitor [--name <display name>] [--database <db>] [--engine postgres] [--port <1-65535>] [--encrypt-mode optional|mandatory|strict] [--trust-server-certificate] [--read-only-intent] [--multi-subnet-failover]" + Environment.NewLine +
         "--port is for a PostgreSQL server on a port other than 5432. A SQL Server target takes its port in the host as host,port." + Environment.NewLine +
+        "--trust-server-certificate accepts any certificate the SQL Server presents (a self-signed one included). The connection is still encrypted." + Environment.NewLine +
+        "--encrypt-mode is optional, mandatory (the default) or strict. --read-only-intent connects to a readable availability group secondary. --multi-subnet-failover is for an availability group listener across subnets. Each switch alone means true, or takes true or false." + Environment.NewLine +
         "There is no password flag. A Windows-authentication server is tested by the running service, as the account it runs under." + Environment.NewLine +
         Environment.NewLine +
         "servers.json, SQL Server and PostgreSQL:" + Environment.NewLine +
@@ -7735,7 +7995,7 @@ public static partial class DarlingCliCommands
 
         if (fromFlags && string.IsNullOrWhiteSpace(flags!.Host))
         {
-            error.WriteLine("--host is required when a server is given as flags: --add-server --host <host> [--name <name>] [--auth windows|integrated|sql|serviceprincipal|managedidentity] [--username <login>] [--engine postgres] [--port <1-65535>]");
+            error.WriteLine("--host is required when a server is given as flags: --add-server --host <host> [--name <name>] [--auth windows|integrated|sql|serviceprincipal|managedidentity] [--username <login>] [--engine postgres] [--port <1-65535>] [--encrypt-mode optional|mandatory|strict] [--trust-server-certificate] [--read-only-intent] [--multi-subnet-failover]");
             return 1;
         }
 
@@ -7830,7 +8090,7 @@ public static partial class DarlingCliCommands
         string? sealNotice = null;
         try
         {
-            await using var dataSource = NpgsqlDataSource.Create(
+            await using var dataSource = PostgresTlsChainPolicy.CreateDataSource(
                 DarlingStoreConnection.PinSessionTimeZoneUtc(
                     DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
             /* #5366: a literal password is sealed with the key the service keeps (DarlingCliSealKey: the key file read
@@ -8398,10 +8658,10 @@ public static partial class DarlingCliCommands
     /// <see cref="KnownCollectorsText()"/> over the collectors <paramref name="include"/> keeps (all of them when it is null), so
     /// <see cref="CollectorRunAtUsageText"/> lists only the ones a run time can be set on. Pure.
     /// </summary>
-    internal static string KnownCollectorsText(Func<CollectorScheduleDefaults.Entry, bool>? include)
+    internal static string KnownCollectorsText(Func<string, CollectorScheduleDefaults.Entry, bool>? include)
     {
         var names = CollectorScheduleDefaults.All
-            .Where(kv => include is null || include(kv.Value))
+            .Where(kv => include is null || include(kv.Key, kv.Value))
             .OrderBy(kv => kv.Key, StringComparer.Ordinal)
             .Select(kv => kv.Value.DefaultEnabled ? kv.Key : kv.Key + " (ships OFF)")
             .ToList();
@@ -8658,7 +8918,8 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
     /// layout pins without a store (the <see cref="FormatProbeLine"/> split).
     /// </summary>
     internal static IReadOnlyList<string> FormatCollectorScheduleRows(
-        string collectorName, IReadOnlyList<CollectorScheduleReadbackRow> rows, IReadOnlyList<CollectorRunTimeReadbackRow>? runTimes = null)
+        string collectorName, IReadOnlyList<CollectorScheduleReadbackRow> rows, IReadOnlyList<CollectorRunTimeReadbackRow>? runTimes = null,
+        IReadOnlySet<string>? gatedRawRelations = null, bool gatedRawUnreadable = false)
     {
         var lines = new List<string>();
         var entry = CollectorScheduleDefaults.All.TryGetValue(collectorName, out var e) ? e : null;
@@ -8679,11 +8940,33 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
             return lines;
         }
 
+        var rawFigureUnreadable = false;
         foreach (var row in rows)
         {
             var scope = DescribeReadbackScope(row.ServerId, row.ServerLabel);
             var frequency = row.FrequencyMinutes is int f ? DescribeFrequency(f) : "(default)";
             var retention = row.RetentionDays is int r ? string.Format(CultureInfo.InvariantCulture, "{0} days", r) : "(default)";
+            /* #11043: a stored fleet retention under the baseline window is what the purge raises, so the line says the days the store keeps.
+               A row above the ten-year cap (the store's cap constraint is NOT VALID, so one stored before it can still exist) is what the
+               purge lowers, so the reason is the cap, not the baselines. */
+            if (row.ServerId is null && row.RetentionDays is int stored
+                && DarlingRetention.EffectivePurgeRetentionDays(row.CollectorName, stored) is var kept && kept != stored)
+            {
+                retention += CollectorScheduleBounds.RetentionFloorDays(row.CollectorName) > stored
+                    ? string.Format(CultureInfo.InvariantCulture, " (the purge keeps {0} days: the anomaly baselines read that many)", kept)
+                    : string.Format(CultureInfo.InvariantCulture, " (the purge keeps {0} days, the most it keeps)", kept);
+            }
+
+            /* #11043: on a TimescaleDB store the gated raw purge, not the schedule, ages out the raw rows of a collector that writes a raw
+               relation, so a fleet row says the raw days apart from the retention. Their rollups follow the store's own rollup policy, not
+               the retention, so the line says nothing about the rollups. */
+            if (row.ServerId is null && gatedRawRelations is not null && DarlingRetention.RawKeptDays(row.CollectorName, gatedRawRelations) is int rawKept)
+            {
+                retention += string.Format(CultureInfo.InvariantCulture, " (raw rows: {0} days on this TimescaleDB store, whatever the retention says)", rawKept);
+            }
+
+            rawFigureUnreadable |= row.ServerId is null && gatedRawUnreadable && DarlingRetention.TargetsRawRelation(row.CollectorName);
+
             var line = string.Format(
                 CultureInfo.InvariantCulture,
                 "  {0}: enabled={1}  frequency={2}  retention={3}",
@@ -8701,6 +8984,12 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         if (rows.Any(r => r.ServerId is not null) && rows.Any(r => r.ServerId is null))
         {
             lines.Add("  (a server's own row wins over the fleet-wide row for that server, column by column)");
+        }
+
+        /* #11043: a catalog read that failed shows no raw figure, and says so, rather than print a figure for a store it could not identify. */
+        if (rawFigureUnreadable)
+        {
+            lines.Add("  (raw rows: " + DarlingRetention.GatedRawUnreadableNote + ")");
         }
 
         AppendRunTimeLines(lines, collectorName, runTimes);
@@ -8932,7 +9221,7 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
             return null;
         }
 
-        return NpgsqlDataSource.Create(
+        return PostgresTlsChainPolicy.CreateDataSource(
             DarlingStoreConnection.PinSessionTimeZoneUtc(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
     }
@@ -9031,7 +9320,15 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
             return CollectorToggleExitCode.StoreUnavailable;
         }
 
-        foreach (var line in FormatCollectorScheduleRows(collectorName, rows, runTimes))
+        /* #11043: the store is asked which raw relations the gated raw purge owns only for a collector that writes one. */
+        IReadOnlySet<string>? gatedRawRelations = null;
+        var gatedRawUnreadable = false;
+        if (DarlingRetention.TargetsRawRelation(collectorName))
+        {
+            (gatedRawRelations, gatedRawUnreadable) = await DarlingRetention.ReadGatedRawForDisplayAsync(dataSource, cancellationToken);
+        }
+
+        foreach (var line in FormatCollectorScheduleRows(collectorName, rows, runTimes, gatedRawRelations, gatedRawUnreadable))
         {
             output.WriteLine(line);
         }
@@ -9068,7 +9365,8 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         "runs more often than once a day is refused: change its frequency, or clear the time." + Environment.NewLine +
         Environment.NewLine +
         "Collectors that run once a day or less often by default (\"ships OFF\" = opt-in):" + Environment.NewLine +
-        KnownCollectorsText(entry => CollectorRunTime.AllowsRunAt(CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(entry.FrequencyMinutes)));
+        KnownCollectorsText((name, _) => CollectorRunTime.AllowsRunAt(CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+            CollectorScheduleDefaults.ResolveFrequencyMinutes(name, null, null, runAtSet: true))));
 
     /// <summary>
     /// Parses <c>--set-collector-run-at</c>'s trailing arguments STRICTLY, the posture <see cref="TryParseCollectorToggleArgs"/> takes:
@@ -9183,7 +9481,8 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
     {
         var fleet = rows.FirstOrDefault(r => r.ServerId is null);
         var server = serverId is int id ? rows.FirstOrDefault(r => r.ServerId == id) : null;
-        var frequency = CollectorScheduleDefaults.ResolveFrequencyMinutes(collectorName, server?.FrequencyMinutes, fleet?.FrequencyMinutes);
+        /* #11009: the interval is judged for a run time being written, so a server_config row with no frequency counts as daily. */
+        var frequency = CollectorScheduleDefaults.ResolveFrequencyMinutes(collectorName, server?.FrequencyMinutes, fleet?.FrequencyMinutes, runAtSet: true);
         return CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(frequency);
     }
 
@@ -9356,7 +9655,7 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
             "own, so it follows the fleet-wide row and the code default." + Environment.NewLine +
             Environment.NewLine +
             "Collectors:" + Environment.NewLine +
-            KnownCollectorsText(_ => true);
+            KnownCollectorsText((_, _) => true);
     }
 
     /// <summary>The refusal for a retention value set for ONE server. The purge reads only the fleet-wide retention (a per-server value
@@ -9863,7 +10162,7 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
 
         try
         {
-            await using var connection = new NpgsqlConnection(
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(
                 DarlingStoreConnection.PinSessionTimeZoneUtc(
                     DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
             await connection.OpenAsync(cancellationToken);
@@ -10016,7 +10315,7 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
             return 1;
         }
 
-        await using var connection = new NpgsqlConnection(
+        await using var connection = PostgresTlsChainPolicy.CreateConnection(
             DarlingStoreConnection.PinSessionTimeZoneUtc(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
         try
@@ -10041,7 +10340,13 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
         var refusedPlans = new List<string>();
         var rawBytesCache = new Dictionary<string, long>(StringComparer.Ordinal);
         var rawOldestCache = new Dictionary<string, DateTime?>(StringComparer.Ordinal);
-        foreach (var target in RollupBackfill.Targets)
+        var backfillFreeze = await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, DateTime.UtcNow, cancellationToken);
+        if (RollupBackfill.FrozenLegacyQueryStoreHourlySkipLine(backfillFreeze) is string backfillSkip)
+        {
+            output.WriteLine($"  [SKIP] {backfillSkip}");
+        }
+
+        foreach (var target in BackfillRollupsTargets(backfillFreeze))
         {
             RollupBackfillProbe probe;
             try
@@ -10081,7 +10386,12 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
             }
 
             plans.Add((target, RollupBackfill.Plan(
-                target.View, RollupBackfill.EventualSourceFloor(probe.SourceOldestUtc, rootRawOldest), probe.CoverageOldestUtc,
+                /* A rollup with its own row filter reads its raw table directly, so its floor is its probe's, which applies the filter (#10530). */
+                target.View,
+                RollupBackfill.SourceOldestFilterFor(target.View).Length > 0
+                    ? probe.SourceOldestUtc
+                    : RollupBackfill.EventualSourceFloor(probe.SourceOldestUtc, rootRawOldest),
+                probe.CoverageOldestUtc,
                 probe.MaterializedBuckets, probe.MaterializedBytes, rawBytes,
                 target.BucketWidth)));
         }
@@ -10286,19 +10596,41 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
                     $"    {forcedSlices:N0} of {plan.Slices:N0} slices run forced: the rollup counts them as built but holds nothing in them, so a plain refresh over them would do nothing. Its own retention dropping buckets it had built leaves this shape."));
             }
 
+            /* #10634: the width an off-grid aggregate's chunks get is set by the service's start sweep. This verb can run after a rung
+               created the aggregate (V337's CPU rollups) and before that sweep, or after the sweep's width step failed for the view, and
+               its first slice would then make chunks at TimescaleDB's default width, which stay until retention ages them out. Nothing
+               happens when the width is set or the view is not off the grid.
+
+               A width that cannot be set skips THIS rollup's slices and goes on to the next, like the re-probe above: the rollups are
+               independent, and the slices would make chunks at the default width that stay until retention ages them out, which is
+               the defect this call exists to prevent. The service's start sweep sets the width, so a re-run after it fills the rollup. */
+            try
+            {
+                await TimescaleSupport.EnsureOffGridMaterializationChunkIntervalAsync(connection, plan.View, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                error.WriteLine($"    [FAILED] {plan.View}: its chunk width could not be set ({FirstLineOf(ex.Message)}); its slices were not run.");
+                shortfalls.Add($"{plan.View} was not backfilled: its chunk width could not be set, and slices run without it would make chunks at the default width. Re-run once the service has started, its start sweep sets the width");
+                continue;
+            }
+
             var completed = 0L;
             var sliceFailed = false;
+            string? sliceFailure = null;
             var forceUnavailable = false;
+            var floorSkippedSlices = 0;
+            var sliceSkipReasons = new List<string>();
             foreach (var (from, to, forced) in slices)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var force = forced && !forceUnavailable;
                 try
                 {
-                    DateTime? floor;
+                    RefreshResult slice;
                     try
                     {
-                        floor = await RollupBackfill.RunSliceAsync(connection, plan.View, from, to, disclosure, cancellationToken, force: force);
+                        slice = await RollupBackfill.RunSliceResultAsync(connection, plan.View, from, to, disclosure, cancellationToken, force: force);
                     }
                     catch (PostgresException ex) when (force && ex.SqlState == RollupBackfill.UndefinedFunctionSqlState)
                     {
@@ -10307,20 +10639,39 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
                         forceUnavailable = true;
                         force = false;
                         error.WriteLine($"    forced refresh unavailable on this store ({FirstLineOf(ex.Message)}); the slices run plain.");
-                        floor = await RollupBackfill.RunSliceAsync(connection, plan.View, from, to, disclosure, cancellationToken);
+                        slice = await RollupBackfill.RunSliceResultAsync(connection, plan.View, from, to, disclosure, cancellationToken);
                     }
 
+                    var floor = slice.CoverageFloor;
                     completed++;
                     output.WriteLine(string.Create(
                         CultureInfo.InvariantCulture,
-                        $"    [{completed:N0}/{plan.Slices:N0}] {from:yyyy-MM-dd} -> {to:yyyy-MM-dd}{(force ? ", forced" : "")}; coverage now starts {floor:yyyy-MM-dd HH:mm}"));
+                        $"    [{completed:N0}/{plan.Slices:N0}] {from:yyyy-MM-dd} -> {to:yyyy-MM-dd}{(force ? ", forced" : "")}{(slice.SkippedBelowFloor is DateTime skippedAt ? SliceSkipText(skippedAt, PartialDayReason(slice)) : "")}; coverage now starts {floor:yyyy-MM-dd HH:mm}"));
+                    if (slice.SkippedBelowFloor is not null)
+                    {
+                        floorSkippedSlices++;
+                        var skipReason = SliceSkipReason(slice);
+                        if (!sliceSkipReasons.Contains(skipReason))
+                        {
+                            sliceSkipReasons.Add(skipReason);
+                        }
+                    }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     error.WriteLine($"    FAILED at {from:yyyy-MM-dd}: {ex.Message}");
                     sliceFailed = true;
+                    sliceFailure = ex.Message;
                     break;
                 }
+            }
+
+            /* #10645: a slice that completed and then could not release the corrected daily copy's lock closed the session, so the floor
+               read and the probe below would end the verb in "Connection is not open" instead of this report. Nothing more runs on it. */
+            if (connection.State != System.Data.ConnectionState.Open)
+            {
+                shortfalls.Add($"{plan.View} and the rollups after it were not finished: the session closed after a failed slice ({FirstLineOf(sliceFailure ?? "the connection is no longer open")})");
+                break;
             }
 
             /* CONVERGENCE IS MEASURED, NEVER INFERRED. A refresh that stops on its internal batch cap logs
@@ -10341,8 +10692,15 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
                 output.WriteLine($"    {plan.View} is still short after every slice; escalating to a forced refresh over the range.");
                 try
                 {
-                    finalFloor = await RollupBackfill.RepairAsync(connection, plan.View, plan.FromUtc, plan.ToUtc, disclosure, cancellationToken);
+                    var escalation = await RollupBackfill.RepairResultAsync(connection, plan.View, plan.FromUtc, plan.ToUtc, disclosure, cancellationToken);
+                    finalFloor = escalation.CoverageFloor;
                     reached = finalFloor is not null && finalFloor <= after.SourceOldestUtc;
+                    if (escalation.SkippedBelowFloor is DateTime escalationSkippedAt)
+                    {
+                        /* #10720: the rollup's refresh floor left the whole range out, so the forced refresh ran nothing and the floor below is
+                           the one the slices left, not one it reached. Said as skipped, with the floor. */
+                        output.WriteLine(EscalationSkipLine(plan.View, escalationSkippedAt, PartialDayReason(escalation)));
+                    }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -10361,9 +10719,7 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
                 shortfalls.Add($"{plan.View} reaches back to {finalFloor:yyyy-MM-dd HH:mm} but its source {target.Source} reaches back to {after.SourceOldestUtc:yyyy-MM-dd HH:mm}");
                 error.WriteLine(
                     $"    SHORT: {plan.View} did not reach its source {target.Source}'s oldest row" +
-                    (sliceFailed
-                        ? " (a slice failed above)."
-                        : " even though every slice reported success — a refresh that stops on its internal batch cap is silent to the client. Re-run to continue."));
+                    SliceShortCause(sliceFailed, completed, floorSkippedSlices, sliceSkipReasons));
             }
         }
 
@@ -10410,7 +10766,7 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
     /// would measure the WRONG volume: the login cannot read the setting, or the store is on another host so
     /// the path does not exist here.
     /// </summary>
-    private static Task<(long FreeBytes, string? Error)> ResolveStoreFreeSpaceAsync(
+    internal static Task<(long FreeBytes, string? Error)> ResolveStoreFreeSpaceAsync(
         NpgsqlConnection connection, long? givenFreeBytes, CancellationToken cancellationToken)
         => ResolveFreeSpaceAsync(
             givenFreeBytes,

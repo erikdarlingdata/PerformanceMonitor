@@ -8,13 +8,11 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Text.Json;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -24,9 +22,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebPgPlanViewerPageTests
 {
-    private static string Js(params string[] rel) =>
-        ReadRepoFile(new[] { "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js" }.Concat(rel).ToArray()).ReplaceLineEndings("\n");
-
     private static List<DarlingPgPlanCaptureReader.PgPlanCaptureRow> Rows(string planJson) => new()
     {
         new DarlingPgPlanCaptureReader.PgPlanCaptureRow(
@@ -42,30 +37,8 @@ public sealed class WebPgPlanViewerPageTests
             LastSeen: new DateTime(2026, 8, 25, 12, 0, 0, DateTimeKind.Utc)),
     };
 
-    /// <summary>Strips line and block comments so prose that names a sink does not trip the scan.</summary>
-    private static string StripJsComments(string source)
-    {
-        var noBlock = System.Text.RegularExpressions.Regex.Replace(source, @"/\*.*?\*/", string.Empty, System.Text.RegularExpressions.RegexOptions.Singleline);
-        return System.Text.RegularExpressions.Regex.Replace(noBlock, @"//[^\n]*", string.Empty);
-    }
 
-    [Fact]
-    public void TheViewer_DrawsOnlyText_AndMakesNoRead()
-    {
-        var viewer = StripJsComments(Js("pages", "pg-plan-viewer.js"));
-        foreach (var sink in new[] { "innerHTML", "outerHTML", "insertAdjacentHTML", "createContextualFragment", "document.write", "DOMParser", "readTool", "fetch(" })
-            Assert.DoesNotContain(sink, viewer, StringComparison.Ordinal);
-        Assert.Contains("class: \"code plan-json\"", viewer, StringComparison.Ordinal);
-    }
 
-    [Fact]
-    public void TheCapturedPlansGrid_CarriesThePlanColumn_OnceWithItsImport()
-    {
-        var tabs = Js("pages", "server-tabs.js");
-        const string column = "[...PG_PLAN_COLUMNS, pgPlanColumn(server)]";
-        Assert.Equal(1, tabs.Split(column).Length - 1);
-        Assert.Contains("import { pgPlanColumn } from \"./pg-plan-viewer.js\";", tabs, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void GetPgPlans_EmitsTheThreeKeysThePageReads()

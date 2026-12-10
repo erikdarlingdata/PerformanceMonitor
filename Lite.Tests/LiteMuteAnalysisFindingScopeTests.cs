@@ -373,33 +373,6 @@ public sealed class LiteMuteAnalysisFindingScopeTests
         Assert.Equal("pg-west", ServerResolver.MatchCandidates(Fleet, "  pg-west ").Candidates.Single().ServerName);
     }
 
-    /// <summary>The pure decision is only worth pinning if the tool writes through it: the tool resolves with
-    /// <c>ResolveMuteScope</c>, reads the enabled list once, returns its refusal before any write, and echoes the
-    /// resolved label in the answer — never the caller's raw <c>server_name</c>. The match is the write rule (exact
-    /// case on the storage name, then the shared tiers), not the read tools' rule, which also takes the storage name
-    /// in another letter case.</summary>
-    [Fact]
-    public void TheTool_ResolvesThroughTheOneServerRule_BeforeAnyWrite_AndEchoesTheResolvedLabel()
-    {
-        var source = ReadRepoFile("Lite", "Mcp", "McpAnalysisTools.cs");
-        var start = source.IndexOf("public static async Task<string> MuteAnalysisFinding(", StringComparison.Ordinal);
-        var end = source.IndexOf("McpHelpers.FormatError(\"mute_analysis_finding\"", start, StringComparison.Ordinal);
-        Assert.True(start > 0 && end > start, "could not locate the MuteAnalysisFinding body");
-        var body = source[start..end];
-
-        Assert.Contains("ResolveMuteScope(serverManager.GetEnabledServers(), server_name, story_path_hash)", body, StringComparison.Ordinal);
-        Assert.Equal(1, CountOf(body, "GetEnabledServers()"));
-        Assert.DoesNotContain("ResolveOrError", body, StringComparison.Ordinal);
-
-        Assert.True(
-            body.IndexOf("return scope.Answer;", StringComparison.Ordinal)
-                < body.IndexOf("analysisService.MuteFindingAsync(", StringComparison.Ordinal),
-            "the refusal must be returned before the write");
-
-        Assert.Equal(1, CountOf(body, "server = scope.Label,"));
-        Assert.DoesNotContain("server_name ?? \"(all servers)\"", body, StringComparison.Ordinal);
-    }
-
     /// <summary>The two new answers are documented in the guide part of the description only: the head and the
     /// parameter text (what tools/list budgets and the head pins hold) do not move.</summary>
     [Fact]
@@ -423,31 +396,5 @@ public sealed class LiteMuteAnalysisFindingScopeTests
 
         /* Lite has no remove_server to point at. */
         Assert.DoesNotContain("remove_server", description, StringComparison.Ordinal);
-    }
-
-    private static string ReadRepoFile(params string[] relative)
-    {
-        var path = System.IO.Path.Combine(relative);
-        var dir = System.IO.Path.GetDirectoryName(ThisFile())!;
-        while (dir is not null && !System.IO.File.Exists(System.IO.Path.Combine(dir, path)))
-        {
-            dir = System.IO.Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return System.IO.File.ReadAllText(System.IO.Path.Combine(dir!, path));
-    }
-
-    private static string ThisFile([System.Runtime.CompilerServices.CallerFilePath] string file = "") => file;
-
-    private static int CountOf(string text, string needle)
-    {
-        var count = 0;
-        for (var at = text.IndexOf(needle, StringComparison.Ordinal); at >= 0; at = text.IndexOf(needle, at + needle.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
     }
 }

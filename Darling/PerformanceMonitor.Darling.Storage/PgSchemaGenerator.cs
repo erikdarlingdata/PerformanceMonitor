@@ -54,6 +54,7 @@ public static class PgSchemaGenerator
                 }
                 return $"numeric({column.Precision},{column.Scale})";
             case CollectorColumnType.Boolean: return "boolean";
+            case CollectorColumnType.Guid: return "uuid";
             default:
                 throw new ArgumentOutOfRangeException(nameof(column), column.Type, "Unmapped collector column type");
         }

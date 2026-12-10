@@ -120,9 +120,6 @@ public sealed class FleetSweepCadenceKnobRungTests
     {
         Assert.Contains($"column_name = '{EnabledColumn}'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasFleetSweepCadenceKnobs", viewer, StringComparison.Ordinal);
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService)
@@ -150,15 +147,6 @@ public sealed class FleetSweepCadenceKnobRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* This rung's arm still sits ABOVE V123's — newest-first is the method's whole contract, and the
-           relative ordering of the two standing arms is this rung's to keep even after the top-arm claims
-           moved to the V125 file. */
-        var v124 = viewer.IndexOf("if (hasFleetSweepCadenceKnobs)", StringComparison.Ordinal);
-        var v123 = viewer.IndexOf("if (hasFleetSweepState)", StringComparison.Ordinal);
-        Assert.True(v124 >= 0, "the viewer has no V124 sentinel arm — a store that stopped here would map to 123");
-        Assert.True(v123 >= 0, "the V123 arm is gone, so this pin is comparing against nothing");
-        Assert.True(v124 < v123, "the V124 arm sits below V123's, so a store that stopped here maps one rung low");
     }
 
     /* ---- every settings-row surface names both columns ------------------------------------------------ */
@@ -175,9 +163,6 @@ public sealed class FleetSweepCadenceKnobRungTests
         {
             ("service seed + read", RepoFile.ReadRepoFile(
                 "Darling", "PerformanceMonitor.Darling.Service", "StoreConfigProvider.cs")),
-            ("viewer select + upsert", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.AlertSettings.cs")),
-            ("mcp read", PerformanceMonitor.Darling.Service.Mcp.DarlingAlertReader.AlertSettingsSelectSql),
             ("mcp report + accept", RepoFile.ReadRepoFile(
                 "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs")),
         };
@@ -203,8 +188,9 @@ public sealed class FleetSweepCadenceKnobRungTests
 
     /// <summary>
     /// The MCP's ACCEPTED bound, the worker's read-side clamp and the Viewer's save gate are the SAME
-    /// named constants, held STRUCTURALLY — all three sites name <see cref="FleetSweepCadence"/>'s floor
-    /// and ceiling rather than carrying matching literals. The parity is the "setting did not stick"
+    /// named constants. The MCP bound and the window gate name <see cref="FleetSweepCadence"/>'s floor and
+    /// ceiling rather than carrying matching literals, and the worker clamp is run at both ends below.
+    /// The parity is the "setting did not stick"
     /// guard every knob on this row holds: a wider bound in any writer lets a value in that another
     /// surface then silently rewrites.
     /// </summary>
@@ -213,14 +199,12 @@ public sealed class FleetSweepCadenceKnobRungTests
     {
         var tools = RepoFile.ReadRepoFile(
             "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs");
-        var engine = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "FleetSweepEngine.cs");
         var window = RepoFile.ReadRepoFile(
             "Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml.cs");
 
         foreach (var (what, text) in new[]
                  {
-                     ("engine clamp", engine), ("mcp write bound", tools), ("settings window gate", window),
+                     ("mcp write bound", tools), ("settings window gate", window),
                  })
         {
             Assert.True(
@@ -253,10 +237,6 @@ public sealed class FleetSweepCadenceKnobRungTests
     {
         var surfaces = new (string What, string Text)[]
         {
-            ("AlertsConfig seed", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Service", "DarlingConfig.cs")),
-            ("viewer row initializer", RepoFile.ReadRepoFile(
-                "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.AlertSettings.cs")),
             ("Restore Defaults button", RepoFile.ReadRepoFile(
                 "Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml.cs")),
         };

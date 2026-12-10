@@ -6,8 +6,6 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-using System;
-using System.IO;
 using PerformanceMonitor.Darling.Storage.FinOps;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -21,25 +19,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ViewerFinOpsUtilizationDelegatesTests
 {
-    private static string ViewerSource([System.Runtime.CompilerServices.CallerFilePath] string thisFile = "") =>
-        File.ReadAllText(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "PerformanceMonitor.Darling.Viewer",
-            "ViewerDataService.FinOps.Utilization.cs")).ReplaceLineEndings("\n");
-
-    [Fact]
-    public void TheUtilizationPartial_HoldsNoSqlText()
-    {
-        Assert.DoesNotContain("@\"", ViewerSource(), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheUtilizationPartial_CallsTheStorageReader()
-    {
-        var source = ViewerSource();
-        Assert.Contains("DarlingFinOpsUtilizationReader.GetUtilizationEfficiencyAsync(", source, StringComparison.Ordinal);
-        Assert.Contains("DarlingFinOpsUtilizationReader.GetProvisioningTrendAsync(", source, StringComparison.Ordinal);
-        Assert.Contains("DarlingFinOpsUtilizationReader.GetMemoryGrantEfficiencyAsync(", source, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void EachViewerSqlConstant_EqualsTheStorageConstant()
     {

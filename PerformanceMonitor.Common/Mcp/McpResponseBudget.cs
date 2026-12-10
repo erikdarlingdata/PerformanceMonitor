@@ -235,11 +235,13 @@ public static class McpResponseBudget
     /// <summary>
     /// <see cref="CapArray"/> for a reply that is already text and may be a status answer with no array (#9195): the analysis facts read
     /// is finished (window notice attached) before it is cut, so the notice's own keys count against the budget. An answer that is not a
-    /// JSON object holding <paramref name="arrayKey"/> as an array is returned as it came.
+    /// JSON object holding <paramref name="arrayKey"/> as an array is returned as it came. <paramref name="onKept"/> rewrites the
+    /// payload's own counts for the rows kept, and <paramref name="keepNewest"/> keeps the last rows that fit and leaves off the first
+    /// ones, as <see cref="CapArray"/> does.
     /// </summary>
     public static string CapArrayInReply(
         string reply, string arrayKey, string order, string noun, Func<int, string?>? remedyForKept, string truncatedKey, string noteKey,
-        int budgetBytes = DefaultBytes)
+        int budgetBytes = DefaultBytes, Action<System.Text.Json.Nodes.JsonObject, int>? onKept = null, bool keepNewest = false)
     {
         System.Text.Json.Nodes.JsonNode? root;
         try
@@ -252,7 +254,7 @@ public static class McpResponseBudget
         }
 
         return root is System.Text.Json.Nodes.JsonObject payload && payload[arrayKey] is System.Text.Json.Nodes.JsonArray
-            ? CapArray(payload, arrayKey, order, noun, remedyForKept, budgetBytes, truncatedKey, noteKey, null)
+            ? CapArray(payload, arrayKey, order, noun, remedyForKept, budgetBytes, truncatedKey, noteKey, onKept, keepNewest)
             : reply;
     }
 }

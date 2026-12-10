@@ -144,6 +144,53 @@ public sealed class ViewerOverviewLanesFailedClearTests
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
     }
 
+    /// <summary>
+    /// #10103: a refresh that failed before the lanes read leaves every lane on its loading sentence, and each says it did not load instead. A
+    /// lane a read drew on keeps its series and says nothing new, and a lane already marked failed keeps its own note.
+    /// </summary>
+    [Fact]
+    public void TheLanesSayingTheyDidNotLoad_ChangeOnlyTheLanesStillLoading()
+    {
+        var problems = WithLanes((control, manager, from, to) =>
+        {
+            var found = new List<string>();
+            control.UpdateLane(control.MemoryChart, "Buffer Pool MB", Series(from, to, 2000, 9000), "#CE93D8");
+            ShowFailed(control, control.WaitStatsChart, "Wait ms/sec");
+
+            control.ShowUnloadedLanesFailed();
+
+            foreach (var (lane, chart, name) in new[]
+            {
+                ("SQL CPU", control.CpuChart, "SQL CPU"),
+                ("Blocking", control.BlockingChart, "Blocking"),
+                ("I/O Latency", control.FileIoChart, "I/O Latency"),
+            })
+            {
+                var (said, drawn) = Holds(chart);
+                if (said.Count != 1 || said[0] != CorrelatedTimelineLanesControl.NotLoadedSentence(name) || drawn.Count > 0)
+                {
+                    found.Add($"{lane}: the lane still loading says {string.Join(" and ", said.Select(t => $"'{t}'"))} and draws {string.Join(", ", drawn)}");
+                }
+            }
+
+            var (waitSaid, waitDrawn) = Holds(control.WaitStatsChart);
+            if (waitSaid.Count != 1 || waitSaid[0] != "read failed" || waitDrawn.Count > 0)
+            {
+                found.Add($"Wait Stats: the lane already failed says {string.Join(" and ", waitSaid.Select(t => $"'{t}'"))} and draws {string.Join(", ", waitDrawn)}");
+            }
+
+            var (memorySaid, memoryDrawn) = Holds(control.MemoryChart);
+            if (memorySaid.Any(s => s.Contains("did not load", StringComparison.Ordinal)) || memoryDrawn.Count == 0)
+            {
+                found.Add($"Buffer Pool: the lane that drew says {string.Join(" and ", memorySaid.Select(t => $"'{t}'"))} and draws {string.Join(", ", memoryDrawn)}");
+            }
+
+            return found;
+        });
+
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
     /// <summary>A lane whose read fails twice in a row says "read failed" once.</summary>
     [Fact]
     public void ALaneThatFailed_ThenFailedAgain_SaysThatTheReadFailedOnce()

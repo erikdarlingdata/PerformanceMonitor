@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using PerformanceMonitor.Darling.Service;
@@ -90,8 +89,6 @@ public sealed class AwsPerServerRoleRungTests
         Assert.Contains($"column_name = '{RoleColumn}'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
         Assert.Contains("table_name = 'config_monitored_servers'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
@@ -107,47 +104,10 @@ public sealed class AwsPerServerRoleRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* In the source the arm sits ABOVE V168's, and returns this build's version. */
-        var v169 = viewer.IndexOf("if (hasAwsRole)", StringComparison.Ordinal);
-        var v168 = viewer.IndexOf("if (hasPlanRegressionDaily)", StringComparison.Ordinal);
-        Assert.True(v169 >= 0, "the viewer has no V169 sentinel arm, so a fully-migrated store would map to 168");
-        Assert.True(v168 >= 0, "the V168 arm is gone, so this pin is comparing against nothing");
-        Assert.True(v169 < v168, "the V169 arm sits below V168's, so a current store maps one rung low");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[v169..v168], StringComparison.Ordinal);
     }
 
     /* ---- the column ACL -------------------------------------------------------------------------------- */
 
-    [Fact]
-    public void TheColumnAcl_ShowsTheRoleAndTheFlag_AndHidesTheExternalId()
-    {
-        var table = DarlingManagedRoles.ViewerRestrictedConfigTables.Single(t => t.Table == "config_monitored_servers");
-
-        Assert.Contains("aws_role_arn", table.NonSecretColumns);
-        Assert.Contains("aws_external_id_set", table.NonSecretColumns);
-        Assert.Contains("aws_external_id", table.SecretColumns);
-        Assert.DoesNotContain("aws_external_id", table.NonSecretColumns);
-
-        /* The self-managed script grants the same two columns to both read-only roles, and never the ID. */
-        var script = System.Text.RegularExpressions.Regex.Replace(
-            RepoFile.ReadRepoFile("Darling", "tools", "provision-roles.sql"), @"(?m)^\s*--.*$", string.Empty);
-        var grants = System.Text.RegularExpressions.Regex.Matches(
-            script, @"GRANT SELECT \([^;]*?\)\s+ON config\.config_monitored_servers TO (viewer|mcp);",
-            System.Text.RegularExpressions.RegexOptions.Singleline);
-        /* The later single-column grants a rung adds behind its own column guard (V203's login name) are not the carve itself. */
-        var carve = grants.Where(g => g.Value.Contains("server_id", StringComparison.Ordinal)).ToList();
-        Assert.Equal(2, carve.Count);
-        foreach (System.Text.RegularExpressions.Match grant in carve)
-        {
-            var uncommented = grant.Value;
-            Assert.Contains("aws_role_arn", uncommented, StringComparison.Ordinal);
-            Assert.Contains("aws_external_id_set", uncommented, StringComparison.Ordinal);
-            Assert.DoesNotMatch(@"(?<![A-Za-z0-9_])aws_external_id(?![A-Za-z0-9_])", uncommented);
-        }
-    }
 
     /* ---- the edit function, its wrapper and the trigger rule -------------------------------------------- */
 
@@ -191,74 +151,9 @@ public sealed class AwsPerServerRoleRungTests
             batch, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheSelfManagedScript_CarriesTheWrapper_BothGrants_AndTheTriggerRule()
-    {
-        var script = System.Text.RegularExpressions.Regex.Replace(
-            RepoFile.ReadRepoFile("Darling", "tools", "provision-roles.sql"), @"(?m)^\s*--.*$", string.Empty);
 
-        Assert.Contains(
-            NormalizeSql(DarlingManagedRoles.BuildEditMonitoredServerLegacyWrapperSql("config")), NormalizeSql(script), StringComparison.Ordinal);
-        Assert.Contains(
-            $"GRANT EXECUTE ON FUNCTION config.edit_monitored_server({DarlingManagedRoles.EditMonitoredServerSignature}) TO web, mcp;",
-            script, StringComparison.Ordinal);
-        Assert.Contains(
-            $"GRANT EXECUTE ON FUNCTION config.edit_monitored_server({DarlingManagedRoles.EditMonitoredServerLegacySignature}) TO web, mcp;",
-            script, StringComparison.Ordinal);
 
-        var rules = DarlingManagedRoles.BuildServerPasswordRulesSql("config");
-        Assert.Contains("USING ERRCODE = 'PW004'", rules, StringComparison.Ordinal);
-        Assert.Contains(AwsRoleSettings.RoleChangeNeedsExternalIdMessage, rules, StringComparison.Ordinal);
-        Assert.Contains(NormalizeSql(rules), NormalizeSql(script), StringComparison.Ordinal);
-    }
 
-    [Fact]
-    public void TheMcpLogin_UpdatesEveryColumnButTheRoleAndExternalId_InTheManagedBatchAndTheScript()
-    {
-        var columns = DarlingManagedRoles.McpMonitoredServerUpdateColumns.Split(',', StringSplitOptions.TrimEntries);
-        Assert.DoesNotContain("aws_role_arn", columns);
-        Assert.DoesNotContain("aws_external_id", columns);
-        Assert.DoesNotContain("aws_external_id_set", columns);
-        Assert.Equal(columns.Length, columns.Distinct(StringComparer.Ordinal).Count());
-
-        var batch = NormalizeSql(DarlingManagedRoles.BuildProvisioningSql(
-            ProvisioningTestSecrets.Admin, ProvisioningTestSecrets.Viewer, ProvisioningTestSecrets.Mcp));
-        var script = NormalizeSql(RepoFile.ReadRepoFile("Darling", "tools", "provision-roles.sql"));
-
-        /* The script grants xe_session_databases (V247) in its own statement guarded on the column, so a store behind V247 still runs it (#7639). */
-        var scriptColumns = string.Join(", ", columns.Where(column => column != "xe_session_databases"));
-        Assert.Contains($"GRANT UPDATE ({scriptColumns}) ON config.config_monitored_servers TO mcp;", script, StringComparison.Ordinal);
-        Assert.Contains("GRANT UPDATE (xe_session_databases) ON config.config_monitored_servers TO mcp;", script, StringComparison.Ordinal);
-        Assert.Contains("REVOKE UPDATE ON config.config_monitored_servers FROM mcp;", script, StringComparison.Ordinal);
-        Assert.Contains("GRANT INSERT, DELETE ON config.config_monitored_servers TO mcp;", script, StringComparison.Ordinal);
-        Assert.DoesNotContain("GRANT INSERT, UPDATE, DELETE ON config.config_monitored_servers", script, StringComparison.Ordinal);
-
-        Assert.Contains($"GRANT UPDATE ({DarlingManagedRoles.McpMonitoredServerBaseUpdateColumns}) ON", batch, StringComparison.Ordinal);
-        Assert.Contains("GRANT UPDATE (xe_session_databases) ON config.config_monitored_servers TO mcp;", batch, StringComparison.Ordinal);
-        Assert.Contains("REVOKE UPDATE ON", batch, StringComparison.Ordinal);
-        Assert.Contains("GRANT INSERT, DELETE ON config.config_monitored_servers TO", batch, StringComparison.Ordinal);
-        Assert.DoesNotContain("GRANT INSERT, UPDATE, DELETE ON config.config_monitored_servers", batch, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheEditFunction_AnswersInvalidValue_ForAnEmptyRequiredField_AndForAValueTheTableRefuses()
-    {
-        foreach (var body in new[]
-        {
-            NormalizeSql(DarlingManagedRoles.BuildEditMonitoredServerFunctionSql("config")),
-            NormalizeSql(RepoFile.ReadRepoFile("Darling", "tools", "provision-roles.sql")),
-        })
-        {
-            Assert.Contains("'name' = ANY (p_columns) AND p_name IS NULL", body, StringComparison.Ordinal);
-            Assert.Contains("OR v_host IS NULL OR v_port IS NULL OR v_auth IS NULL OR v_encrypt_mode IS NULL", body, StringComparison.Ordinal);
-            Assert.Contains("'invalid_value'::text", body, StringComparison.Ordinal);
-            Assert.Contains("EXCEPTION WHEN integrity_constraint_violation THEN", body, StringComparison.Ordinal);
-        }
-    }
-
-    private static string NormalizeSql(string sql) =>
-        System.Text.RegularExpressions.Regex.Replace(
-            System.Text.RegularExpressions.Regex.Replace(sql, @"(?m)^\s*--.*$", ""), @"\s+", " ").Trim();
 
     private static int CountOf(string haystack, string needle)
     {

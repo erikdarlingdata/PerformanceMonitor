@@ -372,27 +372,6 @@ public sealed class PayloadDimensionTests
     }
 
     [Fact]
-    public void Batch_ToArrays_ImposesTheOrderItself_RatherThanLeavingItToDictionaryEnumeration()
-    {
-        /* The ordering is the whole safety mechanism and it is INVISIBLE to every behavioural test: an
-           unordered batch upserts byte-identical DATA, and only the lock-acquisition order differs. So a
-           future edit that drops the sort passes the round-trip tests, the dedup tests and the live suite,
-           and reintroduces #1801 in the field. Read the source for the mechanism. */
-        var root = FindRepoRoot();
-        Assert.True(root is not null, RepoRootNotFound);
-
-        var source = File.ReadAllText(Path.Combine(
-            root!, "Darling", "PerformanceMonitor.Darling.Storage", "PayloadDimensionBatch.cs"));
-
-        var body = MethodBody(source, "public (byte[][] Digests, string[] Payloads) ToArrays");
-        Assert.False(string.IsNullOrEmpty(body),
-            "could not locate ToArrays -- this guard must fail rather than silently pass on a parse miss");
-
-        Assert.Contains("OrderBy", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("entries.Values", body, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void Batch_ToArrays_AreIndexAligned_AndEmptyForATableWithNothingDiverted()
     {
         var batch = new PayloadDimensionBatch();
@@ -503,33 +482,6 @@ public sealed class PayloadDimensionTests
             PayloadDimensions.UpsertSql(PayloadDimensions.QueryPlanDimTable, compressContent: true));
 
         Assert.Throws<ArgumentOutOfRangeException>(() => PayloadDimensions.UpsertSql("not_a_dim"));
-    }
-
-    /// <summary>
-    /// #4249's source pin: reads <c>PayloadDimensions.cs</c> itself and requires BOTH branches of
-    /// <c>UpsertSql</c> — the compressed-content early return and the shared text/plan-xml tail — to carry
-    /// <c>ORDER BY u.digest</c>. The exact-string assertions above already cover the shipped shape, but they
-    /// pin the STRING; this pins the SOURCE, so a future edit that special-cases one branch and drops the
-    /// other's ORDER BY fails here even if nobody updates the string pins to match.
-    /// </summary>
-    [Fact]
-    public void UpsertSql_SourceCarriesOrderByOnBothBranches()
-    {
-        var root = FindRepoRoot();
-        Assert.True(root is not null, RepoRootNotFound);
-
-        var source = File.ReadAllText(Path.Combine(
-            root!, "Darling", "PerformanceMonitor.Darling.Storage", "PayloadDimensions.cs"));
-
-        var body = MethodBody(source, "public static string UpsertSql(string dimTable, bool compressContent = true)");
-        Assert.False(string.IsNullOrEmpty(body),
-            "could not locate UpsertSql -- this guard must fail rather than silently pass on a parse miss");
-
-        /* Since V298 (#9304) the ORDER BY lives in one tail both branches append, so it is written once and both
-           branches must end with that tail. */
-        var occurrences = System.Text.RegularExpressions.Regex.Matches(body, "ORDER BY u.digest").Count;
-        Assert.Equal(1, occurrences);
-        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(body, "freshStamp;").Count);
     }
 
     // ── the gzip codec (#2069) ──

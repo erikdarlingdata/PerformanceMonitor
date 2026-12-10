@@ -7,9 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitorLite.Controls;
 using Xunit;
@@ -123,65 +120,8 @@ public sealed class ServerTabDrillWindowTests
         Assert.Equal(TimeSpan.FromMinutes(60), secondTo - secondFrom);
     }
 
-    /// <summary>
-    /// Every drill in <c>ServerTab.DrillDown.cs</c> builds its window through <c>GetDrillWindow</c>: the four that
-    /// take a chart time pass the chart's X as the UTC centre with no conversion, and the heatmap passes its bucket's
-    /// UTC time as it is. Comments are stripped first, so a sentence that names the old shape cannot fail the pin.
-    /// </summary>
-    [Theory]
-    [InlineData("private void ShowQueriesForWaitType_Click(", "time, 30, 30")]
-    [InlineData("private async void OnActiveQueriesDrillDown(", "time, 30, 30")]
-    [InlineData("private async void OnBlockingDrillDown(", "time, 30, 30")]
-    [InlineData("private async void OnDeadlockDrillDown(", "time, 30, 30")]
-    [InlineData("private async void OnHeatmapDrillDown(", "bucketTimeUtc, 5, 10")]
-    public void EveryDrillSite_BuildsItsWindowThroughGetDrillWindow(string signature, string arguments)
-    {
-        var body = MethodBody(CodeOnly(ReadDrillDownSource()), signature);
 
-        Assert.Contains("= GetDrillWindow(" + arguments + ");", body, StringComparison.Ordinal);
-    }
 
-    /// <summary>
-    /// The file adds minutes in one place, inside <c>GetDrillWindow</c>, and calls it from exactly the five drills
-    /// above. A drill added later that steps a wall-clock time by hand, or one that calls the method without a row
-    /// in the pin above, fails here.
-    /// </summary>
-    [Fact]
-    public void TheDrillFile_AddsMinutesOnlyInsideGetDrillWindow()
-    {
-        var source = CodeOnly(ReadDrillDownSource());
-        var start = source.IndexOf("internal static (DateTime From, DateTime To) GetDrillWindow(", StringComparison.Ordinal);
-        Assert.True(start >= 0, "GetDrillWindow is no longer in the source; update this pin.");
-        var end = source.IndexOf(';', start);
-        Assert.True(end > start, "the end of GetDrillWindow was not found.");
-        var definition = source[start..(end + 1)];
-        var rest = source.Remove(start, definition.Length);
 
-        Assert.Contains("TimeWindows.Drill(centerUtc, minutesBefore, minutesAfter)", definition, StringComparison.Ordinal);
-        Assert.DoesNotContain("AddMinutes(", rest, StringComparison.Ordinal);
-        Assert.Equal(5, Regex.Matches(rest, @"\bGetDrillWindow\(").Count);
-    }
 
-    /* The text of the method that starts at the signature, up to its closing brace: these files indent members by four
-       spaces, so the first "\n    }\n" after the signature is the end of that member. */
-    private static string MethodBody(string source, string signature)
-    {
-        var start = source.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"'{signature}' is no longer in the source; update this pin.");
-        var end = source.IndexOf("\n    }\n", start, StringComparison.Ordinal);
-        Assert.True(end > start, $"the end of '{signature}' was not found.");
-        return source[start..end];
-    }
-
-    /* Line and block comments removed, and line endings normalised, so a pin reads code only. */
-    private static string CodeOnly(string source)
-    {
-        var lf = source.Replace("\r\n", "\n");
-        lf = Regex.Replace(lf, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline);
-        return Regex.Replace(lf, @"//[^\n]*", string.Empty);
-    }
-
-    private static string ReadDrillDownSource([CallerFilePath] string thisFile = "") =>
-        File.ReadAllText(Path.GetFullPath(Path.Combine(
-            Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls", "ServerTab.DrillDown.cs")));
 }

@@ -19,7 +19,9 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>What a plan force or unforce did, read from its journal rows (#5632, step 9): the query and plan, the state the agent read before
 /// it wrote (<see cref="BeforeForcedPlanId"/> is the plan that was forced then, how it was forced is <see cref="BeforeForcingType"/>, and
-/// <see cref="BeforeQueryHash"/> is the query's <c>query_hash</c> as <c>0x</c> text, null on an image journaled without one), and how the call ended.</summary>
+/// <see cref="BeforeQueryHash"/> is the query's <c>query_hash</c> as <c>0x</c> text, null on an image journaled without one), and how the call ended.
+/// <see cref="BeforePlanHash"/> is the <c>query_plan_hash</c> of the plan the call named and <see cref="BeforeForcedPlanHash"/> that of the plan forced then, both as
+/// the image recorded them, null on an image journaled without one.</summary>
 public sealed record PlanChangeFacts(
     long CalledId,
     Guid RequestId,
@@ -34,7 +36,9 @@ public sealed record PlanChangeFacts(
     AgentChangeResult Result,
     JsonNode? Target,
     JsonNode? Guide = null,
-    string? BeforeQueryHash = null)
+    string? BeforeQueryHash = null,
+    string? BeforePlanHash = null,
+    string? BeforeForcedPlanHash = null)
 {
     /// <summary>True for <c>plan_force</c>: the undo puts back what was forced before, or removes the force.</summary>
     public bool IsForce => Kind == AgentChangeKinds.PlanForce;
@@ -249,7 +253,8 @@ WHERE c.journal_id = $1 AND c.event = 'action_called'";
             return (null, AgentUndoResult.Refused("not_undoable", "This change's query, plan or database was not recorded, so it cannot be undone from here."));
 
         return (new PlanChangeFacts(calledId, request, server, serverName ?? ("server " + server.ToString(CultureInfo.InvariantCulture)), kind, database, query, plan,
-            Number(forcedBefore?["plan_id"]), Text(forcedBefore?["forcing_type"]), result, target?.DeepClone(), BeforeQueryHash: Text(before?["query_hash"])), null);
+            Number(forcedBefore?["plan_id"]), Text(forcedBefore?["forcing_type"]), result, target?.DeepClone(), BeforeQueryHash: Text(before?["query_hash"]),
+            BeforePlanHash: Text((before?["requested_plan"] as JsonObject)?["query_plan_hash"]), BeforeForcedPlanHash: Text(forcedBefore?["query_plan_hash"])), null);
     }
 
     /// <summary>One person's undo in progress: the advisory lock is held until <see cref="CommitAsync"/> or disposal.</summary>

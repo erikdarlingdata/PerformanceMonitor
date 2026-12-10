@@ -58,7 +58,7 @@ public sealed class StoreJobRunsToolLiveTests
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live #9440 job run tests.");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct, scheduler: true);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 

@@ -28,8 +28,8 @@ namespace Darling.Tests;
 /// rule.</para>
 ///
 /// <para><b>What this pins.</b> For every PostgreSQL <c>DROP DATABASE</c> string literal in the test project (comments
-/// are blanked first): if the enclosing method opens a connection itself (<c>new NpgsqlConnection(</c> or
-/// <c>LiveStoreCleanup.RunAsync(</c>), that method must also hold the evidence of an unpooled connection
+/// are blanked first): if the enclosing method opens a connection itself (<c>new NpgsqlConnection(</c>,
+/// <c>PostgresTlsChainPolicy.CreateConnection(</c> or <c>LiveStoreCleanup.RunAsync(</c>), that method must also hold the evidence of an unpooled connection
 /// (<c>UnpooledAdminConnectionString(</c>, <c>ExitDrainConnectionString(</c> or <c>Pooling = false</c>). A method that
 /// is handed its connection (a drop helper that takes the cleanup connection as a parameter) is held to the weaker
 /// file-level rule: the file must hold that evidence somewhere. The file-level rule cannot see which connection the
@@ -83,6 +83,7 @@ public sealed class UnpooledDropConnectionCensusTests
         ["SchemaEventLiveSqlTests.cs"] = "T-SQL against the local test SQL Server (SINGLE_USER, then DROP DATABASE [name]); no PostgreSQL store at all.",
         ["SchemaCaptureEndToEndLiveTests.cs"] = "T-SQL against the local test SQL Server (SINGLE_USER, then DROP DATABASE [name]); the scratch store it also makes is dropped by ScratchPostgres.",
         ["ColumnStatsEndToEndLiveTests.cs"] = "T-SQL against the local test SQL Server (SINGLE_USER, then DROP DATABASE [name]) and a scratch login; the scratch store it also makes is dropped by ScratchPostgres.",
+        ["AzureDatabaseGrantLiveSqlTests.cs"] = "T-SQL against the local test SQL Server (SINGLE_USER, then DROP DATABASE [name]) and a scratch login; no PostgreSQL store at all.",
         ["ScratchPostgresQuiesceTests.cs"] = "The quiesce census: its samples hold the drop text on purpose, and the live test there drops through ScratchPostgres.",
     };
 
@@ -121,7 +122,7 @@ public sealed class UnpooledDropConnectionCensusTests
     private static readonly Regex Evidence = new(
         @"UnpooledAdminConnectionString\(|ExitDrainConnectionString\(|Pooling\s*=\s*false", RegexOptions.Compiled);
 
-    private static readonly Regex OwnConnection = new(@"new NpgsqlConnection\(|LiveStoreCleanup\.RunAsync\(", RegexOptions.Compiled);
+    private static readonly Regex OwnConnection = new(@"new NpgsqlConnection\(|PostgresTlsChainPolicy\.CreateConnection\(|LiveStoreCleanup\.RunAsync\(", RegexOptions.Compiled);
 
     /// <summary>A type header: modifiers, then the keyword. A <c>where T : class</c> constraint on a method is not one.</summary>
     private static readonly Regex TypeWord = new(@"^(?:\w+\s+)*?(?:class|struct|interface|record|enum|namespace|union)\b", RegexOptions.Compiled);

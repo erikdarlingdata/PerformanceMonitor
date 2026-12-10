@@ -284,6 +284,60 @@ public class ChangeOnlyExporterTests
     }
 
     [Fact]
+    public async Task Database_states_wait_flip_gives_zero_rows_but_a_state_change_gives_one()
+    {
+        // #10375: database_states ignores log_reuse_wait_desc. A flip from LOG_BACKUP to NOTHING is not a change, ONLINE to OFFLINE is.
+        var outDir = NewOutDir();
+        var stateDir = NewStateDir();
+        try
+        {
+            var table = OptionalTables.TryGet("database_states")!;
+            var columns = new List<DiscoveredColumn>
+            {
+                new("server_name", "text", "text"),
+                new("collection_time", "timestamp", "timestamp"),
+                new("database_name", "text", "text"),
+                new("state_desc", "text", "text"),
+                new("log_reuse_wait_desc", "text", "text"),
+            };
+
+            var w1From = new DateTime(2026, 1, 1, 1, 0, 0, DateTimeKind.Utc);
+            var w1To = new DateTime(2026, 1, 1, 2, 0, 0, DateTimeKind.Utc);
+            var w2From = w1To;
+            var w2To = new DateTime(2026, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+            var w3From = w2To;
+            var w3To = new DateTime(2026, 1, 1, 4, 0, 0, DateTimeKind.Utc);
+
+            using var store = ChangeStateStore.Open(stateDir);
+
+            static FakeDbDataReader R(DateTime collected, string state, string wait) => new(
+                ["server_name", "collection_time", "database_name", "state_desc", "log_reuse_wait_desc"],
+                ["text", "timestamp", "text", "text", "text"],
+                [["srv-1", collected, "db1", state, wait]]);
+
+            var first = await ChangeOnlyExporter.ExportAsync(
+                table, columns, "store_a", outDir, _ => Task.FromResult<DbDataReader>(R(w1From.AddMinutes(5), "ONLINE", "LOG_BACKUP")),
+                w1From, w1To, w1To, store, forceBaseline: false, CancellationToken.None);
+            Assert.Equal(1, first.RowCount);
+
+            var waitFlip = await ChangeOnlyExporter.ExportAsync(
+                table, columns, "store_a", outDir, _ => Task.FromResult<DbDataReader>(R(w2From.AddMinutes(5), "ONLINE", "NOTHING")),
+                w2From, w2To, w2To, store, forceBaseline: false, CancellationToken.None);
+            Assert.Equal(0, waitFlip.RowCount);
+
+            var stateChange = await ChangeOnlyExporter.ExportAsync(
+                table, columns, "store_a", outDir, _ => Task.FromResult<DbDataReader>(R(w3From.AddMinutes(5), "OFFLINE", "NOTHING")),
+                w3From, w3To, w3To, store, forceBaseline: false, CancellationToken.None);
+            Assert.Equal(1, stateChange.RowCount);
+        }
+        finally
+        {
+            Directory.Delete(outDir, recursive: true);
+            if (Directory.Exists(stateDir)) Directory.Delete(stateDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task New_server_is_new()
     {
         var outDir = NewOutDir();
@@ -302,6 +356,120 @@ public class ChangeOnlyExporterTests
             Assert.Equal(1, result.RowCount);
             var rows = await ReadEmitted(outDir, "store_a", "server_config", w2From, w2To);
             Assert.Equal("new", rows.Single().Kind);
+        }
+        finally
+        {
+            Directory.Delete(outDir, recursive: true);
+            if (Directory.Exists(stateDir)) Directory.Delete(stateDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task State_records_the_window_last_value_when_it_differs_from_the_recorded_state()
+    {
+        var outDir = NewOutDir();
+        var stateDir = NewStateDir();
+        try
+        {
+            const string config = "max degree of parallelism";
+            var w1From = new DateTime(2026, 1, 1, 1, 0, 0, DateTimeKind.Utc);
+            var w2From = w1From.AddHours(1);
+            var w3From = w1From.AddHours(2);
+            var w4From = w1From.AddHours(3);
+            using var store = ChangeStateStore.Open(stateDir);
+
+            // A is recorded as 'new'.
+            await Run(Reader(("srv-1", w1From.AddMinutes(10), config, 0)), outDir, store, w1From, w2From);
+
+            // A, B, B: B is emitted once, and the window ends on B, so B must be recorded.
+            var w2 = await Run(
+                Reader(("srv-1", w2From.AddMinutes(10), config, 0), ("srv-1", w2From.AddMinutes(20), config, 4), ("srv-1", w2From.AddMinutes(30), config, 4)),
+                outDir, store, w2From, w3From);
+            Assert.Equal(1, w2.RowCount);
+            var w2Rows = await ReadEmitted(outDir, "store_a", "server_config", w2From, w3From);
+            Assert.Equal(("changed", "srv-1", config, 4), w2Rows.Single());
+
+            // B, B, B: nothing changed from the recorded B.
+            var w3 = await Run(
+                Reader(("srv-1", w3From.AddMinutes(10), config, 4), ("srv-1", w3From.AddMinutes(20), config, 4), ("srv-1", w3From.AddMinutes(30), config, 4)),
+                outDir, store, w3From, w4From);
+            Assert.Equal(0, w3.RowCount);
+
+            // A, A, A: the recovery to A must be emitted.
+            var w4To = w4From.AddHours(1);
+            var w4 = await Run(
+                Reader(("srv-1", w4From.AddMinutes(10), config, 0), ("srv-1", w4From.AddMinutes(20), config, 0), ("srv-1", w4From.AddMinutes(30), config, 0)),
+                outDir, store, w4From, w4To);
+            Assert.Equal(1, w4.RowCount);
+            var w4Rows = await ReadEmitted(outDir, "store_a", "server_config", w4From, w4To);
+            Assert.Equal(("changed", "srv-1", config, 0), w4Rows.Single());
+        }
+        finally
+        {
+            Directory.Delete(outDir, recursive: true);
+            if (Directory.Exists(stateDir)) Directory.Delete(stateDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task New_key_sampled_twice_is_new_once_and_then_recorded()
+    {
+        var outDir = NewOutDir();
+        var stateDir = NewStateDir();
+        try
+        {
+            const string config = "max degree of parallelism";
+            var w1From = new DateTime(2026, 1, 1, 1, 0, 0, DateTimeKind.Utc);
+            var w2From = w1From.AddHours(1);
+            var w3From = w1From.AddHours(2);
+            using var store = ChangeStateStore.Open(stateDir);
+
+            var w1 = await Run(
+                Reader(("srv-1", w1From.AddMinutes(10), config, 7), ("srv-1", w1From.AddMinutes(20), config, 7)),
+                outDir, store, w1From, w2From);
+            Assert.Equal(1, w1.RowCount);
+            var w1Rows = await ReadEmitted(outDir, "store_a", "server_config", w1From, w2From);
+            Assert.Equal("new", w1Rows.Single().Kind);
+
+            var w2 = await Run(
+                Reader(("srv-1", w2From.AddMinutes(10), config, 7), ("srv-1", w2From.AddMinutes(20), config, 7)),
+                outDir, store, w2From, w3From);
+            Assert.Equal(0, w2.RowCount);
+        }
+        finally
+        {
+            Directory.Delete(outDir, recursive: true);
+            if (Directory.Exists(stateDir)) Directory.Delete(stateDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Midnight_baseline_emits_every_key_even_when_state_is_current()
+    {
+        var outDir = NewOutDir();
+        var stateDir = NewStateDir();
+        try
+        {
+            var w1From = new DateTime(2026, 1, 1, 22, 0, 0, DateTimeKind.Utc);
+            var w2From = w1From.AddHours(1);
+            var baselineFrom = new DateTime(2026, 1, 1, 23, 0, 0, DateTimeKind.Utc);
+            var baselineTo = new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc);
+            using var store = ChangeStateStore.Open(stateDir);
+
+            // Two keys, both already recorded with their current value.
+            await Run(Reader(("srv-1", w1From.AddMinutes(10), "cfg-a", 1), ("srv-1", w1From.AddMinutes(10), "cfg-b", 2)), outDir, store, w1From, w2From);
+
+            var result = await Run(
+                Reader(
+                    ("srv-1", baselineFrom.AddMinutes(10), "cfg-a", 1), ("srv-1", baselineFrom.AddMinutes(20), "cfg-a", 1),
+                    ("srv-1", baselineFrom.AddMinutes(10), "cfg-b", 2), ("srv-1", baselineFrom.AddMinutes(20), "cfg-b", 2)),
+                outDir, store, baselineFrom, baselineTo);
+
+            Assert.True(result.Baseline);
+            Assert.Equal(2, result.RowCount);
+            var rows = await ReadEmitted(outDir, "store_a", "server_config", baselineFrom, baselineTo);
+            Assert.All(rows, r => Assert.Equal("baseline", r.Kind));
+            Assert.Equal(["cfg-a", "cfg-b"], rows.Select(r => r.Config).ToArray());
         }
         finally
         {

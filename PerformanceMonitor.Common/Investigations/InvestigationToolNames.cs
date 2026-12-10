@@ -16,7 +16,7 @@ namespace PerformanceMonitor.Common;
 /// Darling, so each app's MCP policy builds its gated set from <see cref="StateChanging"/> and treats <see cref="Reads"/> as ordinary
 /// reads, and a tool added to one app has to be placed here before the other app's classification test passes.
 /// <para>
-/// The state-changing tools (a claim, a report, a message to the request's thread) write investigation state and nothing else. Both
+/// The state-changing tools (a claim, a report, a correction to a report, a message to the request's thread) write investigation state and nothing else. Both
 /// apps serve them only with their investigations setting on, the configuration writes off and a usable token, because one token cannot
 /// tell an agent from a person, so an agent that holds it must not also hold the configuration writes. The reads answer in every
 /// configuration, like every other read, at the served data-detail level: a client gets an empty list rather than an unknown tool when
@@ -32,6 +32,7 @@ public static class InvestigationToolNames
         "claim_investigation_request",
         "submit_investigation_report",
         "post_investigation_message",
+        "correct_investigation_report",
     };
 
     /// <summary>The investigation reads, served in every configuration.</summary>

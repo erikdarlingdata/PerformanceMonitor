@@ -7,70 +7,124 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Services;
+using PerformanceMonitorLite.Tests;
 using Xunit;
 
 namespace Lite.Tests;
 
 /// <summary>
 /// #5299 round 3 (O16): the Lite twin of Darling's <c>TheQueryStoreAndViewerTopStatements_RankOnATotalOrder</c>. Both top lists
-/// rank on the metric, then the WHOLE group key, at all three places the order is spelled: the ranked CTE, the page_ord numbering and
-/// the page's own ORDER BY. A tie at the candidate cut then picks the same keys in every refill round, so one read cannot return a
-/// different page from the next. The statements are inline in the reader methods, so the pin reads the method text from the source.
+/// rank on the metric, then the whole group key, so a tie at the candidate cut picks the same keys in every refill round and one
+/// read cannot return a different page from the next. The test runs the reads: eight groups tied on the ranking value, a page of
+/// one (the cut keeps the first six), the rows inserted in both orders, each read three times. Every read must name the same group.
 /// </summary>
-[Trait("Stage", "Guard")]
-public sealed class TopListTotalOrderPinTests
+public sealed class TopListTotalOrderPinTests : IDisposable
 {
-    private const string QueryStatsKey = "database_name, query_hash, host_object_name";
-    private const string QueryStoreKey = "database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role";
+    private const int ServerId = 10277;
+    private const int TiedGroups = 8;
+    private const int Reads = 3;
 
-    [Fact]
-    public void TheQueryStatsTopList_RanksOnATotalOrder()
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "LiteTests_10277_" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly DateTime _now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+    private DuckDbInitializer? _duckDb;
+
+    public void Dispose()
     {
-        /* #5381: the statement sits in TopQueriesByCpuSql (a test runs it beside the one it replaced); GetTopQueriesByCpuAsync only runs it. */
-        var sql = MethodText("Lite/Services/LocalDataService.QueryStats.cs", "TopQueriesByCpuSql");
+        _duckDb?.Dispose();
+        try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
+    }
 
-        Assert.Contains("ORDER BY SUM(delta_worker_time) DESC, " + QueryStatsKey + "\n", sql, StringComparison.Ordinal);
-        Assert.Contains("ROW_NUMBER() OVER (ORDER BY r.total_cpu_us DESC, r.database_name, r.query_hash, r.host_object_name) AS page_ord", sql, StringComparison.Ordinal);
-        Assert.Contains("\nORDER BY r.total_cpu_us DESC, r.database_name, r.query_hash, r.host_object_name\nLIMIT $4", sql, StringComparison.Ordinal);
-        AssertNoRankingOrderEndsOnTheMetric(sql, @"ORDER BY (?:SUM\(delta_worker_time\)|r\.total_cpu_us) DESC[^\n]*");
+    private async Task<LocalDataService> OpenAsync()
+    {
+        Directory.CreateDirectory(_dir);
+        _duckDb = new DuckDbInitializer(Path.Combine(_dir, "test.duckdb"));
+        await _duckDb.InitializeFromTemplateAsync();
+        return new LocalDataService(_duckDb);
+    }
+
+    private async Task ReplaceRowsAsync(string table, IEnumerable<string> insertStatements)
+    {
+        using var readLock = _duckDb!.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        using (var clear = connection.CreateCommand())
+        {
+            clear.CommandText = "DELETE FROM " + table;
+            await clear.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        }
+
+        foreach (var sql in insertStatements)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        }
+    }
+
+    private static string Ts(DateTime t) => "TIMESTAMP '" + t.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "'";
+
+    /// <summary>The tied groups in a given insert order: forward, then reversed, then interleaved from both ends.</summary>
+    private static IEnumerable<int[]> InsertOrders()
+    {
+        var forward = Enumerable.Range(0, TiedGroups).ToArray();
+        yield return forward;
+        yield return forward.Reverse().ToArray();
+        yield return forward.Where(k => k % 2 == 1).Concat(forward.Where(k => k % 2 == 0).Reverse()).ToArray();
     }
 
     [Fact]
-    public void TheQueryStoreTopList_RanksOnATotalOrder()
+    public async Task TheQueryStatsTopList_NamesTheSameGroupOnATie_WhateverTheInsertOrder()
     {
-        var sql = MethodText("Lite/Services/LocalDataService.QueryStore.cs", "GetQueryStoreTopQueriesAsync");
+        var service = await OpenAsync();
+        var collected = _now.AddMinutes(-90);
+        var answers = new List<string>();
 
-        Assert.Contains("SUM(CAST(avg_duration_us AS DOUBLE PRECISION) * execution_count) DESC, " + QueryStoreKey + "\n", sql, StringComparison.Ordinal);
-        Assert.Contains("ROW_NUMBER() OVER (ORDER BY r.total_executions * r.avg_duration_ms DESC, r.database_name, r.query_id, r.plan_id, r.query_hash, r.execution_type_desc, r.replica_role) AS page_ord", sql, StringComparison.Ordinal);
-        /* #5381: the limit moved to code, after the WAITFOR filter, so the statement now ends on the page order; the total order is pinned by the page_ord line above. */
-        Assert.Contains("\nORDER BY p.page_ord", sql, StringComparison.Ordinal);
-        AssertNoRankingOrderEndsOnTheMetric(sql, @"ORDER BY (?:SUM\(CAST\(avg_duration_us|r\.total_executions \*)[^\n]*");
+        foreach (var order in InsertOrders())
+        {
+            var id = 0;
+            await ReplaceRowsAsync("query_stats", order.Select(k => string.Create(CultureInfo.InvariantCulture,
+                $"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, last_execution_time, delta_execution_count, delta_worker_time, delta_elapsed_time, max_dop, query_text) VALUES ({++id}, {Ts(collected)}, {ServerId}, 'srv', 'db{k % 3}', '0xT{k}', '0xH{k}', {Ts(collected)}, 10, 5000, 5000, 1, 'SELECT {k}')")));
+
+            for (var read = 0; read < Reads; read++)
+            {
+                var rows = await service.GetTopQueriesByCpuAsync(ServerId, hoursBack: 24, top: 1);
+                var row = Assert.Single(rows);
+                answers.Add(row.DatabaseName + "/" + row.QueryHash);
+            }
+        }
+
+        Assert.Single(answers.Distinct());
     }
 
-    private static void AssertNoRankingOrderEndsOnTheMetric(string sql, string rankingOrderPattern)
+    [Fact]
+    public async Task TheQueryStoreTopList_NamesTheSameGroupOnATie_WhateverTheInsertOrder()
     {
-        var orders = Regex.Matches(sql, rankingOrderPattern).Select(m => m.Value.TrimEnd()).ToList();
-        Assert.NotEmpty(orders);
-        Assert.All(orders, order => Assert.False(order.EndsWith("DESC", StringComparison.Ordinal),
-            $"the ranking '{order}' ends on the metric alone, so a tie at the cut is broken by scan order"));
-    }
+        var service = await OpenAsync();
+        var collected = _now.AddHours(-2);
+        var intervalStart = _now.AddHours(-3);
+        var answers = new List<string>();
 
-    /// <summary>The source text of one reader method, from its declaration to the next member, with line endings normalized.</summary>
-    private static string MethodText(string relative, string method)
-    {
-        var path = Path.Combine(RepoRoot(), relative);
-        Assert.True(File.Exists(path), $"scan target not found: {path}");
-        var text = File.ReadAllText(path).ReplaceLineEndings("\n");
-        var start = text.IndexOf(" " + method + "(", StringComparison.Ordinal);
-        Assert.True(start >= 0, $"{method} not found in {relative}");
-        var next = Regex.Match(text[(start + 1)..], @"\n    (?:public|internal|private|protected)\b");
-        return next.Success ? text.Substring(start, next.Index + 1) : text[start..];
-    }
+        foreach (var order in InsertOrders())
+        {
+            var id = 0;
+            await ReplaceRowsAsync("query_store_stats", order.Select(k => string.Create(CultureInfo.InvariantCulture,
+                $"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time, query_hash, execution_count, avg_cpu_time_us, avg_duration_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, replica_role, interval_start_time_utc) VALUES ({++id}, {Ts(collected)}, {ServerId}, 'srv', 'db{k % 3}', {k}, {k}, 'Regular', {Ts(intervalStart)}, {Ts(collected)}, '0xQH{k}', 10, 1000, 1000, '0xPH{k}', false, 0, 100, NULL, {Ts(intervalStart)})")));
 
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, ".."));
+            for (var read = 0; read < Reads; read++)
+            {
+                var rows = await service.GetQueryStoreTopQueriesAsync(ServerId, 24, 1, asOfUtc: _now);
+                var row = Assert.Single(rows);
+                answers.Add(row.DatabaseName + "/" + row.QueryId.ToString(CultureInfo.InvariantCulture));
+            }
+        }
+
+        Assert.Single(answers.Distinct());
+    }
 }

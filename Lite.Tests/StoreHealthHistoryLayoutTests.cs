@@ -45,7 +45,8 @@ public sealed class StoreHealthHistoryLayoutTests
         Directory.CreateDirectory(dir);
         var report = new List<string>();
         double viewport = 0;
-        double windowWidth = 0;
+        double contentWidth = 0;
+        double contentArea = 0;
         var defaultWidth = 0.0;
         var rows = 0;
         try
@@ -74,12 +75,15 @@ public sealed class StoreHealthHistoryLayoutTests
                 try
                 {
                     defaultWidth = window.Width;
-                    StaTestThread.ShowOffScreen(window);
+                    /* #10515: the content gets the content area of the default size whatever the desktop: Windows clamps a shown window to the desktop. */
+                    var (_, area) = StaTestThread.ShowAt(window, new Size(window.Width, window.Height));
                     var grid = window.HistoryGrid;
                     Assert.True(await PumpUntilAsync(() => grid.Items.Count == 3 && CellsAreRealized(grid)), "the history rows never reached the grid");
                     window.UpdateLayout();
 
-                    windowWidth = window.ActualWidth;
+                    var root = (FrameworkElement)window.Content;
+                    contentArea = area.Width;
+                    contentWidth = root.ActualWidth + root.Margin.Left + root.Margin.Right;
                     viewport = FindScrollViewer(grid)?.ViewportWidth ?? grid.ActualWidth;
                     rows = grid.Items.Count;
                     foreach (var column in grid.Columns.Where(c => (string)c.Header is "In store (MB)" or "Times" or "Message"))
@@ -108,8 +112,9 @@ public sealed class StoreHealthHistoryLayoutTests
         }
 
         Assert.Equal(3, rows);
-        /* The window is laid out at the width it declares, so the figures below are the default-size ones. */
-        Assert.True(Math.Abs(windowWidth - defaultWidth) < 1, $"the window is {windowWidth:F0} wide, its default is {defaultWidth:F0}");
+        /* The content is laid out at the content area of the width the window declares, so the figures below are the default-size ones. */
+        Assert.True(contentArea > 0 && contentArea < defaultWidth, $"no frame came off the window's default width {defaultWidth:F0}: its content area is {contentArea:F0}");
+        Assert.True(Math.Abs(contentWidth - contentArea) < 1, $"the window's content is {contentWidth:F0} wide, the content area of its default width {defaultWidth:F0} is {contentArea:F0}");
         Assert.Equal(9, report.Count);
         foreach (var line in report)
         {

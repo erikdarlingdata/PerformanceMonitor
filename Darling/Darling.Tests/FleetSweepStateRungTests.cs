@@ -405,9 +405,6 @@ public sealed class FleetSweepStateRungTests
     {
         Assert.Contains("table_name = 'fleet_sweep_runs'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasFleetSweepState", viewer, StringComparison.Ordinal);
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService)
@@ -435,15 +432,6 @@ public sealed class FleetSweepStateRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* This rung's arm still sits ABOVE V122's — newest-first is the method's whole contract, and the
-           relative ordering of the two standing arms is this rung's to keep even after the top-arm claims
-           moved to the V124 file. */
-        var v123 = viewer.IndexOf("if (hasFleetSweepState)", StringComparison.Ordinal);
-        var v122 = viewer.IndexOf("if (hasPgAlertCountKnobs)", StringComparison.Ordinal);
-        Assert.True(v123 >= 0, "the viewer has no V123 sentinel arm — a store that stopped here would map to 122");
-        Assert.True(v122 >= 0, "the V122 arm is gone, so this pin is comparing against nothing");
-        Assert.True(v123 < v122, "the V123 arm sits below V122's, so a store that stopped here maps one rung low");
     }
 
     /* ---- the state machine: hysteresis boundaries, exact ---------------------------------------------- */

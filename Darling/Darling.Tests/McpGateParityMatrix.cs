@@ -96,8 +96,8 @@ internal static class McpGateParityMatrix
     /// <summary>The reads both apps register: served to every admitted request.</summary>
     internal static readonly string[] SharedReads =
     {
-        "analyze_plan_xml", "analyze_procedure_plan", "analyze_query_plan", "analyze_query_store_plan", "analyze_server",
-        "audit_config", "compare_analysis", "find_database", "find_tools", "get_active_queries", "get_alert_history", "get_alert_settings",
+        "analyze_plan_xml", "analyze_procedure_plan", "analyze_query_plan", "analyze_query_store_plan", "analyze_server", "analyze_window",
+        "audit_config", "compare_analysis", "find_database", "find_hotspots", "find_tools", "get_active_queries", "get_alert_history", "get_alert_settings",
         "get_analysis_facts", "get_analysis_findings", "get_blocked_process_xml", "get_blocking_stats", "get_blocking_trend",
         "get_client_timeouts", "get_collection_health", "get_collection_log", "get_collector_schedules", "get_cpu_by_database", "get_cpu_scheduler_pressure",
         "get_cpu_utilization", "get_current_waits_trend", "get_daily_summary", "get_daily_summary_range", "get_database_config",
@@ -143,7 +143,7 @@ internal static class McpGateParityMatrix
     /// <summary>The investigation state tools both apps register: served only under the investigations arm.</summary>
     internal static readonly string[] SharedInvestigationTools =
     {
-        "claim_investigation_request", "submit_investigation_report",
+        "claim_investigation_request", "submit_investigation_report", "correct_investigation_report",
     };
 
     /// <summary>The message an agent posts to a request's thread: Darling's third investigation state tool.</summary>
@@ -165,7 +165,7 @@ internal static class McpGateParityMatrix
     /// this file and cannot reference the Darling service. The tools/list comparison fails when the product serves a name this table lacks.</summary>
     internal static readonly string[] DarlingChangeWindowTools = { "declare_change_window", "clear_change_window" };
 
-    /// <summary>The 15 tools Darling's investigations arm serves beyond the 2 shared ones and the 4 shared mute rule writes. Lite
+    /// <summary>The 15 tools Darling's investigations arm serves beyond the 3 shared ones and the 4 shared mute rule writes. Lite
     /// has no tool of these names (<see cref="Registers"/>).</summary>
     internal static readonly string[] DarlingInvestigationArmTools =
         DarlingAgentActionTools.Concat(DarlingChangeWindowTools).Append(DarlingInvestigationMessageTool).ToArray();
@@ -291,8 +291,8 @@ internal static class McpGateParityMatrix
     }
 
     /// <summary>INTENDED DIFFERENCE: whether the app has a tool of this name at all. Lite has none of
-    /// <see cref="DarlingInvestigationArmTools"/>, so its investigations arm serves the 2 shared investigation tools where
-    /// Darling's serves 21. Darling has no tool named as Lite's <see cref="LiteOnlyReads"/>.</summary>
+    /// <see cref="DarlingInvestigationArmTools"/>, so its investigations arm serves the 3 shared investigation tools where
+    /// Darling's serves 22. Darling has no tool named as Lite's <see cref="LiteOnlyReads"/>.</summary>
     internal static bool Registers(GateApp app, string tool) => app == GateApp.Lite
         ? !DarlingInvestigationArmTools.Contains(tool)
         : !LiteOnlyReads.Contains(tool);
@@ -456,7 +456,7 @@ internal static class McpGateParityMatrix
 
     /// <summary>
     /// The investigations arm, by the whole of <c>tools/list</c>: turning the switch on adds exactly the names the rule
-    /// serves under the arm, 2 in Lite and 21 in Darling, and takes none away. The two full lists are compared, so a tool
+    /// serves under the arm, 3 in Lite and 22 in Darling, and takes none away. The two full lists are compared, so a tool
     /// outside the matrix that the arm serves fails here.
     /// </summary>
     internal static async Task AssertInvestigationsArmAddsWhatTheRuleNamesAsync(GateApp app, IGateHost readsOnly, IGateHost investigationsArm)
@@ -470,7 +470,7 @@ internal static class McpGateParityMatrix
             Tools.Where(tool => Expected(app, InvestigationsArm, GateCaller.StoredToken, tool) == GateOutcome.Served
                 && Expected(app, ReadsOnly, GateCaller.StoredToken, tool) != GateOutcome.Served),
             StringComparer.Ordinal);
-        Assert.Equal(app == GateApp.Lite ? 2 : 21, expected.Count);
+        Assert.Equal(app == GateApp.Lite ? 3 : 22, expected.Count);
         Assert.Equal(expected, new SortedSet<string>(armOn.Names!.Except(armOff.Names!), StringComparer.Ordinal));
         Assert.Empty(armOff.Names!.Except(armOn.Names!));
     }

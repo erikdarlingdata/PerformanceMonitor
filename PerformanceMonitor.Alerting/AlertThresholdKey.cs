@@ -40,6 +40,9 @@ public enum AlertThresholdKey
     DeadlockCountThreshold,
     RunnableQueueWarningPerScheduler,
     RunnableQueueCriticalPerScheduler,
+    WaitPileupWarningRequests,
+    WaitPileupCriticalRequests,
+    WaitPileupWindowMinutes,
     ClientTimeoutsWarningPerMinute,
     ClientTimeoutsCriticalPerMinute,
     LongRunningQueryThresholdMinutes,
@@ -55,6 +58,7 @@ public enum AlertThresholdKey
     FileGrowthVolumePercent,
     FileGrowthLookbackMinutes,
     LongRunningJobMultiplier,
+    LongRunningJobMaxMinutes,
     FailedJobLookbackMinutes
 }
 
@@ -79,6 +83,9 @@ public static class AlertThresholdKeys
             [AlertThresholdKey.DeadlockCountThreshold] = AlertThresholdScope.Server,
             [AlertThresholdKey.RunnableQueueWarningPerScheduler] = AlertThresholdScope.Server,
             [AlertThresholdKey.RunnableQueueCriticalPerScheduler] = AlertThresholdScope.Server,
+            [AlertThresholdKey.WaitPileupWarningRequests] = AlertThresholdScope.Server,
+            [AlertThresholdKey.WaitPileupCriticalRequests] = AlertThresholdScope.Server,
+            [AlertThresholdKey.WaitPileupWindowMinutes] = AlertThresholdScope.Server,
             [AlertThresholdKey.ClientTimeoutsWarningPerMinute] = AlertThresholdScope.Server,
             [AlertThresholdKey.ClientTimeoutsCriticalPerMinute] = AlertThresholdScope.Server,
             [AlertThresholdKey.LongRunningQueryThresholdMinutes] = AlertThresholdScope.Server,
@@ -94,6 +101,7 @@ public static class AlertThresholdKeys
             [AlertThresholdKey.FileGrowthVolumePercent] = AlertThresholdScope.ServerAndDatabase,
             [AlertThresholdKey.FileGrowthLookbackMinutes] = AlertThresholdScope.Server,
             [AlertThresholdKey.LongRunningJobMultiplier] = AlertThresholdScope.Server,
+            [AlertThresholdKey.LongRunningJobMaxMinutes] = AlertThresholdScope.Server,
             [AlertThresholdKey.FailedJobLookbackMinutes] = AlertThresholdScope.Server,
         };
 
@@ -134,6 +142,8 @@ public static class AlertThresholdKeys
         [nameof(IAlertEngineSettings.ForcePlanFailureEnabled)] = "An enable flag, not a threshold.",
         [nameof(IAlertEngineSettings.InstanceRestartedEnabled)] = "An enable flag, not a threshold.",
         [nameof(IAlertEngineSettings.MemoryDumpsEnabled)] = "An enable flag, not a threshold.",
+        [nameof(IAlertEngineSettings.SevereErrorEnabled)] = "An enable flag, not a threshold.",
+        [nameof(IAlertEngineSettings.WaitPileupEnabled)] = "An enable flag, not a threshold.",
 
         /* Non-integer members. */
         [nameof(IAlertEngineSettings.LongRunningQueryExcludeSpServerDiagnostics)] = "Not an integer: a long-running query read filter.",
@@ -168,6 +178,9 @@ public static class AlertThresholdKeys
         AlertThresholdKey.DeadlockCountThreshold => settings.DeadlockCountThreshold,
         AlertThresholdKey.RunnableQueueWarningPerScheduler => settings.RunnableQueueWarningPerScheduler,
         AlertThresholdKey.RunnableQueueCriticalPerScheduler => settings.RunnableQueueCriticalPerScheduler,
+        AlertThresholdKey.WaitPileupWarningRequests => settings.WaitPileupWarningRequests,
+        AlertThresholdKey.WaitPileupCriticalRequests => settings.WaitPileupCriticalRequests,
+        AlertThresholdKey.WaitPileupWindowMinutes => settings.WaitPileupWindowMinutes,
         AlertThresholdKey.ClientTimeoutsWarningPerMinute => settings.ClientTimeoutsWarningPerMinute,
         AlertThresholdKey.ClientTimeoutsCriticalPerMinute => settings.ClientTimeoutsCriticalPerMinute,
         AlertThresholdKey.LongRunningQueryThresholdMinutes => settings.LongRunningQueryThresholdMinutes,
@@ -183,6 +196,7 @@ public static class AlertThresholdKeys
         AlertThresholdKey.FileGrowthVolumePercent => settings.FileGrowthVolumePercent,
         AlertThresholdKey.FileGrowthLookbackMinutes => settings.FileGrowthLookbackMinutes,
         AlertThresholdKey.LongRunningJobMultiplier => settings.LongRunningJobMultiplier,
+        AlertThresholdKey.LongRunningJobMaxMinutes => settings.LongRunningJobMaxMinutes,
         AlertThresholdKey.FailedJobLookbackMinutes => settings.FailedJobLookbackMinutes,
         _ => throw new ArgumentOutOfRangeException(nameof(key), key, "Not in the threshold registry."),
     };

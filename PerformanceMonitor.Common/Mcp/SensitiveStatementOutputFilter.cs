@@ -52,6 +52,67 @@ public static class SensitiveStatementOutputFilter
         };
 
     /// <summary>
+    /// #11112: the same sweep for a resource read. The reading-guide skill's files are resources, so a guide the judge
+    /// names is withheld here exactly as it is in a <c>get_tool_guide</c> answer: the contents run through
+    /// <see cref="Sweep"/> as the embedded resource blocks they would be inside a tool result, so the budget, the warm-up
+    /// wait, the JSON-aware walk and the refusal are that path's, not a copy. A content the sweep cannot read (a blob)
+    /// or a result it refuses is replaced whole by the refusal text. The file's manifest digest then no longer matches,
+    /// and a skills client refuses the file, which is the safe outcome.
+    ///
+    /// <para>#11140: like <see cref="Instance"/>, the result's own <c>_meta</c> is swept and kept (see
+    /// <see cref="SweepResource"/>), and a thrown <see cref="McpException"/> is rethrown with its message swept, because
+    /// the SDK writes that message into the error response outside this filter's result sweep. The request is read with a
+    /// null-conditional so a test can drive the filter without building an SDK request context.</para>
+    /// </summary>
+    public static McpRequestFilter<ReadResourceRequestParams, ReadResourceResult> ReadResourceInstance =>
+        next => async (request, cancellationToken) =>
+        {
+            try
+            {
+                return SweepResource(await next(request, cancellationToken), request?.Params?.Uri);
+            }
+            catch (McpException ex)
+            {
+                throw WithSweptMessage(ex);
+            }
+        };
+
+    /// <summary>The sweep of one resource read: the same instance when nothing in it is named.</summary>
+    public static ReadResourceResult SweepResource(ReadResourceResult result, string? uri)
+    {
+        if (result is null) return result!;
+
+        // #11140: the result's meta rides on the stand-in so Sweep judges it under the same budget as the contents.
+        var asTool = new CallToolResult { Content = new List<ContentBlock>(), Meta = result.Meta };
+        foreach (ResourceContents content in result.Contents ?? new List<ResourceContents>())
+        {
+            asTool.Content.Add(new EmbeddedResourceBlock { Resource = content });
+        }
+
+        CallToolResult swept = Sweep(asTool);
+        if (ReferenceEquals(swept, asTool)) return result;
+
+        if (swept.IsError == true)
+        {
+            return new ReadResourceResult
+            {
+                Contents = new List<ResourceContents>
+                {
+                    new TextResourceContents { Uri = uri ?? "", MimeType = "text/plain", Text = SensitiveStatements.JsonRefusal },
+                },
+            };
+        }
+
+        var contents = new List<ResourceContents>();
+        foreach (ContentBlock block in swept.Content)
+        {
+            contents.Add(((EmbeddedResourceBlock)block).Resource);
+        }
+
+        return new ReadResourceResult { Contents = contents, Meta = swept.Meta };
+    }
+
+    /// <summary>
     /// A copy of <paramref name="ex"/> whose message is swept (the same object when nothing in it is named). A
     /// message the sweep cannot read becomes <see cref="SensitiveStatements.JsonRefusal"/>, never the raw text.
     /// </summary>

@@ -131,13 +131,17 @@ public sealed class OptionalRunnerLiveTests : IClassFixture<OptionalRunnerLiveTe
 
         // The 00:00 window never ran for this store (this fixture's state is empty), so the 01:00 window produces
         // the day's snapshot, reading up to midnight; the 02:00 window then has nothing to add.
-        var first = await RunAsync(_store.Options(outDir, Midnight.AddHours(1)), "pg_database_size_stats");
+        var firstOptions = _store.Options(outDir, Midnight.AddHours(1));
+        var first = await RunAsync(firstOptions, "pg_database_size_stats");
         Assert.Empty(first.Failed);
         var entry = Assert.Single(first.Entries);
         Assert.Equal("pg_database_size_stats", entry.Table);
         Assert.Equal<DateTime?>(Midnight, entry.ReadTo);
         Assert.Equal<DateTime?>(Midnight.AddHours(-2), entry.ReadFrom);
         Assert.Equal(1, entry.RowCount);
+
+        // The runner does not record the day: the caller does, after the files are published. Publish this run.
+        await ExportRunner.PublishOptionalRunAsync(firstOptions, first, TextWriter.Null, CancellationToken.None);
 
         var second = await RunAsync(_store.Options(outDir, Midnight.AddHours(2)), "pg_database_size_stats");
         Assert.Empty(second.Failed);

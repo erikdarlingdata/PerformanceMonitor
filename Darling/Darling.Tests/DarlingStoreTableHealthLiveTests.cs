@@ -35,6 +35,12 @@ public sealed class DarlingStoreTableHealthLiveTests
         await command.ExecuteNonQueryAsync(ct);
     }
 
+    private static async Task<long> ScalarLongAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 300 };
+        return Convert.ToInt64(await command.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     /* Statistics counters reach the shared stats a moment after the statement that made them, and an ANALYZE that runs
        first is followed by the older modification counts, which reads as stale statistics. Forcing the flush first makes
        the order the one a real store sees. */
@@ -167,10 +173,18 @@ INSERT INTO collect.zz_part SELECT date '2026-01-01' + (g % 85), repeat('p', 100
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #8787 live tests.");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        /* #11180: TimescaleDB's launcher starts a scheduler in every new database, and a scheduler can hold a snapshot across the INSERT's commit.
+           The VACUUM below then cannot remove or freeze anything past that snapshot, marks no page all-visible, and the map reads 0. The scheduler
+           is started here (scheduler: true) so the stop that follows is never sent before the launcher has started it, the order that cannot hang
+           the stop (#7430), and then stopped so nothing in this database holds a snapshot while the test runs. */
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, scheduler: true);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        if (scratch.TimescaleEnabled)
+        {
+            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        }
 
         /* Per-day rates need a counters' start the store knows (#8823): a reset of this test database's own statistics gives one. */
         await ExecAsync(connection, "SELECT pg_stat_reset()", ct);
@@ -183,9 +197,13 @@ INSERT INTO collect.zz_vis SELECT g, repeat('x', 100) FROM generate_series(1, 60
         Assert.True(afterVacuum.RelPages > 100);
         Assert.NotNull(afterVacuum.PctAllVisible);
         Assert.True(afterVacuum.PctAllVisible >= 90, $"pct all visible after vacuum {afterVacuum.PctAllVisible}");
-        /* A plain VACUUM passes over a page whose buffer another process holds pinned at that moment, and leaves it unmarked, so on a busy
-           runner one page can stay off the map (1034 of 1035 seen in CI). The reader still has to report the map's own count. */
-        Assert.InRange(afterVacuum.RelAllVisible, afterVacuum.RelPages - 2, afterVacuum.RelPages);
+        /* The reader has to report the map's own count, which is what this asserts: it equals pg_class.relallvisible read from the same database
+           right after the reader's call. It is not compared with RelPages, because a plain VACUUM passes over a page whose buffer another process
+           holds pinned at that moment and leaves it unmarked, and on a busy runner any number of pages can stay off the map (1034 of 1035 in
+           #9106, 1032 of 1035 in #10990), so no fixed allowance below RelPages is safe. Nothing writes this table between the two reads. */
+        var mapCount = await ScalarLongAsync(connection, "SELECT relallvisible FROM pg_class WHERE oid = 'collect.zz_vis'::regclass", ct);
+        Assert.True(afterVacuum.RelAllVisible == mapCount,
+            $"reader RelAllVisible {afterVacuum.RelAllVisible} differs from pg_class.relallvisible {mapCount} (RelPages {afterVacuum.RelPages})");
 
         await ExecAsync(connection, "UPDATE collect.zz_vis SET payload = payload || 'y'", ct);
         await FlushThenAsync(connection, new[] { "ANALYZE collect.zz_vis" }, ct);
@@ -193,6 +211,18 @@ INSERT INTO collect.zz_vis SELECT g, repeat('x', 100) FROM generate_series(1, 60
         var afterUpdate = Assert.Single(await DarlingStoreTableHealthReader.GetAsync(dataSource, ct), r => r.TableName == "zz_vis");
         Assert.NotNull(afterUpdate.PctAllVisible);
         Assert.True(afterUpdate.PctAllVisible < 10, $"pct all visible after updating every row {afterUpdate.PctAllVisible}");
+
+        /* #11003: after the VACUUM relallvisible is usually close to relpages, so a reader that swapped the two would pass the check above. After
+           the update the two differ widely, so here each reader field has to equal its own pg_class column. PctAllVisible is computed in SQL, so
+           its check does not catch a swap. */
+        var updatedAllVisible = await ScalarLongAsync(connection, "SELECT relallvisible FROM pg_class WHERE oid = 'collect.zz_vis'::regclass", ct);
+        var updatedPages = await ScalarLongAsync(connection, "SELECT relpages FROM pg_class WHERE oid = 'collect.zz_vis'::regclass", ct);
+        Assert.True(updatedAllVisible != updatedPages,
+            $"pg_class.relallvisible {updatedAllVisible} equals pg_class.relpages {updatedPages}, so this check could not tell a swap");
+        Assert.True(afterUpdate.RelAllVisible == updatedAllVisible,
+            $"reader RelAllVisible {afterUpdate.RelAllVisible} differs from pg_class.relallvisible {updatedAllVisible} (pg_class.relpages {updatedPages})");
+        Assert.True(afterUpdate.RelPages == updatedPages,
+            $"reader RelPages {afterUpdate.RelPages} differs from pg_class.relpages {updatedPages} (pg_class.relallvisible {updatedAllVisible})");
 
         /* The churn counters count the update, and the window they cover is named. */
         Assert.True(afterUpdate.TuplesUpdated >= 60000, $"updates {afterUpdate.TuplesUpdated}");
@@ -728,7 +758,10 @@ INSERT INTO collect.zz_sz_plain SELECT g, repeat('x', 200) FROM generate_series(
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         var reference = new System.Collections.Generic.Dictionary<string, (long Total, long Heap, long Index, long Toast, int Chunks)>(StringComparer.Ordinal);
-        await using (var command = new NpgsqlCommand(DarlingStoreTableHealthReader.BuildSql(true), connection) { CommandTimeout = 300 })
+        /* The statement reads relallfrozen only from 18, so the oracle is built for the version this connection reports. */
+        await using var versionCommand = new NpgsqlCommand("SELECT current_setting('server_version_num')::int", connection);
+        var serverVersion = (int)(await versionCommand.ExecuteScalarAsync(ct))!;
+        await using (var command = new NpgsqlCommand(DarlingStoreTableHealthReader.BuildSql(true, serverVersion), connection) { CommandTimeout = 300 })
         await using (var reader = await command.ExecuteReaderAsync(ct))
         {
             while (await reader.ReadAsync(ct))

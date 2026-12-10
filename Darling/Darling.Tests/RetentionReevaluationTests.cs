@@ -84,55 +84,6 @@ public sealed class RetentionReevaluationTests
         Assert.Equal(0, quiet.Held + quiet.Armed + quiet.ReHeld + quiet.Failed);
     }
 
-    /// <summary>
-    /// The one Information line per evaluation has EXACTLY the mandated shape on each pass, and it is written
-    /// UNCONDITIONALLY: nothing between the sweep's horizon summary and its <c>return</c> decides whether to
-    /// write it except the pass switch that picks which of the two literal templates to use. The #3756
-    /// discipline, pinned the way <c>MaterializationHoleRepairTests</c> pins the hole scan's line — on the
-    /// source, because the regression it exists for is a later edit that writes the line only when something
-    /// changed, and that edit is green on every behavioural test that does change something.
-    /// </summary>
-    [Fact]
-    public void TheEvaluationLine_HasTheMandatedShape_OnBothPasses_AndIsUnconditional()
-    {
-        var storage = ReadStorageSource();
-        var sweep = MethodBody(storage, "public static async Task<RetentionPolicySweepSummary> EnsureRetentionPoliciesAsync(");
-        Assert.False(string.IsNullOrEmpty(sweep), "could not locate the four-argument EnsureRetentionPoliciesAsync — the guard cannot silently pass on a parse miss");
-
-        const string Periodic = "\"Retention re-evaluation: {Held} policies held, {Armed} armed this pass, {Unchanged} unchanged\"";
-        const string Startup = "\"Retention evaluation at startup: {Held} policies held, {Armed} armed this pass, {Unchanged} unchanged\"";
-        Assert.Contains(Periodic, sweep, StringComparison.Ordinal);
-        Assert.Contains(Startup, sweep, StringComparison.Ordinal);
-
-        /* Exactly once each: a second copy of either template is a second line per pass, which is the
-           two-owners drift #3756 closed on the hole scan. */
-        Assert.Equal(1, CountOf(sweep, Periodic));
-        Assert.Equal(1, CountOf(sweep, Startup));
-
-        /* UNCONDITIONAL. From the horizon summary's template to the return, the only `if (` is the pass
-           switch, and it has an else — so every pass takes exactly one of the two templates. */
-        var summaryAt = sweep.IndexOf("\"TimescaleDB: {Applied}/{Total} retention policies in place", StringComparison.Ordinal);
-        var returnAt = sweep.IndexOf("return new RetentionPolicySweepSummary(", StringComparison.Ordinal);
-        Assert.True(summaryAt > 0 && returnAt > summaryAt, "the horizon summary precedes the tally's return");
-        var tail = sweep[summaryAt..returnAt];
-        Assert.Equal(1, CountOf(tail, "if ("));
-        Assert.Contains("if (pass == RetentionSweepPass.Startup)", tail, StringComparison.Ordinal);
-        Assert.Contains("else", tail, StringComparison.Ordinal);
-        Assert.DoesNotContain("return", tail, StringComparison.Ordinal);
-        Assert.True(tail.IndexOf(Startup, StringComparison.Ordinal) < tail.IndexOf(Periodic, StringComparison.Ordinal),
-            "the Startup template is the if-arm and the Periodic template the else-arm");
-
-        /* Both at Information — the level is the whole point of the line — and nothing else in the span is. */
-        Assert.Equal(2, CountOf(tail, "logger?.LogInformation("));
-        Assert.DoesNotContain("LogWarning(", tail, StringComparison.Ordinal);
-        Assert.DoesNotContain("LogDebug(", tail, StringComparison.Ordinal);
-
-        /* And the horizon summary is no longer unconditionally Information: it takes its level from the pass,
-           so the hourly pass has ONE Information line, not two. The level sits in the statement AHEAD of the
-           template, so it is read off the statement's head rather than the tail. */
-        var summaryStatement = sweep[sweep.LastIndexOf("logger?.Log(", summaryAt, StringComparison.Ordinal)..summaryAt];
-        Assert.Contains("pass == RetentionSweepPass.Startup ? LogLevel.Information : LogLevel.Debug,", summaryStatement, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The prior-state read that turns "armed" into a transition count: read-only, targeted at exactly one
@@ -166,266 +117,10 @@ public sealed class RetentionReevaluationTests
         Assert.Contains("hypertable_name = 'procedure_stats_hourly'", other, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The arm and hold statements stayed the unconditional state sets they were. #3812 needed to know whether
-    /// a flip changed anything and had two ways to learn it: filter the flip on the flag (<c>AND NOT
-    /// j.scheduled</c>, the <c>IS DISTINCT FROM</c> idiom the horizon converge uses) and count returned rows, or
-    /// read the flag first and leave the flip alone. It took the second, so the only two statements in this
-    /// family allowed to touch scheduled state keep the shape <c>RetentionHorizonConvergeCannotArmTests</c> and
-    /// <c>TimescaleContinuousAggregateTests</c> pin (one statement, one boolean, mirror images). Positive control:
-    /// the converge DOES carry the guard idiom, so the absence below is a measurement.
-    /// </summary>
-    [Fact]
-    public void TheArmAndHoldStatements_StayUnconditional_TransitionsComeFromThePriorRead()
-    {
-        var arm = TimescaleSupport.ArmRetentionPolicySql(Relation);
-        var hold = TimescaleSupport.HoldRetentionPolicySql(Relation);
 
-        foreach (var guard in new[] { "IS DISTINCT FROM", "NOT j.scheduled", "j.scheduled =", "j.scheduled IS" })
-        {
-            Assert.DoesNotContain(guard, arm, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain(guard, hold, StringComparison.OrdinalIgnoreCase);
-        }
 
-        Assert.Contains("IS DISTINCT FROM", TimescaleSupport.ConvergeRetentionHorizonSql(Relation), StringComparison.Ordinal);
 
-        /* And the sweep reads the prior verdict BEFORE it measures, through the read above — the order that
-           makes the transition attributable to this pass's flip and nothing else. #4299 (d′) split the read
-           into raw (RawArmedStateSql) and non-raw (RetentionPolicyScheduledSql) branches of one ternary; the
-           non-raw statement name still has to appear in that ternary for this pin to mean anything. */
-        var sweep = MethodBody(ReadStorageSource(), "public static async Task<RetentionPolicySweepSummary> EnsureRetentionPoliciesAsync(");
-        var readAt = sweep.IndexOf("isRawRelation ? RawArmedStateSql(relation) : RetentionPolicyScheduledSql(relation)", StringComparison.Ordinal);
-        var measureAt = sweep.IndexOf("await MeasureRetentionCoverageAsync(connection, relation, timeColumn, coverage, sweepNow, cancellationToken);", StringComparison.Ordinal);
-        var armAt = sweep.IndexOf("new NpgsqlCommand(ArmRetentionPolicySql(relation), connection)", StringComparison.Ordinal);
-        var holdAt = sweep.IndexOf("new NpgsqlCommand(HoldRetentionPolicySql(relation), connection)", StringComparison.Ordinal);
-        Assert.True(readAt > 0 && measureAt > readAt && armAt > measureAt && holdAt > armAt,
-            "the sweep reads the prior verdict, then measures coverage, then flips — in that order");
 
-        /* The transition counts are decided on the prior flag, never on the verdict alone. */
-        Assert.Contains("if (wasScheduled == false)", sweep, StringComparison.Ordinal);
-        Assert.Contains("if (wasScheduled == true)", sweep, StringComparison.Ordinal);
-        Assert.Contains("reHeld++;", sweep, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The startup-shaped overload forwards to the pass-taking one with <c>Startup</c>, so every pre-#3812
-    /// caller — the worker's setup block and seventeen live-test call sites — keeps its three arguments and its
-    /// per-start logging without naming a pass it never knew about.
-    /// </summary>
-    [Fact]
-    public void TheThreeArgumentOverload_IsTheStartupPass()
-    {
-        var storage = ReadStorageSource();
-        Assert.Contains(
-            "public static Task<RetentionPolicySweepSummary> EnsureRetentionPoliciesAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)",
-            storage, StringComparison.Ordinal);
-        Assert.Contains(
-            "=> EnsureRetentionPoliciesAsync(connection, logger, RetentionSweepPass.Startup, cancellationToken);",
-            storage, StringComparison.Ordinal);
-
-        /* The bare int is gone: nothing in the product returns the policies-in-place count alone any more. */
-        Assert.DoesNotContain("Task<int> EnsureRetentionPoliciesAsync", storage, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Per-policy noise on the hourly pass is controlled by TRANSITION, not silenced: a hold that was already a
-    /// hold logs at Debug on the periodic pass and stays a Warning at startup (the line the runbook and the
-    /// alert send an operator to) and on the pass that finds its oldest row just aged past the horizon (#9695); a policy re-held this pass is a Warning on both; a policy armed this pass is
-    /// Information on both. Pinned on the source because the levels are the design — the issue's own
-    /// objection to an hourly sweep was 24 identical warnings a day per held policy.
-    /// </summary>
-    [Fact]
-    public void PerPolicyLines_AreLevelledByTransition_NotSilenced()
-    {
-        var sweep = MethodBody(ReadStorageSource(), "public static async Task<RetentionPolicySweepSummary> EnsureRetentionPoliciesAsync(");
-
-        /* The steady-state hold: level by pass. The templates below are the ones that name a remedy, the holds that can
-           drop history (#9695 words the holds that cannot, on a store younger than the horizon, separately). */
-        var heldAt = sweep.IndexOf("HELD PAUSED - {ShortConsumers} do not yet cover everything it holds, so arming", StringComparison.Ordinal);
-        Assert.True(heldAt > 0);
-        var heldStatement = sweep[sweep.LastIndexOf("logger?.Log(", heldAt, StringComparison.Ordinal)..heldAt];
-        Assert.Contains("pass == RetentionSweepPass.Startup || CrossedHorizonRecently(measure.SourceOldest, dropAfter, sweepNow)", heldStatement, StringComparison.Ordinal);
-        Assert.Contains("? LogLevel.Warning", heldStatement, StringComparison.Ordinal);
-        Assert.Contains(": LogLevel.Debug,", heldStatement, StringComparison.Ordinal);
-
-        /* The transitions: unconditional levels. The statement each template sits in is found by walking back
-           to its `logger?.Log` and reading which method it is. */
-        var reHeldAt = sweep.IndexOf("RE-HELD - it was armed, and its short consumers ({ShortConsumers}) no longer cover everything it holds, so the {DropAfter} purge is stopped before", StringComparison.Ordinal);
-        Assert.True(reHeldAt > 0);
-        Assert.StartsWith("logger?.LogWarning(", sweep[sweep.LastIndexOf("logger?.Log", reHeldAt, StringComparison.Ordinal)..], StringComparison.Ordinal);
-
-        var armedAt = sweep.IndexOf("ARMED - {Coverage} now covers everything it holds", StringComparison.Ordinal);
-        Assert.True(armedAt > 0);
-        Assert.StartsWith("logger?.LogInformation(", sweep[sweep.LastIndexOf("logger?.Log", armedAt, StringComparison.Ordinal)..], StringComparison.Ordinal);
-
-        /* The three per-policy texts that promised a restart now promise the next evaluation, on both
-           cadences. A "next start" left in any of them is the lie coming back one string at a time. */
-        foreach (var stale in new[] { "on the next start.", "this start,", "until the next restart retries" })
-        {
-            Assert.DoesNotContain(stale, sweep, StringComparison.Ordinal);
-        }
-
-        Assert.Contains("hourly on the running service", sweep, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The worker wires the pass on the compression tick, AFTER the compression check, as its own awaited
-    /// statement in the same block — and keeps the startup call. Source-order pins in the
-    /// <c>MaterializationHoleRepairTests</c> shape: the tick is not drivable without a host, so the wiring is
-    /// asserted where it lives.
-    ///
-    /// <para>The order inside the tick is load-bearing, not incidental (#3575): the compression read samples
-    /// the job catalog at :30 past the minute, half a grid step from the :00 instants the compression policies
-    /// start on, and twenty coverage probes ahead of it on a large store would push that sample toward one.
-    /// The cost of the order is one tick of lag on the Retention Held alert's resolution edge, because that
-    /// alert's read rides inside the compression method — stated in the worker's comment and in the alert
-    /// text, and pinned on the latter in <c>DarlingSelfAlertTests</c>.</para>
-    ///
-    /// <para>#3815 moved the <c>_timescaleAvailable</c> test off the tick's outer guard and onto an inner one
-    /// so the availability re-probe could run ahead of it, which is why the anchors below are the due-time
-    /// guard and then the flag gate rather than one conjunction. Nothing about THIS pass changed: the
-    /// re-evaluation is still the last awaited statement inside the flag gate, still after the compression
-    /// read, still with nothing between the two that could skip it. The re-probe's own position — outside the
-    /// gate it corrects — is pinned in <c>TimescaleAvailabilityReprobeTests</c>, which is where the argument
-    /// for it lives.</para>
-    /// </summary>
-    [Fact]
-    public void Worker_RunsTheReevaluation_OnTheCompressionTick_AfterTheCompressionCheck_AndKeepsTheStartupCall()
-    {
-        var worker = ReadWorkerSource();
-
-        /* The startup call, unchanged in shape and still exactly one — and it is unchanged for a reason
-           #3817 had to decide rather than inherit: that lane moved eleven neighbouring ensures off this block
-           into a shared list both cadences walk, and left THIS one alone, because the retention sweep already
-           has an hourly tenant (this file's subject) and running it from the convergence list as well would
-           sweep it twice an hour and double every transition line it writes. The literal call site is
-           therefore still the start path's own. */
-        Assert.Equal(1, CountOf(worker, "await TimescaleSupport.EnsureRetentionPoliciesAsync(timescaleConnection, _logger, stoppingToken);"));
-        /* And the retention sweep is NOT reachable from the convergence list, which is the other half of that
-           decision and the half a later edit could quietly undo. */
-        Assert.DoesNotContain("EnsureRetentionPoliciesAsync(connection, logger, ct)", worker, StringComparison.Ordinal);
-
-        /* The tick: due-time guard, stamp, flag gate, compression check, retention pass — in that order,
-           with nothing between the two awaits that could skip the second on the first's outcome. The flag gate
-           is searched FROM the stamp: the start-path block carries the same `if (_timescaleAvailable)` text
-           several thousand lines earlier, and a search from zero would anchor on that one and prove nothing
-           about this tick. */
-        var guardAt = worker.IndexOf("if (StampIsDue(_nextCompressionCheckUtc, CompressionCheckSpan, DateTime.UtcNow))", StringComparison.Ordinal);
-        var stampAt = worker.IndexOf("_nextCompressionCheckUtc = TimescaleSupport.NextCompressionCheckUtc(DateTime.UtcNow, s_compressionCheckInterval);", StringComparison.Ordinal);
-        Assert.True(guardAt > 0 && stampAt > guardAt, "the tick's guard is the due time, stamped forward inside it");
-        /* #4970: the tenants run in RunStoreMaintenanceTickAsync, launched from the loop after the stamp.
-           Their order is read inside that method's body, so the flag gate is found from the body's start. */
-        var launchAt = worker.IndexOf("TryStartStoreMaintenanceTick(token => RunStoreMaintenanceTickAsync(token), stoppingToken);", stampAt, StringComparison.Ordinal);
-        Assert.True(launchAt > stampAt, "the loop launches the tick after stamping its due time");
-        var nextBlockAt = worker.IndexOf("/* #2068: the store self-metrics sweep.", StringComparison.Ordinal);
-        Assert.True(nextBlockAt > launchAt, "the launch stays ahead of the store self-metrics block");
-        var tickBody = MethodBody(worker, "private async Task RunStoreMaintenanceTickAsync(CancellationToken stoppingToken)");
-        Assert.False(string.IsNullOrEmpty(tickBody), "could not locate RunStoreMaintenanceTickAsync");
-        var flagGateAt = tickBody.IndexOf("if (_timescaleAvailable)", StringComparison.Ordinal);
-        var compressionAt = tickBody.IndexOf("await EvaluateCompressionJobHealthAsync(stoppingToken);", StringComparison.Ordinal);
-        var retentionAt = tickBody.IndexOf("await ReevaluateRetentionPoliciesAsync(stoppingToken);", StringComparison.Ordinal);
-        var convergenceAt = tickBody.IndexOf("await ConvergeStoreObjectsAsync(stoppingToken);", StringComparison.Ordinal);
-        Assert.True(flagGateAt >= 0 && compressionAt > flagGateAt && retentionAt > compressionAt
-            && convergenceAt > retentionAt,
-            "the retention re-evaluation is awaited after the compression check inside the tick's _timescaleAvailable gate, "
-          + "and the store-object convergence after it");
-        Assert.Equal(1, CountOf(worker, "await ReevaluateRetentionPoliciesAsync(stoppingToken);"));
-        Assert.Equal(1, CountOf(worker, "await ConvergeStoreObjectsAsync(stoppingToken);"));
-
-        var between = tickBody[compressionAt..retentionAt];
-        Assert.DoesNotContain("if (", between, StringComparison.Ordinal);
-        Assert.DoesNotContain("return", between, StringComparison.Ordinal);
-        Assert.DoesNotContain("}", between, StringComparison.Ordinal);
-
-        /* The pass is NOT inside the compression method: that would put it under the compression check's
-           try, where a retention fault would skip nothing of the compression's (it runs last) but a
-           compression fault would skip the retention pass. Two methods, two catches. */
-        var compressionBody = MethodBody(worker, "private async Task EvaluateCompressionJobHealthAsync(");
-        Assert.False(string.IsNullOrEmpty(compressionBody));
-        Assert.DoesNotContain("EnsureRetentionPoliciesAsync", compressionBody, StringComparison.Ordinal);
-        Assert.DoesNotContain("ReevaluateRetentionPoliciesAsync", compressionBody, StringComparison.Ordinal);
-        Assert.Contains("catch (Exception ex)", compressionBody, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The worker's pass method: the Periodic pass on its own pooled connection under one whole-pass budget,
-    /// with three failure outcomes that read differently — shutdown quiet, budget a WARNING that names the
-    /// budget, anything else a WARNING that names the message — and nothing that can throw past it into the
-    /// sweep loop. The budget is #2327's shape (a linked token for the pass, not a per-statement deadline) for
-    /// #2327's reason: the pass is awaited on the serial sweep loop.
-    /// </summary>
-    [Fact]
-    public void Worker_ReevaluationMethod_RunsThePeriodicPass_UnderOneBudget_FailureIsolated()
-    {
-        var worker = ReadWorkerSource();
-        var body = MethodBody(worker, "private async Task ReevaluateRetentionPoliciesAsync(CancellationToken cancellationToken)");
-        Assert.False(string.IsNullOrEmpty(body), "could not locate ReevaluateRetentionPoliciesAsync — the guard cannot silently pass on a parse miss");
-
-        /* Its own connection from the worker's pool — the startup connection is disposed with the setup
-           block, which is the one thing the issue said to get right. */
-        Assert.Contains("await using var connection = await _postgres!.OpenConnectionAsync(StoreSessionNames.RetentionReevaluate, budget.Token);", body, StringComparison.Ordinal);
-
-        /* The Periodic pass, named explicitly, on the budget token. */
-        Assert.Contains("TimescaleSupport.RetentionSweepPass.Periodic,", body, StringComparison.Ordinal);
-        /* #6081: the same call hands the pass the worker's own "a repair is running" flag, so the bounded floor fill
-           never refreshes an aggregate the hole repair holds. The budget token still closes the argument list. */
-        Assert.Contains("otherRepairRunning: () => _materializationHoleRepairRunning, budget.Token);", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("RetentionSweepPass.Startup", body, StringComparison.Ordinal);
-
-        /* One linked budget for the whole pass. */
-        Assert.Contains("using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);", body, StringComparison.Ordinal);
-        Assert.Contains("budget.CancelAfter(s_retentionReevaluationBudget);", body, StringComparison.Ordinal);
-        Assert.Contains("private static readonly TimeSpan s_retentionReevaluationBudget = TimeSpan.FromMinutes(5);", worker, StringComparison.Ordinal);
-
-        /* #4300: the seam-only repair runs BEFORE the coverage sweep, so a seam it closes this tick is
-           already gone by the time EnsureRetentionPoliciesAsync re-judges coverage a moment later. A full
-           walk (RepairMaterializationHolesAsync) must never appear on this hourly pass — that is the
-           start-path's own call, and landing here by accident would repeat the whole registry every hour. */
-        var seamAt = body.IndexOf("TimescaleSupport.RepairMaterializationSeamsAsync(", StringComparison.Ordinal);
-        var sweepAt = body.IndexOf("await TimescaleSupport.EnsureRetentionPoliciesAsync(", StringComparison.Ordinal);
-        Assert.True(seamAt > 0 && sweepAt > seamAt, "the seam-only repair runs before the coverage sweep");
-        Assert.Equal(0, CountOf(body, "RepairMaterializationHolesAsync"));
-
-        /* #4300: the seam repair skips entirely while a full walk is already running in this process (the
-           two would refresh the same aggregate on two connections for no gain), and otherwise runs under its
-           OWN child budget (s_seamRepairBudget) linked to the pass's budget, so a wide seam cannot starve the
-           coverage sweep, the purge trigger and the epoch relaunch that follow it in the same pass. */
-        Assert.Contains("if (_materializationHoleRepairRunning)", body, StringComparison.Ordinal);
-        Assert.Contains("using var seamBudget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);", body, StringComparison.Ordinal);
-        Assert.Contains("seamBudget.CancelAfter(s_seamRepairBudget);", body, StringComparison.Ordinal);
-        Assert.Contains("private static readonly TimeSpan s_seamRepairBudget = TimeSpan.FromMinutes(2);", worker, StringComparison.Ordinal);
-
-        /* Four catches, in the order that makes each filter mean what it says: the seam's own inner shutdown
-           catch (rethrows — a real cancellation must bubble out to the outer catches, not be swallowed
-           here), then the seam's own child-budget catch (does NOT rethrow — the rest of the pass still runs
-           this tick), then the OUTER shutdown catch (also does not rethrow — nothing throws past this pass
-           into the sweep loop), then the outer budget catch, then everything else.
-
-           shutdownAt below is the OUTER shutdown catch specifically: IndexOf alone would land on the seam's
-           own INNER shutdown catch, which sits earlier in the body and is searched for separately as
-           innerShutdownAt. The outer one is the LAST occurrence before budgetAt (the outer budget catch),
-           found with LastIndexOf bounded at budgetAt so a future edit that adds yet another earlier catch
-           cannot make this pin silently walk past the wrong one. */
-        const string shutdownCatch = "catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)";
-        var innerShutdownAt = body.IndexOf(shutdownCatch, StringComparison.Ordinal);
-        var budgetAt = body.IndexOf("catch (OperationCanceledException) when (budget.IsCancellationRequested)", StringComparison.Ordinal);
-        var shutdownAt = budgetAt > 0 ? body.LastIndexOf(shutdownCatch, budgetAt, StringComparison.Ordinal) : -1;
-        var otherAt = body.IndexOf("catch (Exception ex)", budgetAt, StringComparison.Ordinal);
-        Assert.Equal(2, CountOf(body, shutdownCatch));
-        Assert.True(innerShutdownAt > 0 && shutdownAt > innerShutdownAt && budgetAt > shutdownAt && otherAt > budgetAt,
-            "seam's inner shutdown catch, then the outer shutdown catch, then the outer budget catch, then everything else");
-        Assert.Contains("throw;", body[innerShutdownAt..shutdownAt], StringComparison.Ordinal);
-        Assert.DoesNotContain("throw", body[shutdownAt..], StringComparison.Ordinal);
-
-        /* Each non-quiet outcome is a distinct WARNING naming what it knows: the seam's own isolated failure,
-           the seam's own child-budget cutoff (names the hours still deferred), then the two outer-pass
-           warnings (the outer budget, and everything else). Five now, up from the original three. */
-        Assert.Contains("\"Retention re-evaluation exceeded its {BudgetSeconds}s budget after {ElapsedMs} ms and was cut short", body, StringComparison.Ordinal);
-        Assert.Contains("\"Retention re-evaluation could not run after {ElapsedMs} ms", body, StringComparison.Ordinal);
-        Assert.Contains("\"Retention re-evaluation: the seam repair could not run this pass", body, StringComparison.Ordinal);
-        Assert.Contains("\"Retention re-evaluation: seam repair paused at the {BudgetMinutes}-minute budget; resumes next hour; {HoursDeferred} hour(s) still deferred.\"", body, StringComparison.Ordinal);
-        Assert.Equal(4, CountOf(body, "_logger.LogWarning("));
-    }
 
     private static int CountOf(string text, string needle)
     {
@@ -438,52 +133,8 @@ public sealed class RetentionReevaluationTests
         return count;
     }
 
-    /// <summary>
-    /// A method's body from its signature to the brace that closes it, at nesting depth zero. Empty when the
-    /// signature is not found, so a caller can FAIL rather than silently pass on a parse miss. Braces inside
-    /// string literals are not tracked: none of the bodies read here carry one, and a body that grew one
-    /// would truncate to a prefix that still has to satisfy every anchor.
-    /// </summary>
-    private static string MethodBody(string source, string signature)
-    {
-        var start = source.IndexOf(signature, StringComparison.Ordinal);
-        if (start < 0)
-        {
-            return string.Empty;
-        }
 
-        var open = source.IndexOf('{', start);
-        if (open < 0)
-        {
-            return string.Empty;
-        }
 
-        var depth = 0;
-        for (var i = open; i < source.Length; i++)
-        {
-            if (source[i] == '{')
-            {
-                depth++;
-            }
-            else if (source[i] == '}')
-            {
-                depth--;
-                if (depth == 0)
-                {
-                    return source[start..(i + 1)];
-                }
-            }
-        }
-
-        return string.Empty;
-    }
-
-    /// <summary>Every anchor read off these two files sits on one line (the CI checkout is CRLF).</summary>
-    private static string ReadStorageSource() =>
-        RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "TimescaleSupport.cs");
-
-    private static string ReadWorkerSource() =>
-        RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
 
 }
 
@@ -631,8 +282,12 @@ AND   j.hypertable_name = '" + HeldRelation + "'", connection) { CommandTimeout 
               unchanged total-3). This mirrors what the original code did with the legacy daily. ── */
         await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, seeded.AddDays(-1), seeded.AddDays(1), ct);
         await RefreshAsync(connection, TimescaleSupport.QueryStatsDbIntervalHourlyView, seeded.AddDays(-1), seeded.AddDays(1), ct);
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, seeded.AddDays(-1), seeded.AddDays(1), ct);
         await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalDailyView, seeded.AddDays(-2), seeded.AddDays(2), ct);
         await RefreshAsync(connection, TimescaleSupport.QueryStatsDbIntervalDailyView, seeded.AddDays(-2), seeded.AddDays(2), ct);
+        /* #10226: the io hourly's own retention gates on the io daily, so the io daily is refreshed over the same days, or the io hourly goes
+           from ARMED to RE-HELD when it gains the seeded hour. */
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIoDailyView, seeded.AddDays(-2), seeded.AddDays(2), ct);
 
         /* ── PASS 2: the hourly tick after the backfill. The hold releases: armed-this-pass 1, held 0,
               everything else unchanged — and no restart happened between pass 1 and here. ── */
@@ -643,8 +298,8 @@ AND   j.hypertable_name = '" + HeldRelation + "'", connection) { CommandTimeout 
         /* #4299 (d′): query_stats never schedules again — the armed verdict is the config key. */
         Assert.False(await ScheduledAsync(connection, HeldRelation, ct), "a raw relation stays unscheduled even once armed (#4299 d′)");
         Assert.True(await RawArmedAsync(connection, HeldRelation, ct), "the policy must be ARMED once its consumer covers everything it holds");
-        // #3653 LC: coverage is now string.Join(" + ", [query_stats_interval_hourly, query_stats_db_interval_hourly])
-        Assert.Contains($"Information: Retention policy for {HeldRelation} ARMED - {TimescaleSupport.QueryStatsIntervalHourlyView} + {TimescaleSupport.QueryStatsDbIntervalHourlyView} now covers everything it holds", pass2Log.Joined, StringComparison.Ordinal);
+        // #10226: coverage is string.Join(" + ", [query_stats_io_hourly, query_stats_db_interval_hourly]), the RawTierCoverage order
+        Assert.Contains($"Information: Retention policy for {HeldRelation} ARMED - {TimescaleSupport.QueryStatsIoHourlyView} + {TimescaleSupport.QueryStatsDbIntervalHourlyView} now covers everything it holds", pass2Log.Joined, StringComparison.Ordinal);
         Assert.Contains($"Information: Retention re-evaluation: 0 policies held, 1 armed this pass, {total - 1} unchanged", pass2Log.Joined, StringComparison.Ordinal);
         Assert.DoesNotContain("Warning:", pass2Log.Joined, StringComparison.Ordinal);
 

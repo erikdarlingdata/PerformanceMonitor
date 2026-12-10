@@ -7,10 +7,12 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Npgsql;
 using PerformanceMonitor.Darling.Viewer;
 using Darling.Tests;
 using Xunit;
@@ -71,14 +73,91 @@ public sealed class TopQueriesHostHourlyViewerLiveTests
             Assert.Equal(whole, await ViewerPageAsync(viewer, start, end, ct));
         });
 
+    /// <summary>
+    /// #10434: the wide row of every winner comes from the rollup's whole hours too, with raw read only for the edges and the
+    /// zero-interval rows of the whole hours, and the plan flag from one probe per winner. Every group of the window is on the page, so
+    /// every column of every group is compared with the raw page. The seed gives the probe a plan in each place one can sit: in the
+    /// start edge, in an honest row of a whole hour, on a restart row of a whole hour and on the window's end, for the group with no
+    /// hash among them, and plans just outside the window that must not count. Restart rows in a whole hour and in an edge carry
+    /// extremes and the newest execution time, which the rollup's bounds leave out and the raw page keeps.
+    /// </summary>
+    [Fact]
+    public Task TheViewersTopQueries_TakeEveryWinnersRowFromTheRollup_AndEqualTheRawPage_ForEveryGroup() =>
+        WithStoreAsync(async (scratch, connection, start, end, ct) =>
+        {
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            var midStart = new DateTime(start.Year, start.Month, start.Day, start.Hour, 0, 0).AddHours(1);
+            var midEnd = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0);
+
+            /* One row of each group gets a plan, after the build (the rollup holds no plan column, so the build is unchanged by it). */
+            async Task PlanOneRowAsync(string group, DateTime after, DateTime before, string set)
+            {
+                await using var plan = new NpgsqlCommand($"""
+                    UPDATE collect.query_stats SET {set}
+                    WHERE collection_id = (SELECT collection_id FROM collect.query_stats
+                                           WHERE server_id = {ServerId} AND {group} AND collection_time >= $1 AND collection_time <= $2
+                                           ORDER BY collection_time LIMIT 1)
+                    """, connection);
+                plan.Parameters.AddWithValue(after);
+                plan.Parameters.AddWithValue(before);
+                Assert.Equal(1, await plan.ExecuteNonQueryAsync(ct));
+            }
+
+            await PlanOneRowAsync("query_hash = 'H001'", start.AddSeconds(1), midStart.AddSeconds(-1), "query_plan_xml = '<ShowPlanXML/>'");
+            await PlanOneRowAsync("query_hash = 'H002'", midStart.AddHours(3), midStart.AddHours(4), "query_plan_digest = sha256(convert_to('plan2', 'UTF8'))");
+            await PlanOneRowAsync("query_hash IS NULL", midStart.AddHours(5), midStart.AddHours(6), "query_plan_xml_bytes = 123456");
+            await PlanOneRowAsync("query_hash = 'H020' AND sample_interval_seconds = 0", midStart, midEnd.AddSeconds(-1), "query_plan_xml = '<ShowPlanXML/>'");
+            await PlanOneRowAsync("query_hash = 'H010'", end, end, "query_plan_xml = '<ShowPlanXML/>'");
+            await PlanOneRowAsync("query_hash = 'H006'", start, start, "query_plan_xml = '<ShowPlanXML/>'");
+            await PlanOneRowAsync("query_hash = 'H009'", end.AddSeconds(1), end.AddHours(1), "query_plan_xml = '<ShowPlanXML/>'");
+
+            /* Restart rows with extremes: one in a whole hour (H014) and one in the end edge (H016), each holding its group's lowest and
+               highest bounds and its newest execution time. An honest row in the end edge holds H017's highest elapsed time. A restart row
+               leaves the ledger's count alone, so the hours stay built. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"""
+                INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash,
+                                                 delta_execution_count, delta_worker_time, delta_elapsed_time, min_dop, max_dop, min_worker_time, max_worker_time,
+                                                 min_elapsed_time, max_elapsed_time, max_grant_kb, max_used_threads, last_execution_time, sample_interval_seconds)
+                VALUES (916440000001, $1, {ServerId}, '{ServerName}', 'db2', 'H014', 0, 0, 0, 0, 64, 0, 77777777, 0, 77777777, 7777777, 77, $2, 0),
+                       (916440000002, $3, {ServerId}, '{ServerName}', 'db1', 'H016', 0, 0, 0, 0, 65, 0, 66666666, 0, 66666666, 6666666, 66, $4, 0),
+                       (916440000003, $3, {ServerId}, '{ServerName}', 'db2', 'H017', 1, 1, 1, 1, 1, 1, 1, 1, 88888888, 1, 1, $4, 600)
+                """, midStart.AddHours(7).AddMinutes(3), end.AddHours(5), midEnd.AddMinutes(3), end.AddHours(6));
+
+            var routed = await viewer.GetTopQueriesByCpuAsync(ServerId, start, end, 60, null, null, ct);
+            var routedJson = PageJson(routed);
+            Assert.Equal(39, routed.Count);
+            foreach (var (hash, planned) in new[] { ("H001", true), ("H002", true), ("", true), ("H020", true), ("H010", true), ("H006", false), ("H009", false), ("H012", false) })
+            {
+                Assert.True(routed.Single(r => r.QueryHash == hash).HasQueryPlan == planned, $"{(hash.Length == 0 ? "the group with no hash" : hash)}: has_query_plan should be {planned}");
+            }
+
+            Assert.Equal(77777777L, routed.Single(r => r.QueryHash == "H014").MaxCpuUs);
+            Assert.Equal(end.AddHours(5), routed.Single(r => r.QueryHash == "H014").LastExecutionTime);
+            Assert.Equal(65, routed.Single(r => r.QueryHash == "H016").MaxDop);
+            Assert.Equal(88888888L, routed.Single(r => r.QueryHash == "H017").MaxElapsedUs);
+
+            /* The rollup must be what built the rows: a bound changed in it shows on the routed page, in that group only. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                $"UPDATE collect.query_stats_host_hourly SET max_worker_time = 55555555 WHERE server_id = {ServerId} AND query_hash = 'H012' AND bucket = $1", midStart.AddHours(2));
+            var altered = await viewer.GetTopQueriesByCpuAsync(ServerId, start, end, 60, null, null, ct);
+            Assert.Equal(55555555L, altered.Single(r => r.QueryHash == "H012").MaxCpuUs);
+            Assert.Equal(PageJson(routed.Where(r => r.QueryHash != "H012")), PageJson(altered.Where(r => r.QueryHash != "H012")));
+
+            /* With the build rows gone the read is the raw statement, and its page is the page the rollup built before it was altered. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_stats_host_hourly_built");
+            Assert.Equal(routedJson, PageJson(await viewer.GetTopQueriesByCpuAsync(ServerId, start, end, 60, null, null, ct)));
+        });
+
     /// <summary>The Viewer's Top Queries page as JSON, every column of every row, in page order.</summary>
-    private static async Task<string> ViewerPageAsync(ViewerDataService viewer, DateTime start, DateTime end, CancellationToken ct)
+    private static async Task<string> ViewerPageAsync(ViewerDataService viewer, DateTime start, DateTime end, CancellationToken ct) =>
+        PageJson(await viewer.GetTopQueriesByCpuAsync(ServerId, start, end, 5, null, null, ct));
+
+    /// <summary>Rows of the Viewer's Top Queries page as JSON, every plain column of every row (the row also carries a tag-label member that is not data).</summary>
+    private static string PageJson(IEnumerable<ViewerQueryStatsRow> rows)
     {
-        /* Every plain column of every row (the row also carries a tag-label member that is not data). */
         var columns = typeof(ViewerQueryStatsRow).GetProperties()
             .Where(p => (Nullable.GetUnderlyingType(p.PropertyType) ?? p.PropertyType) is { } t && (t.IsPrimitive || t == typeof(string) || t == typeof(DateTime) || t == typeof(decimal)))
             .ToArray();
-        var rows = await viewer.GetTopQueriesByCpuAsync(ServerId, start, end, 5, null, null, ct);
         return JsonSerializer.Serialize(rows.Select(r => columns.ToDictionary(c => c.Name, c => c.GetValue(r))));
     }
 }

@@ -35,13 +35,18 @@ namespace PerformanceMonitor.Analysis;
 ///
 /// <para><b>There is no change table.</b> The issue text speaks of <c>server_config_changes</c> rows; no such
 /// table exists on either SKU. <c>server_config</c> is an APPEND-ONLY snapshot table that the config
-/// collector fills ON CONNECT (<c>CollectorScheduleDefaults["server_config"]</c> is frequency 0, both
-/// SKUs), and a "change" is what <c>ConfigChangeDiff.DiffServerConfigChanges</c> derives from two
+/// collector checks hourly by default (#11009, <c>CollectorScheduleDefaults["server_config"]</c>, both
+/// SKUs) and writes only when a setting changed or the newest stored capture is a day old (a full write
+/// every run when scheduled at 0 or daily or slower), and a "change" is what <c>ConfigChangeDiff.DiffServerConfigChanges</c> derives from two
 /// consecutive snapshots. Two consequences are load-bearing and both are disclosed on the fact:</para>
 /// <list type="bullet">
 ///   <item><description>The change TIME the snapshot can give is the capture that first OBSERVED the new
 ///   value, not the moment <c>RECONFIGURE</c> ran. The real change landed somewhere between the previous
-///   capture and this one — <see cref="MetaObservationGapHours"/> is that span, and when it exceeds the
+///   capture and this one — <see cref="MetaObservationGapHours"/> is that span (#11030: on Darling the previous
+///   capture is the newest observation of the old value, which includes a successful hourly check that stored nothing
+///   because no value moved, so a change found after a quiet day reports about the hour since that check, not the
+///   day since the last stored capture; the services pass those check times in with the capture times, and Lite,
+///   which stores every check, has none to add), and when it exceeds the
 ///   before-window the "before" half may already include the new value. On that anchor the finding says
 ///   "first observed at", never "changed at". <b>#3740 adds the clock the snapshot lacks</b>: the default
 ///   trace records the error-log line <c>sp_configure</c> writes at the instant of the change (msg 15457,
@@ -315,6 +320,9 @@ public static class ConfigChangeAttribution
     public const string MetaEarlierEventsInWindow = "earlier_change_events_in_window";
     /// <summary>1 when the compare could not run (both collections threw); the fact still records the change.</summary>
     public const string MetaCompareUnavailable = "compare_unavailable";
+    /// <summary>1 when the pass stopped the compare because its time budget ended (#9879), beside
+    /// <see cref="MetaCompareUnavailable"/>. Absent on every other fact.</summary>
+    public const string MetaCompareLeftOutForTime = "compare_left_out_for_time";
     /// <summary>Keys the compare banded (present on either side).</summary>
     public const string MetaComparedKeys = "compared_keys";
     public const string MetaWorse = "worse";
@@ -753,6 +761,8 @@ public static class ConfigChangeAttribution
     /// <paramref name="anchor"/> is the trace's answer to WHEN (#3740) or null for the observation anchor;
     /// <paramref name="windows"/> must have been computed over <see cref="AnchorTime"/> of the same pair,
     /// so the fact's change time and the compare's halves are one instant.
+    /// <paramref name="compareLeftOutForTime"/> says a null <paramref name="compare"/> is one the pass's time budget
+    /// stopped (#9879), not one that failed, and the card words it so.
     /// </summary>
     public static Fact BuildFact(
         int serverId,
@@ -762,7 +772,8 @@ public static class ConfigChangeAttribution
         ComparisonResult? compare,
         WindowCoverage? beforeCoverage,
         WindowCoverage? afterCoverage,
-        TraceAnchor? anchor = null)
+        TraceAnchor? anchor = null,
+        bool compareLeftOutForTime = false)
     {
         ArgumentNullException.ThrowIfNull(change);
         ArgumentNullException.ThrowIfNull(windows);
@@ -786,6 +797,8 @@ public static class ConfigChangeAttribution
             [MetaCompareUnavailable] = compare is null ? 1 : 0,
         };
 
+        if (compareLeftOutForTime && compare is null)
+            metadata[MetaCompareLeftOutForTime] = 1;
         if (beforeCoverage is not null)
             metadata[MetaBeforeCoverageFraction] = beforeCoverage.Fraction;
         if (afterCoverage is not null)

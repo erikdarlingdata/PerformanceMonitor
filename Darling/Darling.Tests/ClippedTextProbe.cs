@@ -152,6 +152,32 @@ internal static class ClippedTextProbe
         return found;
     }
 
+    /// <summary>
+    /// <see cref="ClippedHeaders"/> for every column of <paramref name="grid"/>, not only the ones in its viewport (#10111): a grid with column
+    /// virtualization has no header for a column past the edge, so the grid is scrolled sideways one viewport at a time and each stop is read.
+    /// </summary>
+    internal static List<string> ClippedHeadersAcrossScroll(DataGrid grid, Window window)
+    {
+        var found = new List<string>();
+        var scroller = grid.Template?.FindName("DG_ScrollViewer", grid) as ScrollViewer;
+        var offset = 0.0;
+
+        while (true)
+        {
+            scroller?.ScrollToHorizontalOffset(offset);
+            Settle(window);
+            found.AddRange(ClippedHeaders(grid).Where(c => !found.Contains(c)));
+
+            /* ScrollableWidth is read each stop: realizing an auto-width column can widen it. */
+            if (scroller is null || scroller.ViewportWidth < 1 || offset >= scroller.ScrollableWidth)
+            {
+                return found;
+            }
+
+            offset += scroller.ViewportWidth;
+        }
+    }
+
     internal static string Describe(List<string> clipped) =>
         string.Join(Environment.NewLine, clipped.Select(c => c.Length > 160 ? c[..160] + "..." : c));
 }

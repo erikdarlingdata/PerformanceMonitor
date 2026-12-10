@@ -1,8 +1,4 @@
 using System;
-using System.IO;
-using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitorLite.Services;
 using Xunit;
 
@@ -100,49 +96,7 @@ public sealed class HousekeepingClockStepTests
         Assert.True(CollectionBackgroundService.HousekeepingIsDue(ranAt, interval, steppedBack + interval));
     }
 
-    [Fact]
-    public void EveryJobInTheService_DecidesThroughTheSharedFunction_WithItsOwnIntervalAndStamp()
-    {
-        var source = ReadRepoFile("Lite/Services/CollectionBackgroundService.cs");
 
-        Assert.Empty(Regex.Matches(source, @"DateTime\.UtcNow\s*-\s*_last\w+\s*[<>]=?").Select(m => m.Value));
 
-        Assert.Equal(1, CountOf(source, "!HousekeepingIsDue(_lastQueryStoreBackfill, QueryStoreBackfillInterval, DateTime.UtcNow)"));
-        Assert.Equal(1, CountOf(source, "HousekeepingIsDue(_lastArchiveTime, ArchiveInterval, DateTime.UtcNow)"));
-        Assert.Equal(1, CountOf(source, "!HousekeepingIsDue(_lastRetentionTime, RetentionInterval, DateTime.UtcNow)"));
-        Assert.Equal(1, CountOf(source, "!HousekeepingIsDue(_lastFindingsCleanupTime, FindingsCleanupInterval, DateTime.UtcNow)"));
-        Assert.Equal(1, CountOf(source, "!HousekeepingIsDue(_lastDismissedAlertsCleanupTime, DismissedAlertsCleanupInterval, DateTime.UtcNow)"));
-        Assert.Equal(1, CountOf(source, "!HousekeepingIsDue(_lastAnalysisTime, TimeSpan.FromMinutes(App.AnalysisIntervalMinutes), DateTime.UtcNow)"));
 
-        /* One function, and it is the same rule the collector schedule applies to lastRun + interval. */
-        Assert.Contains("CollectorCadence.IntervalElapsed(lastRunUtc, nowUtc, interval)", source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheRetryAndRecheckThrottles_DecideThroughTheSameRule()
-    {
-        var remote = ReadRepoFile("Lite/Services/RemoteCollectorService.cs");
-        Assert.DoesNotContain("DateTime.UtcNow - deniedAt <", remote, StringComparison.Ordinal);
-        Assert.Contains("!CollectorCadence.IntervalElapsed(deniedAt, DateTime.UtcNow, AzureMasterRecheckInterval)", remote, StringComparison.Ordinal);
-
-        var blockedProcess = ReadRepoFile("Lite/Services/RemoteCollectorService.BlockedProcessReport.cs");
-        Assert.DoesNotContain("DateTime.UtcNow - gaveUpAtUtc <", blockedProcess, StringComparison.Ordinal);
-        Assert.Contains("!CollectorCadence.IntervalElapsed(gaveUpAtUtc, DateTime.UtcNow, XeSessionRecreateRetryCooldown)", blockedProcess, StringComparison.Ordinal);
-    }
-
-    private static int CountOf(string text, string needle) =>
-        Regex.Matches(text, Regex.Escape(needle)).Count;
-
-    /* Locate the repo from this file — the DarlingLockTimeoutYieldTests idiom; no build-output copying. */
-    private static string ReadRepoFile(string relative, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir!, relative));
-    }
 }

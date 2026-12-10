@@ -27,6 +27,7 @@ namespace Lite.Tests;
 /// Behaviour pins for Lite's query-tag MCP tools (#5991) over a real DuckDB: the write gate, the shared refusal code,
 /// a hash assignment shown by the list, the delete confirmation, and the rule test over seeded sightings.
 /// </summary>
+[Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public sealed class McpQueryTagToolTests : IClassFixture<SharedDuckDbFixture>
 {
     private static readonly string[] s_writes =

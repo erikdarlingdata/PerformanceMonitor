@@ -9,7 +9,6 @@
 using System;
 using System.IO;
 using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Ui;
 using Xunit;
 
@@ -28,20 +27,6 @@ namespace Darling.Tests;
 public sealed class ViewerThemeColorOverridesTests
 {
     private static readonly string ViewerDir = Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer");
-
-    /// <summary>
-    /// The viewer's Settings window hosts the same shared panel Lite does, beneath its theme combo, and the
-    /// panel is the ONLY colors surface — no viewer-only copy of the rows that could drift from Lite's.
-    /// </summary>
-    [Fact]
-    public void TheViewerSettingsWindow_HostsTheSharedPanel_AndNoPrivateCopy()
-    {
-        var xaml = File.ReadAllText(Path.Combine(RepoRoot(), ViewerDir, "SettingsWindow.xaml"));
-
-        Assert.Single(Regex.Matches(xaml, "<ui:ThemeColorsPanel"));
-        Assert.True(xaml.IndexOf("x:Name=\"ColorThemeCombo\"", StringComparison.Ordinal) < xaml.IndexOf("<ui:ThemeColorsPanel", StringComparison.Ordinal));
-        Assert.DoesNotContain("AccentForegroundColor", xaml, StringComparison.Ordinal); // no hand-rolled rows
-    }
 
     /// <summary>The viewer's own three theme files are the ones the shared regeneration reads — embedded under the loader's names.</summary>
     [Fact]

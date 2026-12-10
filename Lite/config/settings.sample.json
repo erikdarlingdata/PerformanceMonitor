@@ -136,6 +136,17 @@
   "alert_instance_restarted_enabled": true,
   "alert_memory_dumps_enabled": true,
 
+  // ---- Severe Error (#8890): off by default. Pages on a new error_reported of severity 20+ or error 823/824 ----
+  "alert_severe_error_enabled": false,
+
+  // ---- Wait Pile-up (#10153): off by default. Pages when at least the warning number of active user requests sit on the
+  // same wait type in every query snapshot collection of the window (minutes, 3-60); Critical at the critical number.
+  // Lock waits (LCK_M_*) are not counted: the Blocking alert covers them.
+  "alert_wait_pileup_enabled": false,
+  "alert_wait_pileup_warning_requests": 10,
+  "alert_wait_pileup_critical_requests": 20,
+  "alert_wait_pileup_window_minutes": 5,
+
   // ---- Disk: WARNING tier, then the CRITICAL floors (#2107) ----------------------------
   // Both tiers are OR'd within themselves: whichever of percent/GB trips first wins, which
   // is what keeps the thresholds sane across a 200 GB volume and a 20 TB one.
@@ -159,6 +170,7 @@
   // ---- Agent jobs -------------------------------------------------------------------------
   "alert_long_running_job_enabled": true,
   "alert_long_running_job_multiplier": 3,     // x the job's own average runtime
+  "alert_long_running_job_max_minutes": 0,    // minutes, 0 = off; only jobs with at least one successful run in the last 30 days
   "alert_failed_job_enabled": true,
   "alert_failed_job_lookback_minutes": 60,    // clamped 1-1440
 

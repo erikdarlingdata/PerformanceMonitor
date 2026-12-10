@@ -144,6 +144,55 @@ public sealed class QueryStatsHostHourlyLiveTests
     }
 
     /// <summary>
+    /// #9993: a tick given a build pacer hands it every hour it builds, after that hour has committed, and the rollup still equals raw. The
+    /// catch-up ticks build under the retention purge's pacer through this seam.
+    /// </summary>
+    [Fact]
+    public async Task ATickWithABuildPacer_HandsItEachBuiltHourAfterTheCommit_AndTheRollupEqualsRaw()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #9164 host hourly live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        await EnableServersAsync(connection, ct);
+        var seeder = new RawSeeder(connection, ct);
+        foreach (var hour in new[] { Hour8, Hour9, Hour10 })
+        {
+            await seeder.SeedHourAsync(ServerId, hour);
+        }
+
+        await QueryStatsLedgerSeed.SeedAsync(connection, Hour8, Hour10.AddHours(1), ct);
+
+        /* The count is read on the test's own connection, so it sees an hour only once the build's transaction has committed. */
+        var builtAtEachCharge = new List<long>();
+        var watcher = new SliceWatcher(async () =>
+            builtAtEachCharge.Add(await ScalarAsync<long>(connection, "SELECT count(*) FROM collect.query_stats_host_hourly_built", ct)));
+        var factoryCalls = 0;
+        var result = await QueryStatsHostHourly.RunTickAsync(
+            postgres, TickNow, RetentionDays, NullLogger.Instance, ct, pacerFactory: null,
+            buildPacerFactory: _ =>
+            {
+                factoryCalls++;
+                return Task.FromResult<IBatchWalPacer?>(watcher);
+            });
+
+        Assert.Equal(0, result.Failed);
+        Assert.True(result.HoursBuilt >= 3, $"the tick built {result.HoursBuilt} hour(s)");
+        Assert.Equal(1, factoryCalls);
+
+        /* One charge for each built hour, and each charge finds more committed hours than the one before it. */
+        Assert.Equal(result.HoursBuilt, builtAtEachCharge.Count);
+        Assert.True(builtAtEachCharge[0] > 0);
+        Assert.All(builtAtEachCharge.Zip(builtAtEachCharge.Skip(1)), pair => Assert.True(pair.Second > pair.First));
+        Assert.True(await AssertRollupEqualsRawAsync(connection, ct) > 0);
+    }
+
+    /// <summary>
     /// The distinct texts of a range, taken as the distinct union of the hours' <c>digests</c>, equal the raw statement's distinct text
     /// count over the same hours, for the whole server and for each group, including a text that appears in two hours and one that only
     /// a zero-interval row carries.
@@ -677,6 +726,44 @@ WHEN (OLD.bucket = '2026-08-01 01:00'::timestamp) EXECUTE FUNCTION collect.fail_
             Assert.Null(next.PruneFailure);
             Assert.Equal(2L * 2 * RowsPerServerHour, next.RowsRemoved);
             Assert.Equal(0L, await ScalarAsync<long>(connection, "SELECT count(*) FROM collect.query_stats_host_hourly WHERE bucket < @b", ct, ("b", Hour8)));
+        });
+
+    /// <summary>
+    /// #10012: the summary line of a tick that builds hours names the oldest and newest hour it built. A tick that builds none logs a line that
+    /// names no hour.
+    /// </summary>
+    [Fact]
+    public Task ATickThatBuildsHours_NamesTheOldestAndNewestHourItBuilt() =>
+        WithStoreAsync(tiered: false, async (scratch, connection, ct) =>
+        {
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var seeder = new RawSeeder(connection, ct);
+            foreach (var serverId in new[] { ServerId, OtherServerId })
+            {
+                await seeder.SeedHourAsync(serverId, Hour9);
+                await seeder.SeedHourAsync(serverId, Hour10);
+            }
+
+            await QueryStatsLedgerSeed.SeedAsync(connection, Hour8, Hour10.AddHours(1), ct);
+
+            // One day of retention plans fewer hours than MaxHoursPerTick, so this tick builds every due hour and the next one is idle.
+            const int WindowDays = 1;
+            var logger = new CapturingTestLogger();
+            var result = await QueryStatsHostHourly.RunTickAsync(postgres, TickNow, WindowDays, logger, ct);
+
+            Assert.Equal(0, result.Failed);
+            Assert.True(result.HoursBuilt > 0);
+            var oldest = await ScalarAsync<DateTime>(connection, "SELECT min(bucket) FROM collect.query_stats_host_hourly_built", ct);
+            var newest = await ScalarAsync<DateTime>(connection, "SELECT max(bucket) FROM collect.query_stats_host_hourly_built", ct);
+            var summary = logger.Lines.Single(l => l.StartsWith("Information:", StringComparison.Ordinal) && l.Contains("host hourly rollup: built", StringComparison.Ordinal));
+            Assert.Contains($"({oldest:yyyy-MM-dd HH}:00 to {newest:yyyy-MM-dd HH}:00)", summary, StringComparison.Ordinal);
+
+            var idle = new CapturingTestLogger();
+            var next = await QueryStatsHostHourly.RunTickAsync(postgres, TickNow, WindowDays, idle, ct);
+
+            Assert.Equal(0, next.HoursBuilt);
+            var idleSummary = idle.Lines.Single(l => l.StartsWith("Information:", StringComparison.Ordinal) && l.Contains("host hourly rollup: built", StringComparison.Ordinal));
+            Assert.Contains("built 0 hour(s) for ", idleSummary, StringComparison.Ordinal);
         });
 
     /// <summary>

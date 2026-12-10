@@ -21,6 +21,7 @@ column_stats,collected,yes,current column statistics density rows
 column_stats_runs,collected,yes,
 column_stats_state,internal,no,column statistics progress
 cpu_scheduler_stats,collected,yes,
+cpu_utilization_hourly,derived,derived,hourly SQL Server CPU rollup kept 396 days (30 day chunks hold data up to 426 days)
 cpu_utilization_stats,collected,yes,
 darling_schema_version,internal,no,store migration versions
 database_config,collected,yes,
@@ -71,6 +72,7 @@ object_usage_runs,derived,derived,spans over which each index was present
 object_usage_snapshots,derived,derived,per-snapshot facts that get_object_usage reads
 oversized_plan_backlog,internal,no,queue of oversized plans
 oversized_plan_backlog_drops,internal,no,plans dropped from the queue
+overview_baseline_entries,derived,derived,stored Overview baselines per server and metric and day
 perfmon_interval_baseline,derived,derived,rollup view
 perfmon_stats,collected,yes,
 pg_autovacuum_stats,collected,yes,
@@ -78,6 +80,7 @@ pg_blocking_edges,collected,yes,
 pg_buffer_usage,collected,yes,
 pg_column_stats,collected,yes,
 pg_cpu_utilization,collected,yes,
+pg_cpu_utilization_hourly,derived,derived,hourly PostgreSQL CPU rollup kept 396 days (30 day chunks hold data up to 426 days)
 pg_database_size_stats,collected,yes,
 pg_database_stats,collected,yes,
 pg_deadlocks,collected,yes,
@@ -112,16 +115,23 @@ plan_regression_block,derived,derived,per-block plan regression sums
 plan_regression_block_built,internal,no,which blocks are built
 plan_regression_daily,derived,derived,per-day plan regression summary
 plan_regression_daily_built,internal,no,which days are built
+procedure_plan_locator,derived,derived,newest plan row per server and sql_handle
+procedure_plan_locator_state,internal,no,locator catch-up mark
 procedure_stats,collected,yes,
 procedure_stats_daily,derived,derived,rollup view
 procedure_stats_hour_ledger,internal,no,hours already folded into the rollup
 procedure_stats_hour_ledger_state,internal,no,ledger progress
 procedure_stats_hourly,derived,derived,rollup view
 procedure_stats_interval_daily,derived,derived,rollup view
+procedure_stats_interval_hour_counts,derived,derived,sample count per server and hour of the interval hourly rollup
 procedure_stats_interval_hourly,derived,derived,rollup view
+procedure_stats_io_daily,derived,derived,rollup view
+procedure_stats_io_hour_counts,derived,derived,sample count per server and hour of the io hourly rollup
 procedure_stats_io_hourly,derived,derived,rollup view
 procedure_stats_totals,derived,derived,per-collection totals of procedure_stats
 pvs_stats,collected,yes,
+query_heatmap_hourly,derived,derived,hourly Query Heatmap cells built from query_stats
+query_heatmap_hourly_built,internal,no,which hours are built
 query_plan_dim,collected,yes,query plan text shared by the Query Store rows
 query_plan_dim_seen,internal,no,liveness stamp of each stored query plan
 query_snapshots,collected,yes,
@@ -140,7 +150,10 @@ query_stats_hour_ledger,internal,no,hours already folded into the rollup
 query_stats_hour_ledger_state,internal,no,ledger progress
 query_stats_hourly,derived,derived,rollup view
 query_stats_interval_daily,derived,derived,rollup view
+query_stats_interval_hour_counts,derived,derived,sample count per server and hour of the interval hourly rollup
 query_stats_interval_hourly,derived,derived,rollup view
+query_stats_io_daily,derived,derived,rollup view
+query_stats_io_hour_counts,derived,derived,sample count per server and hour of the io hourly rollup
 query_stats_io_hourly,derived,derived,rollup view
 query_store_closed_day_built,internal,no,which days of the Query Store closed-day rollups are built
 query_store_closed_day_tick,internal,no,when the closed-day rollups last looked for new rows
@@ -172,6 +185,7 @@ query_store_interval_wide_pending,internal,no,rows waiting to be applied
 query_store_plan_map,internal,no,plan key cache
 query_store_self_keys,internal,no,keys of the monitor own Query Store statements
 query_store_self_keys_state,internal,no,progress
+query_store_slicer_hour_rollup,derived,derived,hourly Query Store slicer sums by server
 query_store_slicer_hourly,derived,derived,hourly Query Store slicer sums by query
 query_store_stats,collected,yes,
 query_store_stats_corrected_daily,derived,derived,rollup view
@@ -188,12 +202,15 @@ query_store_top_daily_built,internal,no,which days are built
 query_store_top_hourly,derived,derived,per-hour top Query Store statements
 query_store_watermarks,internal,no,Query Store read progress
 query_store_watermarks_coverage,internal,no,Query Store read coverage
+query_tag_sighting_stamps,collected,yes,last time a tag sighting that is still being seen was seen (nothing rebuilds it)
 query_tag_sightings,derived,derived,tag map built from collected rows
+query_tag_sightings_slim,collected,yes,short form of an aged-out tag sighting kept until its usage ages out (nothing rebuilds it)
 query_text_dim,collected,yes,query text shared by the Query Store rows
 query_text_dim_seen,internal,no,liveness stamp of each stored query text
 raw_chunk_interval_reconcile_runs,internal,no,chunk interval migration history
 raw_chunk_interval_rung_history,internal,no,chunk interval migration history
 read_latency,internal,no,read latency telemetry
+resource_governor_stats,collected,yes,one row per workload group (the pool columns repeat on every group row of the pool so take them once per pool and collection)
 running_jobs,collected,yes,
 schema_capture_passes,collected,yes,
 schema_capture_state,internal,no,schema capture progress

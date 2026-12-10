@@ -119,9 +119,10 @@ public sealed class TimescaleContinuousAggregateTests
     [Fact]
     public void ContinuousAggregatePolicy_IsTheConservativeHourlyShape_Idempotent()
     {
-        var sql = TimescaleSupport.AddHourlyRefreshPolicySql(TimescaleSupport.QueryStatsIntervalHourlyView);
+        /* #10226: the query interval hourly is frozen and carries no refresh policy; its io hourly is the refreshed one. */
+        var sql = TimescaleSupport.AddHourlyRefreshPolicySql(TimescaleSupport.QueryStatsIoHourlyView);
 
-        Assert.Contains("add_continuous_aggregate_policy('collect.query_stats_interval_hourly'", sql, StringComparison.Ordinal);
+        Assert.Contains("add_continuous_aggregate_policy('collect.query_stats_io_hourly'", sql, StringComparison.Ordinal);
         Assert.Contains("end_offset => INTERVAL '1 hour'", sql, StringComparison.Ordinal);
         Assert.Contains("schedule_interval => INTERVAL '1 hour'", sql, StringComparison.Ordinal);
         Assert.Contains("if_not_exists => true", sql, StringComparison.Ordinal);
@@ -201,13 +202,15 @@ public sealed class TimescaleContinuousAggregateTests
            — and the seven baseline aggregates. Twelve of them light; the heaviest is answered by identity. */
         /* #5329 appended the two io hourlies: eight registered hourly rollups, fifteen hourly refreshes, fourteen
            of them light. */
-        Assert.Equal(8, TimescaleSupport.HourlyAggregates.Length);
+        /* #10226 froze the query and procedure interval hourlies: six registered hourly rollups, thirteen hourly
+           refreshes, eleven of them light. */
+        Assert.Equal(6, TimescaleSupport.HourlyAggregates.Length);
         Assert.Equal(7, TimescaleSupport.BaselineAggregates.Length);
         /* #8053: one of the fifteen is built from another hourly (the corrected Query Store hourly, from the
            interval hourly) and takes the hour's tail rather than a light position, so thirteen are light. */
-        Assert.Equal(15, TimescaleSupport.HourlyRefreshPhaseOrder.Count);
+        Assert.Equal(13, TimescaleSupport.HourlyRefreshPhaseOrder.Count);
         Assert.Single(HourlyRefreshLineage.HierarchicalPairs());
-        Assert.Equal(13, TimescaleSupport.LightHourlyRefreshCount);
+        Assert.Equal(11, TimescaleSupport.LightHourlyRefreshCount);
 
         var phases = TimescaleSupport.HourlyRefreshPhaseOrder
             .Select(TimescaleSupport.RefreshPhaseMinutesFor)
@@ -267,8 +270,9 @@ public sealed class TimescaleContinuousAggregateTests
         Assert.Equal(slots.Length, slots.Distinct().Count());
 
         /* UTC, not the session time zone: a bare date_trunc('hour', now()) lands off-grid on the half-hour and
-           quarter-hour zones, which is a store-wide silent skew rather than a local oddity. */
-        var anchored = TimescaleSupport.AddHourlyRefreshPolicySql(TimescaleSupport.QueryStatsIntervalHourlyView);
+           quarter-hour zones, which is a store-wide silent skew rather than a local oddity. The query io hourly
+           carries the policy the frozen interval hourly does not. */
+        var anchored = TimescaleSupport.AddHourlyRefreshPolicySql(TimescaleSupport.QueryStatsIoHourlyView);
         Assert.Contains("now() AT TIME ZONE 'UTC'", anchored, StringComparison.Ordinal);
         Assert.DoesNotContain("date_trunc('hour', now())", anchored, StringComparison.Ordinal);
     }
@@ -484,10 +488,12 @@ public sealed class TimescaleContinuousAggregateTests
            rollups (query-grain and per-database) and the query_stats baseline — the widest contention group
            on the grid after the legacy trio left the phase grid at LC, every one on its own minute. */
         /* Four since #5329: query_stats_io_hourly joins the two interval-honest rollups and the baseline. */
-        Assert.Equal(4, sourceOf.Count(kv => string.Equals(kv.Value, "query_stats", StringComparison.Ordinal)));
+        /* Three since #10226 froze the query interval hourly: the io hourly, the per-database interval rollup and the baseline. */
+        Assert.Equal(3, sourceOf.Count(kv => string.Equals(kv.Value, "query_stats", StringComparison.Ordinal)));
         /* procedure_stats has ONE consumer since A6: only ProcedureStatsIntervalHourlyView (the legacy left the grid). */
         /* Two since #5329: procedure_stats_io_hourly sits beside it. */
-        Assert.Equal(2, sourceOf.Count(kv => string.Equals(kv.Value, "procedure_stats", StringComparison.Ordinal)));
+        /* One since #10226 froze the procedure interval hourly: procedure_stats_io_hourly alone. */
+        Assert.Equal(1, sourceOf.Count(kv => string.Equals(kv.Value, "procedure_stats", StringComparison.Ordinal)));
         Assert.Equal(2, sourceOf.Count(kv => string.Equals(kv.Value, "query_store_stats", StringComparison.Ordinal)));
 
         var views = new HashSet<string>(definitions.Select(a => a.View), StringComparer.Ordinal);
@@ -1302,8 +1308,10 @@ public sealed class TimescaleContinuousAggregateTests
     [Fact]
     public void RetentionArmSafetySql_StitchedSlot_ProbesLegacySuccessorHoleBeforeFallingBackToLegacyFloor()
     {
+        /* #10226: query_stats' stitched slot is the query io hourly, whose legacy is the frozen query interval hourly it stands for (the interval
+           hourly left the refresh grid and the raw gate's coverage list). */
         var sql = TimescaleSupport.RetentionArmSafetySql(
-            "query_stats", "collection_time", new[] { TimescaleSupport.QueryStatsIntervalHourlyView });
+            "query_stats", "collection_time", new[] { TimescaleSupport.QueryStatsIoHourlyView });
 
         /* The shared hole definition: generate_series fenced with OFFSET 0, over raw/legacy/successor,
            bounded on the successor's first bucket ABOVE l.mx — never s.mn, which an interior repair moves
@@ -1311,8 +1319,8 @@ public sealed class TimescaleContinuousAggregateTests
         Assert.Contains("generate_series(", sql, StringComparison.Ordinal);
         Assert.Contains("sa.bucket > l.mx", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("COALESCE(s.mn, 'infinity'", sql, StringComparison.Ordinal);
-        Assert.Contains($"FROM collect.{TimescaleSupport.QueryStatsHourlyView} AS hl", sql, StringComparison.Ordinal);
-        Assert.Contains($"FROM collect.{TimescaleSupport.QueryStatsIntervalHourlyView} AS hs", sql, StringComparison.Ordinal);
+        Assert.Contains($"FROM collect.{TimescaleSupport.QueryStatsIntervalHourlyView} AS hl", sql, StringComparison.Ordinal);
+        Assert.Contains($"FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} AS hs", sql, StringComparison.Ordinal);
         Assert.Contains("FROM collect.query_stats AS hr", sql, StringComparison.Ordinal);
 
         /* l.mx IS NULL -> today's plain LEAST, unconditionally, for a legacy that never materialized. */
@@ -1335,8 +1343,8 @@ public sealed class TimescaleContinuousAggregateTests
         Assert.Contains("THEN NULL", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("THEN s.mn", sql, StringComparison.Ordinal);
 
-        Assert.Contains($"FROM collect.{TimescaleSupport.QueryStatsHourlyView}", sql, StringComparison.Ordinal);
         Assert.Contains($"FROM collect.{TimescaleSupport.QueryStatsIntervalHourlyView}", sql, StringComparison.Ordinal);
+        Assert.Contains($"FROM collect.{TimescaleSupport.QueryStatsIoHourlyView}", sql, StringComparison.Ordinal);
 
         /* A non-stitched slot (query_store_stats' two consumers have no LegacyOf match) stays the plain
            form — none of the hole-probe machinery leaks into a slot that never needed it. */
@@ -1365,8 +1373,9 @@ public sealed class TimescaleContinuousAggregateTests
     [Fact]
     public void RetentionArmSafetySql_StitchedSlot_FallbackUpperBoundIsTheBoundHorizon_NotTheSessionClock()
     {
+        /* #10226: the query io hourly is query_stats' stitched slot (its legacy is the frozen query interval hourly). */
         var sql = TimescaleSupport.RetentionArmSafetySql(
-            "query_stats", "collection_time", new[] { TimescaleSupport.QueryStatsIntervalHourlyView });
+            "query_stats", "collection_time", new[] { TimescaleSupport.QueryStatsIoHourlyView });
 
         Assert.Equal("$1", TimescaleSupport.RetentionArmSafetyHorizonPlaceholder);
         Assert.Contains(
@@ -1402,10 +1411,11 @@ public sealed class TimescaleContinuousAggregateTests
     /// the old branch has neither — it reads <c>s.mn</c> unconditionally on any seam row instead.
     /// </summary>
     [Fact]
-    public void RetentionArmSafetySql_QueryStatsIntervalHourlyCoverage_UsesSharedHoleDefinition()
+    public void RetentionArmSafetySql_QueryStatsIoHourlyCoverage_UsesSharedHoleDefinition()
     {
+        /* #10226: the query io hourly, stitched to the frozen query interval hourly, is the slot that stands where the interval hourly stood. */
         var sql = TimescaleSupport.RetentionArmSafetySql(
-            "query_stats", "collection_time", new[] { TimescaleSupport.QueryStatsIntervalHourlyView });
+            "query_stats", "collection_time", new[] { TimescaleSupport.QueryStatsIoHourlyView });
 
         Assert.Contains("generate_series(", sql, StringComparison.Ordinal);
         Assert.Contains("sa.bucket > l.mx", sql, StringComparison.Ordinal);
@@ -1434,14 +1444,19 @@ public sealed class TimescaleContinuousAggregateTests
     {
         foreach (var (_, successor, _) in TimescaleSupport.SupersededHourlyRollups)
         {
-            var successorCreateSql = TimescaleSupport.HourlyAggregates.Single(a => a.View == successor).CreateSql;
-            var walkFilter = TimescaleSupport.MaterializationHoleSourceFilterFor(successorCreateSql);
-            Assert.False(string.IsNullOrEmpty(walkFilter), $"{successor}'s CREATE has no WHERE for the walk to read a filter from.");
+            /* #10226: the query and procedure successors are frozen behind their io hourlies, so the raw gate's stitched slot for them is the io
+               hourly (stitched to the frozen successor it stands for) and the walk reads that slot's CREATE. The db-grain successor has no io sibling
+               and is its own slot. */
+            var slot = TimescaleSupport.IoSuccessorOf(successor) ?? successor;
+            var slotCreateSql = TimescaleSupport.HourlyAggregates.Single(a => a.View == slot).CreateSql;
+            var walkFilter = TimescaleSupport.MaterializationHoleSourceFilterFor(slotCreateSql);
+            Assert.False(string.IsNullOrEmpty(walkFilter), $"{slot}'s CREATE has no WHERE for the walk to read a filter from.");
 
-            var coverageEntry = TimescaleSupport.RawTierCoverage.Single(t => t.Coverage.Contains(successor));
-            var sql = TimescaleSupport.RetentionArmSafetySql(coverageEntry.Relation, coverageEntry.TimeColumn, new[] { successor });
+            var coverageEntry = TimescaleSupport.RawTierCoverage.Single(t => t.Coverage.Contains(slot));
+            var sql = TimescaleSupport.RetentionArmSafetySql(coverageEntry.Relation, coverageEntry.TimeColumn, new[] { slot });
 
             Assert.Contains(walkFilter, sql, StringComparison.Ordinal);
+            Assert.Contains("sa.bucket > l.mx", sql, StringComparison.Ordinal);
         }
     }
 

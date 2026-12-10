@@ -482,6 +482,21 @@ VALUES (857_390_000_001, $2, $1, 'scale', 'GoneDb', 'GoneFile', 'ROWS', 5)", ct,
         return names;
     }
 
+    /// <summary>The database-size read as shipped before #5516: the newest row per file over every row of the lookback. An oracle, never run by the product.</summary>
+    private const string FullLookbackDatabaseSizeSql = @"
+WITH latest AS (
+    SELECT database_name, file_name, size_mb,
+           ROW_NUMBER() OVER (PARTITION BY database_name, file_name ORDER BY collection_time DESC) AS rn
+    FROM file_io_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   collection_time <= $3
+    AND   size_mb > 0
+)
+SELECT SUM(size_mb) AS total_size_mb
+FROM latest
+WHERE rn = 1";
+
     private static async Task<double?> RunSizeAsync(NpgsqlConnection c, string sql, object[] parameters, CancellationToken ct)
     {
         await using var cmd = new NpgsqlCommand(sql, c);
@@ -563,13 +578,13 @@ VALUES (904_990_000_001, $2, $1, 'scale', 'GoneDb', 'GoneFile', 'ROWS', 5)", ct,
             Assert.Equal((1180d, dropped), probe);
 
             var size = await RunSizeAsync(c, PgFactCollector.DatabaseSizeSql, parameters, ct);
-            Assert.Equal(await RunSizeAsync(c, NewestSnapshotReadsLiveTests.FullLookbackDatabaseSizeSql, parameters, ct), size);
+            Assert.Equal(await RunSizeAsync(c, FullLookbackDatabaseSizeSql, parameters, ct), size);
             Assert.Equal(dropped ? 1185d : 1180d, size);
 
             using var probePlan = await ExplainAsync(c, PgFactCollector.DatabaseSizeNewestSql, parameters, ct);
             using var joinPlan = await ExplainAsync(c, EdgeJoinDatabaseSizeNewestSql, parameters, ct);
             using var sizePlan = await ExplainAsync(c, PgFactCollector.DatabaseSizeSql, parameters, ct);
-            using var lookbackPlan = await ExplainAsync(c, NewestSnapshotReadsLiveTests.FullLookbackDatabaseSizeSql, parameters, ct);
+            using var lookbackPlan = await ExplainAsync(c, FullLookbackDatabaseSizeSql, parameters, ct);
 
             var joinRows = ExplainBuffers.RowsReadAtMost(joinPlan.RootElement.GetRawText(), chunks);
             var probeRows = ExplainBuffers.RowsReadAtLeast(probePlan.RootElement.GetRawText(), chunks);

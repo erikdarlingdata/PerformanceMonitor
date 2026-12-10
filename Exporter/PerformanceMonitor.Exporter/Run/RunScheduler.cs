@@ -11,7 +11,9 @@ public sealed record RunOptions(bool PlanOnly = false, DateTime? NowUtc = null);
 /// <summary>
 /// `darling-export run`: the scheduler (R1-R26). One run: the restart delay, the lock, the families in order, the
 /// post-run hook, then the daily-log fold and cleanup. Exit codes: 0 = ok, skip, or lock busy; 1 = a failure; 2 =
-/// refused, which includes a window whose child exited 2 (a configuration error the next run would meet again).
+/// refused, which includes a window whose child exited 2 (a configuration error the next run would meet again); 3 = no
+/// failure, but a child exited 3 (the core tables exported, an optional table's window failed, is listed in
+/// `optional_failures` and is not retried). A failure or a refusal wins over 3.
 /// Plan-only shares the planner but takes no lock, writes no state, daily log, or cleanup, runs no hook and
 /// never starts a child; it appends one JSON line to `plan-only-&lt;store&gt;-yyyyMMdd.jsonl`.
 /// </summary>
@@ -19,7 +21,7 @@ public sealed class RunScheduler(
     RunSettings settings, RunOptions options, Func<DateTime> clock,
     IChildRunner childRunner, IRestartDetector restart, IHostMemory memory, TextWriter output)
 {
-    public const int ExitOk = 0, ExitFailed = 1, ExitRefused = 2;
+    public const int ExitOk = 0, ExitFailed = 1, ExitRefused = 2, ExitOptionalFailed = 3;
 
     private sealed record CallRecord(string Family, string LogPath);
 
@@ -27,6 +29,9 @@ public sealed class RunScheduler(
     private const int ChildConfigErrorExit = 2;
 
     private bool _childRefused;
+
+    /// <summary>A child call this run exited 3 (#10841): the window advanced, and the run ends 3 unless it failed or was refused.</summary>
+    private bool _childOptionalFailed;
 
     public async Task<int> RunAsync(CancellationToken ct)
     {
@@ -42,12 +47,14 @@ public sealed class RunScheduler(
         }
 
         var nowUtc = (options.NowUtc ?? clock()).ToUniversalTime();
-        var (loaded, stateError) = ScheduleState.Load(settings.StatePath);
-        if (options.PlanOnly) return PlanOnly(nowUtc, loaded, stateError);
+        // This first read only refuses a state file the run cannot use, before any lock is taken, and serves a plan
+        // (which writes nothing and needs no lock). A run that goes on reads the state again once it holds the lock.
+        var (firstLoad, firstLoadError) = ScheduleState.Load(settings.StatePath);
+        if (options.PlanOnly) return PlanOnly(nowUtc, firstLoad, firstLoadError);
 
-        if (stateError is not null)
+        if (firstLoadError is not null)
         {
-            output.WriteLine(stateError);
+            output.WriteLine(firstLoadError);
             return ExitRefused;
         }
 
@@ -81,11 +88,22 @@ public sealed class RunScheduler(
             return ExitOk;
         }
 
+        // The state the run works on is read now, with the lock held. The copy read before the lock can be stale: a run
+        // that held the lock meanwhile may have moved the state on, and this run would write the old copy back over it.
+        var (loaded, stateError) = ScheduleState.Load(settings.StatePath);
+        if (stateError is not null)
+        {
+            output.WriteLine(stateError);
+            return ExitRefused;
+        }
+
         var stopwatch = Stopwatch.StartNew();
         var calls = new List<CallRecord>();
         PostRunResult? hookResult = null;
         var failed = false;
         var completed = false;
+        // One value for the daily log's end line and the process exit, so the two cannot disagree.
+        var runExit = ExitFailed;
         try
         {
             var state = loaded ?? ScheduleState.NewCold(settings.Store, settings.Families.QueryStoreEnabled, settings.Schedule.StartUtc, clock());
@@ -115,11 +133,12 @@ public sealed class RunScheduler(
         finally
         {
             // The fold happens while the lock is still held, so two runs never interleave blocks (R21).
-            var runExit = completed && !failed ? 0 : _childRefused ? ExitRefused : ExitFailed;
+            runExit = completed && !failed ? (_childOptionalFailed ? ExitOptionalFailed : ExitOk)
+                : _childRefused ? ExitRefused : ExitFailed;
             FoldDailyLog(dailyLogPath, nowUtc, calls, hookResult, runExit, stopwatch.Elapsed.TotalSeconds);
             Cleanup(nowUtc);
         }
-        return !failed ? ExitOk : _childRefused ? ExitRefused : ExitFailed;
+        return runExit;
     }
 
     // ---- the families loop (R2, R7-R9, R12-R15) ----
@@ -194,7 +213,11 @@ public sealed class RunScheduler(
                 }
 
                 var exit = result is { NotStarted: null } ? result.ExitCode : (int?)null;
-                if (exit == 3) RecordOptionalFailures(state, call, plan, result!);
+                if (exit == 3)
+                {
+                    RecordOptionalFailures(state, call, plan, result!);
+                    _childOptionalFailed = true;
+                }
 
                 if (exit is 0 or 3)
                 {

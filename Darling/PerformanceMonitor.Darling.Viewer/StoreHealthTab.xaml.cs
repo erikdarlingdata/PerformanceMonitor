@@ -39,9 +39,19 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// tab pick starts shows the held rows and sends the store only the maintenance check. The Refresh button asks for a new read of both.
 /// The strip beside it says when the tab last refreshed and, after that, when the store answered the tables and indexes on screen, so
 /// held rows are read against the time they were true.</para>
+///
+/// <para>#10112: the first open of a store that holds a saved size measurement paints the tables and the indexes from it and sizes
+/// nothing live before that paint. The first open's clock ends there. The live reads then run on their own clock and replace the rows,
+/// and until they land the strip says the sizes are from the store's last measurement and how old it is. The Refresh button, and a first
+/// open of a store with no measurement, size live.</para>
 /// </summary>
 public partial class StoreHealthTab : UserControl
 {
+    /// <summary>#10499: the page scrolls as one, and the tables and indexes grids fill most of it at a small window. A grid's own scroll viewer marks
+    /// the wheel handled even when it is at its end, so without this the page moves only over the header text. A wheel over a grid at its end moves
+    /// the page (<see cref="PageScroll.ForwardWheel"/>), while a grid that can still scroll that way keeps it.</summary>
+    private void StoreHealthPageScroll_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e) => PageScroll.ForwardWheel(sender, e);
+
     private ViewerDataService? _dataService;
     private readonly ScopedLoadGenerations _loads = new();
     private bool _measuring;
@@ -65,11 +75,19 @@ public partial class StoreHealthTab : UserControl
     private DateTime? _tablesReadAtUtc;
     private DateTime? _indexesReadAtUtc;
 
-    /// <summary>#9374: when the store measured the sizes of the rows on screen, while the tables still show the store's last measured sizes
-    /// (the first open's rows, before the live read replaced them). The flag clears when the live tables read lands. A failed live read
-    /// leaves the flag and the rows, so the strip keeps saying where the sizes are from. The indexes have no such rows: only the live read fills them.</summary>
+    /// <summary>#9374, #10112: when the store measured the sizes of the rows on screen, while the tables or the indexes still show the
+    /// store's last measured sizes (the first open's rows, before the live read replaced them). Each flag clears when that part's live read
+    /// lands. A failed live read leaves the flag and the rows, so the strip keeps saying where the sizes are from.</summary>
     private DateTime? _lastSizesAtUtc;
     private bool _tablesFromLastSizes;
+    private bool _indexesFromLastSizes;
+
+    /// <summary>#10112: true while the rows on screen are a store measurement younger than <see cref="FreshMeasurementAge"/> that the tab
+    /// chose not to size live. Cleared when a live pass starts.</summary>
+    private bool _liveSkipped;
+
+    /// <summary>The clock the strip reads a measurement's age against. A test fixes it.</summary>
+    internal Func<DateTime> UtcNow { get; set; } = static () => DateTime.UtcNow;
 
     /// <summary>#9364: whether the tables and the indexes on screen are the rows the Viewer saved after its last live read of this store (a first
     /// open in a new process), with the time the store answered each. Each flag clears when that part's live read lands. A failed live read
@@ -78,6 +96,13 @@ public partial class StoreHealthTab : UserControl
     private bool _indexesFromSnapshot;
     private DateTime _snapshotTablesAtUtc;
     private DateTime _snapshotIndexesAtUtc;
+
+    /// <summary>#10091: when the store answered the tables (and the indexes) of the last live read that landed, while that read's rows are on
+    /// screen. Null before a live read lands. After a live read fails the rows stay, and the kept flag tells the strip to name this time.</summary>
+    private DateTime? _tablesGoodAtUtc;
+    private DateTime? _indexesGoodAtUtc;
+    private bool _tablesKept;
+    private bool _indexesKept;
 
     /// <summary>How long after a successful refresh another one that nothing forced is skipped (#8819). The tables read takes seconds on a
     /// large store, and a trigger queued behind a running load starts the moment it ends. The Refresh button is never skipped.</summary>
@@ -162,35 +187,128 @@ public partial class StoreHealthTab : UserControl
 
         _refreshing = true;
         var timer = _firstOpen.Take() ?? new ViewerLoadTimer(_firstOpen.SlowThresholdMs);
+        /* The clock the live reads run on: the refresh's own, except after a first open that painted from the store's last measurement. */
+        var liveTimer = timer;
+        var firstPaint = Task.CompletedTask;
         try
         {
             ShowRefreshing();
-            /* #9374: the first open, with nothing on screen and no read held, shows the store's last measured tables sizes the moment they
-               arrive and the live read replaces them. The live reads start beside the last sizes read, never after it, so the refresh costs
-               the longer of the two. The last sizes never overwrite a live result that landed first. */
             var readiness = LoadReadinessAsync(timer);
             var firstOpen = !force && !_tablesLoaded && TablesDataGrid.Items.Count == 0 && !(HoldsTablesRead?.Invoke() ?? _dataService?.HoldsStoreTables ?? false);
             /* #9364: the rows the Viewer saved after its last live read (a local file, read at once) and the store's last measured sizes
-               are both read, and the tables on screen are whichever was measured later (the store's last sizes win a tie). The file's indexes
-               stay, since the last sizes have no index rows. Both are shown beside the live reads, which start now. */
+               are both read, and each grid shows whichever was measured later (the store's last sizes win a tie). */
             var snapshot = firstOpen ? ShowSnapshotAsync(timer) : Task.FromResult(false);
-            var lastSizes = firstOpen ? ShowLastSizesAsync(timer) : Task.CompletedTask;
-            await Task.WhenAll(LoadTablesAsync(timer, fresh: force), LoadIndexesAsync(timer, fresh: force), readiness, snapshot, lastSizes);
-            if (!StampIfLoaded())
+            /* #10112: a refresh the timer or a tab pick runs (not the Refresh button) while the rows on screen are a measurement the store
+               kept fresh follows the first open's rule: it sizes nothing live until that measurement is older than FreshMeasurementAge,
+               and then the store's newest measurement is read again before any live read. */
+            var onFreshSizes = !force && !firstOpen && _liveSkipped;
+            var skipLive = onFreshSizes && !MeasurementIsOld(_lastSizesAtUtc);
+            if (firstOpen || (onFreshSizes && !skipLive))
             {
-                ShowStamp();
+                if (firstOpen)
+                {
+                    ShowTablesLoading();
+                    ShowIndexesLoading();
+                }
+
+                /* #10112: the first open, with nothing on screen and no read held, reads the tables and the indexes from the store's last
+                   measured sizes and sizes nothing live until they have answered. When the measurement is younger than FreshMeasurementAge
+                   the open ends at that paint (with the maintenance check) and no live tables or indexes read follows. An older measurement
+                   ends the first open at the paint too, and the live reads follow on their own clock and replace the rows. A store with no
+                   measurement to give reads live on the first open's clock. */
+                if (await ShowLastSizesAsync(timer))
+                {
+                    skipLive = _liveSkipped;
+                    if (firstOpen)
+                    {
+                        liveTimer = new ViewerLoadTimer(_firstOpen.SlowThresholdMs);
+                        firstPaint = EndFirstOpenAsync(timer, readiness, snapshot);
+                    }
+                }
+            }
+
+            if (skipLive)
+            {
+                await Task.WhenAll(LoadAutovacuumSettingsAsync(liveTimer), readiness, snapshot, firstPaint);
+                SettleOnStoreSizes();
+            }
+            else
+            {
+                _liveSkipped = false;
+                await Task.WhenAll(LoadTablesAsync(liveTimer, fresh: force), LoadIndexesAsync(liveTimer, fresh: force), readiness, snapshot, firstPaint);
+                if (!StampIfLoaded())
+                {
+                    ShowStamp();
+                }
             }
         }
         finally
         {
             _refreshing = false;
+            await firstPaint;
+            liveTimer.FinishAndLog(ReferenceEquals(liveTimer, timer) ? "Store Health" : LiveSizesSurface, SlowLoadSink);
+        }
+    }
+
+    /// <summary>#10112: a store measurement younger than this (the service measures hourly, so two missed measurements) is shown as the open's
+    /// sizes with no live read behind it. An older one is shown and a live read follows. The Refresh button always reads live.</summary>
+    internal static readonly TimeSpan FreshMeasurementAge = TimeSpan.FromHours(2);
+
+    private bool MeasurementIsOld(DateTime? measuredAtUtc) => measuredAtUtc is not { } at || UtcNow() - at >= FreshMeasurementAge;
+
+    /// <summary>#10112: the end of a refresh whose rows are the store's fresh measurement and ran no live read: the stamp and the status
+    /// line say so, and the strip keeps saying where the sizes are from and how old they are.</summary>
+    private void SettleOnStoreSizes()
+    {
+        UpdateMeasureButton();
+        if (!_readinessLoaded)
+        {
+            ShowStamp();
+            return;
+        }
+
+        _lastStamp = ViewerTimeHelper.RefreshedStamp();
+        _lastLoadedAt = Stopwatch.GetTimestamp();
+        ShowStamp();
+        /* A saved read newer than the fresh measurement stays on screen, so the line names the source on screen, not the measurement. */
+        var source = (OnLastSizes(), _tablesFromSnapshot || _indexesFromSnapshot) switch
+        {
+            (true, true) => "the Viewer's last saved read and the store's last measurement",
+            (false, true) => "the Viewer's last saved read",
+            _ => "the store's last measurement",
+        };
+        StatusChanged?.Invoke($"store health: refreshed {_lastStamp}, sizes from {source}");
+    }
+
+    /// <summary>#10112: the autovacuum settings line, read when no live tables read follows to fill it.</summary>
+    private async Task LoadAutovacuumSettingsAsync(ViewerLoadTimer timer)
+    {
+        var (settingsText, _) = await AutovacuumSettingsOutcomeAsync(timer, fresh: false);
+        AutovacuumSettingsTextBlock.Text = settingsText;
+        AutovacuumSettingsTextBlock.Visibility = settingsText.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>#10112: the name a slow live pass is logged under when it follows a first open that painted from the store's last measurement,
+    /// so its line is not read as the first open's.</summary>
+    internal const string LiveSizesSurface = "Store Health live sizes after the first open";
+
+    /// <summary>#10112: ends the first open's clock once the maintenance check and the saved rows have landed beside the rows painted from
+    /// the store's last measurement. The live reads are not on this clock.</summary>
+    private async Task EndFirstOpenAsync(ViewerLoadTimer timer, Task readiness, Task snapshot)
+    {
+        try
+        {
+            await Task.WhenAll(readiness, snapshot);
+        }
+        finally
+        {
             timer.FinishAndLog("Store Health", SlowLoadSink);
         }
     }
 
     /// <summary>True when the last refresh loaded all three reads less than <see cref="FreshFor"/> ago.</summary>
     private bool LastLoadIsRecent() =>
-        _lastLoadedAt is { } at && _tablesLoaded && _indexesLoaded && _readinessLoaded && Stopwatch.GetElapsedTime(at) < FreshFor;
+        _lastLoadedAt is { } at && (_liveSkipped || (_tablesLoaded && _indexesLoaded)) && _readinessLoaded && Stopwatch.GetElapsedTime(at) < FreshFor;
 
     /// <summary>The shell calls this the moment the tab is picked, before the fleet lane may have started its load (another tab's load can
     /// hold the lane for seconds), so the tab says it is refreshing at once. A tab with nothing on screen already says "Loading…".</summary>
@@ -204,12 +322,12 @@ public partial class StoreHealthTab : UserControl
 
     /// <summary>The strip beside Refresh while a refresh runs: it keeps the last stamp, so the page is still read against the time it was true.</summary>
     private void ShowRefreshing() =>
-        LastRefreshedIndicator.Text = ProvisionalText() is { } provisional ? provisional + " A live read is running…"
+        LastRefreshedIndicator.Text = ProvisionalText() is { } provisional ? provisional + (_liveSkipped ? "" : " A live read is running…")
             : _lastStamp is null ? "Loading…" : $"Refreshing… (last refreshed {_lastStamp}{CatalogsReadText()})";
 
     /// <summary>The strip beside Refresh when no refresh runs: the last stamp, or nothing before the first.</summary>
     private void ShowStamp() =>
-        LastRefreshedIndicator.Text = ProvisionalText() is { } provisional ? provisional + " The live read failed."
+        LastRefreshedIndicator.Text = ProvisionalText() is { } provisional ? provisional + (_liveSkipped ? " The Refresh button reads them live." : " The live read failed.")
             : _lastStamp is null ? "" : "Last refreshed " + _lastStamp + CatalogsReadText();
 
     /// <summary>#9364: what the strip says while any rows on screen are not from a live read of this open: where they are from and how old
@@ -236,7 +354,22 @@ public partial class StoreHealthTab : UserControl
                 (true, false) => "Tables are",
                 _ => "Indexes are",
             };
-            parts.Add($"{which} from the last measurement, {StoreHealthRows.SnapshotAge(oldest, DateTime.UtcNow)} ago.");
+            var age = StoreHealthRows.SnapshotAge(oldest, UtcNow());
+            /* #10112: with the live read skipped, these rows are on screen because they are newer than the store's fresh measurement. */
+            parts.Add(_liveSkipped
+                ? $"{which} from the Viewer's last saved read, {age} ago, newer than the store's last measurement."
+                : $"{which} from the last measurement, {age} ago.");
+        }
+
+        /* #10091: rows kept from the last good live read after a later read failed. */
+        if (_tablesKept && _tablesGoodAtUtc is { } tablesGood)
+        {
+            parts.Add($"Tables are from the last good read, taken {GoodStamp(tablesGood)}.");
+        }
+
+        if (_indexesKept && _indexesGoodAtUtc is { } indexesGood)
+        {
+            parts.Add($"Indexes are from the last good read, taken {GoodStamp(indexesGood)}.");
         }
 
         return parts.Count == 0 ? null : string.Join(" ", parts);
@@ -269,11 +402,12 @@ public partial class StoreHealthTab : UserControl
             tablesShown = true;
         }
 
-        if (!_indexesLoaded && saved.Indexes is { } indexes && saved.IndexesReadAtUtc is { } indexesAt)
+        if (!_indexesLoaded && saved.Indexes is { } indexes && saved.IndexesReadAtUtc is { } indexesAt && !(_indexesFromLastSizes && _lastSizesAtUtc >= indexesAt))
         {
             ShowIndexes(new StoreIndexHealth(indexes, saved.Coverage ?? [], saved.CoverageLeftOutNote, indexesAt));
             _snapshotIndexesAtUtc = indexesAt;
             _indexesFromSnapshot = true;
+            _indexesFromLastSizes = false;
         }
 
         if (tablesShown || _indexesFromSnapshot)
@@ -302,42 +436,72 @@ public partial class StoreHealthTab : UserControl
         });
     }
 
-    /// <summary>#9374: whether the tables still show the store's last measured sizes.</summary>
-    private bool OnLastSizes() => _lastSizesAtUtc is not null && _tablesFromLastSizes;
+    private static string GoodStamp(DateTime utc) => ViewerTimeHelper.RefreshedStamp(utc, ViewerTimeHelper.CurrentDisplayMode);
 
-    /// <summary>#9374: what the strip says while the rows on screen are the store's last measured sizes, with when they were measured.</summary>
+    /// <summary>#9374, #10112: whether the tables or the indexes still show the store's last measured sizes.</summary>
+    private bool OnLastSizes() => _lastSizesAtUtc is not null && (_tablesFromLastSizes || _indexesFromLastSizes);
+
+    /// <summary>#9374, #10112: what the strip says while rows on screen are the store's last measured sizes: when they were measured and how
+    /// long ago that is.</summary>
     private string LastSizesText() =>
-        "Sizes are from the store's last measurement, taken " + ViewerTimeHelper.RefreshedStamp(_lastSizesAtUtc!.Value, ViewerTimeHelper.CurrentDisplayMode) + ".";
+        "Sizes are from the store's last measurement, taken " + ViewerTimeHelper.RefreshedStamp(_lastSizesAtUtc!.Value, ViewerTimeHelper.CurrentDisplayMode)
+        + ", " + StoreHealthRows.SnapshotAge(_lastSizesAtUtc.Value, UtcNow()) + " ago.";
 
-    /// <summary>#9374: reads the store's last measured sizes and puts the tables rows on screen, with the strip saying so, unless the live
-    /// tables read has already landed (its rows are never overwritten). Leaves the screen alone when the store has no sizes to give (the live
-    /// read then runs as it always did). Tables the Viewer saved (#9364) stay when they were measured later than these sizes, so a tie goes
-    /// to these. The caller starts the live reads before awaiting this one.</summary>
-    private async Task ShowLastSizesAsync(ViewerLoadTimer timer)
+    /// <summary>#9374, #10112: reads the tables and the indexes from the store's last measured sizes and puts them on screen, with the strip
+    /// saying so. Rows of a live read that has landed are never overwritten, and rows the Viewer saved (#9364) stay when they were measured
+    /// later than these sizes, so a tie goes to these. Returns whether the store had a measurement to give: false leaves the screen alone
+    /// and the caller reads live as a first open with no measurement does. The caller starts the live reads after this one answers.</summary>
+    private async Task<bool> ShowLastSizesAsync(ViewerLoadTimer timer)
     {
         var read = LastSizesRead?.Invoke() ?? _dataService?.GetStoreLastSizesHealthAsync();
         if (read is null)
         {
-            return;
+            return false;
         }
 
         var last = await ViewerServerTab.Timed(timer, "store last sizes read", read);
         if (last is null)
         {
-            return;
+            return false;
         }
 
         timer.NotePhase("store last sizes read", StoreHealthRows.LastSizesNote(last.Tables.Rows.Count, last.MeasuredAtUtc, DateTime.UtcNow));
-        if (_tablesLoaded || (_tablesFromSnapshot && _snapshotTablesAtUtc > last.MeasuredAtUtc))
+        var shown = false;
+        if (!_tablesLoaded && !(_tablesFromSnapshot && _snapshotTablesAtUtc > last.MeasuredAtUtc))
         {
-            return;
+            ShowTables(last.Tables.Rows);
+            _tablesFromLastSizes = true;
+            _tablesFromSnapshot = false;
+            shown = true;
         }
 
-        ShowTables(last.Tables.Rows);
-        _lastSizesAtUtc = last.MeasuredAtUtc;
-        _tablesFromLastSizes = true;
-        _tablesFromSnapshot = false;
-        ShowRefreshing();
+        if (last.Indexes is { } indexes && !_indexesLoaded && !(_indexesFromSnapshot && _snapshotIndexesAtUtc > last.MeasuredAtUtc))
+        {
+            /* #10112: the reader's note says the estimate is read after the first open. With a fresh measurement no live read follows, so say how to get it. */
+            ShowIndexes(MeasurementIsOld(last.MeasuredAtUtc) ? indexes : StoreHealthRows.PressRefreshToEstimate(indexes));
+            _indexesFromLastSizes = true;
+            _indexesFromSnapshot = false;
+            shown = true;
+        }
+
+        if (shown)
+        {
+            _lastSizesAtUtc = last.MeasuredAtUtc;
+        }
+
+        /* #10112: a measurement younger than FreshMeasurementAge, with the index half to show, is the open's answer: no live read follows. */
+        _liveSkipped = last.Indexes is not null && !MeasurementIsOld(last.MeasuredAtUtc);
+        if (_liveSkipped)
+        {
+            _lastSizesAtUtc = last.MeasuredAtUtc;
+        }
+
+        if (shown)
+        {
+            ShowRefreshing();
+        }
+
+        return true;
     }
 
     /// <summary>What follows the stamp: when the store answered the tables and indexes on screen, the older of the two. The rows are held
@@ -404,13 +568,7 @@ public partial class StoreHealthTab : UserControl
     {
         var gen = _loads.Claim(nameof(LoadTablesAsync));
         var settingsOutcome = AutovacuumSettingsOutcomeAsync(timer, fresh);
-        /* #8819: a refresh over rows already on screen keeps them and the summary line; the loading text is for a grid with nothing in it. */
-        if (TablesDataGrid.Items.Count == 0)
-        {
-            TablesMessage.Text = "Loading store tables…";
-            TablesMessage.Visibility = Visibility.Visible;
-            HeaderText.Text = "Loading store tables…";
-        }
+        ShowTablesLoading();
 
         try
         {
@@ -422,6 +580,8 @@ public partial class StoreHealthTab : UserControl
 
             ShowTables(read.Rows);
             _tablesReadAtUtc = read.ReadAtUtc;
+            _tablesGoodAtUtc = read.ReadAtUtc;
+            _tablesKept = false;
             _tablesFromLastSizes = false;
             _tablesFromSnapshot = false;
             _tablesLoaded = true;
@@ -435,9 +595,15 @@ public partial class StoreHealthTab : UserControl
             _tablesReadAtUtc = null;
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the tab and the status bar, never the driver's text. */
             var text = ViewerRefreshFailure.Report("Store Health", timer, ex);
-            if (!_tablesFromLastSizes && !_tablesFromSnapshot)
+            if (!_tablesFromLastSizes && !_tablesFromSnapshot && _tablesGoodAtUtc is not null && TablesDataGrid.Items.Count > 0)
+            {
+                /* #10091: rows of the last good live read stay, with the selection, and the strip says when that read was. */
+                _tablesKept = true;
+            }
+            else if (!_tablesFromLastSizes && !_tablesFromSnapshot)
             {
                 /* #9374: rows that are the store's last measured sizes stay when the live read fails, and the strip keeps saying so. */
+                _tablesGoodAtUtc = null;
                 TablesDataGrid.ItemsSource = null;
                 HeaderText.Text = "The store tables failed to load.";
                 TablesMessage.Text = text;
@@ -461,39 +627,21 @@ public partial class StoreHealthTab : UserControl
         UpdateMeasureButton();
     }
 
-    /// <summary>Puts <paramref name="tableRows"/> in the tables grid and the header, keeping the selected table.</summary>
-    private void ShowTables(IReadOnlyList<DarlingStoreTableHealthReader.StoreTableHealthRow> tableRows)
+    /// <summary>#8819: the loading text of the tables section, for a grid with nothing in it. A refresh over rows already on screen keeps
+    /// them and the summary line.</summary>
+    private void ShowTablesLoading()
     {
-        var selected = (TablesDataGrid.SelectedItem as StoreTableRow)?.Table;
-        var rows = StoreHealthRows.Tables(tableRows);
-        TablesDataGrid.ItemsSource = rows;
-        TablesDataGrid.SelectedItem = selected is null ? null : rows.Find(r => r.Table == selected);
-        HeaderText.Text = StoreHealthRows.HeaderText(tableRows);
-        TablesMessage.Text = "The store has no tables to show.";
-        TablesMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (TablesDataGrid.Items.Count == 0)
+        {
+            TablesMessage.Text = "Loading store tables…";
+            TablesMessage.Visibility = Visibility.Visible;
+            HeaderText.Text = "Loading store tables…";
+        }
     }
 
-    /// <summary>Puts the index rows and the coverage rows of <paramref name="read"/> on screen.</summary>
-    private void ShowIndexes(StoreIndexHealth read)
+    /// <summary>The loading text of the index and coverage sections, each only while its grid has nothing in it.</summary>
+    private void ShowIndexesLoading()
     {
-        var indexRows = StoreHealthRows.Indexes(read.Indexes);
-        IndexesDataGrid.ItemsSource = indexRows;
-        IndexHeaderText.Text = StoreHealthRows.IndexHeaderText(read.Indexes);
-        IndexesMessage.Text = "The store has no indexes to show.";
-        IndexesMessage.Visibility = indexRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-
-        var coverageRows = StoreHealthRows.CoverageRows(read.Coverage);
-        CoverageDataGrid.ItemsSource = coverageRows;
-        CoverageDataGrid.Visibility = coverageRows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        CoverageMessage.Text = read.CoverageLeftOutNote is null
-            ? "No partitioned tables in the store have indexes to check."
-            : "The partition index coverage was left out. " + read.CoverageLeftOutNote;
-        CoverageMessage.Visibility = coverageRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private async Task LoadIndexesAsync(ViewerLoadTimer timer, bool fresh)
-    {
-        var gen = _loads.Claim(nameof(LoadIndexesAsync));
         if (IndexesDataGrid.Items.Count == 0)
         {
             IndexesMessage.Text = "Loading store indexes…";
@@ -506,6 +654,42 @@ public partial class StoreHealthTab : UserControl
             CoverageMessage.Text = "Loading partition index coverage…";
             CoverageMessage.Visibility = Visibility.Visible;
         }
+    }
+
+    /// <summary>Puts <paramref name="tableRows"/> in the tables grid and the header, keeping the selected table.</summary>
+    private void ShowTables(IReadOnlyList<DarlingStoreTableHealthReader.StoreTableHealthRow> tableRows)
+    {
+        var selected = (TablesDataGrid.SelectedItem as StoreTableRow)?.Table;
+        var rows = StoreHealthRows.Tables(tableRows);
+        DataGridSort.ReplaceItems(TablesDataGrid, rows);
+        TablesDataGrid.SelectedItem = selected is null ? null : rows.Find(r => r.Table == selected);
+        HeaderText.Text = StoreHealthRows.HeaderText(tableRows);
+        TablesMessage.Text = "The store has no tables to show.";
+        TablesMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>Puts the index rows and the coverage rows of <paramref name="read"/> on screen.</summary>
+    private void ShowIndexes(StoreIndexHealth read)
+    {
+        var indexRows = StoreHealthRows.Indexes(read.Indexes);
+        DataGridSort.ReplaceItems(IndexesDataGrid, indexRows);
+        IndexHeaderText.Text = StoreHealthRows.IndexHeaderText(read.Indexes);
+        IndexesMessage.Text = "The store has no indexes to show.";
+        IndexesMessage.Visibility = indexRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        var coverageRows = StoreHealthRows.CoverageRows(read.Coverage);
+        DataGridSort.ReplaceItems(CoverageDataGrid, coverageRows);
+        CoverageDataGrid.Visibility = coverageRows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        CoverageMessage.Text = read.CoverageLeftOutNote is null
+            ? "No partitioned tables in the store have indexes to check."
+            : "The partition index coverage was left out. " + read.CoverageLeftOutNote;
+        CoverageMessage.Visibility = coverageRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task LoadIndexesAsync(ViewerLoadTimer timer, bool fresh)
+    {
+        var gen = _loads.Claim(nameof(LoadIndexesAsync));
+        ShowIndexesLoading();
 
         try
         {
@@ -520,7 +704,10 @@ public partial class StoreHealthTab : UserControl
 
             ShowIndexes(read);
             _indexesReadAtUtc = read.ReadAtUtc;
+            _indexesGoodAtUtc = read.ReadAtUtc ?? DateTime.UtcNow;
+            _indexesKept = false;
             _indexesFromSnapshot = false;
+            _indexesFromLastSizes = false;
             _indexesLoaded = true;
             QueueSnapshotSave(store => store.SaveIndexes(read));
         }
@@ -532,9 +719,16 @@ public partial class StoreHealthTab : UserControl
             _indexesReadAtUtc = null;
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the tab and the status bar, never the driver's text. */
             var text = ViewerRefreshFailure.Report("Store Health", timer, ex);
-            if (!_indexesFromSnapshot)
+            if (!_indexesFromSnapshot && !_indexesFromLastSizes && _indexesGoodAtUtc is not null && (IndexesDataGrid.Items.Count > 0 || CoverageDataGrid.Items.Count > 0))
             {
-                /* #9364: rows that are the saved last measurement stay when the live read fails, and the strip keeps saying so. */
+                /* #10091: rows of the last good live read stay (the coverage rows with them), and the strip says when that read was. */
+                _indexesKept = true;
+            }
+            else if (!_indexesFromSnapshot && !_indexesFromLastSizes)
+            {
+                /* #9364, #10112: rows that are the saved last measurement or the store's last measured sizes stay when the live read fails,
+                   and the strip keeps saying so. */
+                _indexesGoodAtUtc = null;
                 IndexesDataGrid.ItemsSource = null;
                 CoverageDataGrid.ItemsSource = null;
                 CoverageDataGrid.Visibility = Visibility.Collapsed;

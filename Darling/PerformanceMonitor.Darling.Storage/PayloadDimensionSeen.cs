@@ -25,9 +25,14 @@ namespace PerformanceMonitor.Darling.Storage;
 /// row of every dimension row an <c>INSERT</c> lands, whatever build runs the insert: this build's
 /// <see cref="PayloadDimensions.UpsertSql"/>, an older build run against the same store after a rollback, or an older
 /// instance that shares the store. The refresh (<see cref="PayloadDimensions.TouchSql"/>) updates the stamp, and inserts
-/// one for a referenced digest that has none. The foreign key cascades, so every delete of a dimension row removes its
-/// stamp row. The dimension GC (<see cref="PayloadDimensions.CursoredDeleteSql"/>) first gives every dimension row with no
-/// stamp one (<see cref="AdoptSlice"/>).</para>
+/// one for a referenced digest that has none. The dimension GC (<see cref="PayloadDimensions.CursoredDeleteSql"/>) is the
+/// only statement that deletes a dimension row, and it deletes the stamp of every row it deletes in the same statement. No
+/// foreign key ties a stamp to its row (<see cref="PayloadDimensionSeenForeignKeyDrop"/>), so a delete that is not the GC's
+/// leaves the stamp, and the GC deletes a stamp with no dimension row once it is behind the cutoff. When the same content is
+/// inserted again before that, the trigger's <c>DO NOTHING</c> keeps the old stamp on the new row, and the next refresh that
+/// references the digest brings it up to date. Until then the GC reads the stamp as stale and the row as fresh, so it leaves
+/// the row and the stamp alone. The GC first gives every
+/// dimension row with no stamp one (<see cref="AdoptSlice"/>).</para>
 ///
 /// <para><b>What an older build sees.</b> It keeps stamping and pruning on the dimension row's own <c>last_seen</c>, and
 /// never reads this table. Its prune has no index to order by after the rung, so it scans the dimension. To keep that
@@ -54,7 +59,7 @@ public static class PayloadDimensionSeen
     /// <summary>The primary key's name, the one PostgreSQL gives an inline key.</summary>
     public static string PrimaryKeyName(string dimTable) => SeenName(dimTable) + "_pkey";
 
-    /// <summary>The foreign key's name.</summary>
+    /// <summary>The name of the foreign key V298 creates and V326 drops (<see cref="PayloadDimensionSeenForeignKeyDrop"/>).</summary>
     public static string ForeignKeyName(string dimTable) => SeenName(dimTable) + "_dim_fkey";
 
     /// <summary>The index the dimension GC orders by.</summary>
@@ -125,8 +130,9 @@ END
 $$;";
 
     /// <summary>
-    /// The foreign key to the dimension row, <c>ON DELETE CASCADE</c>, so the GC, a server's removal and any other delete of a
-    /// dimension row remove its stamp row in the same statement. Idempotent.
+    /// The foreign key to the dimension row, <c>ON DELETE CASCADE</c>, as V298 creates it. V326 drops it
+    /// (<see cref="PayloadDimensionSeenForeignKeyDrop"/>), because it costs one lookup of the stamp table's primary key per deleted
+    /// dimension row, and the GC deletes the stamps itself. Only V298 runs this. Idempotent.
     /// </summary>
     public static string ForeignKeySql(string dimTable) => $@"
 DO $$

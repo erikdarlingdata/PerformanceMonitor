@@ -72,8 +72,8 @@ jobs:
             source /etc/os-release
             echo "deb [arch=amd64,signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/${VERSION_ID}/prod ${VERSION_CODENAME} main" | sudo tee /etc/apt/sources.list.d/mssql-release.list
           fi
-          sudo apt-get update
-          sudo ACCEPT_EULA=Y apt-get install -y mssql-tools18
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo ACCEPT_EULA=Y apt-get -o Acquire::Retries=5 install -y mssql-tools18
 
       - name: Run install scripts
         env:

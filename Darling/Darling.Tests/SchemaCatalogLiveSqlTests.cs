@@ -22,6 +22,7 @@ namespace Darling.Tests;
 /// and drops its own scratch database; <c>DARLING_TEST_SQL_READONLY=1</c> skips the class.
 /// </summary>
 [Collection("schema-xe-live-sql")]
+[Trait("LiveSql", "leg")]
 public sealed class SchemaCatalogLiveSqlTests
 {
     private static string? ConnectionString(string applicationName, string database = "master")

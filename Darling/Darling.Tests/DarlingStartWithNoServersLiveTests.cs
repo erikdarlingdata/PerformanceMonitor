@@ -135,6 +135,156 @@ public sealed class DarlingStartWithNoServersLiveTests
     }
 
     /// <summary>
+    /// #10981: the store's data source is disposed when the collection loop ends, so a background sweep still running at a stop used to find it
+    /// gone and log a false Error. The fleet sweep and the oversized-plan backlog sweep both run on that data source. A stand-in for each,
+    /// still working after the stop token is cancelled, takes the loop's own data source up to three seconds after the stop (or as soon as the
+    /// loop has finished, if it did not wait), and the loop's teardown must wait for it. Dropping the wait fails this: the stand-in finds a
+    /// disposed data source.
+    /// </summary>
+    [Theory]
+    [InlineData("_fleetSweep")]
+    [InlineData("_oversizedPlanSweep")]
+    public async Task TheCollectionLoopStop_WaitsForABackgroundSweepOnTheStoreBeforeItDisposesTheStore(string sweepField)
+    {
+        var baseConnectionString = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live shutdown drain test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var configFolder = Directory.CreateTempSubdirectory("darling-sweep-drain-").FullName;
+        var previousConfig = Environment.GetEnvironmentVariable("DARLING_CONFIG");
+        var bodySucceeded = false;
+        /* #10996: declared before the try so the finally can cancel and join the loop and the stand-in before it deletes the config folder
+           and drops the database, whichever line threw. */
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        stop.CancelAfter(TimeSpan.FromMinutes(3));
+        Task? loopTask = null;
+        Task? standIn = null;
+        try
+        {
+            var configPath = Path.Combine(configFolder, "darling.json");
+            await File.WriteAllTextAsync(
+                configPath,
+                "{ \"postgres\": { \"managed\": false, \"connectionString\": \"" + scratch.ConnectionString.Replace("\\", "\\\\") + "\" } }",
+                ct);
+            Environment.SetEnvironmentVariable("DARLING_CONFIG", configPath);
+            var config = DarlingConfig.Load();
+
+            var logger = new RecordingLogger();
+            var worker = new DarlingWorker(
+                logger, NullLoggerFactory.Instance, new McpRuntimeState(), new WebRuntimeState(), new MonitoredServerRegistryState(),
+                new CollectorRuntimeState(), new WebTlsCertificateState(), new BaselineCache(), new ReadLatencyAccumulator());
+            var loop = typeof(DarlingWorker).GetMethod("RunCollectionLoopAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var storeField = typeof(DarlingWorker).GetField("_postgres", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+            Exception? standInFault = null;
+            /* #10996: raised by the loop's own teardown right before it waits for the in-flight sweeps, with the tasks it will wait for.
+               Signals only when this test's stand-in is one of them, so a drain that skips the sweep never signals. */
+            var drainTookTheSweep = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            worker.ShutdownDrainStartingForTest = waitingFor =>
+            {
+                if (standIn is not null && waitingFor.Contains(standIn))
+                {
+                    drainTookTheSweep.TrySetResult();
+                }
+            };
+            standIn = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, stop.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+
+                /* Still working after the stop. A loop that does not wait for this task has finished, and its store is gone, before this ends.
+                   #10996: the open below runs when the drain says it took this task, or as soon as the loop has finished. A loop that
+                   skips the drain finishes first and the open finds a disposed store, however slow its teardown is. A correct teardown blocks
+                   in the drain on this held task, so the signal has to come from the drain itself, before it waits (a later one cannot come).
+                   The 30 second delay only fails the test when neither happens: a loop that is stuck, never a correct loop on a slow machine. */
+                var neverCame = Task.Delay(TimeSpan.FromSeconds(30), CancellationToken.None);
+                if (await Task.WhenAny(loopTask!, drainTookTheSweep.Task, neverCame) == neverCame)
+                {
+                    standInFault = new TimeoutException("the loop's teardown never took this sweep into its drain wait within 30 seconds of the stop");
+                    return;
+                }
+
+                try
+                {
+                    await using var connection = await ((NpgsqlDataSource)storeField.GetValue(worker)!).OpenConnectionAsync(CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    standInFault = ex;
+                }
+            }, CancellationToken.None);
+            typeof(DarlingWorker).GetField(sweepField, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(worker, standIn);
+
+            loopTask = (Task)loop.Invoke(
+                worker, [config, scratch.ConnectionString, null, null, null, null, false, null, null, null, stop.Token])!;
+
+            await TestWait.UntilAsync(
+                () => logger.Lines.Any(l => l.Contains("No monitored servers are configured yet", StringComparison.Ordinal)) || loopTask.IsCompleted,
+                "the loop to say it is up and waiting for a first server", TimeSpan.FromMinutes(2), ct);
+            Assert.False(loopTask.IsCompleted, "the loop returned instead of waiting for a first server");
+            stop.Cancel();
+            try
+            {
+                await loopTask.WaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (TimeoutException)
+            {
+                Assert.Fail("the collection loop did not stop within 30 seconds of the stop");
+            }
+
+            await standIn.WaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
+            Assert.True(standInFault is null, "the sweep found the store's data source gone: " + standInFault);
+            Assert.True(
+                !Faults(logger).Any(),
+                "nothing at Warning or above may be logged: " + string.Join(" || ", Faults(logger).Select(e => e.Level + " " + e.Message)));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            /* #10996: a startup timeout (or any early throw) leaves the loop and the stand-in running. Stop them and wait, bounded, before
+               the config folder and the database go, so cleanup never runs under a live loop. Their exceptions are the test's own to
+               report, not this cleanup's. */
+            stop.Cancel();
+            foreach (var running in new[] { loopTask, standIn })
+            {
+                if (running is null)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    await running.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            Environment.SetEnvironmentVariable("DARLING_CONFIG", previousConfig);
+            try
+            {
+                Directory.Delete(configFolder, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// #7153: stopping the collection loop writes the read-latency samples recorded since the last hourly tick. A read is recorded
     /// after the loop is up and the loop is stopped at once, well inside the first hour, so the only way the row reaches the store is
     /// the stop-time flush at the end of the loop. Deleting that call fails this fact.

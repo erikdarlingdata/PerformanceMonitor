@@ -74,7 +74,7 @@ public sealed class IdentityCapacityCollector : CollectorDefinitionBase<Identity
 
         /// <summary>
         /// Set only on the row of a database the collector skipped on purpose (<see cref="SkipSecondary"/>, <see cref="SkipSnapshot"/>,
-        /// <see cref="SkipNoAccess"/>). Such a row is NOT a scan marker: no reader may count it as "scanned".
+        /// <see cref="SkipNoAccess"/>, <see cref="SkipNoViewDefinition"/>). Such a row is NOT a scan marker: no reader may count it as "scanned".
         /// </summary>
         public string? SkipReason { get; set; }
 
@@ -90,9 +90,22 @@ public sealed class IdentityCapacityCollector : CollectorDefinitionBase<Identity
     /// <summary>The monitoring login cannot enter the database (<c>HAS_DBACCESS</c>). On Amazon RDS a user must exist in each database.</summary>
     public const string SkipNoAccess = "no_access";
 
+    /// <summary>
+    /// The monitoring login holds no VIEW DEFINITION in the database (#10202). Identity metadata is hidden, not refused, so without this row the
+    /// database read as "not scanned" with no reason and nothing named the grant.
+    /// </summary>
+    public const string SkipNoViewDefinition = "no_view_definition";
+
+    /// <summary>The grants that satisfy <see cref="SkipNoViewDefinition"/>, as a reader quotes them.</summary>
+    public const string NoViewDefinitionFix =
+        "Run GRANT VIEW ANY DEFINITION TO [monitoring login]; on the server to cover every database, or GRANT VIEW DEFINITION TO [monitoring user]; "
+        + "in each database. On Azure SQL Database run GRANT VIEW DEFINITION TO [monitoring user]; in the database, or ALTER SERVER ROLE ##MS_DefinitionReader## "
+        + "ADD MEMBER [monitoring login]; in master.";
+
     /// <summary>What a reader says for a database stored with <paramref name="reason"/>, or null for a reason this build does not know.</summary>
     public static string? SkipReasonText(string? reason) => reason switch
     {
+        SkipNoViewDefinition => "not scanned: the monitoring login has no VIEW DEFINITION in this database, so its identity columns are hidden. " + NoViewDefinitionFix,
         SkipSecondary => "not scanned: readable secondary",
         SkipSnapshot => "not scanned: database snapshot",
         SkipNoAccess => "not scanned: the monitoring login has no access to this database (on Amazon RDS it needs a user in each database)",
@@ -193,8 +206,8 @@ OPTION(RECOMPILE);";
     /// <summary>
     /// The per-database read, one body for both paths (the on-prem path quote-doubles it into <c>[db].sys.sp_executesql</c>, Azure runs it
     /// as-is). Identity metadata is HIDDEN without VIEW DEFINITION (a catalog view hides rows, it does not fail), so a login without it
-    /// would see no identity column anywhere and every database would read "scanned, clean". The gate returns NO result set then: no
-    /// marker, and the database reads as not scanned. Otherwise ONE all-NULL marker row, then the highest candidates.
+    /// would see no identity column anywhere and every database would read "scanned, clean". The gate returns ONE skip row then
+    /// (<see cref="SkipNoViewDefinition"/>): no marker, so the database reads as not scanned, and the reason names the grant (#10202). Otherwise ONE all-NULL marker row, then the highest candidates.
     ///
     /// <para>The candidate cut is float arithmetic in the same shape as <see cref="IdentityCapacityMath.Calculate"/> (capacity from the seed
     /// toward the end the increment moves to), with a lower bar than the final 10 percent so a rounding difference never drops a column
@@ -207,9 +220,19 @@ SET LOCK_TIMEOUT {LockTimeoutMilliseconds};
 
 IF HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'VIEW DEFINITION') <> 1
 BEGIN
-    RETURN;
-END;
-
+    SELECT /* PerformanceMonitorLite */
+        schema_name = CONVERT(nvarchar(128), NULL),
+        table_name = CONVERT(nvarchar(128), NULL),
+        column_name = CONVERT(nvarchar(128), NULL),
+        data_type = CONVERT(nvarchar(128), NULL),
+        type_precision = CONVERT(integer, NULL),
+        last_value = CONVERT(varchar(40), NULL),
+        seed_value = CONVERT(varchar(40), NULL),
+        increment_value = CONVERT(varchar(40), NULL),
+        skip_reason = CONVERT(varchar(20), '{SkipNoViewDefinition}');
+END
+ELSE
+BEGIN
 SELECT /* PerformanceMonitorLite */
     schema_name = CONVERT(nvarchar(128), NULL),
     table_name = CONVERT(nvarchar(128), NULL),
@@ -288,7 +311,8 @@ FROM
         o.name,
         ic.name
 ) AS c
-OPTION(RECOMPILE);";
+OPTION(RECOMPILE);
+END;";
 
     /// <summary>The Azure per-database branch: the connection is already in the database.</summary>
     public override CollectorQuery BuildQuery(CollectorContext context)
@@ -301,7 +325,8 @@ OPTION(RECOMPILE);";
                 "identity_capacity enumerates databases off Azure SQL DB; BuildEnumerationQuery drives the cycle.");
         }
 
-        return new CollectorQuery(BuildPayloadBody());
+        /* #10202: the grant probe rides behind the body, so an Azure database without VIEW DEFINITION is a failed database naming the grant. */
+        return new CollectorQuery(BuildPayloadBody() + AzureDatabaseGrantProbe.ProbeSql);
     }
 
     public override CollectorQuery BuildPerItemQuery(string item, CollectorContext context)
@@ -384,7 +409,17 @@ OPTION(RECOMPILE);";
         ArgumentNullException.ThrowIfNull(reader);
         ArgumentNullException.ThrowIfNull(context);
 
-        return await ReadDatabaseAsync(reader, context.CurrentDatabaseName ?? "", cancellationToken);
+        var rows = await ReadDatabaseAsync(reader, context.CurrentDatabaseName ?? "", cancellationToken);
+
+        /* #10202: an Azure database whose user lacks VIEW DEFINITION answered with the skip row above. The skip row is the on-prem answer, kept
+           in the store. On Azure it is a failed database, so the run records PERMISSIONS (every user database) or a partial note, and the sentence names the grant. */
+        if (context.Target.IsAzureSqlDb)
+        {
+            await AzureDatabaseGrantProbe.ThrowIfCatalogHiddenAsync(
+                reader, rows is [{ SkipReason: SkipNoViewDefinition }] ? 0 : 1, cancellationToken);
+        }
+
+        return rows;
     }
 
     /// <summary>

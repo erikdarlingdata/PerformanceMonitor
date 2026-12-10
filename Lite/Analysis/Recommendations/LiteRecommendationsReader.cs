@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Text;
 using System.Threading.Tasks;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Notifications;
@@ -120,23 +119,8 @@ public sealed class LiteRecommendationsReader
     /// (correlate-and-focus slice 1, review §1d) so the operator can see related findings without
     /// hunting. Render-time, not frozen — always reflects the current batch. No-op for a single card.
     /// </summary>
-    private static void AppendCoFired(List<LiteRecommendationItem> items)
-    {
-        if (items.Count <= 1)
-            return;
-
-        var windowTitles = new List<(string Title, double Severity)>(items.Count);
-        foreach (var it in items)
-            windowTitles.Add((it.Title, it.RawSeverity));
-
-        foreach (var it in items)
-        {
-            var line = CoFiredSummary.Line(CoFiredSummary.OtherTitles(it.Title, windowTitles));
-            if (line is null)
-                continue;
-            it.AdviceText = string.IsNullOrEmpty(it.AdviceText) ? line : it.AdviceText + " " + line;
-        }
-    }
+    private static void AppendCoFired(List<LiteRecommendationItem> items) =>
+        RecommendationCardCore.AppendCoFired(items, it => it.Title, it => it.RawSeverity, it => it.AdviceText, (it, text) => it.AdviceText = text);
 
     /// <summary>
     /// Keeps only the most-recent analysis run's findings. <see cref="FindingStore.GetRecentFindingsAsync"/>
@@ -191,7 +175,7 @@ public sealed class LiteRecommendationsReader
             Severity = SeverityBand(finding.Severity),
             RawSeverity = finding.Severity,
             Database = string.IsNullOrEmpty(finding.DatabaseName) ? null : finding.DatabaseName,
-            Title = !string.IsNullOrEmpty(advice?.Headline) ? advice!.Headline : finding.RootFactKey,
+            Title = RecommendationCardCore.TitleFor(finding),
             AdviceText = ComposeAdvice(advice),
             // Persisted-action render is the PRIMARY source (mirrors the Darling viewer); the live
             // drill-down generator is only a fallback when no action was persisted (see class remarks).
@@ -229,37 +213,15 @@ public sealed class LiteRecommendationsReader
     /// are identical to the Dashboard reader's: <c>&gt;= 1.5</c> → Critical, <c>&gt;= 0.75</c> →
     /// Warning, else Info, so a finding bands the same way in both apps.
     /// </summary>
-    internal static LiteRecommendationSeverity SeverityBand(double severity)
-    {
-        if (severity >= 1.5)
-            return LiteRecommendationSeverity.Critical;
-        if (severity >= 0.75)
-            return LiteRecommendationSeverity.Warning;
-        return LiteRecommendationSeverity.Info;
-    }
+    internal static LiteRecommendationSeverity SeverityBand(double severity) =>
+        (LiteRecommendationSeverity)RecommendationCardCore.Band(severity);
 
     /// <summary>
     /// Composes the advice prose from a <see cref="AdviceBlock"/>: the remediation line, with the
     /// investigation line appended when present. Null when no advice matched the root fact key.
     /// Mirrors the Dashboard reader's <c>ComposeEngineAdvice</c>.
     /// </summary>
-    internal static string? ComposeAdvice(AdviceBlock? advice)
-    {
-        if (advice is null)
-            return null;
-
-        var sb = new StringBuilder();
-        if (!string.IsNullOrEmpty(advice.Remediation))
-            sb.Append(advice.Remediation);
-        if (!string.IsNullOrEmpty(advice.Investigation))
-        {
-            if (sb.Length > 0)
-                sb.Append(' ');
-            sb.Append(advice.Investigation);
-        }
-
-        return sb.Length == 0 ? null : sb.ToString();
-    }
+    internal static string? ComposeAdvice(AdviceBlock? advice) => RecommendationCardCore.ComposeAdvice(advice);
 
     /// <summary>
     /// Total display order: canonical severity desc, then raw severity desc, then database

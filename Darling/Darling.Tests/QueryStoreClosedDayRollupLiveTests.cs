@@ -117,9 +117,18 @@ CROSS JOIN LATERAL (SELECT CAST(1000 + (q * 131 + d * 17 + h * 7) % 90000 AS big
 
     internal static async Task<Store> SeedAsync(CancellationToken ct)
     {
-        var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        /* #11184: TimescaleDB's launcher starts a scheduler in every new database, and a scheduler can hold a snapshot that keeps a VACUUM
+           from removing what a build or fill left. The scheduler is started here (scheduler: true) so the stop that follows is never sent
+           before the launcher has started it, the order that cannot hang the stop (#7430), and then stopped so nothing in this database
+           holds a snapshot while a test runs. No class on this store needs a TimescaleDB job to run. */
+        var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, scheduler: true);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
+        if (scratch.TimescaleEnabled)
+        {
+            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        }
+
         await PgMigrations.MigrateAsync(connection, ct);
         var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
@@ -170,7 +179,7 @@ CROSS JOIN LATERAL (SELECT CAST(1000 + (q * 131 + d * 17 + h * 7) % 90000 AS big
 
     /// <summary>One grid row as text: every column the grid statement returns, each number in its shortest round-trip form, so a
     /// value that differs in any digit is a different line.</summary>
-    private static string GridLine(ViewerQueryStoreRow r) => JsonSerializer.Serialize(new object?[]
+    internal static string GridLine(ViewerQueryStoreRow r) => JsonSerializer.Serialize(new object?[]
         {
             r.DatabaseName, r.QueryId, r.PlanId, r.ReplicaRole, r.QueryHash, r.QueryText,
             r.ModuleName, r.TotalExecutions, r.AvgDurationMs, r.AvgCpuTimeMs, r.AvgLogicalReads, r.AvgLogicalWrites,
@@ -224,7 +233,7 @@ CROSS JOIN LATERAL (SELECT CAST(1000 + (q * 131 + d * 17 + h * 7) % 90000 AS big
             Assert.Equal(0, result.HoursFailed);
             Assert.Equal(0, result.ClutterDaysFailed);
         }
-        await ExecuteAsync(store.Connection, "UPDATE collect.query_store_closed_day_built SET built_at = now() AT TIME ZONE 'UTC', clutter_built_at = CASE WHEN clutter_built_at = built_at THEN now() AT TIME ZONE 'UTC' END WHERE NOT removed", ct);
+        await ExecuteAsync(store.Connection, "UPDATE collect.query_store_closed_day_built SET built_at = now() AT TIME ZONE 'UTC', clutter_built_at = CASE WHEN clutter_built_at = built_at THEN now() AT TIME ZONE 'UTC' END, slicer_hour_built_at = CASE WHEN slicer_hour_built_at = built_at THEN now() AT TIME ZONE 'UTC' END WHERE NOT removed", ct);
         await ExecuteAsync(store.Connection, "UPDATE collect.query_store_closed_day_tick SET ticked_at = (now() AT TIME ZONE 'UTC') - interval '10 minutes'", ct);
         if (rawRetentionDays is not null)
         {
@@ -371,6 +380,10 @@ CROSS JOIN LATERAL (SELECT CAST(1000 + (q * 131 + d * 17 + h * 7) % 90000 AS big
         await ExecuteAsync(store.Connection,
             "UPDATE collect.query_store_slicer_hourly SET cpu_wsum = cpu_wsum + 1000000000 WHERE server_id = @server_id AND hour_utc >= @day AND hour_utc < @day + interval '1 day'", ct,
             ("server_id", ServerId), ("day", probeDay.ToDateTime(TimeOnly.MinValue)));
+        /* #11061: the unfiltered 60 minute slicer reads the per-hour rows, so they take the same change. */
+        await ExecuteAsync(store.Connection,
+            "UPDATE collect.query_store_slicer_hour_rollup SET cpu_wsum = cpu_wsum + 1000000000 WHERE server_id = @server_id AND hour_utc >= @day AND hour_utc < @day + interval '1 day'", ct,
+            ("server_id", ServerId), ("day", probeDay.ToDateTime(TimeOnly.MinValue)));
         var changed = await ReadAllAsync(store.Viewer, ct);
         Assert.False(expected["past 30 days / grid"].SequenceEqual(changed["past 30 days / grid"]), "the grid did not read the daily rollup");
         Assert.False(expected["past 30 days / slicer"].SequenceEqual(changed["past 30 days / slicer"]), "the slicer did not read the hourly rollup");
@@ -406,7 +419,7 @@ CROSS JOIN LATERAL (SELECT CAST(1000 + (q * 131 + d * 17 + h * 7) % 90000 AS big
             "the late rows changed nothing in the 30-day window, so the rebuild would prove nothing");
 
         /* Marked days are left to the interval table until they are rebuilt. */
-        await ExecuteAsync(store.Connection, "UPDATE collect.query_store_closed_day_built SET built_at = now() AT TIME ZONE 'UTC', clutter_built_at = CASE WHEN clutter_built_at = built_at THEN now() AT TIME ZONE 'UTC' END WHERE NOT removed", ct);
+        await ExecuteAsync(store.Connection, "UPDATE collect.query_store_closed_day_built SET built_at = now() AT TIME ZONE 'UTC', clutter_built_at = CASE WHEN clutter_built_at = built_at THEN now() AT TIME ZONE 'UTC' END, slicer_hour_built_at = CASE WHEN slicer_hour_built_at = built_at THEN now() AT TIME ZONE 'UTC' END WHERE NOT removed", ct);
         Assert.NotNull(await ServedAsync(store, DataEnd.AddDays(-30), DataEnd, ct));
         AssertSame(expectedAfterLate, await ReadAllAsync(store.Viewer, ct), "with the late rows' days marked");
 
@@ -596,8 +609,8 @@ INSERT INTO collect.query_store_interval_wide SELECT * FROM late_rows;", store.C
         await TickAsync(store, KeepEverything, ct);
         Assert.NotNull(await ServedAsync(store, DataEnd.AddDays(-30), DataEnd, ct));
 
-        /* Both rollup tables are locked, so the grid's statement and the slicer's each wait on the lock until the connection's statement_timeout cancels them. */
-        await using var locks = await HoldLocksAsync(store, ct, "query_store_grid_daily", "query_store_slicer_hourly");
+        /* Every rollup table is locked, so the grid's statement and the slicer's (from the per-query or the per-hour rows) each wait on the lock until the connection's statement_timeout cancels them. */
+        await using var locks = await HoldLocksAsync(store, ct, "query_store_grid_daily", "query_store_slicer_hourly", "query_store_slicer_hour_rollup");
         ViewerLogger.Initialize(_logDir);
         await using var viewer = new ViewerDataService(WithSessionSetting(store, "statement_timeout=2000"));
 

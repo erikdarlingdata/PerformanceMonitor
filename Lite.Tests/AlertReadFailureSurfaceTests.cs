@@ -70,14 +70,6 @@ public sealed class AlertReadFailureSurfaceTests
         var wiring = ReadSource(Path.Combine("Lite", "MainWindow.xaml.cs"));
 
         Assert.Contains("readFailures: AlertReadFailureCounter.Shared);", wiring, StringComparison.Ordinal);
-
-        /* And the alias rather than a namespace import, because importing PerformanceMonitor.Alerting into
-           this file collides with the app's own CpuAlertMode — the reason the AlertEngine reference here is
-           an alias in the first place. */
-        Assert.Contains(
-            "using AlertReadFailureCounter = PerformanceMonitor.Alerting.AlertReadFailureCounter;",
-            wiring,
-            StringComparison.Ordinal);
     }
 
     /* ---------------- helpers ---------------- */

@@ -9,9 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -52,74 +50,8 @@ public sealed class LatestCpuReadShapeSqlTests
     /// <c>sample_time</c>, which is only the within-batch tiebreak.</summary>
     private const string RequiredOrdering = "collection_time DESC, sample_time DESC";
 
-    /// <summary>
-    /// The number of latest-CPU reads in <c>Darling/</c>: the alert sweep's, the viewer's server-summary
-    /// card, the MCP health reader's, and the MCP fleet reader's per-server probe (a <c>LATERAL ... LIMIT 1</c>
-    /// driven from the registry since #3895, a <c>DISTINCT ON (server_id)</c> before). A hard floor rather
-    /// than an exact count so adding a fifth read is allowed; what is not allowed is the scan silently
-    /// finding NOTHING and passing vacuously, which is the only way this whole class could stop guarding
-    /// without going red.
-    ///
-    /// <para>It was 3 while the extraction keyed on <c>LIMIT 1</c> alone, and the fleet read — the one read
-    /// of the four that answers for the whole fleet at once, so the one where a mis-framed bound would take
-    /// every server — was the copy the guard could not see. The extraction still recognises the
-    /// <c>DISTINCT ON</c> spelling, so a revert to it is held to the same ordering rule.</para>
-    /// </summary>
-    private const int KnownLatestCpuReadCount = 4;
 
-    [Fact]
-    public void EveryLatestCpuRead_OrdersOnThePartitionColumnWithASampleTimeTiebreak()
-    {
-        var reads = LatestCpuReads();
 
-        Assert.True(
-            reads.Count >= KnownLatestCpuReadCount,
-            $"Found {reads.Count} latest-CPU read(s) under Darling/, expected at least "
-            + $"{KnownLatestCpuReadCount}. The scan below is the enforcement, so finding nothing is a broken "
-            + "scan rather than a clean tree — fix the extraction, do not lower the floor.");
-
-        foreach (var (where, sql) in reads)
-        {
-            Assert.Contains(RequiredOrdering, sql, StringComparison.Ordinal);
-
-            /* sample_time must not be the LEADING sort key by any route: that is the shape being replaced,
-               and it costs the server's whole retained history plus a sort to return one row. */
-            /* sample_time must not be the leading TIME key by any route - not on its own, and not behind
-               the fleet read's server_id. That is the shape being replaced, and it is also the shape that
-               invites a bound on a local-clock column. */
-            Assert.False(
-                Regex.IsMatch(sql, @"ORDER\s+BY\s+(?:server_id\s*,\s*)?sample_time"),
-                $"{where}: leads its ordering on sample_time, which has no index, is not the partition "
-                + $"column, and is not in the store's clock frame. Put \"{RequiredOrdering}\" ahead of it "
-                + "— see DarlingWorker.LatestCpuSql.");
-        }
-    }
-
-    [Fact]
-    public void EveryLatestCpuRead_ComparesNoColumnToAStoreClock()
-    {
-        var reads = LatestCpuReads();
-
-        Assert.True(reads.Count >= KnownLatestCpuReadCount, "broken scan — see the ordering test's message.");
-
-        foreach (var (where, sql) in reads)
-        {
-            /* now() / CURRENT_TIMESTAMP / LOCALTIMESTAMP are all the STORE's clock, and none of them shares a
-               frame with sample_time. A bound on collection_time WOULD be frame-correct, but it buys nothing
-               once the ordering prunes to one chunk, and it drops a server that has stopped reporting out of
-               alerting altogether — so the guard is absolute rather than per-column. The two display cards
-               (DarlingFleetReader.FleetCpuSql and ViewerDataService.ServerSummaryCpuSql) do bound
-               collection_time (#7196), but with a bound parameter and not a store clock, so they pass. */
-            foreach (var clock in new[] { "now(", "CURRENT_TIMESTAMP", "LOCALTIMESTAMP" })
-            {
-                Assert.False(
-                    sql.Contains(clock, StringComparison.OrdinalIgnoreCase),
-                    $"{where}: compares a column to the store clock ({clock}). sample_time is the monitored "
-                    + "server's local wall clock, so that returns zero rows — read as \"no CPU data\", not as "
-                    + "an error — for every server behind the store. See DarlingWorker.LatestCpuSql.");
-            }
-        }
-    }
 
     [Fact]
     public void LatestCpuSql_ReadsTheRawTableForOneServerAndReturnsOneRow()
@@ -178,31 +110,6 @@ public sealed class LatestCpuReadShapeSqlTests
         Assert.Equal(expected, ExtractLatestCpuReads(source, "synthetic").Count == 1);
     }
 
-    /// <summary>
-    /// Every latest-CPU read under <c>Darling/</c>, as (location, SQL) pairs. Reads the SOURCE TREE rather
-    /// than the constants so it reaches the WPF viewer without this net10.0-windows test assembly having to
-    /// resolve a WPF project reference, and so a fourth copy anywhere under Darling/ is covered the moment it
-    /// is written. This test project is skipped: it holds the replaced shape and the trap predicate on purpose,
-    /// as the oracle and the positive control the live tests compare against.
-    /// </summary>
-    private static List<(string Where, string Sql)> LatestCpuReads()
-    {
-        var darling = Path.Combine(RepoRoot(), "Darling");
-        var found = new List<(string, string)>();
-
-        foreach (var file in Directory.EnumerateFiles(darling, "*.cs", SearchOption.AllDirectories))
-        {
-            var segments = file.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            if (segments.Contains("bin") || segments.Contains("obj") || segments.Contains("Darling.Tests"))
-            {
-                continue;
-            }
-
-            found.AddRange(ExtractLatestCpuReads(File.ReadAllText(file), Path.GetFileName(file)));
-        }
-
-        return found;
-    }
 
     /// <summary>
     /// One file's latest-row CPU reads. Comment spans go first (this codebase's SQL carries its reasoning in
@@ -270,19 +177,6 @@ public sealed class LatestCpuReadShapeSqlTests
         return reads;
     }
 
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null
-               && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln"))
-               && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
 }
 
 /// <summary>

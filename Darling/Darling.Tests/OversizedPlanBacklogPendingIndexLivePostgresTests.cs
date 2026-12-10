@@ -43,6 +43,12 @@ public sealed class OversizedPlanBacklogPendingIndexLivePostgresTests
 
     private static readonly DateTime SeenAt = new(2026, 11, 14, 12, 0, 0, DateTimeKind.Unspecified);
 
+    /// <summary>
+    /// A stamp behind <see cref="SeenAt"/> by more than <see cref="OversizedPlanBacklog.SightingRefreshWidthMinutes"/>: a re-sighting at
+    /// <see cref="SeenAt"/> of a row stamped here rewrites the row, where a re-sighting of a row stamped inside the width writes nothing.
+    /// </summary>
+    private static readonly DateTime StaleSeenAt = SeenAt.AddMinutes(-(OversizedPlanBacklog.SightingRefreshWidthMinutes + 30));
+
     /// <summary>$3 rows for server $1, keyed by the label $2, sighted at $4, with the given capture ($5), expiry ($6) and attempt ($7) stamps.</summary>
     private const string SeedSql = @"
 INSERT INTO collect.oversized_plan_backlog
@@ -164,7 +170,7 @@ FROM generate_series(1, $3) AS n;";
         var others = new[] { 5002, 5003, 5004, 5005 };
         await RegisterServersAsync(connection, others.Append(server).ToArray(), ct);
 
-        var olderAt = SeenAt.AddMinutes(-30);
+        var olderAt = StaleSeenAt;
         await SeedAsync(connection, server, "PENDING", 36000, olderAt, null, null, null, ct);
         await SeedAsync(connection, server, "RECENT", 300, SeenAt, null, null, null, ct);
         await SeedAsync(connection, server, "TRIED", 2400, olderAt, null, null, SeenAt, ct);
@@ -174,7 +180,7 @@ FROM generate_series(1, $3) AS n;";
             await SeedAsync(connection, other, "PENDING", 40000, olderAt, null, null, null, ct);
         }
 
-        await ExecAsync(connection, "VACUUM (ANALYZE) collect.oversized_plan_backlog;", ct);
+        await VacuumUntilAllVisibleAsync(connection, ct);
 
         /* A cycle of five re-sightings of rows the server holds, and the cap far above its rows, so the gate's first test is under it. */
         var sightings = Sightings("PENDING", 5).ToList();
@@ -290,9 +296,10 @@ FROM generate_series(1, $3) AS n;";
     }
 
     /// <summary>
-    /// A re-sighting of a waiting row writes <c>last_seen_at</c> and nothing an index holds, so it must stay a heap-only update. The
-    /// statement runs inside a transaction, and the table's heap-only update count for that transaction goes up by one for each row
-    /// it re-sighted, the same as its update count. An index on <c>last_seen_at</c>, or with it as an INCLUDE column, ends that.
+    /// A re-sighting of a waiting row whose stamp is more than the refresh width behind writes <c>last_seen_at</c> and nothing an index
+    /// holds, so it must stay a heap-only update. The statement runs inside a transaction, and the table's heap-only update count for
+    /// that transaction goes up by one for each row it re-sighted, the same as its update count. An index on <c>last_seen_at</c>, or
+    /// with it as an INCLUDE column, ends that.
     /// </summary>
     [Fact]
     public async Task AReSightingOfAWaitingRow_StaysAHeapOnlyUpdate()
@@ -309,7 +316,7 @@ FROM generate_series(1, $3) AS n;";
         await RegisterServersAsync(connection, [server], ct);
 
         /* Twenty short rows leave room on their page for the new versions of five of them. */
-        await SeedAsync(connection, server, "PENDING", 20, SeenAt.AddMinutes(-30), null, null, null, ct);
+        await SeedAsync(connection, server, "PENDING", 20, StaleSeenAt, null, null, null, ct);
 
         await using var transaction = await connection.BeginTransactionAsync(ct);
         var hotBefore = await XactCounterAsync(connection, transaction, "pg_stat_get_xact_tuples_hot_updated", ct);
@@ -478,6 +485,40 @@ AND   c.relname = $1;";
         seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = (object?)expiredAt ?? DBNull.Value });
         seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = (object?)lastAttemptAt ?? DBNull.Value });
         Assert.Equal(rows, await seed.ExecuteNonQueryAsync(ct));
+    }
+
+    /// <summary>
+    /// Vacuums the backlog table until its pages are all-visible (#9897). A vacuum marks a page all-visible only for rows older than its horizon, and a backend
+    /// the test does not own (for example a TimescaleDB launcher scan of <c>pg_database</c>, or an autovacuum worker, while other tests create scratch databases)
+    /// can hold that horizon for a moment, so a single vacuum can leave every page unmarked and the index-only scan then fetches every heap row. The vacuum
+    /// is repeated, by count and not by clock, until at most one page (the last, which a vacuum may leave) is not all-visible.
+    /// </summary>
+    private static async Task VacuumUntilAllVisibleAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        const int attempts = 40;
+        long pages = 0;
+        long allVisible = 0;
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            await ExecAsync(connection, "VACUUM (ANALYZE) collect.oversized_plan_backlog;", ct);
+            await using var read = new NpgsqlCommand(
+                "SELECT relpages::bigint, relallvisible::bigint FROM pg_class WHERE oid = 'collect.oversized_plan_backlog'::regclass", connection);
+            await using (var reader = await read.ExecuteReaderAsync(ct))
+            {
+                Assert.True(await reader.ReadAsync(ct));
+                pages = reader.GetInt64(0);
+                allVisible = reader.GetInt64(1);
+            }
+
+            if (pages > 0 && pages - allVisible <= 1)
+            {
+                return;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(250), ct);
+        }
+
+        Assert.Fail($"{attempts} vacuums left {pages - allVisible} of {pages} pages not all-visible, so the horizon stayed held and the test cannot measure an index-only scan");
     }
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)

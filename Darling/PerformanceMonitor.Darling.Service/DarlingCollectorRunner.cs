@@ -1027,6 +1027,12 @@ public sealed partial class DarlingCollectorRunner
     /// <summary>Text twin of <see cref="_planProbeCache"/> — same memoization, keyed by query_id.</summary>
     private readonly QueryStoreProbeCache _textProbeCache = new();
 
+    /// <summary>The plan probe cache the plan fetch confirms into, for tests that read when an entry comes up for probing.</summary>
+    internal QueryStoreProbeCache PlanProbeCacheForTests => _planProbeCache;
+
+    /// <summary>The text probe cache the text fetch confirms into, for tests that read when an entry comes up for probing.</summary>
+    internal QueryStoreProbeCache TextProbeCacheForTests => _textProbeCache;
+
     /// <summary>
     /// How long <see cref="_planProbeCache"/> / <see cref="_textProbeCache"/> trust a confirmed verdict.
     /// Deliberately the SAME width as <see cref="QueryStoreLivenessTouchGuard.GuardHours"/> rather than

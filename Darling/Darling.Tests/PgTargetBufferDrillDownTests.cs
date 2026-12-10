@@ -100,50 +100,18 @@ public sealed class PgTargetBufferDrillDownTests
         Assert.Equal("pg_buffer_composition", PgTargetDrillDownCollector.BufferCompositionSection);
     }
 
+    /// <summary>The live composition test roots only on the pressure key, so the two reads it cannot make stay here:
+    /// the drill-down is not attached on the <c>shared_buffers</c> knob alone, and the cache turnover rate is
+    /// published.</summary>
     [Fact]
-    public void TheDrillDown_AttachesOnThePressureKeyOnly_ReusesTheRootFactFigures_AndRefreezesTheAdvice()
+    public void TheDrillDown_IsNotRootedOnTheKnobAlone_AndCarriesTheCacheTurnoverRate()
     {
         var root = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetDrillDownCollector.cs");
-        Assert.Contains("if (pathKeys.Contains(PgTargetFactKeys.BufferCachePressure))", root, StringComparison.Ordinal);
-        Assert.Contains("await CollectBufferCompositionAsync(finding, context);", root, StringComparison.Ordinal);
         /* NOT on the knob: the shared_buffers advisory rooting alone (0.4) is not enriched. */
         Assert.DoesNotContain("pathKeys.Contains(PgTargetFactKeys.ConfigSharedBuffers)", root, StringComparison.Ordinal);
-        Assert.Contains("private partial Task CollectBufferCompositionAsync(AnalysisFinding finding, AnalysisContext context);", root, StringComparison.Ordinal);
 
         var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetDrillDownCollector.Buffer.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(code, @"CommandTimeout = DarlingAnalysisService\.AnalysisCommandTimeoutSeconds").Count);
-        Assert.Contains("new NpgsqlCommand(PgTargetBufferCompositionSql, connection)", code, StringComparison.Ordinal);
-        Assert.Contains("new NpgsqlCommand(PgTargetBufferLastCaptureSql, connection)", code, StringComparison.Ordinal);
-        Assert.Contains("new NpgsqlCommand(PgTargetBufferCacheExtensionSql, connection)", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("ExecuteReaderAsync()", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("ReadAsync()", code, StringComparison.Ordinal);
-        /* The pressure figures are the root fact's; never a second read of the counter tables. */
-        Assert.Contains("finding.RootFactMetadata", code, StringComparison.Ordinal);
-        Assert.Contains("miss_share", source, StringComparison.Ordinal);
-        Assert.Contains("hit_ratio_suppressed", source, StringComparison.Ordinal);
-        Assert.Contains("\"evictions\"", source, StringComparison.Ordinal);
-        Assert.Contains("\"buffers_alloc\"", source, StringComparison.Ordinal);
-        Assert.Contains("\"observed_ms\"", source, StringComparison.Ordinal);
         Assert.Contains("cache_turnovers_per_hour", source, StringComparison.Ordinal);
-        /* The fact's per-second quotients are NOT re-published under a per-second key (MeasurementContractCensusTests, rule 6). */
-        Assert.DoesNotContain("_per_sec =", code, StringComparison.Ordinal);
-        /* In CODE and in the SQL consts — the prose may name the tables to say they are NOT read. */
-        var sqlTexts = PgTargetDrillDownCollector.PgTargetBufferCompositionSql + PgTargetDrillDownCollector.PgTargetBufferLastCaptureSql + PgTargetDrillDownCollector.PgTargetBufferCacheExtensionSql;
-        foreach (var counterTable in new[] { "pg_database_stats", "pg_io_stats", "pg_write_stats" })
-        {
-            Assert.DoesNotContain(counterTable, code, StringComparison.Ordinal);
-            Assert.DoesNotContain(counterTable, sqlTexts, StringComparison.Ordinal);
-        }
-        /* One object under one section; the advice re-frozen through the composer, not hand-written here. */
-        Assert.Contains("finding.DrillDown![BufferCompositionSection]", code, StringComparison.Ordinal);
-        Assert.Contains("FactAdvice.TryReadStoryText(finding.StoryText)", code, StringComparison.Ordinal);
-        Assert.Contains("FactAdvice.SerializeForStoryText(PgTargetAdvice.WithBufferComposition(frozen, summary))", code, StringComparison.Ordinal);
-        Assert.Contains("PgTargetAdvice.BufferCompositionSentence(summary)", code, StringComparison.Ordinal);
-        /* No DeSkew in CODE (pg_buffer_usage stamps collection_time host-UTC); block size by name, not 8192 in code. */
-        Assert.DoesNotContain("DeSkew", code, StringComparison.Ordinal);
-        Assert.Contains("PgSettingValue.DefaultBlockBytes", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("8192", code, StringComparison.Ordinal);
     }
 
     /* ───────────────────────── the partitions ───────────────────────── */
@@ -397,7 +365,7 @@ public sealed class PgTargetBufferDrillDownTests
             /* The no-capture server: pg_buffercache offered, not installed. */
             await PlantExtensionAvailabilityAsync(connection, NoCaptureServerId, NoCaptureServerName, windowEnd.AddMinutes(-20), "available", ct);
 
-            var service = new DarlingAnalysisService(postgres);
+            var service = new DarlingAnalysisService(postgres).WithNoStageBudgets();
             var asOf = windowEnd.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
 
             var analysis = await DarlingMcpTools.AnalyzeServer(service, postgres, ServerName, 1, as_of: asOf);
@@ -582,6 +550,122 @@ public sealed class PgTargetBufferDrillDownTests
         fact.Metadata["arms_graded"] = 1;
         fact.BaseSeverity = 1.0;
         return fact;
+    }
+
+    /// <summary>The reply's cut list for <paramref name="field"/>, wherever the reply keeps it.</summary>
+    private static List<JsonElement> LeftOutOf(JsonElement reply, string field)
+    {
+        if (reply.TryGetProperty(field, out var top))
+            return top.EnumerateArray().ToList();
+        if (reply.TryGetProperty("hints", out var hints) && hints.ValueKind == JsonValueKind.Object
+            && hints.TryGetProperty(field, out var nested))
+            return nested.EnumerateArray().ToList();
+        return [];
+    }
+
+    private static bool CarriesADrillDown(JsonElement card) =>
+        card.TryGetProperty("drill_down", out var drillDown) && drillDown.ValueKind == JsonValueKind.Object;
+
+    /// <summary>
+    /// A buffer-composition drill-down held past the drill-down budget of an on-demand pass (#9966), through the whole
+    /// reply. The capture table is locked by another session, so the drill-down read waits behind it and never finishes by
+    /// itself. The budget counts from the start of the pass, so it ends either while the walk waits on the read or before
+    /// the walk reaches it; the lock keeps the read from finishing first, and the outcome is the same both ways: the
+    /// deadline stops the read the walk started, or the walk never starts it. The reply still carries every finding the
+    /// whole pass returns, in the same order with the same stories and severities. The held finding, and the findings the
+    /// walk had not reached, have no drill-down and are named in <c>drill_downs_left_out</c> by root fact key. The findings
+    /// before it keep the drill-down state the whole pass gave them. The same pass with no budget carries the drill-down
+    /// and names nothing.
+    /// </summary>
+    [Fact]
+    public async Task ADrillDownHeldPastItsBudget_LeavesTheFindingInTheReplyWithoutIt_NamesIt_AndTheRestOfTheReplyIsWhole()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live drill-down budget reply test (it mints its own scratch database).");
+
+        var limit = TimeSpan.FromSeconds(60);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var windowEnd = TruncateToMinutes(DateTime.UtcNow).AddMinutes(-1);
+        var windowStart = windowEnd.AddHours(-1);
+        await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 18, ct);
+        await PlantDatabaseStatsAsync(connection, ServerId, ServerName, windowEnd.AddHours(-25), blksRead: 1000, blksHit: 1000, ct);
+        for (var m = -1; m <= 60; m++)
+        {
+            var mm = Math.Max(m, 0);
+            await PlantDatabaseStatsAsync(connection, ServerId, ServerName, windowStart.AddMinutes(m), blksRead: 1_000_000 + 3000L * mm, blksHit: 1_000_000 + 3000L * mm, ct);
+        }
+        await PgTargetKnobsTests.PlantConfigSnapshotAsync(connection, ServerId, ServerName, windowEnd.AddMinutes(-30), ct);
+        await PlantCaptureAsync(connection, windowEnd.AddMinutes(-30), poolUsed: 15400, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var asOf = windowEnd.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+
+        /* No budget: the buffer finding carries its composition and nothing is left out. */
+        var whole = new DarlingAnalysisService(postgres)
+        {
+            OnDemandFamilyBudget = null,
+            OnDemandDetectorBudget = null,
+            OnDemandDrillDownBudget = null,
+            OnDemandPassEndBudget = null
+        };
+        var wholeReply = await DarlingMcpTools.AnalyzeServer(whole, postgres, ServerName, 1, as_of: asOf).WaitAsync(limit, ct);
+        using var wholeDocument = JsonDocument.Parse(wholeReply);
+        var wholeCards = wholeDocument.RootElement.GetProperty("findings").EnumerateArray().ToList();
+        string RootKeyOf(JsonElement card) => card.GetProperty("root_fact").GetProperty("key").GetString()!;
+        var wholeBuffer = Assert.Single(wholeCards, card => RootKeyOf(card) == PgTargetFactKeys.BufferCachePressure);
+        Assert.True(CarriesADrillDown(wholeBuffer));
+        Assert.Empty(LeftOutOf(wholeDocument.RootElement, "drill_downs_left_out"));
+
+        /* A drill-down budget with the capture table locked. Eight seconds is long enough for the walk to reach the read on
+           an ordinary runner; on a slower one the budget ends before the walk starts it. The lock keeps the read from
+           finishing in either case, so the assertions below do not depend on which happened. */
+        var budget = TimeSpan.FromSeconds(8);
+        var cut = new DarlingAnalysisService(postgres)
+        {
+            OnDemandFamilyBudget = null,
+            OnDemandDetectorBudget = null,
+            OnDemandDrillDownBudget = budget,
+            OnDemandPassEndBudget = null
+        };
+        string cutReply;
+        await using (var locker = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await locker.OpenAsync(ct);
+            await using var held = await PgTargetStageBudgetLiveTests.HoldReadsOfAsync(locker, "pg_buffer_usage", ct);
+            cutReply = await DarlingMcpTools.AnalyzeServer(cut, postgres, ServerName, 1, as_of: asOf).WaitAsync(limit, ct);
+            await held.RollbackAsync(ct);
+        }
+
+        using var cutDocument = JsonDocument.Parse(cutReply);
+        var cutCards = cutDocument.RootElement.GetProperty("findings").EnumerateArray().ToList();
+        Assert.Equal(wholeCards.Select(RootKeyOf), cutCards.Select(RootKeyOf));
+        Assert.Equal(wholeCards.Select(card => card.GetProperty("story_path").GetString()), cutCards.Select(card => card.GetProperty("story_path").GetString()));
+        Assert.Equal(wholeCards.Select(card => card.GetProperty("severity").GetDouble()), cutCards.Select(card => card.GetProperty("severity").GetDouble()));
+        /* The walk stops at the budget: the held finding and every finding after it are named, and each of them is in
+           the reply with no drill-down. The findings before the held one keep the drill-down state the whole pass gave them. */
+        var named = LeftOutOf(cutDocument.RootElement, "drill_downs_left_out");
+        Assert.Contains(named, entry => entry.GetProperty("finding").GetString() == PgTargetFactKeys.BufferCachePressure);
+        Assert.All(named, entry =>
+        {
+            Assert.Equal(StageTimeBudget.Reason, entry.GetProperty("reason").GetString());
+            Assert.Equal(budget.TotalSeconds, entry.GetProperty("budget_seconds").GetDouble());
+        });
+        var namedKeys = named.SelectMany(entry => Enumerable.Repeat(entry.GetProperty("finding").GetString()!, entry.GetProperty("findings").GetInt32())).ToList();
+        Assert.Equal(namedKeys.Order(StringComparer.Ordinal), cut.LastStageCuts.DrillDowns.Order(StringComparer.Ordinal));
+        for (var i = 0; i < cutCards.Count; i++)
+        {
+            var isNamed = namedKeys.Contains(RootKeyOf(cutCards[i]));
+            Assert.Equal(!isNamed && CarriesADrillDown(wholeCards[i]), CarriesADrillDown(cutCards[i]));
+        }
+
+        Assert.Empty(cut.LastStageCuts.Detectors);
+        Assert.Empty(cut.LastFamiliesLeftOutForTime);
     }
 
     private static int CountOf(string text, string needle) => (text.Length - text.Replace(needle, string.Empty, StringComparison.Ordinal).Length) / needle.Length;

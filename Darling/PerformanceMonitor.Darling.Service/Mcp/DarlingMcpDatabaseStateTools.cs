@@ -48,7 +48,7 @@ public sealed class DarlingMcpDatabaseStateTools
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_database_state_expectations"), Description(
-        "Lists one server's databases with the state each is in now and the state the Database State alert expects it to be in: expected_state, whether a person set it (is_user_override), and status (as_expected, deviating, ignored, or pending when no baseline is learned yet). The Viewer's database state override editor shows the same. " +
+        "Lists one server's databases with the state each is in now and the state the Database State alert expects it to be in: expected_state, whether a person set it (is_user_override), and status (as_expected, deviating, ignored, or pending when no baseline is learned yet). Each database row also includes log_reuse_wait_desc (NULL on pre-upgrade snapshots). The Viewer's database state override editor shows the same. " +
         "<<GUIDE>>" +
         "Reads the latest collected snapshot for the server and the expectations stored beside it; it writes nothing. LATEST IS A TIME: current_state and status describe the newest snapshot, not now - captured_at is the instant it was collected, so a deviating or as_expected verdict is as of that stamp. database_name narrows the list to one database. " +
         "At most 500 databases are returned (truncated says when more exist). allowed_states lists the values set_database_state_expected accepts. " +
@@ -115,6 +115,7 @@ public sealed class DarlingMcpDatabaseStateTools
                     expected_state = r.ExpectedState,
                     is_user_override = r.ExpectedState is not null && r.IsUserOverride,
                     status = StatusOf(r),
+                    log_reuse_wait_desc = r.LogReuseWaitDesc,
                 }),
             }, McpHelpers.JsonOptions);
         }

@@ -54,10 +54,10 @@ public static class DarlingXeSessions
     /// login lacks ALTER ANY EVENT SESSION (CREATE ANY DATABASE EVENT SESSION on Azure SQL Database): a least-privilege choice an
     /// operator is entitled to make (#1823), so the run records PERMISSIONS (#5378) and no Capture Down fires for it.
     /// </summary>
-    internal static AttentionEnsureFault? AttentionFaultFor(Exception ex) =>
+    internal static AttentionEnsureFault? AttentionFaultFor(Exception ex, string? sessionName = null) =>
         ErrorNumbersOf(ex).Any(SqlServerPermissionErrors.IsPermissionDenied)
             ? new AttentionEnsureFault(
-                $"XE session {AlwaysOnXeSessions.AttentionXeSessionName} could not be created because the monitoring login lacks the permission to create Extended Events sessions (ALTER ANY EVENT SESSION on-premises, CREATE ANY DATABASE EVENT SESSION on Azure SQL Database), so no client timeouts can be captured until it is granted: {AlwaysOnXeSessions.DescribeFailure(ex)}")
+                $"XE session {sessionName ?? "for client timeouts"} could not be created because the monitoring login lacks the permission to create Extended Events sessions (ALTER ANY EVENT SESSION on-premises, CREATE ANY DATABASE EVENT SESSION on Azure SQL Database), so no client timeouts can be captured until it is granted: {AlwaysOnXeSessions.DescribeFailure(ex)}")
             : null;
 
     /// <summary>
@@ -449,7 +449,10 @@ public static class DarlingXeSessions
             {
                 try
                 {
-                    var attentionStarted = await EnsureAttentionOnPremAsync(connection, server, logger, cancellationToken);
+                    /* #9895: this install's own session, never the shared one an older install may read. An install with no id has none to make. */
+                    var attentionName = runner.AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.Attention)
+                        ?? throw new InvalidOperationException(AlwaysOnXeSessions.NoOwnAttentionSessionMessage);
+                    var attentionStarted = await EnsureAttentionOnPremAsync(connection, server, attentionName, logger, cancellationToken);
                     if (attentionStarted)
                     {
                         outcome?.Started.Add(AttentionCollector.Instance.Name);
@@ -463,7 +466,7 @@ public static class DarlingXeSessions
                 {
                     /* #5640 (H2): a denied create is a permission state, recorded as PERMISSIONS by the run, so it is a Warning and not
                        the error of a capture that broke. Any other failure leaves the session absent and the read records SESSION_MISSING. */
-                    attentionFault = AttentionFaultFor(ex);
+                    attentionFault = AttentionFaultFor(ex, runner.AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.Attention));
                     var attentionTransient = RecordOnPremAttentionFailure(outcome, attentionFault, ex);
 
                     if (attentionTransient)
@@ -585,6 +588,7 @@ public static class DarlingXeSessions
 
             SqlConnection? connection = null;
             IAlwaysOnXeDatabase? database = null;
+            var opened = false;
             try
             {
                 if (runner.AlwaysOnXeDatabaseForTests is { } open)
@@ -603,6 +607,8 @@ public static class DarlingXeSessions
                     database = DarlingAlwaysOnXeSessions.WithReadOnlyIntent(
                         runner, server, databaseName, new DarlingAlwaysOnXeSessions.Database(connection));
                 }
+
+                opened = true;
 
                 /* #4961: the shared session when it is usable, this install's own when it is not, and back again. */
                 deadlockTally.Record(databaseName, await DarlingAlwaysOnXeSessions.EnsureAsync(
@@ -627,7 +633,25 @@ public static class DarlingXeSessions
                 logger?.LogWarning("[{Server}] [{Database}] Failed to open a connection for XE session ensure: {Message}",
                     server.Config.DisplayName, databaseName, ex.Message);
 
-                /* #6893: a database that could not be reached has neither session ensured. */
+                /* #11242: a connection that would not open says nothing about the sessions (a firewall that was down for a minute, a
+                   database that was paused), so the database records no fault and the outcome is transient: the runs read the sessions
+                   as they did before the ensure and the worker asks again in TransientRetryInterval, not at the hourly ensure. The
+                   databases that did open keep their results. Error 40615 is deliberately not in SqlErrorClassification's transient
+                   list, so the open's own failure is what marks this, whatever the error number. A failure after the open (a create
+                   refused, a probe that failed) is recorded below as before. */
+                if (!opened)
+                {
+                    if (outcome is not null)
+                    {
+                        outcome.DeadlockTransient = true;
+                        outcome.BlockedProcessTransient = true;
+                        outcome.AttentionTransient |= attentionEnabled;
+                    }
+
+                    continue;
+                }
+
+                /* #6893: a database that failed after it opened has neither session ensured. */
                 var unreached = new XeEnsureFailure($"The database could not be reached to create its XE sessions: {ex.Message}", IsPermission: false);
                 deadlockTally.Record(databaseName, unreached);
                 blockedTally.Record(databaseName, unreached);
@@ -872,14 +896,14 @@ WHERE ses.name = @session_name;", connection))
     /// read it. Turning the collector on again ensures it at the next sweep.
     /// </summary>
     /// <returns>True when it started a stopped session or created one (#8528); false when the session was running, or was left with another definition.</returns>
-    private static async Task<bool> EnsureAttentionOnPremAsync(SqlConnection connection, ServerRuntime server, ILogger? logger, CancellationToken cancellationToken)
+    private static async Task<bool> EnsureAttentionOnPremAsync(SqlConnection connection, ServerRuntime server, string sessionName, ILogger? logger, CancellationToken cancellationToken)
     {
         ServerSessionState state;
         async Task<object?> ProbeAsync(bool committedRead, CancellationToken token)
         {
             using var cmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerProbeSql("PerformanceMonitorDarling", committedRead), connection);
             cmd.CommandTimeout = 60;
-            cmd.Parameters.Add(new SqlParameter("@session_name", SqlDbType.NVarChar, 128) { Value = AlwaysOnXeSessions.AttentionXeSessionName });
+            cmd.Parameters.Add(new SqlParameter("@session_name", SqlDbType.NVarChar, 128) { Value = sessionName });
             return await cmd.ExecuteScalarAsync(token);
         }
 
@@ -906,11 +930,11 @@ WHERE ses.name = @session_name;", connection))
                 }
 
                 server.AttentionXeDefinitionReplaced = true;
-                logger?.LogWarning("[{Server}] The attention XE session {Session} has a definition other than this version's (events, actions or targets): dropping it and creating it again", server.Config.DisplayName, AlwaysOnXeSessions.AttentionXeSessionName);
+                logger?.LogWarning("[{Server}] The attention XE session {Session} has a definition other than this version's (events, actions or targets): dropping it and creating it again", server.Config.DisplayName, sessionName);
                 await AlwaysOnXeSessions.DropAttentionMismatchAsync(
                     async token =>
                     {
-                        using var dropCmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerDropSql(), connection);
+                        using var dropCmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerDropSql(sessionName), connection);
                         dropCmd.CommandTimeout = 60;
                         await dropCmd.ExecuteNonQueryAsync(token);
                     },
@@ -926,14 +950,14 @@ WHERE ses.name = @session_name;", connection))
             state,
             start: async () =>
             {
-                using var startCmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerStartSql(), connection);
+                using var startCmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerStartSql(sessionName), connection);
                 startCmd.CommandTimeout = 60;
                 await startCmd.ExecuteNonQueryAsync(cancellationToken);
                 logger?.LogInformation("[{Server}] Started attention XE session", server.Config.DisplayName);
             },
             create: async () =>
             {
-                using var createCmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerCreateSql(), connection);
+                using var createCmd = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerCreateSql(sessionName), connection);
                 createCmd.CommandTimeout = 60;
                 await createCmd.ExecuteNonQueryAsync(cancellationToken);
                 logger?.LogInformation("[{Server}] Created and started attention XE session", server.Config.DisplayName);

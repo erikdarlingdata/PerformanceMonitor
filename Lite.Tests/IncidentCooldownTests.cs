@@ -414,6 +414,32 @@ public class IncidentCooldownTests
     }
 
     /// <summary>
+    /// #10161: a metric-level key (no fingerprint, such as AG Replica Disconnected) is seeded only from a send
+    /// inside Evict's horizon of two windows. An older send is an earlier episode's, so the key reads as a
+    /// first notice, where unbounded it read as a repeat for ever. A send inside the horizon still seeds, so a
+    /// restart does not re-announce it. A fingerprinted key keeps its stale seed (the test above).
+    /// </summary>
+    [Fact]
+    public async Task MetricLevelSeed_IsBoundedToTwoWindows_FingerprintedSeedIsNot()
+    {
+        var cd = new IncidentCooldown("", (serverId, _, _) => Task.FromResult<DateTime?>(
+            serverId == "old" ? DateTime.UtcNow - TimeSpan.FromHours(21)
+            : serverId == "inside" ? DateTime.UtcNow - TimeSpan.FromMinutes(25)
+            : null));
+
+        var old = await cd.EvaluateAsync("old", "AG Replica Disconnected", null, Window);
+        Assert.True(old.ShouldSend);
+        Assert.True(old.AnyFirstNotice);
+
+        var inside = await cd.EvaluateAsync("inside", "AG Replica Disconnected", null, Window);
+        Assert.True(inside.ShouldSend);
+        Assert.False(inside.AnyFirstNotice);
+
+        var fingerprinted = await cd.EvaluateAsync("old", "Deadlocks Detected", Incidents("A"), Window);
+        Assert.False(fingerprinted.AnyFirstNotice);
+    }
+
+    /// <summary>
     /// A key this process has already stamped is a repeat on the next evaluation, with no history read
     /// involved. The in-memory map and the history seed are two routes to the same fact and only one of them
     /// is exercised after the first touch, so a bit derived from the seed's answer alone would read "first

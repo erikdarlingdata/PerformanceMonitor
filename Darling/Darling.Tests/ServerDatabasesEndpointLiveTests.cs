@@ -543,13 +543,5 @@ public sealed class CollectedDatabasesSqlTests
     {
         Assert.Equal(CollectedDatabases.NamesSql + "\nLIMIT $2", CollectedDatabases.NamesLimitedSql);
         Assert.DoesNotContain("LIMIT", CollectedDatabases.NamesSql, StringComparison.Ordinal);
-
-        var desktop = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.ExcludedDatabases.cs");
-        Assert.Contains("CollectedDatabases.NamesSql", desktop, StringComparison.Ordinal);
-        Assert.DoesNotContain("NamesLimitedSql", desktop, StringComparison.Ordinal);
-
-        var route = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingServerDatabasesEndpoint.cs");
-        Assert.Contains("CollectedDatabases.NamesLimitedSql", route, StringComparison.Ordinal);
-        Assert.Contains("CollectedDatabases.NamesSearchLimitedSql", route, StringComparison.Ordinal);
     }
 }

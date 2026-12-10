@@ -68,8 +68,8 @@ public class MuteRuleWindowRefusalTests
     [InlineData(Window, "AddRule_Click", "ShowDialog", "_muteRuleService.")]
     [InlineData(Window, "EditRule_Click", "ShowDialog", "_muteRuleService.")]
     [InlineData(Window, "DeleteRule_Click", "MessageBox.Show", "_muteRuleService.")]
-    [InlineData(Tab, "MuteThisAlert_Click", "ShowDialog", "MuteRuleService.AddRuleAsync")]
-    [InlineData(Tab, "MuteSimilarAlerts_Click", "ShowDialog", "MuteRuleService.AddRuleAsync")]
+    [InlineData(Tab, "MuteThisAlert_Click", "ShowDialog", "SaveMuteRuleAsync")]
+    [InlineData(Tab, "MuteSimilarAlerts_Click", "ShowDialog", "SaveMuteRuleAsync")]
     public void MuteRuleWrite_ChecksAgainAfterItsDialog_BeforeTheServiceCall(string file, string method, string dialog, string call)
     {
         var body = MethodBody(file, method);

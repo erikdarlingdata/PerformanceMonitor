@@ -98,6 +98,10 @@ public static class DarlingStoreTableHealthReader
     /// A <c>format()</c> pattern whose one <c>%s</c> is the access method's name.</summary>
     public const string NonBtreeIndexReasonFormat = "The estimate covers btree indexes only; this is a %s index.";
 
+    /// <summary>#10112: the note on every index row of the first open's read, which sizes from the last measured sizes and leaves the estimate
+    /// to the live read that follows.</summary>
+    public const string EstimatePendingReason = "The estimate is read after the first open.";
+
     /// <summary>The note on a valid, ready btree index the estimate returned no row for.</summary>
     public const string NoEstimateRowReason = "The estimate returned no figure for this index.";
 
@@ -957,12 +961,14 @@ ptree AS (
     private const string EstimateIndexFilterSql = @"
     AND   c.oid::bigint = ANY($1::bigint[])";
 
-    /// <summary>The statement for the per-index read: see <see cref="StoreIndexHealthRow"/>.</summary>
-    public static string BuildIndexSql(bool timescale, bool presized = false) => $@"
-WITH est AS MATERIALIZED (
+    /// <summary>The statement for the per-index read: see <see cref="StoreIndexHealthRow"/>. With <paramref name="estimate"/> false (#10112)
+    /// the estimate is not run: the statement reads no column statistics at all, every estimate figure is empty, and every row's estimate
+    /// note is <see cref="EstimatePendingReason"/>.</summary>
+    public static string BuildIndexSql(bool timescale, bool presized = false, bool estimate = true) => $@"
+WITH {(estimate ? $@"est AS MATERIALIZED (
 {(presized ? PgIndexBloatCollector.BuildQueryText("0::bigint", EstimateIndexFilterSql) : PgIndexBloatCollector.QueryText)}
 ),
-{BuildMembersCtes(timescale)},
+" : string.Empty)}{BuildMembersCtes(timescale)},
 {PartitionIndexCtes()},
 {StatsInfoCte},
 ix AS (
@@ -985,9 +991,9 @@ ix AS (
         {(presized ? "COALESCE(zi.bytes, 0)" : "pg_catalog.pg_relation_size(x.indexrelid)")} AS bytes,
         {(presized ? "COALESCE(zh.bytes, 0)" : "pg_catalog.pg_relation_size(c.oid)")} AS heap_bytes,
         COALESCE(s.idx_scan, 0) AS idx_scan,
-        e.est_reclaimable_bytes,
-        {(presized ? "CASE WHEN e.index_oid IS NOT NULL THEN COALESCE(zi.bytes, 0) END" : "e.index_bytes")} AS est_index_bytes,
-        e.skipped_reason
+        {(estimate ? "e.est_reclaimable_bytes" : "NULL::bigint")} AS est_reclaimable_bytes,
+        {(!estimate ? "NULL::bigint" : presized ? "CASE WHEN e.index_oid IS NOT NULL THEN COALESCE(zi.bytes, 0) END" : "e.index_bytes")} AS est_index_bytes,
+        {(estimate ? "e.skipped_reason" : "NULL::text")} AS skipped_reason
     FROM members AS m
     JOIN pg_catalog.pg_class AS c ON c.oid = m.rel_oid
     JOIN pg_catalog.pg_index AS x ON x.indrelid = c.oid
@@ -995,7 +1001,7 @@ ix AS (
     JOIN pg_catalog.pg_am AS am ON am.oid = ic.relam
     LEFT JOIN pg_catalog.pg_stat_all_indexes AS s ON s.indexrelid = x.indexrelid
     LEFT JOIN ptree AS pt ON pt.leaf_index_oid = x.indexrelid
-    LEFT JOIN est AS e ON e.index_oid = x.indexrelid{(presized ? @"
+    {(estimate ? "LEFT JOIN est AS e ON e.index_oid = x.indexrelid" : string.Empty)}{(presized ? @"
     LEFT JOIN unnest($1::bigint[], $2::bigint[]) AS zi(rel_oid, bytes) ON x.indexrelid = zi.rel_oid::oid
     LEFT JOIN unnest($1::bigint[], $2::bigint[]) AS zh(rel_oid, bytes) ON c.oid = zh.rel_oid::oid" : string.Empty)}
 ),
@@ -1048,12 +1054,12 @@ SELECT
     g.est_reclaimable_bytes,
     CASE WHEN g.est_basis_bytes > 0 THEN g.est_reclaimable_bytes::double precision / g.est_basis_bytes END AS est_bloat_share,
     g.est_usable,
-    CASE WHEN g.est_usable > 0 THEN NULL
+    {(estimate ? $@"CASE WHEN g.est_usable > 0 THEN NULL
          ELSE COALESCE(
                 g.skipped_reason,
                 CASE WHEN g.any_unusable THEN '{InvalidIndexReason}'
                      WHEN g.other_method IS NOT NULL THEN pg_catalog.format('{NonBtreeIndexReasonFormat}', g.other_method)
-                     ELSE '{NoEstimateRowReason}' END) END AS est_skipped_reason,
+                     ELSE '{NoEstimateRowReason}' END) END" : $"'{EstimatePendingReason}'::text")} AS est_skipped_reason,
     g.est_basis_bytes
 FROM grp AS g
 CROSS JOIN statsinfo AS si
@@ -2244,7 +2250,24 @@ LEFT JOIN pg_catalog.pg_index AS x ON x.indexrelid = c.oid";
         }
     }
 
-    private static async Task<List<StoreIndexHealthRow>> ReadIndexesAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken, RelationSizePass? given = null)
+    /// <summary>#10112: the same read as <see cref="GetIndexesAsync(NpgsqlDataSource, RelationSizePass, CancellationToken)"/> without the
+    /// estimate, for the Viewer's first open. The estimate looks up the column statistics of every btree key column, and on a store whose
+    /// catalog pages are not cached that is most of the read. Every row's estimate figures are empty and its note is
+    /// <see cref="EstimatePendingReason"/>. The size, scan, flag and partition figures are the ones the full read returns.</summary>
+    public static async Task<List<StoreIndexHealthRow>> GetIndexesWithoutEstimateAsync(NpgsqlDataSource postgres, RelationSizePass sizes, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sizes);
+        try
+        {
+            return await ReadIndexesAsync(postgres, cancellationToken, sizes, estimate: false);
+        }
+        catch (Exception ex) when (StoreTableHealthTimeoutException.IsDeadlineTrip(ex, cancellationToken))
+        {
+            throw new StoreTableHealthTimeoutException(ex);
+        }
+    }
+
+    private static async Task<List<StoreIndexHealthRow>> ReadIndexesAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken, RelationSizePass? given = null, bool estimate = true)
     {
         ArgumentNullException.ThrowIfNull(postgres);
 
@@ -2262,7 +2285,7 @@ LEFT JOIN pg_catalog.pg_index AS x ON x.indexrelid = c.oid";
             (sizeOids, sizeMain) = (main.Oids, main.Main);
         }
 
-        await using var command = postgres.CreateCommand(BuildIndexSql(timescale, presized: true));
+        await using var command = postgres.CreateCommand(BuildIndexSql(timescale, presized: true, estimate: estimate));
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         AddSizeParameters(command, sizeOids, sizeMain);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

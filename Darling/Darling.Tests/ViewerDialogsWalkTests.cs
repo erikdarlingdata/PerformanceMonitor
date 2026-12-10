@@ -221,21 +221,24 @@ public sealed class ViewerDialogsWalkTests
     public void ManageServers_ShowsEveryColumnAtItsDefaultSize_WithNoHorizontalScrollBar()
     {
         using var dir = new TempDir();
-        var (scrollBar, lastColumnRight, gridWidth) = StaTestThread.Run(() => WithTheme(() =>
+        var (design, area, scrollBar, lastColumnRight, gridWidth, columns) = StaTestThread.Run(() => WithTheme(() =>
         {
             var (servers, profiles) = dir.Stores();
             var window = new ManageServersWindow(servers, profiles, null);
-            Show(window);
+            var (designSize, contentArea) = ShowAtDesignSize(window);
             var grid = (DataGrid)window.FindName("ServersGrid");
             var scroll = ClippedTextProbe.Descendants(grid).OfType<ScrollViewer>().First();
             var last = ClippedTextProbe.Descendants(grid).OfType<DataGridColumnHeader>().Single(h => h.Content as string == "Last Collected");
-            var result = (scroll.ComputedHorizontalScrollBarVisibility, Math.Round(last.TransformToAncestor(grid).Transform(new Point(last.ActualWidth, 0)).X, 1), Math.Round(grid.ActualWidth, 1));
+            var widths = string.Join(", ", grid.Columns.Select(c => $"{c.Header}={c.ActualWidth:0}"));
+            var result = (designSize, contentArea, scroll.ComputedHorizontalScrollBarVisibility, Math.Round(last.TransformToAncestor(grid).Transform(new Point(last.ActualWidth, 0)).X, 1), Math.Round(grid.ActualWidth, 1), widths);
             window.Close();
             return result;
         }));
 
-        Assert.True(scrollBar == Visibility.Collapsed, $"the grid needs a horizontal scroll bar at its default size (Last Collected ends at {lastColumnRight} in a {gridWidth} grid)");
-        Assert.True(lastColumnRight <= gridWidth + 0.5, $"Last Collected ends at {lastColumnRight}, past the grid's {gridWidth}");
+        var at = $"{design.Width} x {design.Height} window, {area.Width} x {area.Height} content area";
+        Assert.True(area.Width > 0 && area.Width < design.Width && area.Height > 0 && area.Height < design.Height, $"no frame came off the window's size: {at}");
+        Assert.True(scrollBar == Visibility.Collapsed, $"the grid needs a horizontal scroll bar at its default size (Last Collected ends at {lastColumnRight} in a {gridWidth} grid, {at}; columns: {columns})");
+        Assert.True(lastColumnRight <= gridWidth + 0.5, $"Last Collected ends at {lastColumnRight}, past the grid's {gridWidth} ({at}; columns: {columns})");
     }
 
     [Fact]
@@ -347,6 +350,20 @@ public sealed class ViewerDialogsWalkTests
         root.Arrange(new Rect(size));
         root.UpdateLayout();
         return root;
+    }
+
+    /// <summary>
+    /// #10510: shows the window and lays its content out at the content area the window's own Width and Height leave inside its frame,
+    /// and returns that size and that area. Windows clamps a shown window to the desktop, so on a desktop smaller than the window the shown window is
+    /// smaller than its default size; its frame, the non-client size StaTestThread.ShowAt reads from the window handle, stays the same. The
+    /// default size is read before the show, because a clamped window's Width and Height take the clamped size.
+    /// </summary>
+    private static (Size Design, Size Area) ShowAtDesignSize(Window window)
+    {
+        var design = new Size(window.Width, window.Height);
+        var (_, area) = StaTestThread.ShowAt(window, design);
+        ClippedTextProbe.Settle(window);
+        return (design, area);
     }
 
     private static Border CardOf(DependencyObject element)

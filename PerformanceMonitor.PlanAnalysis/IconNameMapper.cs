@@ -56,6 +56,9 @@ internal static class IconNameMapper
         ["Key Lookup"] = "bookmark_lookup",
         ["RID Lookup"] = "rid_lookup",
         ["Bookmark Lookup"] = "bookmark_lookup",
+        // The parser relabels a Lookup="1" seek to these names before the icon lookup.
+        ["Key Lookup (Clustered)"] = "bookmark_lookup",
+        ["RID Lookup (Heap)"] = "rid_lookup",
 
         // Aggregation
         ["Stream Aggregate"] = "stream_aggregate",

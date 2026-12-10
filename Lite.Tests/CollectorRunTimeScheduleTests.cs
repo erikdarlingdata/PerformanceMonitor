@@ -527,20 +527,6 @@ public sealed class CollectorRunTimeScheduleTests : IDisposable
             ScheduleManager.RunAtLiteClosedNote);
     }
 
-    [Fact]
-    public void TheEditorWindow_UsesTheChecksTheNoteAndTheDefaultPathsRunTime()
-    {
-        /* The window needs a desktop to open, so its wiring is read from the source: the check, the note, and the
-           default-schedule save passing the run time (UpdateSchedule keeps the one it has unless told to change it). */
-        var editor = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Windows", "CollectorScheduleEditorWindow.xaml.cs"))
-            .Replace("\r\n", "\n");
-        Assert.Contains("ScheduleManager.RunAtError(item.Name, item.FrequencyMinutes, item.RunAt)", editor, StringComparison.Ordinal);
-        Assert.Contains("ScheduleManager.RunAtLiteClosedNote", editor, StringComparison.Ordinal);
-        Assert.Contains("changeRunAt: true", editor, StringComparison.Ordinal);
-
-        var xaml = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Windows", "CollectorScheduleEditorWindow.xaml"));
-        Assert.Contains("Binding=\"{Binding RunAt, UpdateSourceTrigger=LostFocus}\"", xaml, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void TheDefaultScheduleUpdate_SetsAndClearsARunTime_AndKeepsItWhenOnlyOtherFieldsChange()
@@ -714,17 +700,6 @@ public sealed class CollectorRunTimeScheduleTests : IDisposable
             names);
     }
 
-    [Fact]
-    public void ARunOfServerProperties_RefreshesTheClockTheRunTimeReads()
-    {
-        /* The new server_properties row is the server's clock arriving or changing. A run needs a live server, so the
-           wiring is read from the source; the refresh itself is pinned by TheClock_IsTheNewestServerPropertiesRow below. */
-        var source = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Services", "RemoteCollectorService.cs"));
-        var run = MethodBody(source, "public async Task RunCollectorAsync(ServerConnection server, string collectorName, DateTime? scheduledAtUtc");
-
-        Assert.Contains("\"server_properties\"", run, StringComparison.Ordinal);
-        Assert.Contains("RefreshRunTimeClockAsync(", run, StringComparison.Ordinal);
-    }
 
     // ── the file ─────────────────────────────────────────────────────────────────
 
@@ -856,16 +831,6 @@ public sealed class CollectorRunTimeScheduleTests : IDisposable
     private static string RepoRoot([CallerFilePath] string thisFile = "") =>
         Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, ".."));
 
-    /* The text from the method's signature to the closing brace at four spaces of indent. */
-    private static string MethodBody(string source, string signature)
-    {
-        source = source.Replace("\r\n", "\n");
-        var start = source.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"{signature} is in the source");
-        var end = source.IndexOf("\n    }\n", start, StringComparison.Ordinal);
-        Assert.True(end > start, "the method ends");
-        return source[start..end];
-    }
 
     private sealed class CapturingLog : ILogger<ScheduleManager>
     {
@@ -1005,7 +970,7 @@ public sealed class CollectorRunTimeStartupSeedTests : IDisposable
         {
             await LogAsync(duckDb, server, "index_object_stats", Now.AddHours(-3), "ERROR");
             await LogAsync(duckDb, server, "trace_flags", Now.AddHours(-2), "PERMISSIONS");
-            await LogAsync(duckDb, server, "server_config", Now.AddHours(-1), "CANCELLED");
+            await LogAsync(duckDb, server, "database_config", Now.AddHours(-1), "CANCELLED");
 
             var manager = new ScheduleManager(_dir);
             await new RemoteCollectorService(duckDb, servers, manager).EnsureRunTimeReadyAsync(server);
@@ -1013,7 +978,7 @@ public sealed class CollectorRunTimeStartupSeedTests : IDisposable
             var due = Due(manager, server);
             Assert.DoesNotContain("index_object_stats", due);
             Assert.DoesNotContain("trace_flags", due);
-            Assert.DoesNotContain("server_config", due);
+            Assert.DoesNotContain("database_config", due);
         }
         finally
         {

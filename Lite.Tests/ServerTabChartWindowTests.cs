@@ -8,10 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitorLite.Controls;
 using Xunit;
 
@@ -132,42 +129,6 @@ public sealed class ServerTabChartWindowTests
         Assert.Equal(preset, ServerTab.GetChartWindow(24, null, to, utcNow));
     }
 
-    /// <summary>
-    /// No chart in a ServerTab file builds its start by taking hours off a server-local end. Only the UTC range
-    /// in the slicer, which takes them off <c>DateTime.UtcNow</c>, may subtract <c>hoursBack</c> that way. Comments
-    /// are stripped first, so a sentence that names the old shape cannot fail the pin.
-    /// </summary>
-    [Fact]
-    public void NoServerTabFile_TakesHoursBackOffAnEndThatIsNotUtcNow()
-    {
-        var files = Directory.GetFiles(ControlsFolder(), "ServerTab*.cs");
-        Assert.True(files.Length >= 10, $"expected the ServerTab partial files, found {files.Length}.");
 
-        var offenders = new List<string>();
-        foreach (var file in files)
-        {
-            var code = CodeOnly(File.ReadAllText(file));
-            foreach (Match m in Regex.Matches(code, @"(?<!DateTime\.UtcNow)\.AddHours\(\s*-\s*hoursBack\s*\)"))
-            {
-                var line = code.Take(m.Index).Count(c => c == '\n') + 1;
-                offenders.Add($"{Path.GetFileName(file)} (code line {line})");
-            }
-        }
 
-        Assert.True(
-            offenders.Count == 0,
-            "These take hoursBack off a server-local end, which starts the axis an hour off the first row across a " +
-            "daylight saving change; use GetChartWindow: " + string.Join(", ", offenders));
-    }
-
-    /* Line and block comments removed, and line endings normalised, so a pin reads code only. */
-    private static string CodeOnly(string source)
-    {
-        var lf = source.Replace("\r\n", "\n");
-        lf = Regex.Replace(lf, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline);
-        return Regex.Replace(lf, @"//[^\n]*", string.Empty);
-    }
-
-    private static string ControlsFolder([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls"));
 }

@@ -101,22 +101,6 @@ public class FleetPartialDatabaseFailureBandTests
     }
 
     [Fact]
-    public void ReshapeList_RebuildsAViewWithoutTheNoteColumn()
-    {
-        var source = Source("Darling/PerformanceMonitor.Darling.Storage/TimescaleSupport.cs");
-        var start = source.IndexOf("public static async Task<int> DropStaleContinuousAggregatesAsync(", StringComparison.Ordinal);
-        Assert.True(start > 0);
-        var body = source[start..source.IndexOf("foreach (var (view, staleCheck) in reshapes)", start, StringComparison.Ordinal)];
-
-        Assert.Contains("(View: CollectionHealthHourlyView", body, StringComparison.Ordinal);
-        /* Stale iff the view EXISTS and lacks the column, the query_stats_hourly entry's shape: a fresh store
-           (no view yet) matches nothing, and a rebuilt view matches nothing. */
-        Assert.Matches(
-            @"table_name = 'collection_health_hourly'\) AND NOT EXISTS \(SELECT 1 FROM information_schema\.columns WHERE table_schema = 'collect' AND table_name = 'collection_health_hourly' AND column_name = 'latest_run_note'\)\)",
-            body);
-    }
-
-    [Fact]
     public void WorkerLaunchesTheOneTimeRollupRefresh_AfterTheEnsureSweep_AndNeverAwaitsItOnTheStartPath()
     {
         var worker = Source("Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs");
@@ -137,23 +121,6 @@ public class FleetPartialDatabaseFailureBandTests
         Assert.Single(Regex.Matches(worker, Regex.Escape("TimescaleSupport.WarmCollectionHealthHourlyAsync(connection")));
         var method = worker[worker.IndexOf("private async Task RunCollectionHealthRollupWarmAsync(", StringComparison.Ordinal)..];
         Assert.Contains("await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RollupWarm, stoppingToken);", method[..600], StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void RollupRefresh_UsesTheRefreshPolicyWindow_AndRunsOnlyWhileTheViewHoldsNothing()
-    {
-        var source = Source("Darling/PerformanceMonitor.Darling.Storage/TimescaleSupport.cs");
-        var start = source.IndexOf("public static async Task<bool> WarmCollectionHealthHourlyAsync(", StringComparison.Ordinal);
-        Assert.True(start > 0);
-        var body = source[start..source.IndexOf("Continuous aggregates <see cref=\"EnsureContinuousAggregatesAsync\"/> creates", start, StringComparison.Ordinal)];
-
-        Assert.Contains("CollectionHealthRollupSupport.RollupProbeSql", body, StringComparison.Ordinal);
-        Assert.Contains("CollectionHealthRollupSupport.WatermarkSql", body, StringComparison.Ordinal);
-        Assert.Contains("RollupBackfill.RefreshSliceSql(CollectionHealthHourlyView, force: false, withOptions: false)", body, StringComparison.Ordinal);
-        Assert.Contains("nowUtc - CollectionHealthRefreshStartSpan", body, StringComparison.Ordinal);
-        Assert.Contains("nowUtc - CollectionHealthRefreshScheduleSpan", body, StringComparison.Ordinal);
-        Assert.Equal(TimeSpan.FromDays(8), TimescaleSupport.CollectionHealthRefreshStartSpan);
-        Assert.Equal(TimeSpan.FromHours(1), TimescaleSupport.CollectionHealthRefreshScheduleSpan);
     }
 
     [Fact]

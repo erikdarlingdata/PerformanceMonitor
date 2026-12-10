@@ -944,6 +944,15 @@ internal static class McpHelpers
     }
 
     /// <summary>
+    /// Validates an optional Query Store <c>query_id</c> filter (#10845). Returns null when it is omitted or 1 or more, the
+    /// <see cref="Refusal"/> envelope for a smaller one: Query Store numbers its queries from 1, so no row matches 0 or below.
+    /// </summary>
+    public static string? ValidateQueryId(long? queryId, string paramName = "query_id") =>
+        queryId is { } id && id < 1
+            ? Refusal(paramName, $"Invalid {paramName} value '{id}'. Must be a positive integer (a Query Store query_id).")
+            : null;
+
+    /// <summary>
     /// Turns a read fetched at <c>limit + 1</c> into the page the caller asked for and the truncation the extra
     /// row PROVES — the one place the page-contract rule "bound the page, not the request" (#3541 A3, #3594)
     /// is spelled in code rather than re-derived at every tool.
@@ -1460,6 +1469,43 @@ internal static class McpHelpers
 
         node["database_name"] = databaseName;
         return node.ToJsonString(JsonOptions);
+    }
+
+    /// <summary>
+    /// #10250: <paramref name="emptyAnswer"/> (the read's own <c>empty</c> envelope) as the <c>unavailable</c> answer for a collector that has never run
+    /// for the server: nobody looked, so "nothing found" is not an all-clear. Any other answer (a data page, not_collected, precondition, an offline
+    /// <c>unavailable</c>) comes back unchanged, and so does an <c>empty</c> one that is not an envelope. The <c>database_name</c> echo of the empty
+    /// envelope rides along. The caller asks the never-ran probe only when <see cref="IsEmptyEnvelope"/> says it matters; Lite's twin of the probe is
+    /// <c>McpRuntimePrecondition.NeverRanAsync</c>, Darling's <c>DarlingRuntimePrecondition.NeverRanAsync</c>. A read whose empty sentence already
+    /// says more than the generic one (get_pvs_stats: "its collector has not completed a cycle", #7699) passes it as <paramref name="message"/>,
+    /// and the unavailable answer carries that sentence instead.
+    /// </summary>
+    public static string NeverRanUnavailable(string emptyAnswer, string serverName, string collectorName, string? message = null)
+    {
+        if (System.Text.Json.Nodes.JsonNode.Parse(emptyAnswer) is not System.Text.Json.Nodes.JsonObject node
+            || node["status"]?.GetValue<string>() != "empty")
+        {
+            return emptyAnswer;
+        }
+
+        message ??= $"No {collectorName} collector run has EVER been recorded for {serverName}, so nothing has been collected yet and this is NOT an all-clear: "
+            + "there is nothing to read. Check that collection is running for this server before concluding it was quiet.";
+        return node.ContainsKey("database_name")
+            ? StatusForDatabase("unavailable", message, node["database_name"]?.GetValue<string>())
+            : Status("unavailable", message);
+    }
+
+    /// <summary>Whether <paramref name="answer"/> is an <c>empty</c> status envelope (the only answer <see cref="NeverRanUnavailable"/> changes).</summary>
+    public static bool IsEmptyEnvelope(string answer)
+    {
+        try
+        {
+            return System.Text.Json.Nodes.JsonNode.Parse(answer) is System.Text.Json.Nodes.JsonObject node && node["status"]?.GetValue<string>() == "empty";
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

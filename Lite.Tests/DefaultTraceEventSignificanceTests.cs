@@ -61,6 +61,7 @@ public sealed class DefaultTraceEventSignificanceTests
 
     [Theory]
     [InlineData("Data File Auto Grow")]
+    [InlineData("Log File Auto Grow")]
     [InlineData("Object:Altered")]
     [InlineData("Audit DBCC Event")]
     [InlineData("Server Memory Change")]
@@ -69,5 +70,38 @@ public sealed class DefaultTraceEventSignificanceTests
         /* These carry no severity, but even a below-floor value must not gate them — only ErrorLog is gated. */
         Assert.True(DefaultTraceEventSignificance.IsSignificant(eventName, null));
         Assert.True(DefaultTraceEventSignificance.IsSignificant(eventName, 0));
+    }
+
+    [Theory]
+    [InlineData("Data File Auto Grow", 0L, 0.0)]
+    [InlineData("Data File Auto Grow", 50_000L, 50.0)]
+    [InlineData("Log File Auto Grow", 999_000L, 999.0)]
+    public void SubSecondTempDbAutoGrowRow_IsSignificantAndPreservesSubSecondDurationMs(
+        string eventName, long durationUs, double expectedDurationMs)
+    {
+        /* #10351: sub-1-second tempdb auto-grows must pass significance and preserve sub-second duration_ms cleanly. */
+        var category = DefaultTraceEventSignificance.Classify(eventName);
+        Assert.Equal(DefaultTraceEventCategory.AutoGrowShrink, category);
+        Assert.True(DefaultTraceEventSignificance.IsSignificant(eventName, null));
+
+        var row = new PerformanceMonitorLite.Services.DefaultTraceEventRow(
+            eventTimeUtc: new System.DateTime(2026, 7, 31, 15, 0, 0, System.DateTimeKind.Unspecified),
+            category: category,
+            eventName: eventName,
+            databaseName: "tempdb",
+            objectName: null,
+            loginName: "app",
+            hostName: "host",
+            applicationName: "SqlClient",
+            spid: 55,
+            durationUs: durationUs,
+            integerData: 128,
+            severity: null,
+            errorNumber: null,
+            textData: null);
+
+        Assert.Equal("AutoGrowShrink", row.Category);
+        Assert.Equal((decimal)expectedDurationMs, row.DurationMs);
+        Assert.Equal(1.0m, row.GrowthMb);
     }
 }

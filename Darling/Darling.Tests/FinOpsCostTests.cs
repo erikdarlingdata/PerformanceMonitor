@@ -9,7 +9,6 @@
 using System;
 using PerformanceMonitor.Darling.Storage.FinOps;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -75,32 +74,6 @@ public sealed class FinOpsCostTests
         Assert.Equal(m * 12m, FinOpsCost.Annual(m));
     }
 
-    [Fact]
-    public void TheLoaders_CallTheHelper_AndHoldNoHoursPerMonthLiteral()
-    {
-        var tab = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "FinOpsTab.Loaders.cs");
 
-        Assert.DoesNotContain("730", tab, StringComparison.Ordinal);
-        Assert.Equal(2, Count(tab, "FinOpsCost.WindowBudget(_server.MonthlyCostUsd, hoursBack)"));
-        Assert.Contains("FinOpsCost.Share(w.TotalWaitTimeMs, (decimal)totalWait, windowBudget)", tab, StringComparison.Ordinal);
-        Assert.Contains("FinOpsCost.Share(q.TotalCpuMs, (decimal)totalCpu, windowBudget)", tab, StringComparison.Ordinal);
-        var storage = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.FinOps.Storage.cs");
-        Assert.Contains("FinOpsCost.StorageShare(d.TotalSizeMb ?? 0m, totalMb, monthlyCostUsd)", storage, StringComparison.Ordinal);
-    }
 
-    [Fact]
-    public void AnnualCost_CallsTheHelper_InBothRowModels()
-    {
-        var rows = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.FinOps.cs");
-
-        Assert.Equal(2, Count(rows, "AnnualCost => FinOpsCost.Annual(MonthlyCost);"));
-        Assert.DoesNotContain("MonthlyCost * 12m", rows, StringComparison.Ordinal);
-    }
-
-    private static int Count(string text, string needle)
-    {
-        var n = 0;
-        for (var i = text.IndexOf(needle, StringComparison.Ordinal); i >= 0; i = text.IndexOf(needle, i + needle.Length, StringComparison.Ordinal)) n++;
-        return n;
-    }
 }

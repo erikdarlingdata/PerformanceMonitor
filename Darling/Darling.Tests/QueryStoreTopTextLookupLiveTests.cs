@@ -22,7 +22,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Pins the text lookup in the tail of the Query Store top read (#8570), in the MCP reader's raw read and in the Viewer's
-/// twin: the lookup runs once for each candidate the page's LIMIT reaches, and the page leaves the WAITFOR statements out.
+/// twin: since #10417 the lookup runs once for each candidate key (a batch), and the page leaves the WAITFOR statements out.
 /// The lookups are counted from the statement's own plan under EXPLAIN ANALYZE, as the rows its scans of
 /// <c>query_store_text</c> return. Every statement seeded has one row in that table, so one row returned is one lookup. The
 /// seed is at a fixed past date, the window is passed explicitly, and each live fact mints its own scratch database.
@@ -142,7 +142,7 @@ FROM generate_series(1, {Statements}) AS q", connection);
     }
 
     [Fact]
-    public async Task TheMcpRawRead_LooksTextUpOncePerCandidateTheLimitReaches()
+    public async Task TheMcpRawRead_LooksTextUpOncePerCandidateKey()
     {
         await RunLiveAsync(async (connection, connectionString, ct) =>
         {
@@ -151,12 +151,13 @@ FROM generate_series(1, {Statements}) AS q", connection);
             Assert.Null(read.Table);
             AssertPage(read.Rows.Select(r => (r.QueryId, r.QueryText)).ToList(), "the MCP raw read");
 
-            Assert.Equal(WaitforStatements + Top, await McpTextLookupsAsync(connection, ct));
+            /* #10417: one batch lookup for every candidate key, in place of one lookup for each row the LIMIT reaches. */
+            Assert.Equal(Statements, await McpTextLookupsAsync(connection, ct));
         });
     }
 
     [Fact]
-    public async Task TheViewerRawRead_LooksTextUpOncePerCandidateTheLimitReaches()
+    public async Task TheViewerRawRead_LooksTextUpOncePerCandidateKey()
     {
         await RunLiveAsync(async (connection, connectionString, ct) =>
         {
@@ -165,7 +166,8 @@ FROM generate_series(1, {Statements}) AS q", connection);
             Assert.Null(read.Plan);
             AssertPage(read.Rows.Select(r => (r.QueryId, r.QueryText)).ToList(), "the Viewer raw read");
 
-            Assert.Equal(WaitforStatements + Top, await ViewerTextLookupsAsync(connection, ct));
+            /* #10417: one batch lookup for every candidate key, in place of one lookup for each row the LIMIT reaches. */
+            Assert.Equal(Statements, await ViewerTextLookupsAsync(connection, ct));
         });
     }
 }

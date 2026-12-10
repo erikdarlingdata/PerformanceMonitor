@@ -3,11 +3,14 @@
        node time-range-picker-harness.mjs <path to wwwroot/js>
    The js tree is copied into a scratch folder (so util.js's `el` builder, the picker's one import beside time-range.js, loads as an
    ES module) and imported. The DOM is a node tree of plain objects that can fire events up through their parents; the clock and the
-   zone are the picker's own options, so the run does not depend on the machine's. */
+   zone are the picker's own options, so the run does not depend on the machine's. The process runs at UTC (#10688), so a display
+   zone the picker ignored shows as UTC wall times, not as the New York ones a host in New York would print anyway. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
+process.env.TZ = "UTC";
 
 const jsDir = process.argv[process.argv.length - 1];
 
@@ -92,16 +95,23 @@ const walkAll = (root, test, out = []) => {
   return out;
 };
 const byClass = (root, cls) => walkAll(root, (n) => (n.className || "").split(" ").includes(cls));
-const text = (node) => (node ? node.textContent : null);
+/* Intl writes a narrow or no-break space before AM and PM on some ICU versions; the run reads either as a plain space. */
+const flat = (s) => (s == null ? s : String(s).replace(/[  ]/g, " "));
+const text = (node) => (node ? flat(node.textContent) : null);
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "time-range-picker-"));
 let picker;
 let tr;
+/* Two more instances of time-range.js, each with its own empty formatter cache: a cold module, as a page's first call finds it. */
+let coldEmpty;
+let coldNull;
 try {
   fs.cpSync(jsDir, scratch, { recursive: true });
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
   picker = await import(pathToFileURL(path.join(scratch, "time-range-picker.js")).href);
   tr = await import(pathToFileURL(path.join(scratch, "time-range.js")).href);
+  coldEmpty = await import(pathToFileURL(path.join(scratch, "time-range.js")).href + "?cold-empty");
+  coldNull = await import(pathToFileURL(path.join(scratch, "time-range.js")).href + "?cold-null");
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
 }
@@ -111,7 +121,7 @@ const ZONE = "America/New_York";
 const make = (extra = {}) => {
   documentListeners.mousedown = [];
   const changes = [];
-  const p = picker.timeRangePicker({ zone: ZONE, now: () => NOW, onChange: (spec, range) => changes.push({ id: tr.specId(spec), label: range.label }), ...extra });
+  const p = picker.timeRangePicker({ zone: ZONE, locale: "en-US", now: () => NOW, onChange: (spec, range) => changes.push({ id: tr.specId(spec), label: range.label }), ...extra });
   const root = new FakeEl("div");
   root.appendChild(p.node);
   return { p, root, changes, button: byClass(p.node, "trp-button")[0] };
@@ -131,7 +141,7 @@ const found = {};
 {
   const { p, button } = make();
   const detail = byClass(p.node, "trp-detail")[0];
-  found.closed = { button: text(button), detail: text(detail), ariaLabel: button.attrs["aria-label"], expanded: button.attrs["aria-expanded"], haspopup: button.attrs["aria-haspopup"], windowHours: p.window().hours, windowAsOf: p.window().asOf };
+  found.closed = { button: text(button), detail: text(detail), ariaLabel: flat(button.attrs["aria-label"]), expanded: button.attrs["aria-expanded"], haspopup: button.attrs["aria-haspopup"], windowHours: p.window().hours, windowAsOf: p.window().asOf };
 }
 
 /* 2. Opening: presets, calendar periods with their current lengths, the reach greying the long ones out with the reason. */
@@ -228,7 +238,7 @@ const found = {};
 {
   const compact = make({ compact: true });
   const detail = byClass(compact.p.node, "trp-detail")[0];
-  found.compact = { detail: text(detail), title: compact.p.node.attrs.title };
+  found.compact = { detail: text(detail), title: flat(compact.p.node.attrs.title) };
   const shortOne = make({ spec: tr.relativeSpec(5 * 60000), sampleIntervalMs: 5 * 60000 });
   found.notes = { short: text(byClass(shortOne.p.node, "trp-note")[0]) };
   const m = make();
@@ -284,6 +294,247 @@ const found = {};
   fire(button, "click");
   const typed = typeInto(root, "Dec 25 2030 - Dec 26 2030");
   found.futureStart = { ...typed, changes: changes.length };
+}
+
+/* 15. #10570: a German picker shows its start and end in German beside the button, in the tooltip and in the preview, with the year only
+   when the range reaches into another year and the seconds on a fixed range that has them. The range it raises keeps the fixed label. */
+{
+  const { p, root, button, changes } = make({ locale: "de-DE" });
+  const closed = { detail: text(byClass(p.node, "trp-detail")[0]), ariaLabel: flat(button.attrs["aria-label"]) };
+  const compact = make({ locale: "de-DE", compact: true });
+  fire(button, "click");
+  const typed = typeInto(root, "45m");
+  fire(byClass(root, "trp-text")[0], "keydown", { key: "Enter" });
+  fire(button, "click");
+  const otherYear = typeInto(root, "Dec 30 2025 - Jan 2 2026").preview;
+  const seconds = typeInto(root, "Oct 1 1:00:30 pm - 3:00 pm").preview;
+  const us = make();
+  fire(us.button, "click");
+  const usOtherYear = typeInto(us.root, "Dec 30 2025 - Jan 2 2026").preview;
+  found.german = { ...closed, title: flat(compact.p.node.attrs.title), preview: typed.preview, applied: changes.map((c) => c.label), afterApply: text(byClass(p.node, "trp-detail")[0]), otherYear, seconds, usOtherYear };
+}
+
+const detailOf = (made) => text(byClass(made.p.node, "trp-detail")[0]);
+const previewState = (root) => ({ text: byClass(root, "trp-text")[0].value, preview: text(byClass(root, "trp-preview")[0]), previewClass: byClass(root, "trp-preview")[0].className, applyDisabled: byClass(root, "btn")[0].disabled });
+
+/* 16. #10688: seconds show only on a fixed range. At a now with seconds (07:01:30 in New York) a live range's bounds carry them, and
+   the text still shows whole minutes. */
+{
+  const now30 = () => NOW + 30000;
+  found.liveSeconds = {
+    relative: detailOf(make({ now: now30, spec: tr.relativeSpec(3600000) })),
+    /* The since start sits at :30 seconds, so a start that showed its seconds would show in this text (#10715). */
+    since: detailOf(make({ now: now30, spec: tr.sinceSpec(NOW - 3600000 + 30000) })),
+    today: detailOf(make({ now: now30, spec: tr.calendarSpec("today") })),
+  };
+}
+
+/* 17. #10688: the year shows when the range crosses the locale's own calendar's year line. Jan 5 2026 is in the Persian year 1404 and
+   the now (Oct 8 2026) in 1405, so a Persian-calendar picker shows the year where a Gregorian one does not. */
+{
+  const persian = make({ locale: "en-US-u-ca-persian" });
+  fire(persian.button, "click");
+  const gregorian = make();
+  fire(gregorian.button, "click");
+  found.otherCalendar = { persian: typeInto(persian.root, "Jan 5 2026 - Jan 6 2026").preview, gregorian: typeInto(gregorian.root, "Jan 5 2026 - Jan 6 2026").preview };
+}
+
+/* 18. #10688: a bound in the fall-back hour carries its offset in the locale text: the first 01:10 and the second 01:50. */
+{
+  const us = make();
+  fire(us.button, "click");
+  const de = make({ locale: "de-DE" });
+  fire(de.button, "click");
+  found.fallBack = { us: typeInto(us.root, "Nov 2 2025 1:10 am - 1:50 am").preview, de: typeInto(de.root, "Nov 2 2025 1:10 am - 1:50 am").preview };
+}
+
+/* 19. #10688: clearing a date box before Apply clears the text it wrote, its preview and Apply; Enter and Apply then raise nothing. A
+   range typed after that is not the boxes' text, so clearing a box again leaves it and its preview alone. */
+{
+  const { p, root, button, changes } = make();
+  fire(button, "click");
+  /* The popup's nodes are held here, so a popup an old build closes on Enter still reads back. */
+  const popup = byClass(root, "trp-popup")[0];
+  const [from, to] = byClass(popup, "trp-pick");
+  const box = byClass(popup, "trp-text")[0];
+  from.value = "2026-10-01T13:00";
+  fire(from, "change");
+  to.value = "2026-10-01T15:00";
+  fire(to, "change");
+  const picked = previewState(popup);
+  to.value = "";
+  fire(to, "change");
+  const cleared = previewState(popup);
+  fire(box, "keydown", { key: "Enter" });
+  fire(byClass(popup, "btn")[0], "click");
+  const afterEnterAndApply = { changes: changes.length, open: p.isOpen() };
+  box.value = "45m";
+  fire(box, "input");
+  from.value = "";
+  fire(from, "change");
+  found.clearedBox = { picked, cleared, afterEnterAndApply, typedThenCleared: previewState(popup) };
+}
+
+/* 20. #10688: editing only the end keeps the held start instant. The held range starts at the second 01:30:15 of the fall-back night
+   (06:30:15Z, -05:00); the start box shows 01:30, which read back would be the first pass (05:30Z, -04:00) without its seconds. */
+{
+  const start = Date.parse("2025-11-02T06:30:15Z");
+  const { p, root, button, changes } = make({ spec: tr.fixedSpec(start, Date.parse("2025-11-02T08:00:00Z")) });
+  fire(button, "click");
+  const popup = byClass(root, "trp-popup")[0];
+  const [from, to] = byClass(popup, "trp-pick");
+  const box = byClass(popup, "trp-text")[0];
+  const opened = { from: from.value, to: to.value };
+  /* An end at the second 01:30 is before the kept start: refused, and Enter does not fall back to the box's wall minutes. */
+  to.value = "2025-11-02T01:30";
+  fire(to, "change");
+  const endBeforeKept = previewState(popup);
+  fire(box, "keydown", { key: "Enter" });
+  const refusedChanges = changes.length;
+  if (!p.isOpen()) fire(button, "click");
+  const reopened = byClass(root, "trp-popup")[0];
+  const [, to2] = byClass(reopened, "trp-pick");
+  to2.value = "2025-11-02T04:00";
+  fire(to2, "change");
+  const endOnly = previewState(reopened);
+  fire(byClass(reopened, "trp-text")[0], "keydown", { key: "Enter" });
+  found.keptStart = { opened, endBeforeKept, refusedChanges, endOnly, applied: changes.map((c) => c.id) };
+}
+
+/* 21. #10688: a picker given no locale shows the browser's own, in the picker's zone. Node runs at UTC and its default locale is made
+   German here, so a hardcoded English default or a display zone left to the host shows in the text. On a cold module an empty or
+   null locale is the browser's too, not Intl's refusal. */
+{
+  const RealDateTimeFormat = Intl.DateTimeFormat;
+  const germanDefault = function DateTimeFormat(locales, options) {
+    return new RealDateTimeFormat(locales === undefined ? "de-DE" : locales, options);
+  };
+  germanDefault.prototype = RealDateTimeFormat.prototype;
+  germanDefault.supportedLocalesOf = RealDateTimeFormat.supportedLocalesOf.bind(RealDateTimeFormat);
+  const host = { zone: new RealDateTimeFormat().resolvedOptions().timeZone, offsetMinutes: new Date(NOW).getTimezoneOffset() };
+  const attempt = (fn) => {
+    try {
+      return flat(fn());
+    } catch (e) {
+      return e.name + ": " + e.message;
+    }
+  };
+  Intl.DateTimeFormat = germanDefault;
+  try {
+    const { p, root, button } = make({ locale: undefined });
+    const closed = { detail: detailOf({ p }), ariaLabel: flat(button.attrs["aria-label"]) };
+    fire(button, "click");
+    const day = tr.relativeSpec(86400000);
+    found.defaultLocale = {
+      host,
+      defaultLocale: new Intl.DateTimeFormat().resolvedOptions().locale,
+      ...closed,
+      preview: typeInto(root, "45m").preview,
+      coldEmpty: attempt(() => coldEmpty.displayRange(coldEmpty.resolveSpec(day, NOW, ZONE).range, "")),
+      coldNull: attempt(() => coldNull.displayRange(coldNull.resolveSpec(day, NOW, ZONE).range, null)),
+      coldNullLabel: attempt(() => coldNull.displayLabel(coldNull.resolveSpec(day, NOW, ZONE).range, null)),
+    };
+  } finally {
+    Intl.DateTimeFormat = RealDateTimeFormat;
+  }
+}
+
+/* 22. #10715: changing only the start of a fixed range keeps the untouched end's instant. The end 01:30:15 is on the first pass of the
+   fall-back hour (05:30:15Z, -04:00); the end box shows 01:30, which read back would be the second pass (06:30Z) without its seconds. */
+{
+  const { root, button, changes } = make({ spec: tr.fixedSpec(Date.parse("2025-11-02T04:00:00Z"), Date.parse("2025-11-02T05:30:15Z")) });
+  fire(button, "click");
+  const popup = byClass(root, "trp-popup")[0];
+  const [from, to] = byClass(popup, "trp-pick");
+  const opened = { from: from.value, to: to.value };
+  from.value = "2025-11-02T00:30";
+  fire(from, "change");
+  const startOnly = previewState(popup);
+  fire(byClass(popup, "trp-text")[0], "keydown", { key: "Enter" });
+  found.keptEnd = { opened, startOnly, applied: changes.map((c) => c.id) };
+}
+
+/* 23. #10715: pasting the text the boxes wrote back into the text box hands the range to the text, so clearing a box afterwards leaves it
+   and its Apply alone. */
+{
+  const { root, button, changes } = make();
+  fire(button, "click");
+  const popup = byClass(root, "trp-popup")[0];
+  const [from, to] = byClass(popup, "trp-pick");
+  const box = byClass(popup, "trp-text")[0];
+  from.value = "2026-10-01T13:00";
+  fire(from, "change");
+  to.value = "2026-10-01T15:00";
+  fire(to, "change");
+  const written = box.value;
+  box.value = written;
+  fire(box, "input");
+  to.value = "";
+  fire(to, "change");
+  const afterClear = previewState(popup);
+  fire(byClass(popup, "btn")[0], "click");
+  found.pastedRange = { written, afterClear, applied: changes.map((c) => c.id) };
+}
+
+/* 24. #10715: moving a live range's end away and back to the minute the popup opened on leaves an edited end, a fixed one, not "now": a
+   later clock does not slide it. */
+{
+  let clock = NOW;
+  const { p, root, button, changes } = make({ now: () => clock, spec: tr.relativeSpec(4 * 3600000) });
+  fire(button, "click");
+  const popup = byClass(root, "trp-popup")[0];
+  const [, to] = byClass(popup, "trp-pick");
+  const opening = to.value;
+  to.value = "2026-10-08T07:00";
+  fire(to, "change");
+  to.value = opening;
+  fire(to, "change");
+  clock = NOW + 600000;
+  const restored = previewState(popup);
+  fire(byClass(popup, "trp-text")[0], "keydown", { key: "Enter" });
+  found.restoredEnd = { opening, restored, applied: changes.map((c) => c.id), live: p.window().live };
+}
+
+/* 25. #10715: a since draft that was inside a two-hour page's reach when previewed and is past it by Apply is refused with the reason in the
+   preview, and Apply goes off, instead of doing nothing. */
+{
+  let clock = NOW;
+  const { p, root, button, changes } = make({ now: () => clock, reachHours: 2 });
+  fire(button, "click");
+  const popup = byClass(root, "trp-popup")[0];
+  const drafted = typeInto(root, "since 5:02 am");
+  clock = NOW + 120000;
+  fire(byClass(popup, "btn")[0], "click");
+  found.agedSince = { drafted, afterApply: previewState(popup), changes: changes.length, open: p.isOpen() };
+}
+
+/* 26. #10715: with both boxes picked, a range typed over their text stays when a box is then cleared. */
+{
+  const { root, button } = make();
+  fire(button, "click");
+  const popup = byClass(root, "trp-popup")[0];
+  const [from, to] = byClass(popup, "trp-pick");
+  from.value = "2026-10-01T13:00";
+  fire(from, "change");
+  to.value = "2026-10-01T15:00";
+  fire(to, "change");
+  typeInto(root, "45m");
+  to.value = "";
+  fire(to, "change");
+  found.typedOverPick = previewState(popup);
+}
+
+/* 27. #10715: with a picked start held (the second 01:30:15 of the fall-back night), a different fixed range typed in keeps the start it
+   was typed with. */
+{
+  const { root, button } = make({ spec: tr.fixedSpec(Date.parse("2025-11-02T06:30:15Z"), Date.parse("2025-11-02T08:00:00Z")) });
+  fire(button, "click");
+  const popup = byClass(root, "trp-popup")[0];
+  const [, to] = byClass(popup, "trp-pick");
+  to.value = "2025-11-02T04:00";
+  fire(to, "change");
+  const held = previewState(popup);
+  found.typedOverKeptStart = { held, typed: typeInto(root, "2025-11-02 01:20 - 2025-11-02 04:00") };
 }
 
 console.log(JSON.stringify(found));

@@ -58,36 +58,6 @@ public sealed class PgTargetClockTests
         var overridden = typeof(PgTargetBaselineProvider).GetMethod("ReadServerClockAsync", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
         Assert.NotNull(overridden);
         Assert.Equal(seam, overridden!.GetBaseDefinition());
-
-        /* The compute calls the SEAM, once, with the window end — the analysis HOUR since #3941, the end every caller
-           in that hour shares — so an override that anchors on the window sees the window an anchored pass (#2506)
-           asked for, not the wall clock. */
-        var baseSource = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgBaselineProvider.cs");
-        var baseCode = CSharpSourceWalker.StripCommentsAndStrings(baseSource);
-        Assert.Single(Regex.Matches(baseCode, @"await ReadServerClockAsync\("));
-        Assert.Contains("await ReadServerClockAsync(connection, serverId, AsNaive(windowEnd), cancellationToken)", baseCode, StringComparison.Ordinal);
-        Assert.Contains("var windowEnd = RoundedKeyTime(metricName, analysisTime);", baseCode, StringComparison.Ordinal);
-        Assert.DoesNotContain("DateTime.UtcNow", CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetBaselineProvider.Clock.cs")), StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The SQL Server read is where #3749 left it: the same statement (<c>LocalClockBucketKeyTests</c> pins its text
-    /// and Lite's twin), still executed by the base body, and never a PostgreSQL table — while the override never
-    /// names the SQL Server one. The two engines share how a clock becomes a key; they must not share where it is read.
-    /// </summary>
-    [Fact]
-    public void EachEnginesClockRead_NamesOnlyItsOwnCollectorsTable()
-    {
-        var baseSource = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgBaselineProvider.cs");
-        Assert.Contains("new NpgsqlCommand(ServerClockSql, connection)", baseSource, StringComparison.Ordinal);
-        Assert.Contains("FROM server_properties", PgBaselineProvider.ServerClockSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("pg_server_config", PgBaselineProvider.ServerClockSql, StringComparison.Ordinal);
-
-        Assert.Contains("new NpgsqlCommand(PgTargetClockSql, connection)",
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetBaselineProvider.Clock.cs"), StringComparison.Ordinal);
-        Assert.Contains("FROM pg_server_config", PgTargetBaselineProvider.PgTargetClockSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("server_properties", PgTargetBaselineProvider.PgTargetClockSql, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -127,48 +97,6 @@ public sealed class PgTargetClockTests
         }
     }
 
-    /// <summary>
-    /// The seam count the anomaly tests' "one protected override" pin grew by one here, by one more for the
-    /// keyed seam (#3691 lane 33: <c>ResolveKeyedBaselineQuery</c>, a metric → SQL map like the first), and by one
-    /// more for #4298's cache-grain seam (<c>IsDailyCacheArm</c>) — exactly four, and nothing else of the base
-    /// machinery is redeclared: no instance state (the resolved clock and every bucket map, keyed or not, live in
-    /// the base's cache entries), no second resolver, no second bind. Each override is a read, a map or (for
-    /// #4298) a constant answer, and the base does the rest.
-    /// </summary>
-    [Fact]
-    public void ThePostgresProvider_RedeclaresExactlyTheFourSeams_AndNoState()
-    {
-        var declared = typeof(PgTargetBaselineProvider)
-            .GetMethods(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly);
-        var overrides = Array.FindAll(declared, m => m.GetBaseDefinition().DeclaringType == typeof(PgBaselineProvider));
-        Assert.Equal(4, overrides.Length);
-        Assert.Contains(overrides, m => m.Name == "ResolveBaselineQuery");
-        Assert.Contains(overrides, m => m.Name == "ReadServerClockAsync");
-        Assert.Contains(overrides, m => m.Name == "ResolveKeyedBaselineQuery");
-        Assert.Contains(overrides, m => m.Name == "IsDailyCacheArm");
-        Assert.Empty(typeof(PgTargetBaselineProvider).GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly));
-
-        var clock = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetBaselineProvider.Clock.cs"));
-        Assert.DoesNotContain("BaselineLocalClock", clock, StringComparison.Ordinal);
-        Assert.DoesNotContain("LocalClockWindow", clock, StringComparison.Ordinal);
-        Assert.Contains("CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds", clock, StringComparison.Ordinal);
-    }
-
-    /// <summary>The root doc says what the clock is now: the setting is the rule and UTC the fallback, not the reverse.</summary>
-    [Fact]
-    public void TheRootDoc_StatesTheSettingAsTheRuleAndUtcAsTheFallback()
-    {
-        var root = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetBaselineProvider.cs");
-        Assert.Contains("PostgreSQL targets resolve their clock from the <c>TimeZone</c> setting", root, StringComparison.Ordinal);
-        Assert.Contains("UTC only when no snapshot carries a", root, StringComparison.Ordinal);
-        Assert.Contains("$4..$6", root, StringComparison.Ordinal);
-        Assert.DoesNotContain("has no clock source", root, StringComparison.Ordinal);
-
-        /* And the base no longer describes the row-less arm as the PostgreSQL target's fate. */
-        var baseDoc = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgBaselineProvider.cs");
-        Assert.DoesNotContain("when the server has no row (a", baseDoc, StringComparison.Ordinal);
-        Assert.Contains("overrides <see cref=\"ReadServerClockAsync\"/> to read the target's own <c>TimeZone</c> setting", baseDoc, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>

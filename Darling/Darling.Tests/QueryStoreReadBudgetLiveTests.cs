@@ -45,6 +45,9 @@ public sealed class QueryStoreReadBudgetLiveTests
     private const int LiveServerId = -581300;
     private const string Alpha = "alpha";
     private const string Zeta = "zeta";
+
+    /// <summary>The plan hash and the query hash <c>Row</c> gives id 1, which key the probe cache entries.</summary>
+    private const string HashOfOne = "0x00000001";
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(1);
     /* #7130: the two-database test names the held database as the slowest item, which holds only while the sibling's
        read and write cost less than the budget. 1 s was too tight for a busy runner, so that test alone runs at 5 s. */
@@ -1081,6 +1084,91 @@ public sealed class QueryStoreReadBudgetLiveTests
 
         await PassAsync(rig, target, token, Alpha);
         Assert.Empty(rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
+    }
+
+    /// <summary>
+    /// #10225: the plan probe cache counts a confirmation from the plan map row's own stamp, so an entry comes up for probing when
+    /// the touch guard lets the row be written again and not a guard window after the pass that read it. Pass one stores plan 1.
+    /// The row's stamp is then set an hour inside the guard window, which the next pass leaves unwritten, and pass two reads a
+    /// second interval for plan 1. The runner's own confirm site records the entry. It is fresh up to the stamp plus the guard
+    /// window and due for probing at it. An entry counted from the pass time stays fresh for an hour longer.
+    /// </summary>
+    [Fact]
+    public async Task APlanConfirmedFromItsStoredStamp_ComesUpForProbingAtTheStampPlusTheGuardWindow()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #10225 plan probe cache pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token);
+
+        var stamp = await ConfirmFromAnAgedStampAsync(rig, "collect.query_store_plan_map", "plan_id", token);
+
+        AssertDueAtTheStampPlusTheGuardWindow(rig.Runner.PlanProbeCacheForTests, stamp);
+    }
+
+    /// <summary>#10225: the text twin of the plan test above, through the statement-text fetch and the text seen row's stamp.</summary>
+    [Fact]
+    public async Task ATextConfirmedFromItsStoredStamp_ComesUpForProbingAtTheStampPlusTheGuardWindow()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #10225 text probe cache pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token);
+
+        var stamp = await ConfirmFromAnAgedStampAsync(rig, "collect.query_store_text_seen", "query_id", token);
+
+        AssertDueAtTheStampPlusTheGuardWindow(rig.Runner.TextProbeCacheForTests, stamp);
+    }
+
+    /// <summary>
+    /// Runs two passes over plan 1 and text 1 and returns the stamp <paramref name="table"/> holds for id 1 after the second.
+    /// Pass one stores both. The stamp is then set an hour inside the touch guard window, so pass two's touch leaves it unwritten
+    /// and its probe reports it as the row's stamp. Pass two reads a second interval that references plan 1 and text 1 again,
+    /// which sends both through the runner's probe and its confirm sites.
+    /// </summary>
+    private static async Task<DateTime> ConfirmFromAnAgedStampAsync(Rig rig, string table, string idColumn, CancellationToken token)
+    {
+        var now = WholeSecondNow();
+        var target = new Target();
+        target.Rows[Alpha] = [Row(1, now.AddMinutes(-8))];
+        await PassAsync(rig, target, token, Alpha);
+
+        var stamp = now.AddHours(1 - QueryStoreLivenessTouchGuard.GuardHours);
+        await using (var connection = new NpgsqlConnection(rig.Scratch.ConnectionString))
+        {
+            await connection.OpenAsync(token);
+            await using var set = new NpgsqlCommand(
+                $"UPDATE {table} SET last_seen = @t WHERE server_id = @s AND database_name = @d AND {idColumn} = 1", connection);
+            set.Parameters.AddWithValue("t", DateTime.SpecifyKind(stamp, DateTimeKind.Unspecified));
+            set.Parameters.AddWithValue("s", LiveServerId);
+            set.Parameters.AddWithValue("d", Alpha);
+            Assert.Equal(1, await set.ExecuteNonQueryAsync(token));
+        }
+
+        var again = Row(1, now.AddMinutes(-4));
+        again[53] = 2L;
+        target.Rows[Alpha].Add(again);
+        await PassAsync(rig, target, token, Alpha);
+
+        await using var read = new NpgsqlConnection(rig.Scratch.ConnectionString);
+        await read.OpenAsync(token);
+        await using var command = new NpgsqlCommand(
+            $"SELECT last_seen FROM {table} WHERE server_id = @s AND database_name = @d AND {idColumn} = 1", read);
+        command.Parameters.AddWithValue("s", LiveServerId);
+        command.Parameters.AddWithValue("d", Alpha);
+        var kept = (DateTime)(await command.ExecuteScalarAsync(token))!;
+        Assert.Equal(stamp, kept);
+        return kept;
+    }
+
+    /// <summary>The cache holds id 1 fresh one second before <paramref name="stamp"/> plus the guard window and due for probing at it.</summary>
+    private static void AssertDueAtTheStampPlusTheGuardWindow(QueryStoreProbeCache cache, DateTime stamp)
+    {
+        var window = TimeSpan.FromHours(QueryStoreLivenessTouchGuard.GuardHours);
+        Assert.True(
+            cache.IsFresh(LiveServerId, Alpha, 1, HashOfOne, stamp + window - TimeSpan.FromSeconds(1), window),
+            "the entry is fresh just before the stamp plus the guard window");
+        Assert.False(
+            cache.IsFresh(LiveServerId, Alpha, 1, HashOfOne, stamp + window, window),
+            "the entry is due for probing at the stamp plus the guard window, not at the pass time plus the guard window");
     }
 
     /// <summary>Makes every insert into <paramref name="table"/> fail (or stops doing so), standing in for a store write that times out.</summary>

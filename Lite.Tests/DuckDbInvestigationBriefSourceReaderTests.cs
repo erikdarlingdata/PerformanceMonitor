@@ -33,6 +33,7 @@ namespace PerformanceMonitorLite.Tests;
 /// store masks the earlier report's and the alert's literals under both masked levels. Also the family-call table (every
 /// name is a tool Lite serves) and the composer's registration.
 /// </summary>
+[Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public sealed class DuckDbInvestigationBriefSourceReaderTests : IDisposable
 {
     private const int ServerId = 7_563_201;

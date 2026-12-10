@@ -17,10 +17,11 @@ using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
-/// <summary>One identity column of the Identity Capacity tab, in the web page's columns and words.</summary>
+/// <summary>One identity column of the Identity Capacity tab, in the web page's columns and words. <paramref name="Excluded"/> is the reason of the
+/// Identity Capacity exclusion that covers the column (#10154), empty when none does; <paramref name="Band"/> then says <c>Excluded</c>.</summary>
 public sealed record ViewerIdentityColumnRow(
     string Database, string Table, string Column, string Type, string PercentUsed, string ValuesRemaining,
-    string RatePerDay, string DaysToExhaustion, string Band);
+    string RatePerDay, string DaysToExhaustion, string Band, string Excluded = "");
 
 /// <summary>One database of the Identity Capacity tab: whether it was scanned, and when.</summary>
 public sealed record ViewerIdentityScanRow(string Database, string State, string LastScanned);
@@ -53,7 +54,11 @@ public static class ViewerIdentityCapacityText
 
     private const string Dash = "-";
 
-    /// <summary>The status line: how many columns are critical and warning, and how many databases were scanned.</summary>
+    /// <summary>The band word of a column an Identity Capacity exclusion covers (#10154), as the web grid prints it.</summary>
+    public const string ExcludedBand = "Excluded";
+
+    /// <summary>The status line: how many columns are critical and warning, and how many databases were scanned. An excluded column (#10154) is
+    /// not counted as critical or warning; the line says how many there are when there is one.</summary>
     public static string StatusLine(ViewerIdentityCapacityRead read)
     {
         ArgumentNullException.ThrowIfNull(read);
@@ -62,10 +67,11 @@ public static class ViewerIdentityCapacityText
             return read.Message ?? NoScan;
         }
 
-        var critical = scan.Columns.Count(c => c.Band == IdentityCapacityMath.BandCritical);
-        var warning = scan.Columns.Count(c => c.Band == IdentityCapacityMath.BandWarning);
+        var critical = scan.Columns.Count(c => c.CountedBand == IdentityCapacityMath.BandCritical);
+        var warning = scan.Columns.Count(c => c.CountedBand == IdentityCapacityMath.BandWarning);
+        var excluded = scan.Columns.Count(c => c.IsExcluded);
         return string.Create(CultureInfo.InvariantCulture,
-            $"Critical: {critical}   Warning: {warning}   Columns above 10 percent: {scan.Columns.Count}   Databases scanned: {scan.Databases.Count}   Not yet scanned: {scan.Unscanned.Count}   Skipped: {scan.Skipped.Count}   {BandsNote}");
+            $"Critical: {critical}   Warning: {warning}   {(excluded > 0 ? $"Excluded: {excluded}   " : "")}Columns above 10 percent: {scan.Columns.Count}   Databases scanned: {scan.Databases.Count}   Not yet scanned: {scan.Unscanned.Count}   Skipped: {scan.Skipped.Count}   {BandsNote}");
     }
 
     /// <summary>The columns, critical and warning first (the reader's order is fullest first), one row each.</summary>
@@ -135,7 +141,8 @@ public static class ViewerIdentityCapacityText
         Digits(c.ValuesRemaining),
         c.Exhaustion is { } e ? e.StepsPerDay.ToString("N1", CultureInfo.InvariantCulture) : Dash,
         c.Exhaustion is { } x ? x.DaysLeft.ToString("N1", CultureInfo.InvariantCulture) : Dash,
-        BandWord(c.Band) + (c.BandReason == IdentityCapacityMath.ReasonDays ? " (days)" : ""));
+        c.IsExcluded ? ExcludedBand : BandWord(c.Band) + (c.BandReason == IdentityCapacityMath.ReasonDays ? " (days)" : ""),
+        c.Exclusion?.Reason ?? "");
 
     /// <summary>#7679: the band as a word, as the web grid and Fleet Overview print it: <c>Critical</c>, <c>Warning</c>, <c>OK</c>. The read's own band stays lower case.</summary>
     private static string BandWord(string? band) =>

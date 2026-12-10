@@ -390,7 +390,7 @@ public sealed class DeltaFamilyIntervalCompletionRungTests
     {
         var source = RepoFile.ReadRepoFile("PerformanceMonitor.Collectors", "CollectorDeltaCalculator.cs");
 
-        Assert.Contains("for EVERY delta family: all ten members of DeltaFamilyCollectors persist a", source, StringComparison.Ordinal);
+        Assert.Contains("for EVERY delta family: all eleven members of DeltaFamilyCollectors persist a", source, StringComparison.Ordinal);
         Assert.Contains("procedure_stats, memory_grant_stats, pg_wait_stats and pg_statement_stats since", source, StringComparison.Ordinal);
         Assert.Contains("Darling V128 / Lite v61, #3540)", source, StringComparison.Ordinal);
         Assert.Contains("DeltaFamilyIntervalColumnTests is the census", source, StringComparison.Ordinal);

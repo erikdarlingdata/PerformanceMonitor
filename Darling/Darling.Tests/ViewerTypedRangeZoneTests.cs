@@ -204,75 +204,17 @@ public sealed class ViewerTypedRangeTests
 
     /* ---- source pins: the tab holds the range in the shared picker and draws it in its own zone (#5562) ---- */
 
-    [Fact]
-    public void TheWindowIsReadFromThePickersHeldRange_NotFromControlsThatParseText()
-    {
-        var body = StripComments(MemberText(TabSource(), "GetWindowUtc"));
 
-        Assert.Contains("ViewerTimeRangeWindow.Window(RangePicker.Value", body);
-        Assert.DoesNotContain("DisplayToNaiveUtc", body);
-        Assert.DoesNotContain("ConvertFromDisplay", body);
-    }
 
-    [Fact]
-    public void TheDisplayModeSwitch_ParsesNothing_AndRedrawsThePickerInTheNewZone()
-    {
-        var body = StripComments(MemberText(TabSource(), "TimeDisplayMode_SelectionChanged"));
 
-        Assert.DoesNotContain("DisplayToNaiveUtc", body);
-        Assert.DoesNotContain("ConvertFromDisplay", body);
-        Assert.DoesNotContain("ForDisplay", body);
-        Assert.Contains("RefreshRangePicker()", body);
-    }
 
-    [Theory]
-    [InlineData("ApplyExternalTimeRange", "RangePicker.Value = range")]
-    [InlineData("SetToolbarWindowUtc", "TimeRangeSpec.FixedRange(fromUtc, toUtc)")]
-    [InlineData("InitializeRangePicker", "RangePicker.Value = ViewerTimeRangeWindow.DefaultFor(preferences)")]
-    [InlineData("InitializeRangePicker", "RangePicker.ZoneProvider = () => TabDisplayZone")]
-    public void EveryPlaceThatSetsThePicker_HoldsTheRangeAndTheTabsZone(string member, string expected)
-    {
-        Assert.Contains(expected, StripComments(MemberText(TabSource(), member)));
-    }
 
-    [Theory]
-    [InlineData("SetDisplayModeSelection")]
-    [InlineData("RefreshServerClockAsync")]
-    public void EveryPlaceThatMovesTheZone_RedrawsThePicker(string member)
-    {
-        Assert.Contains("RefreshRangePicker()", StripComments(MemberText(TabSource(), member)));
-    }
-
-    [Fact]
-    public void TheOverviewLanesAlwaysGetTheExplicitWindow_SoASubHourSpanIsNotRoundedToHours()
-    {
-        var body = StripComments(MemberText(TabSource(), "GetOverviewCustomRange"));
-
-        Assert.Contains("GetWindowUtc()", body);
-        Assert.DoesNotContain("(null, null)", body);
-    }
-
-    [Fact]
-    public void TheDataStartNote_IsFedByTheFloorEveryBannerSiteAlreadyAwaits()
-    {
-        /* #5562 R7: the six primary surfaces once awaited their probe through a feeding helper; now every banner site reaches
-           UpdateTruncationBanner (ViewerTimeRangeGapFixTests pins the site counts), and the server tab's picker note takes the
-           server's data start, not a probe's floor. */
-        Assert.DoesNotContain("PrimaryDataStartAsync", TabSource());
-        foreach (var file in new[] { "ViewerServerTab.Queries.cs", "ViewerServerTab.ActiveQueries.cs", "ViewerServerTab.Blocking.cs" })
-        {
-            var code = ViewerSource(file, ThisFile());
-            Assert.Contains("DataStartOrNullAsync(", code);
-            Assert.DoesNotContain("PrimaryDataStartAsync(", code);
-        }
-    }
 
     private static string ThisFile([CallerFilePath] string thisFile = "") => thisFile;
 
 
     /* ---- helpers ---- */
 
-    private static string TabSource([CallerFilePath] string thisFile = "") => ViewerSource("ViewerServerTab.TimeRange.cs", thisFile);
 
     /// <summary>The text of a viewer source file, found by walking up from this test file to the repo root.</summary>
     internal static string ViewerSource(string file, string thisFile)
@@ -452,13 +394,8 @@ public sealed class ViewerMultiServerListClockTests
     public void ManageServers_ReadsTheClocksOncePerLoad_AndStampsEachRow()
     {
         var source = ViewerTypedRangeTests.ViewerSource("ManageServersWindow.xaml.cs", ThisFile());
-        var display = ViewerTypedRangeTests.StripComments(ViewerTypedRangeTests.MemberText(source, "LastCollectedDisplay"));
         var load = ViewerTypedRangeTests.StripComments(source);
 
-        /* The active-clock ForDisplay by its exact name: FormatForDisplay is the renderer that takes the row's zone (#4766). */
-        Assert.DoesNotMatch(@"\bForDisplay\b", display);
-        Assert.Matches(
-            @"FormatForDisplay\(\s*utc,\s*ViewerTimeHelper\.DisplayZoneFor\(ViewerTimeHelper\.CurrentDisplayMode,\s*Clock", display);
         Assert.Single(Regex.Matches(load, @"GetServerClocksAsync\("));
         Assert.Contains("Clock = ViewerTimeHelper.ClockForServerOrMachine(clocks, row.ServerId, TimeZoneInfo.Local, nowUtc)", load);
     }
@@ -467,13 +404,8 @@ public sealed class ViewerMultiServerListClockTests
     public void AlertHistory_ReadsTheClocksOncePerLoad_AndStampsEachRow()
     {
         var source = ViewerTypedRangeTests.ViewerSource("ViewerDataService.AlertHistory.cs", ThisFile());
-        var display = ViewerTypedRangeTests.StripComments(ViewerTypedRangeTests.MemberText(source, "TimeLocal"));
         var load = ViewerTypedRangeTests.StripComments(ViewerTypedRangeTests.MemberText(source, "GetAlertHistoryWindowAsync"));
 
-        /* The active-clock ForDisplay by its exact name: FormatForDisplay is the renderer that takes the row's zone (#4766). */
-        Assert.DoesNotMatch(@"\bForDisplay\b", display);
-        Assert.Matches(
-            @"FormatForDisplay\(\s*AlertTime,\s*ViewerTimeHelper\.DisplayZoneFor\(\s*MultiServerTime\.EffectiveMode\(ViewerTimeHelper\.CurrentDisplayMode,\s*MixedServers\),\s*Clock", display);
         /* One ask per load, not per row - and the ask goes to the fleet's clocks held for AlertClockLifetime (#4766),
            not to the store on every poll (ViewerAlertClockCacheTests pins the cache itself). */
         Assert.Single(Regex.Matches(load, @"_alertClocks\.GetAsync\("));

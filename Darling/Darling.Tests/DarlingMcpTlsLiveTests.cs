@@ -271,6 +271,12 @@ public sealed class DarlingMcpTlsLiveTests
             },
             SslOptions = new SslClientAuthenticationOptions
             {
+                /* The pin decides trust, so building the chain fetches nothing and checks no revocation (#10943). */
+                CertificateChainPolicy = new X509ChainPolicy
+                {
+                    DisableCertificateDownloads = true,
+                    RevocationMode = X509RevocationMode.NoCheck,
+                },
                 RemoteCertificateValidationCallback = (_, certificate, _, errors) =>
                     certificate is not null
                     && string.Equals(certificate.GetCertHashString(), pinnedThumbprint, StringComparison.OrdinalIgnoreCase)

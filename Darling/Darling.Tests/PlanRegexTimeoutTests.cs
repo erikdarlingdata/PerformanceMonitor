@@ -105,7 +105,9 @@ public sealed class PlanRegexTimeoutTests
     public void Matches_KeepsTheMatchesFoundBeforeATimeout_AndSaysThePassWasCutShort()
     {
         // "foo" is found at once; the scan after it hits the slow branch.
-        var regex = new Regex(@"foo|(a+)+$", RegexOptions.None, Tiny);
+        // #10268: not Tiny. A pause over 1 ms on a busy runner timed out the "foo" match itself. 200 ms survives a pause
+        // and the 2^40 tail still passes it.
+        var regex = new Regex(@"foo|(a+)+$", RegexOptions.None, TimeSpan.FromMilliseconds(200));
         var input = "foo " + SlowInput;
         using var plan = PlanRegex.BeginPlan();
 
@@ -120,7 +122,9 @@ public sealed class PlanRegexTimeoutTests
     [Fact]
     public void Matches_IsLazy_SoAnEarlyExitNeverReachesTheSlowTail()
     {
-        var regex = new Regex(@"foo|(a+)+$", RegexOptions.None, Tiny);
+        // #10268: not Tiny. A pause over 1 ms timed out the "foo" match at index 0 itself (Incomplete was true). Laziness
+        // does not need a tight timeout: an enumeration that reached the slow tail would still hit this 2 s one and fail.
+        var regex = new Regex(@"foo|(a+)+$", RegexOptions.None, TimeSpan.FromSeconds(2));
         var input = "foo " + SlowInput;
         using var plan = PlanRegex.BeginPlan();
 

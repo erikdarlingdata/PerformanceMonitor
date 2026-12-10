@@ -103,6 +103,11 @@ internal static class DarlingTrendReader
         /// length. The rates are over this, not over the whole interval, and are null when it is under
         /// <see cref="DarlingMcpTrendTools.PartialIntervalMinSeconds"/>. Null on a closed interval, a rollup point and every plan-cache point.</summary>
         public double? PartialCoveredSeconds { get; init; }
+
+        /// <summary>#11187: set only on a raw Query Store point: the stored end of its interval (naive UTC, as <see cref="CollectionTime"/>
+        /// is the start), so the span is read, not guessed from the gap to the next point. Null where the point stored no end, on a
+        /// rollup point and on every plan-cache point. Lite's twin is <c>QueryTrendPoint.IntervalEnd</c>.</summary>
+        public DateTime? IntervalEnd { get; init; }
     }
 
     /// <summary>One point of a single query's history (Lite's <c>QueryStatsHistoryRow</c>, the columns get_query_trend
@@ -989,7 +994,7 @@ internal static class DarlingTrendReader
     public sealed record DurationTrendRoute(
         RetentionTier Tier, string RawTable, string HourlyView, bool HourlyAvailable, TierCoverage Coverage,
         bool RawRetentionApplies, DateTime ResolvedAtUtc, string? HourlyFromClause = null,
-        string? ProbeHourlyView = null)
+        string? ProbeHourlyView = null, string? ProbeIoHourlyView = null)
     {
         /// <summary>The payload's <c>source</c> word: <c>raw</c> or <c>hourly</c>, get_query_trend's vocabulary
         /// — <see cref="DurationTrendRouting.SourceWord"/>, the one spelling the viewer's chart title also
@@ -1077,23 +1082,42 @@ internal static class DarlingTrendReader
            leaves ProbeHourlyView null, so ProbeHourlyViewOrDefault falls back to the legacy — today's
            behaviour, unchanged. */
         var successor = TimescaleSupport.SuccessorOf(hourlyView);
-        var successorFloor = successor is null ? null : coverage.FloorOf(successor);
+
+        /* #10226: the io hourly holds the interval hourly's buckets and columns, so where the interval hourly alone serves the window and the io
+           view reaches as far back into it, the io hourly is the relation the read walks, the one the probe names and the one whose floor decides
+           whether the stitch applies. The tier is still decided over the legacy pair below, so the answer's tier, floor and notice are the interval
+           hourly's. */
+        var served = coverage.IoServedHourlyFor(hourlyView, startUtc);
+        var ioServes = !string.Equals(served, hourlyView, StringComparison.Ordinal);
+        var probed = ioServes ? served : successor;
+        var successorFloor = probed is null ? null : coverage.FloorOf(probed);
         var probeHourlyView = windowEndUtc is DateTime end && successorFloor is DateTime floor && floor <= end
-            ? successor
+            ? probed
+            : null;
+
+        /* #10226: the interval hourly is frozen behind the io hourly, so a server first seen after the freeze holds rows in the io hourly only. Where the
+           coverage has the interval hourly's io hourly with a measured floor, and the probe does not name it already, the "has any sample" fallback reads
+           the io hourly too. That holds when the interval hourly never filled (the probe then names the legacy hourly). The fallback asks whether the
+           server was ever sampled, not whether it was sampled in the window, so an io floor after the window's end still answers it. */
+        var probeIoHourlyView = windowEndUtc is not null && successor is not null && TimescaleSupport.IoSuccessorOf(successor) is string probeIo
+            && coverage.Has(probeIo) && coverage.FloorOf(probeIo) is DateTime
+            && !string.Equals(probeHourlyView, probeIo, StringComparison.Ordinal)
+            ? probeIo
             : null;
 
         return new DurationTrendRoute(
             ResolveTier(startUtc, nowUtc, hourlyAvailable, tierCoverage),
             /* Tier over the legacy pair's coverage; relation by the supply rule (#3653, Q12) — see the record. */
-            rawTable, coverage.HourlyRelationNameFor(hourlyView, startUtc), hourlyAvailable, tierCoverage,
+            rawTable, ioServes ? served : coverage.HourlyRelationNameFor(hourlyView, startUtc), hourlyAvailable, tierCoverage,
             /* Grain-scoped, not rollups != None — see the record's remarks: the arming gate is per table. */
             RawRetentionApplies: hourlyAvailable,
             ResolvedAtUtc: nowUtc,
             /* #3653 A6: the FROM-clause item for the bucketed/keyed builders — decision 1 keeps HourlyView a
                bare name for probes/logs, and this is StitchedRelationSql's splice-ready answer for the same
                window the tier above was decided over. */
-            HourlyFromClause: coverage.StitchedRelationSql(hourlyView, "h", startUtc, RollupCoverage.StitchTier.Hourly),
-            ProbeHourlyView: probeHourlyView);
+            HourlyFromClause: coverage.StitchedRelationSql(served, "h", startUtc, RollupCoverage.StitchTier.Hourly),
+            ProbeHourlyView: probeHourlyView,
+            ProbeIoHourlyView: probeIoHourlyView);
     }
 
     /// <summary>
@@ -1275,6 +1299,8 @@ internal static class DarlingTrendReader
                 point_time,
                 SUM(execution_count * avg_duration_us / 1000.0) AS total_duration_ms,
                 SUM(execution_count) AS total_executions,
+                /* #11187: the interval's stored end, NULL for a point whose rows stored none (arm 2, or collected before the column). The latest end when databases sharing the start differ in interval length (#11192). */
+                MAX(interval_end_time_utc) AS interval_end,
                 /* #4765: the interval's OWN length, its stored end less its start. Query Store stores no row
                    for an interval with no executions, so the gap to the previous stored point is the
                    interval's length PLUS every quiet interval before it. Only a point whose rows stored no
@@ -1301,6 +1327,7 @@ internal static class DarlingTrendReader
                 point_time,
                 total_duration_ms,
                 total_executions,
+                interval_end,
                 CASE WHEN open_covered_seconds < interval_seconds
                      THEN CASE WHEN open_covered_seconds >= 60 THEN open_covered_seconds END
                      ELSE interval_seconds
@@ -1315,7 +1342,9 @@ internal static class DarlingTrendReader
             /* #8073: the interval's stored executions, a count the store holds whether or not the interval's length is knowable. */
             CAST(total_executions AS bigint) AS execution_count,
             /* #8575: the seconds an OPEN interval's rates cover, null on a closed one. */
-            covered_seconds
+            covered_seconds,
+            /* #11187: the interval's stored end, so a consumer need not guess the span from the gap to the next point. */
+            interval_end
         FROM rated
         ORDER BY point_time
         """;
@@ -1573,6 +1602,8 @@ internal static class DarlingTrendReader
                 UnratedCollections = reader.IsDBNull(1) ? 1 : 0,
                 /* #8575: the open interval's covered seconds, the statement's last column; null on a closed one. */
                 PartialCoveredSeconds = reader.FieldCount > 4 && !reader.IsDBNull(4) ? Convert.ToDouble(reader.GetValue(4)) : null,
+                /* #11187: the interval's stored end, the statement's last column; null where the point stored none and on a rollup point. */
+                IntervalEnd = reader.FieldCount > 5 && !reader.IsDBNull(5) ? reader.GetDateTime(5) : null,
             });
         }
 
@@ -1752,10 +1783,10 @@ internal static class DarlingTrendReader
            raised to the rollup's hour on the hourly tier), and the default of one minute leaves each collection, or each
            rollup hour, its own point. */
         var items = tier == RetentionTier.Raw
-            ? await ReadQueryHistoryAsync(postgres, QueryHistorySql, serverId, databaseName, queryHash, startUtc, endUtc, bucketMinutes, null, cancellationToken)
+            ? await ReadQueryHistoryAsync(postgres, QueryHistorySql, serverId, databaseName, queryHash, startUtc, endUtc, bucketMinutes, null, bitmapPlan: true, cancellationToken)
             : rawTailFromUtc is null
-                ? await ReadQueryHistoryAsync(postgres, QueryHistoryHourlySqlFor(hourlySource), serverId, databaseName, queryHash, startUtc, endUtc, bucketMinutes, null, cancellationToken)
-                : await ReadQueryHistoryAsync(postgres, DurationTrendRouting.BuildQueryHistoryHourlyWithRawTailSql(hourlySource), serverId, databaseName, queryHash, startUtc, endUtc, bucketMinutes, rawTailFromUtc, cancellationToken);
+                ? await ReadQueryHistoryAsync(postgres, QueryHistoryHourlySqlFor(hourlySource), serverId, databaseName, queryHash, startUtc, endUtc, bucketMinutes, null, bitmapPlan: false, cancellationToken)
+                : await ReadQueryHistoryAsync(postgres, DurationTrendRouting.BuildQueryHistoryHourlyWithRawTailSql(hourlySource), serverId, databaseName, queryHash, startUtc, endUtc, bucketMinutes, rawTailFromUtc, bitmapPlan: false, cancellationToken);
 
         /* #7416 item 21: the aged-out reason only when the start is older than what the answering tier keeps. The coverage
            begins at the first collection the store held (#8063), not at the first bucket's stamp, which is clamped to the
@@ -1773,12 +1804,73 @@ internal static class DarlingTrendReader
             DurationTrendRouting.TierKeepsDays(tier, hourlyAvailable));
     }
 
-    private static async Task<List<QueryHistoryPoint>> ReadQueryHistoryAsync(
+    /* #10008: the raw read of one query_hash runs with the plain index scan off, so each uncompressed chunk reads through a
+       Bitmap Heap Scan on idx_query_stats_server_hash_time. The planner estimates a few dozen rows a chunk for one hash where
+       a busy statement keeps many plan cache rows in every collection, so it costs an Index Scan cheapest and fetches the
+       heap one random page a row. A collection writes all of a server's rows together, so one hash's rows lie a page or so
+       apart all over the chunk. The bitmap plan reads the same pages in block order, with read-ahead, for the
+       same rows. SET LOCAL lasts to the end of the transaction, and that transaction holds this one SELECT, so no other
+       statement on the pooled connection inherits it. A compressed chunk keeps its seek on the compressed table's segmentby
+       index (as a bitmap scan of that index). The setting turns index-only scans off too, and the read has none to lose:
+       it reads columns the index does not hold. */
+    internal const string QueryHistoryRawScanSettingSql = "SET LOCAL enable_indexscan = off";
+
+    /// <summary>
+    /// #10008: <c>EXPLAIN (FORMAT JSON)</c> of the raw-tier query-history read as <see cref="GetQueryHistoryAsync"/> runs
+    /// it, in the same transaction under the same setting, for the live plan pin. <paramref name="bitmapPlan"/> false
+    /// explains the same text under the store's own settings, the plan the read would get without
+    /// <see cref="QueryHistoryRawScanSettingSql"/>. Returns the plan document's text.
+    /// </summary>
+    internal static async Task<string> ExplainRawQueryHistoryAsync(
+        NpgsqlDataSource postgres, int serverId, string databaseName, string queryHash,
+        DateTime startUtc, DateTime endUtc, int bucketMinutes, bool bitmapPlan = true, CancellationToken cancellationToken = default)
+    {
+        var plan = string.Empty;
+        await RunQueryHistoryCommandAsync(
+            postgres, "EXPLAIN (FORMAT JSON) " + QueryHistorySql, serverId, databaseName, queryHash, startUtc, endUtc, bucketMinutes, null, bitmapPlan,
+            async (reader, ct) =>
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    plan += reader.GetString(0);
+                }
+            },
+            cancellationToken);
+        return plan;
+    }
+
+    /// <summary>
+    /// #10008: the query-history read with the plan choice explicit, so the live oracle reads the same text with and
+    /// without <see cref="QueryHistoryRawScanSettingSql"/>. <see cref="GetQueryHistoryAsync"/> passes
+    /// <paramref name="bitmapPlan"/> true on the raw tier only.
+    /// </summary>
+    internal static async Task<List<QueryHistoryPoint>> ReadQueryHistoryAsync(
         NpgsqlDataSource postgres, string sql, int serverId, string databaseName, string queryHash,
-        DateTime startUtc, DateTime endUtc, int bucketMinutes, DateTime? rawTailFromUtc, CancellationToken cancellationToken)
+        DateTime startUtc, DateTime endUtc, int bucketMinutes, DateTime? rawTailFromUtc, bool bitmapPlan, CancellationToken cancellationToken)
     {
         var items = new List<QueryHistoryPoint>();
-        await using var command = postgres.CreateCommand(sql);
+        await RunQueryHistoryCommandAsync(
+            postgres, sql, serverId, databaseName, queryHash, startUtc, endUtc, bucketMinutes, rawTailFromUtc, bitmapPlan,
+            (reader, ct) => MapQueryHistoryAsync(reader, items, ct),
+            cancellationToken);
+        return items;
+    }
+
+    private static async Task RunQueryHistoryCommandAsync(
+        NpgsqlDataSource postgres, string sql, int serverId, string databaseName, string queryHash,
+        DateTime startUtc, DateTime endUtc, int bucketMinutes, DateTime? rawTailFromUtc, bool bitmapPlan,
+        Func<NpgsqlDataReader, CancellationToken, Task> read, CancellationToken cancellationToken)
+    {
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var transaction = bitmapPlan ? await connection.BeginTransactionAsync(cancellationToken) : null;
+        if (transaction is not null)
+        {
+            await using var setting = new NpgsqlCommand(QueryHistoryRawScanSettingSql, connection, transaction);
+            setting.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            await setting.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using var command = new NpgsqlCommand(sql, connection, transaction);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddInt(command, serverId);
         DarlingMcpReadParameters.AddText(command, databaseName);
@@ -1791,7 +1883,19 @@ internal static class DarlingTrendReader
             DarlingMcpReadParameters.AddTimestamp(command, rawTailFrom);
         }
 
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            await read(reader, cancellationToken);
+        }
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+    }
+
+    private static async Task MapQueryHistoryAsync(NpgsqlDataReader reader, List<QueryHistoryPoint> items, CancellationToken cancellationToken)
+    {
         while (await reader.ReadAsync(cancellationToken))
         {
             items.Add(new QueryHistoryPoint(
@@ -1811,8 +1915,6 @@ internal static class DarlingTrendReader
                 reader.IsDBNull(13) ? null : reader.GetDateTime(13),
                 reader.IsDBNull(14) ? null : Convert.ToInt32(reader.GetValue(14))));
         }
-
-        return items;
     }
 
     /* ─────────── "which nothing is this?" probes for the three windowed trends ─────────── */
@@ -1931,9 +2033,20 @@ internal static class DarlingTrendReader
             return true;
         }
 
-        return route.HourlyAvailable
-            && await HasAnySampleAsync(
-                postgres, $"SELECT 1 FROM {route.ProbeHourlyViewOrDefault} WHERE server_id = $1 LIMIT 1", serverId, cancellationToken);
+        if (!route.HourlyAvailable)
+        {
+            return false;
+        }
+
+        if (await HasAnySampleAsync(
+                postgres, $"SELECT 1 FROM {route.ProbeHourlyViewOrDefault} WHERE server_id = $1 LIMIT 1", serverId, cancellationToken))
+        {
+            return true;
+        }
+
+        /* #10226: a server first seen after the interval hourly's freeze holds rows in its io hourly only (DurationTrendRoute.ProbeIoHourlyView). */
+        return route.ProbeIoHourlyView is string io
+            && await HasAnySampleAsync(postgres, $"SELECT 1 FROM {io} WHERE server_id = $1 LIMIT 1", serverId, cancellationToken);
     }
 
     /// <summary>

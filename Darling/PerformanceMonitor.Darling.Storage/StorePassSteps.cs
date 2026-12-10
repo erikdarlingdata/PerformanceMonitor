@@ -40,8 +40,14 @@ public static class StorePassSteps
     /// <summary>The 15-minute Query Store compose rollup.</summary>
     public const string QueryStoreComposePass = "query_store_compose";
 
+    /// <summary>The 15-minute recent module-map refresh (#9960).</summary>
+    public const string ModuleMapRecentPass = "module_map";
+
     /// <summary>The hourly store self-metrics tick.</summary>
     public const string StoreSelfMetricsPass = "store_self_metrics";
+
+    /// <summary>The hourly check of saved PerfCast projections against what happened (#10531), its own pass.</summary>
+    public const string PerfCastChecksPass = "perfcast_checks";
 
     /// <summary>Days a step row is kept. A pass writes about twenty rows an hour, so ninety days is a few tens of thousands of narrow rows.</summary>
     public const int RetentionDays = 90;

@@ -373,7 +373,7 @@ public partial class MainWindow
         if (_dataService is null)
         {
             CollectorHealthText.Text = "";
-            CollectorHealthText.ToolTip = null;
+            CollectorHealthText.ClearValue(FrameworkElement.ToolTipProperty);
             return;
         }
 
@@ -425,7 +425,7 @@ public partial class MainWindow
         if (health.Count == 0)
         {
             CollectorHealthText.Text = "";
-            CollectorHealthText.ToolTip = null;
+            CollectorHealthText.ClearValue(FrameworkElement.ToolTipProperty);
             return;
         }
 
@@ -450,7 +450,8 @@ public partial class MainWindow
 
             CollectorHealthText.Text = CollectorCountText.StatusBar(tally);
             CollectorHealthText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "ForegroundMutedBrush");
-            CollectorHealthText.ToolTip = null;
+            /* #10317: no tooltip of its own, so the status bar part's style shows the whole count while the bar trims it. */
+            CollectorHealthText.ClearValue(FrameworkElement.ToolTipProperty);
         }
     }
 

@@ -234,7 +234,9 @@ public partial class PlanViewerControl
 
         stack.Children.Add(new TextBlock
         {
-            Text = $"Cost: {node.CostPercent}%",
+            // An operator whose own cost is unknown (PerformanceStudio#741) reads "unknown" and keeps the plain
+            // foreground, because its CostPercent of 0 is no measurement.
+            Text = node.OperatorCostUnknown ? $"Cost: {OperatorCostNote.Unknown}" : $"Cost: {node.CostPercent}%",
             FontSize = 10,
             Foreground = costColor,
             TextAlignment = TextAlignment.Center,

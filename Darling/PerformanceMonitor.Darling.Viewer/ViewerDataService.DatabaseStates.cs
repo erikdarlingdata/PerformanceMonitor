@@ -49,7 +49,8 @@ public sealed partial class ViewerDataService
                 DatabaseName = r.DatabaseName,
                 CurrentState = r.CurrentState,
                 ExpectedState = r.ExpectedState ?? "",
-                IsUserOverride = r.IsUserOverride
+                IsUserOverride = r.IsUserOverride,
+                LogReuseWaitDesc = r.LogReuseWaitDesc
             });
         }
 
@@ -82,6 +83,7 @@ public sealed class DatabaseStateExpectedRow
     public string CurrentState { get; set; } = "";
     public string ExpectedState { get; set; } = "";
     public bool IsUserOverride { get; set; }
+    public string? LogReuseWaitDesc { get; set; }
 
     public bool IsIgnored => ExpectedState == DatabaseStateTokens.Ignore;
 

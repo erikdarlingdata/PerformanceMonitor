@@ -54,9 +54,74 @@ public sealed class StateStore : IDisposable
     {
         Directory.CreateDirectory(stateDir);
         var path = Path.Combine(stateDir, "exported_keys.duckdb");
-        var connection = new DuckDBConnection($"Data Source={path}");
-        connection.Open();
 
+        // DuckDbSession.Open applies the configured memory limit and thread count, like every other DuckDB the exporter opens.
+        DuckDBConnection? connection = null;
+        try
+        {
+            connection = DuckDbSession.Open(path);
+            EnsureSchema(connection);
+            return new StateStore(connection);
+        }
+        catch (DuckDBException ex) when (IsCorruption(ex) && File.Exists(path))
+        {
+            connection?.Dispose();
+
+            // The file's contents are damaged. Keeping it aside, not deleting it, leaves something to inspect; the cost of a
+            // fresh file is that every key is unknown again, so the next run exports them again.
+            var corruptPath = $"{path}.corrupt-{DateTime.UtcNow:yyyyMMddHHmmssfff}";
+            File.Move(path, corruptPath);
+            if (File.Exists(path + ".wal"))
+            {
+                // A fresh database must not replay the old file's WAL.
+                File.Move(path + ".wal", corruptPath + ".wal");
+            }
+
+            connection = DuckDbSession.Open(path);
+            try
+            {
+                EnsureSchema(connection);
+            }
+            catch
+            {
+                connection.Dispose();
+                throw;
+            }
+
+            return new StateStore(connection);
+        }
+        catch
+        {
+            // Anything else (another process holds the file lock, disk full, permissions) is not corruption. Renaming the file
+            // would orphan one another process still has open and lose its state, so fail and let the caller retry.
+            connection?.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// True only for DuckDB errors that say the file's contents are damaged. A lock conflict ("Could not set lock on file ...
+    /// Conflicting lock is held in ...") is an IO Error too, so the match is on the corruption wording, not on the error
+    /// class. An error this does not know is not corruption.
+    /// </summary>
+    internal static bool IsCorruption(Exception exception) => exception is DuckDBException && IsCorruptionMessage(exception.Message);
+
+    internal static bool IsCorruptionMessage(string message)
+    {
+        if (message.Contains("Could not set lock on file", StringComparison.Ordinal)
+            || message.Contains("Conflicting lock", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return message.Contains("is not a valid DuckDB database file", StringComparison.Ordinal)
+            || message.Contains("Corrupt database file", StringComparison.Ordinal)
+            || message.Contains("Could not read enough bytes from file", StringComparison.Ordinal)
+            || message.Contains("Failure while replaying WAL file", StringComparison.Ordinal);
+    }
+
+    private static void EnsureSchema(DuckDBConnection connection)
+    {
         using var createPlanKeys = connection.CreateCommand();
         createPlanKeys.CommandText =
             "CREATE TABLE IF NOT EXISTS plan_keys (source_store VARCHAR, server_name VARCHAR, query_plan_hash VARCHAR)";
@@ -110,8 +175,6 @@ public sealed class StateStore : IDisposable
         createDailySnapshots.CommandText =
             "CREATE TABLE IF NOT EXISTS daily_snapshots (source_store VARCHAR, table_name VARCHAR, snapshot_day TIMESTAMP)";
         createDailySnapshots.ExecuteNonQuery();
-
-        return new StateStore(connection);
     }
 
     /// <summary>Makes a fresh temp table name for one filter call, so concurrent-looking reuse of the connection never collides.</summary>
@@ -732,49 +795,64 @@ public sealed class StateStore : IDisposable
         // without them, so they come from the per-store recorder when not passed explicitly.
         var pendingUpserts = (planFetchPendingUpserts ?? PendingKeyRecorder.TakePlanFetchPending(sourceStore)).ToList();
 
+        // Only keys the state does not hold yet are inserted, each once. Under --ignore-state a run exports every key, known
+        // or not, and the caller records them all; without this filter each such run adds a second copy of every known key
+        // to a table that has no unique constraint, and the file grows by the whole key set per run.
+        var planKeyList = newPlanKeys.ToList();
+        var planKeysToInsert = FilterUnknownPlanKeys(sourceStore, planKeyList);
+        var textKeysToInsert = FilterUnknownTextKeys(sourceStore, newTextKeys);
+
+        var featureDigestsToInsert = new List<(string PlanDigest, int FeatureVersion)>();
+        foreach (var byVersion in (newFeatureDigests ?? []).Distinct().GroupBy(d => d.FeatureVersion))
+        {
+            var unknown = FilterUnknownFeatureDigests(sourceStore, byVersion.Select(d => d.PlanDigest), byVersion.Key);
+            featureDigestsToInsert.AddRange(byVersion.Where(d => unknown.Contains(d.PlanDigest)));
+        }
+
+        var procedurePlanKeysToInsert = newProcedurePlanKeys is null ? null : FilterUnknownProcedurePlanKeys(sourceStore, newProcedurePlanKeys);
+
+        List<(string PlanDigest, string ShapeHash)>? procedureDigestsToInsert = null;
+        if (newProcedureDigests is not null)
+        {
+            var digestList = newProcedureDigests.ToList();
+            var unknownDigests = FilterUnknownProcedureDigests(sourceStore, digestList.Select(d => d.PlanDigest)).Unknown;
+            procedureDigestsToInsert = digestList
+                .Where(d => unknownDigests.Contains(d.PlanDigest))
+                .GroupBy(d => d.PlanDigest, StringComparer.Ordinal)
+                .Select(g => g.First())
+                .ToList();
+        }
+
         using var transaction = _connection.BeginTransaction();
 
-        using (var insertPlan = _connection.CreateCommand())
+        // Appenders, not one INSERT per key: a run can record a million keys, and a statement per key holds the whole
+        // transaction in memory, past the configured DuckDB memory limit.
+        using (var appender = _connection.CreateAppender("plan_keys"))
         {
-            insertPlan.CommandText = "INSERT INTO plan_keys (source_store, server_name, query_plan_hash) VALUES ($store, $server, $hash)";
-            var storeParam = new DuckDBParameter("store", sourceStore);
-            var serverParam = new DuckDBParameter("server", DBNull.Value);
-            var hashParam = new DuckDBParameter("hash", DBNull.Value);
-            insertPlan.Parameters.Add(storeParam);
-            insertPlan.Parameters.Add(serverParam);
-            insertPlan.Parameters.Add(hashParam);
-
-            foreach (var (server, hash) in newPlanKeys)
+            foreach (var (server, hash) in planKeysToInsert)
             {
-                serverParam.Value = (object?)server ?? DBNull.Value;
-                hashParam.Value = hash;
-                insertPlan.ExecuteNonQuery();
+                var row = appender.CreateRow();
+                row.AppendValue(sourceStore);
+                AppendNullable(row, server);
+                row.AppendValue(hash);
+                row.EndRow();
             }
         }
 
-        using (var insertText = _connection.CreateCommand())
+        using (var appender = _connection.CreateAppender("text_keys"))
         {
-            insertText.CommandText =
-                "INSERT INTO text_keys (source_store, server_name, database_name, query_hash) VALUES ($store, $server, $db, $hash)";
-            var storeParam = new DuckDBParameter("store", sourceStore);
-            var serverParam = new DuckDBParameter("server", DBNull.Value);
-            var dbParam = new DuckDBParameter("db", DBNull.Value);
-            var hashParam = new DuckDBParameter("hash", DBNull.Value);
-            insertText.Parameters.Add(storeParam);
-            insertText.Parameters.Add(serverParam);
-            insertText.Parameters.Add(dbParam);
-            insertText.Parameters.Add(hashParam);
-
-            foreach (var (server, database, hash) in newTextKeys)
+            foreach (var (server, database, hash) in textKeysToInsert)
             {
-                serverParam.Value = (object?)server ?? DBNull.Value;
-                dbParam.Value = (object?)database ?? DBNull.Value;
-                hashParam.Value = (object?)hash ?? DBNull.Value;
-                insertText.ExecuteNonQuery();
+                var row = appender.CreateRow();
+                row.AppendValue(sourceStore);
+                AppendNullable(row, server);
+                AppendNullable(row, database);
+                AppendNullable(row, hash);
+                row.EndRow();
             }
         }
 
-        if (newFeatureDigests is not null)
+        if (featureDigestsToInsert.Count > 0)
         {
             using var insertFeature = _connection.CreateCommand();
             insertFeature.CommandText =
@@ -786,7 +864,7 @@ public sealed class StateStore : IDisposable
             insertFeature.Parameters.Add(digestParam);
             insertFeature.Parameters.Add(versionParam);
 
-            foreach (var (digest, version) in newFeatureDigests)
+            foreach (var (digest, version) in featureDigestsToInsert)
             {
                 digestParam.Value = digest;
                 versionParam.Value = version;
@@ -794,7 +872,7 @@ public sealed class StateStore : IDisposable
             }
         }
 
-        if (newProcedurePlanKeys is not null)
+        if (procedurePlanKeysToInsert is not null)
         {
             using var insertProcedurePlanKey = _connection.CreateCommand();
             insertProcedurePlanKey.CommandText =
@@ -813,7 +891,7 @@ public sealed class StateStore : IDisposable
             insertProcedurePlanKey.Parameters.Add(objectParam);
             insertProcedurePlanKey.Parameters.Add(shapeParam);
 
-            foreach (var (server, database, schema, objectName, shapeHash) in newProcedurePlanKeys)
+            foreach (var (server, database, schema, objectName, shapeHash) in procedurePlanKeysToInsert)
             {
                 serverParam.Value = (object?)server ?? DBNull.Value;
                 dbParam.Value = (object?)database ?? DBNull.Value;
@@ -824,7 +902,7 @@ public sealed class StateStore : IDisposable
             }
         }
 
-        if (newProcedureDigests is not null)
+        if (procedureDigestsToInsert is not null)
         {
             using var insertProcedureDigest = _connection.CreateCommand();
             insertProcedureDigest.CommandText =
@@ -836,7 +914,7 @@ public sealed class StateStore : IDisposable
             insertProcedureDigest.Parameters.Add(digestParam);
             insertProcedureDigest.Parameters.Add(shapeParam);
 
-            foreach (var (digest, shapeHash) in newProcedureDigests)
+            foreach (var (digest, shapeHash) in procedureDigestsToInsert)
             {
                 digestParam.Value = digest;
                 shapeParam.Value = shapeHash;
@@ -853,7 +931,7 @@ public sealed class StateStore : IDisposable
         // or --ignore-state): drop its pending row.
         // Then store the totals of the keys still held back (and of qualifying keys whose content was missing, so the
         // next run starts from their totals instead of from zero).
-        var exportedPlanKeys = newPlanKeys as IList<(string?, string)> ?? newPlanKeys.ToList();
+        var exportedPlanKeys = planKeyList;
         if (exportedPlanKeys.Count > 0 || pendingUpserts.Count > 0)
         {
             ReplacePlanFetchPending(sourceStore, exportedPlanKeys, pendingUpserts, nowUtc ?? DateTime.UtcNow);
@@ -1048,21 +1126,20 @@ public sealed class StateStore : IDisposable
     /// </summary>
     public void RecordPgTextKeys(string sourceStore, IEnumerable<(string? ServerName, long QueryId)> newKeys)
     {
-        using var transaction = _connection.BeginTransaction();
-        using var insert = _connection.CreateCommand();
-        insert.CommandText = "INSERT INTO pg_text_keys (source_store, server_name, queryid) VALUES ($store, $server, $qid)";
-        var storeParam = new DuckDBParameter("store", sourceStore);
-        var serverParam = new DuckDBParameter("server", DBNull.Value);
-        var qidParam = new DuckDBParameter("qid", 0L);
-        insert.Parameters.Add(storeParam);
-        insert.Parameters.Add(serverParam);
-        insert.Parameters.Add(qidParam);
+        // Each key once, and none the state already holds (see RecordExportedKeys).
+        var keysToInsert = FilterUnknownPgTextKeys(sourceStore, newKeys);
 
-        foreach (var (server, queryId) in newKeys)
+        using var transaction = _connection.BeginTransaction();
+        using (var appender = _connection.CreateAppender("pg_text_keys"))
         {
-            serverParam.Value = (object?)server ?? DBNull.Value;
-            qidParam.Value = queryId;
-            insert.ExecuteNonQuery();
+            foreach (var (server, queryId) in keysToInsert)
+            {
+                var row = appender.CreateRow();
+                row.AppendValue(sourceStore);
+                AppendNullable(row, server);
+                row.AppendValue(queryId);
+                row.EndRow();
+            }
         }
 
         transaction.Commit();

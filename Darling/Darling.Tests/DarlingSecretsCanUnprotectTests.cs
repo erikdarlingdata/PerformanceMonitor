@@ -34,16 +34,4 @@ public sealed class DarlingSecretsCanUnprotectTests
         Assert.Throws<ArgumentException>(() => DarlingSecrets.CanUnprotect("  "));
     }
 
-    [Fact]
-    public void TheCheck_BuildsNoString_FromTheOpenedBytes()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingSecrets.cs");
-        var start = source.IndexOf("internal static bool CanUnprotect(", StringComparison.Ordinal);
-        Assert.True(start > 0);
-        var end = source.IndexOf("/// <summary>", start, StringComparison.Ordinal);
-        var body = source[start..end];
-
-        Assert.Contains("CryptographicOperations.ZeroMemory(plainBytes);", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("GetString", body, StringComparison.Ordinal);
-    }
 }

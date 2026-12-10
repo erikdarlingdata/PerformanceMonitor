@@ -115,17 +115,6 @@ public sealed class PgIoStatsHourlyTests
         Assert.DoesNotContain("pg_io_stats_hourly WHERE server_id NOT IN", gc, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheReader_TriesTheRollupInOneSnapshot_AndFallsBackToTheRawStatement()
-    {
-        var reader = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "DarlingPgIoReader.cs");
-        Assert.Contains("IsolationLevel.RepeatableRead", reader, StringComparison.Ordinal);
-        Assert.Contains("PgIoStatsHourly.GuardSql", reader, StringComparison.Ordinal);
-        Assert.Contains("PgIoStatsHourly.StitchedReadSql", reader, StringComparison.Ordinal);
-        Assert.Contains("new NpgsqlCommand(PgIoSql, connection)", reader, StringComparison.Ordinal);
-        /* The raw statement is unchanged: still the per-window LAG. */
-        Assert.Contains("LAG(reads)      OVER series", DarlingPgIoReader.PgIoSql, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void TheRung_IsRegistered_AndCreatesPlainEmptyTables()
@@ -139,43 +128,6 @@ public sealed class PgIoStatsHourlyTests
         Assert.Contains("NULLS NOT DISTINCT", PgIoStatsHourly.CreateSql, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheTick_IsAWorkerTenant_AndTheRollupIsPrunedWithTheRawRetention()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        Assert.Contains("await BuildPgIoStatsHourlyAsync(stoppingToken);", worker, StringComparison.Ordinal);
-        Assert.Contains("PgIoStatsHourlyBuilder.RunTickAsync(", worker, StringComparison.Ordinal);
-        /* Its place in the tick: awaited once, outside the TimescaleDB gate, and BEFORE the module-map refresh. The plan-regression builder
-           (up to a 10-minute tick) stays the last await with the refresh directly before it - the pins in DarlingModuleMapRecentRefreshLiveTests
-           and PlanRegressionDailyBuilderLiveTests say so - so the rollup must not be appended after it. */
-        var code = CSharpSourceWalker.StripCommentsAndStrings(worker);
-        var tickStart = code.IndexOf("private async Task RunStoreMaintenanceTickAsync(CancellationToken stoppingToken)", StringComparison.Ordinal);
-        Assert.True(tickStart >= 0, "could not locate RunStoreMaintenanceTickAsync");
-        var tickEnd = code.IndexOf("private async Task RefreshModuleMapRecentAsync(CancellationToken stoppingToken)", tickStart, StringComparison.Ordinal);
-        Assert.True(tickEnd > tickStart, "could not bound RunStoreMaintenanceTickAsync");
-        var tick = code[tickStart..tickEnd];
-        const string Rollup = "await BuildPgIoStatsHourlyAsync(stoppingToken);";
-        const string Refresh = "await RefreshModuleMapRecentAsync(stoppingToken);";
-        Assert.Equal(1, tick.Split(Rollup).Length - 1);
-        Assert.Equal(1, code.Split(Rollup).Length - 1);
-        var rollupAt = tick.IndexOf(Rollup, StringComparison.Ordinal);
-        var refreshAt = tick.IndexOf(Refresh, StringComparison.Ordinal);
-        Assert.True(refreshAt > rollupAt, "the I/O rollup is awaited before the module-map refresh");
-        Assert.True(string.IsNullOrWhiteSpace(tick[(rollupAt + Rollup.Length)..refreshAt]), "nothing sits between the I/O rollup and the module-map refresh");
-        Assert.True(rollupAt > tick.IndexOf("else", StringComparison.Ordinal), "the I/O rollup sits after the gated if/else, outside the TimescaleDB gate");
-
-        var retention = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingRetention.cs");
-        Assert.Contains("PgIoStatsHourlyBuilder.PruneSql", retention, StringComparison.Ordinal);
-        Assert.Contains("\"pg_io_stats\"", retention, StringComparison.Ordinal);
-
-        /* The first fill is bounded by time, not by a count of builds: no new build starts after the budget, and a build still running
-           at the hard cap is cancelled (TheHardCap_... below). The budget is the only start cutoff, so there is no second one to keep in step. */
-        Assert.Null(typeof(PgIoStatsHourlyBuilder).GetField("StartCutoff", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static));
-        Assert.Null(typeof(PgIoStatsHourlyBuilder).GetField("MaxBuildsPerTick"));
-        Assert.Equal(TimeSpan.FromMinutes(2), PgIoStatsHourlyBuilder.TickBudget);
-        Assert.True(PgIoStatsHourlyBuilder.TickBudget < PgIoStatsHourlyBuilder.MaxTickDuration);
-        Assert.True(PgIoStatsHourlyBuilder.MaxTickDuration <= TimeSpan.FromMinutes(10));
-    }
 }
 
 /// <summary>

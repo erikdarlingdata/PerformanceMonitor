@@ -367,6 +367,18 @@ ORDER BY m.metric_name, f.alert_time DESC";
                 }
             }
 
+            /* #10245 (Darling's twin): each earlier report carries the dated corrections its agent added after the request closed, oldest first,
+               so the next agent reads the correction and not only the claim it corrects. One read for every report the brief names. */
+            if (earlier.Count > 0)
+            {
+                var corrections = await DuckDbInvestigationStore.ReadCorrectionsAsync(
+                    connection, earlier.Select(r => r.RequestId.ToString("D")).ToList(), cancellationToken).ConfigureAwait(false);
+                if (corrections.Count > 0)
+                {
+                    earlier = earlier.Select(r => corrections.TryGetValue(r.RequestId, out var list) ? r with { Corrections = list } : r).ToList();
+                }
+            }
+
             using (var command = Command(connection, NotesSql, request.ServerId, Micros(now)))
             using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
             {

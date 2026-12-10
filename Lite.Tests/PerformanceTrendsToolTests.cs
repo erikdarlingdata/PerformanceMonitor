@@ -314,6 +314,29 @@ public sealed class PerformanceTrendsToolTests : IClassFixture<SharedDuckDbFixtu
         Assert.True(root.GetProperty("window_truncated").GetBoolean());
     }
 
+    /// <summary>
+    /// #11187: every Query Store trend point says where its interval ended, so a consumer reads the span instead of guessing it from the
+    /// gap to the next point. A point over several databases carries the latest end. A point that stored no end carries the key as null.
+    /// </summary>
+    [Fact]
+    public async Task QueryStoreTrendPoints_CarryTheirIntervalEnd_NullWhereNoneWasStored()
+    {
+        var service = new LocalDataService(_duckDb);
+        var baseNow = Truncate(DateTime.UtcNow);
+        var closedStart = baseNow.AddHours(-3);
+        var closedEnd = closedStart.AddMinutes(30);   /* a 30-minute database, not the 60 a guess from the gap would give */
+        var noEndStart = baseNow.AddHours(-2);
+        await SeedQueryStoreAsync(baseNow.AddMinutes(-150), 61, closedStart, executions: 10, avgDurationUs: 2000, intervalEnd: closedEnd);
+        await SeedQueryStoreAsync(baseNow.AddMinutes(-85), 62, noEndStart, executions: 5, avgDurationUs: 3000);
+
+        var trend = JsonDocument.Parse(await McpQueryTools.GetQueryStoreDurationTrend(service, _serverManager, ServerName, 6))
+            .RootElement.GetProperty("trend");
+
+        Assert.Equal(2, trend.GetArrayLength());
+        Assert.Equal(closedEnd.ToString("o"), trend[0].GetProperty("interval_end").GetString());
+        Assert.Equal(JsonValueKind.Null, trend[1].GetProperty("interval_end").ValueKind);
+    }
+
     /// <summary>The keys every Performance-Trends envelope carries — six since #3541 A2, seven since #3897 added
     /// <c>bucket_minutes</c> beside its word — in the order they are written: the same order on the data path, the
     /// empty path, and on Darling.</summary>
@@ -364,7 +387,7 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $9, $10)";
     }
 
     private async Task SeedQueryStoreAsync(
-        DateTime collectionTime, long intervalId, DateTime intervalStart, long executions, long avgDurationUs)
+        DateTime collectionTime, long intervalId, DateTime intervalStart, long executions, long avgDurationUs, DateTime? intervalEnd = null)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var connection = await SeedConnectionAsync();
@@ -373,8 +396,8 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $9, $10)";
 INSERT INTO query_store_stats
     (collection_id, collection_time, server_id, server_name, database_name,
      query_id, plan_id, execution_type_desc, execution_count, avg_duration_us,
-     runtime_stats_interval_id, interval_start_time_utc)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)";
+     runtime_stats_interval_id, interval_start_time_utc, interval_end_time_utc)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)";
         cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
         cmd.Parameters.Add(new DuckDBParameter { Value = collectionTime });
         cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
@@ -387,6 +410,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)";
         cmd.Parameters.Add(new DuckDBParameter { Value = avgDurationUs });
         cmd.Parameters.Add(new DuckDBParameter { Value = intervalId });
         cmd.Parameters.Add(new DuckDBParameter { Value = intervalStart });
+        cmd.Parameters.Add(new DuckDBParameter { Value = (object?)intervalEnd ?? DBNull.Value });
         await cmd.ExecuteNonQueryAsync();
     }
 }

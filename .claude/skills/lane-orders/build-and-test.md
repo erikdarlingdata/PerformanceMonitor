@@ -1,0 +1,29 @@
+## Build and test
+
+- Build `Darling/Darling.Tests/Darling.Tests.csproj`, and `Lite.Tests/Lite.Tests.csproj` if you touch Lite. Require `0 Warning(s)`.
+- The tests are MTP executables: run `Darling.Tests.exe` / `Lite.Tests.exe` from `bin/Debug/<tfm>/` with `-class "*Name*"` or `-method "*Name*"`. `dotnet test` does not work.
+- Run targeted classes while iterating, then the gate below. Never run the full suite locally: CI decides the rest.
+- **Run the classes that name what you changed.** `python .github/scripts/ci-select.py local-classes --base origin/dev` lists the test classes that name a symbol your change declares or edits. A class marked `needs rig` runs only with `DARLING_TEST_PG` set.
+- **Filter by every class in every test file you touch.** One file can hold several classes, and filtering on one skips the others.
+- Before you push, grep the test project for source counts your change moves (`Matches(`, `Count(` over a file you edited, `ViewerReadFanOut.Of(`) and run those classes. A new store read in a Viewer tab loader starts inside its fan-out. Run every new or changed Viewer tab read through `ViewerLoadTimer.Track`, so a load over `SlowLoadThresholdMs` names it in the slow-load line.
+- **The gate, before every push.** From the worktree root, run `bash .github/scripts/pre-push.sh`. It builds both test projects, runs the whole `Stage=Guard` trait, then the classes CI's test map selects for your diff plus every class in a test file that names a symbol you changed. It ends in `GATE GREEN`, `GATE RED` or `GATE STOP`. For a diff of documentation files only it runs no Guard stage and builds only a test project that holds a class reading a changed file as text, and with no such class it builds nothing and ends in `GATE GREEN` (CI's docs fast path runs no test either).
+  - Push on `GATE GREEN`. Put its two Guard result lines and its `classes:` line in the PR body.
+  - `GATE STOP` (the selection is the whole suite) or a `symbols dropped` line: push on green Guard lines plus your brief's own classes.
+- **Tests are load-bearing (#5833).** A test earns its place by failing on a real defect.
+  - No assert on how anything is spelled, even inside a behaviour test: no `Assert.Contains("<sql fragment>", Sql)`, no `IndexOf` order checks on source or SQL text, no asserts on a constant's value or a column name. Never add a census, pin, ratchet or parity test that reads source text.
+  - Revert proof comes from a behaviour test. If none can reach a line (for example SQL Server-side SQL, with no SQL Server in the suites), say so in one PR body sentence instead of pinning its text.
+  - A census, pin or ratchet that a correct change breaks is moved only when its rule still holds. A test whose rule is spelling is deleted and named in the PR body.
+  - Answer a review's UNCOVERED line with a behaviour test, or one PR body sentence saying why none is needed. Name in the body any line your change leaves untested (a host loop, a write-back).
+- **Speed rewrites of a store read (#10206).** A PR that rewrites a store read for speed and says the rows stay the same adds a differential test for it.
+  - Use `StoreQueryDifferential.AssertSameRowsAsync` in `Darling.Tests` (PostgreSQL, with `ScratchPostgres`) and the twin in `Lite.Tests` (DuckDB, on a temp file). It runs the old and the new text with one parameter set and fails once, with the first differing row, when they differ.
+  - The old query is a string literal in the test, taken with `git show <merge commit>^1:<file>`, with a comment naming the commit and the PR. The new query is the product's own constant or method. Never read a source file as text.
+  - Seed NULLs in sort and group keys, ties, microsecond-apart timestamps, several snapshots per key, an empty window and a one-row window. Name a float tolerance column and say why, or leave it exact.
+  - Delete the test after the next release. If it fails on a rewrite already merged, do not change the product query: file an issue titled "Store read rewrite changed results: ...", skip the test with that issue as the reason, and say so in the PR body.
+- **Waits (#10075).** Wait on a condition with `TestWait.UntilAsync(condition, what, timeout, ct)`, never a fixed `Task.Delay` or `Thread.Sleep` before a check. Its timeout names what never came true, so `what` says what the test was waiting for.
+- **Loosening a bound (#10075).** Before you loosen a test's bound, timeout or retry count, run that test alone 5 times on a fresh database and put the measured cause in the PR body. A bound raised with no named cause can hide a regression.
+- **Settings that combine.** When a fix's behavior depends on several independent settings (for example store type, raw table or hypertable, default or custom retention, engine version), name those settings in the PR body and cover every pair of their values with a test. With 2 or 3 settings, write out the combinations by hand. No tool is needed.
+- **Live classes:**
+  - Clean up through `LiveStoreCleanup.RunAsync(connectionString, bodySucceeded, ...)`, with `bodySucceeded` set as the body's last statement.
+  - A class that uses `ScratchPostgres` carries the `#1776 own-store` comment.
+  - `ScratchPostgres.CreateAsync` returns a clone of a migrated template, so `MigrateAsync` is a no-op (#7097). A test that applies part of the ladder, stages a store shape first, asserts what `MigrateAsync` applied, or never migrates passes `emptyStore: true`.
+  - A fixture on its own database calls `_timescaledb_functions.stop_background_workers()` so it does not race TimescaleDB's scheduler.

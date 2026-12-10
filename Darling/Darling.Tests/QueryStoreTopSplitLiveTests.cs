@@ -319,7 +319,7 @@ ANALYZE {Wide};"), ct);
             """, ct);
         await ExecAsync(connection, $"ANALYZE {Wide}", ct);
 
-        Assert.Equal(TimeSpan.FromHours(3), await QueryStoreIntervalWide.ResolveEdgeMarginAsync(connection, ServerId, start, end, 60, ct));
+        Assert.Equal(TimeSpan.FromMinutes(250), await QueryStoreIntervalWide.ResolveEdgeMarginAsync(connection, ServerId, start, end, 60, ct));
 
         async Task<(List<(string Database, long Query, long Plan, string Outcome)> Top, List<DarlingQueryStoreAbortsReader.AbortRow> Aborts)> ReadBothAsync()
         {

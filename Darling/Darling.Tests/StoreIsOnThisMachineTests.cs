@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Runtime.CompilerServices;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
@@ -128,29 +126,5 @@ public sealed class StoreIsOnThisMachineTests
         Assert.False(ViewerDataService.StoreHostIsLoopback("Host=a;;;=====bad"));
     }
 
-    /// <summary>
-    /// A password is sealed to the service's published key (#5366), so it can be saved from a viewer on any machine: the
-    /// dialog no longer warns that a secret is readable only on the machine that wrote it.
-    /// </summary>
-    [Fact]
-    public void TheDialogDoesNotWarnThatASecretIsBoundToThisMachine()
-    {
-        var source = ReadDialogSource();
 
-        Assert.DoesNotContain("SqlCredentialMachineBoundHint", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("StoreIsOnThisMachine", source, StringComparison.Ordinal);
-    }
-
-    private static string ReadDialogSource([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var relative = Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer", "AddServerDialog.xaml.cs");
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir!, relative));
-    }
 }

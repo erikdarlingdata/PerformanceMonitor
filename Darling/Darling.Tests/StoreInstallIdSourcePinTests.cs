@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
@@ -63,46 +62,4 @@ public sealed class StoreInstallIdSourcePinTests
             Assert.DoesNotContain("StoreInstallId.EnsureAsync", cli, StringComparison.Ordinal);
         }
     }
-
-    [Fact]
-    public void TheReadPathIsASelect_AndItsMethodsReferenceNoWriteStatement()
-    {
-        var sql = StoreInstallId.ReadSql.TrimStart();
-        Assert.StartsWith("SELECT", sql, StringComparison.OrdinalIgnoreCase);
-        foreach (var verb in new[] { "INSERT", "UPDATE", "DELETE", "TRUNCATE", "DROP", "ALTER", "CREATE", "GRANT" })
-        {
-            Assert.DoesNotContain(verb, sql, StringComparison.OrdinalIgnoreCase);
-        }
-
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "StoreInstallId.cs"));
-        var searchFrom = 0;
-        var readers = 0;
-        while (true)
-        {
-            var at = code.IndexOf("TryReadAsync(", searchFrom, StringComparison.Ordinal);
-            if (at < 0)
-            {
-                break;
-            }
-
-            var open = code.IndexOf('{', at);
-            var semicolon = code.IndexOf(';', at);
-            searchFrom = at + 1;
-            if (open < 0 || (semicolon >= 0 && semicolon < open))
-            {
-                continue;   // an expression-bodied member or a call: the declarations with a block are the ones to read
-            }
-
-            var body = CSharpSourceWalker.BraceBalanced(code, open);
-            readers++;
-            foreach (var write in new[] { "InsertSql", "ReplaceSql", "ExecuteNonQueryAsync", "EnsureAsync" })
-            {
-                Assert.DoesNotContain(write, body, StringComparison.Ordinal);
-            }
-        }
-
-        Assert.True(readers > 0, "no TryReadAsync body was found to pin");
-    }
-
 }

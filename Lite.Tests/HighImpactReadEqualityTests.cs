@@ -170,7 +170,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)";
         await Row("0xC", "Db1", "SELECT c", T1.AddMinutes(1), Plan1, 5L, 1L, 50L);
         await Row("0xD", "Db1", "SELECT d", T1, Plan1, 5L, 100L, 600L);             // a newest row with no executions is no reading: 600
         await Row("0xD", "Db1", "SELECT d", T1.AddMinutes(1), Plan2, 0L, 100L, 9_000L);
-        await Row("0xE", "Db1", "SELECT e", T1, Plan1, 5L, 100L, 700L);             // the newest row's grant is NULL: 0
+        await Row("0xE", "Db1", "SELECT e", T1, Plan1, 5L, 100L, 700L);             // the newest row's grant is NULL: no reading, a NULL
         await Row("0xE", "Db1", "SELECT e", T1.AddMinutes(1), Plan2, 5L, 100L, Null);
         await Row("0xF", "Db1", "SELECT f", T1, Null, 5L, Null, 11L);               // both keys NULL on one row, a real key on the other: 22
         await Row("0xF", "Db1", "SELECT f", T1, Plan2, 5L, 3L, 22L);
@@ -212,6 +212,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)";
         command.Parameters.Add(new DuckDBParameter { Value = ServerId });
         command.Parameters.Add(new DuckDBParameter { Value = Now.AddHours(-24) });
         command.Parameters.Add(new DuckDBParameter { Value = keep });
+        if (sql.Contains("$4", StringComparison.Ordinal))
+        {
+            /* The sample span starts at the cutoff: every seeded row is inside it, so the span's pick is the oracle's whole-window pick. */
+            command.Parameters.Add(new DuckDBParameter { Value = Now.AddHours(-24) });
+        }
 
         var rows = new List<string>();
         using var reader = await command.ExecuteReaderAsync();
@@ -241,7 +246,19 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)";
         var shipped = await RunAsync(LocalDataService.HighImpactQueriesSql, keep);
 
         Assert.True(oracle.Count >= 3, $"the seed must keep a spread of hashes, the oracle read {oracle.Count}");
-        Assert.Equal(oracle, shipped);
+        Assert.Equal(oracle.Select(NoGrantAsNull).ToList(), shipped);
+    }
+
+    /// <summary>
+    /// The oracle reads a picked row with no grant as 0. The shipped statement reads it as NULL (#10095): 0xE's newest row
+    /// carries none, and it is the only seeded hash whose picked row does. Column 7 is the peak memory.
+    /// </summary>
+    private static string NoGrantAsNull(string row)
+    {
+        if (!row.StartsWith("0xE|", StringComparison.Ordinal)) return row;
+        var cells = row.Split('|');
+        cells[7] = "<null>";
+        return string.Join("|", cells);
     }
 
     /// <summary>The picks the seed was built around, read from the shipped statement, so a seed that stopped exercising a NULL key fails here and not silently.</summary>
@@ -258,7 +275,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)";
         Assert.Equal(400.0 / 1024, double.Parse(Cell("0xB", 7), CultureInfo.InvariantCulture), 1e-9);
         Assert.Equal(50.0 / 1024, double.Parse(Cell("0xC", 7), CultureInfo.InvariantCulture), 1e-9);
         Assert.Equal(600.0 / 1024, double.Parse(Cell("0xD", 7), CultureInfo.InvariantCulture), 1e-9);
-        Assert.Equal(0.0, double.Parse(Cell("0xE", 7), CultureInfo.InvariantCulture), 1e-9);
+        Assert.Equal("<null>", Cell("0xE", 7));
         Assert.Equal(22.0 / 1024, double.Parse(Cell("0xF", 7), CultureInfo.InvariantCulture), 1e-9);
 
         /* Column 10 is the full sample text. */

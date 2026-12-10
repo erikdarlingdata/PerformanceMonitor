@@ -113,86 +113,16 @@ public sealed class CollectorRunTimeRungTests
         }
     }
 
-    /// <summary>The Collector Schedules window's Save is ONE call in ONE transaction (#4938): it never commits the run times as a
-    /// transaction of their own ahead of the schedule rows, because a schedule write that then fails would leave the run time
-    /// saved. The window calls the combined write once and none of the three single writes, and the combined write's scope writer
-    /// runs the run-time statements on the connection and transaction it opened for the schedule rows, ahead of their delete.</summary>
-    [Fact]
-    public void TheWindowsSave_IsOneCallInOneTransaction_AndNeverCommitsTheRunTimesOnItsOwn()
-    {
-        var window = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "CollectorScheduleEditorWindow.xaml.cs"));
-        Assert.Single(Regex.Matches(window, @"\.SaveCollectorScheduleAsync\("));
-        Assert.DoesNotContain(".SaveCollectorRunTimesAsync(", window, StringComparison.Ordinal);
-        Assert.DoesNotContain(".ReplaceFleetSchedulesAsync(", window, StringComparison.Ordinal);
-        Assert.DoesNotContain(".ReplaceServerSchedulesAsync(", window, StringComparison.Ordinal);
-
-        var viewer = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.CollectorSchedules.cs"));
-        var start = viewer.IndexOf("private async Task ReplaceScheduleScopeAsync(", StringComparison.Ordinal);
-        Assert.True(start >= 0, "the schedule scope writer is gone");
-        var scope = viewer[start..viewer.IndexOf("private static void AddNullableInt", start, StringComparison.Ordinal)];
-        Assert.Single(Regex.Matches(scope, @"BeginTransactionAsync\("));
-        var runTimeWrite = scope.IndexOf("WriteRunTimeChangesAsync(connection, transaction, runTimeChanges", StringComparison.Ordinal);
-        Assert.True(runTimeWrite >= 0, "the scope writer does not write the run times on its own connection and transaction");
-        Assert.True(
-            runTimeWrite < scope.IndexOf("CollectorScheduleDeleteFleetScopeSql", StringComparison.Ordinal),
-            "the run-time statements must run ahead of the schedule delete, in the same transaction");
-    }
-
-    /// <summary>A schedule Reset deletes that scope's run times in the same transaction as its schedule rows (#4938). The window's
-    /// "Reset to Defaults" arms the scope clear and its Save passes it on, "Apply Default to All Servers" is the one call that
-    /// resets both tables (and the window has no run-time reset of its own), and that call opens exactly one transaction and
-    /// deletes the schedule rows ahead of the run times.</summary>
-    [Fact]
-    public void AScheduleReset_DeletesTheScopesRunTimes_InTheSameTransactionAsItsScheduleRows()
-    {
-        var window = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "CollectorScheduleEditorWindow.xaml.cs"));
-        var reset = window[window.IndexOf("private void ResetDefaults_Click(", StringComparison.Ordinal)..window.IndexOf("private void CopyFromServer_Click(", StringComparison.Ordinal)];
-        Assert.Contains("_resetToDefaults = true;", reset, StringComparison.Ordinal);
-        /* #4938: the Save's plan (CollectorScheduleOverlay.BuildSavePlan) carries the clear: the window hands it the armed Reset and
-           "Use default schedule", the plan clears on either (unless the run-time read failed), and the window sends what the plan holds. */
-        Assert.Contains("usesDefault, _resetToDefaults, schedulesRead:", window, StringComparison.Ordinal);
-        Assert.Contains(
-            "var clearRunTimes = runTimesRead && (resetToDefaults || usesDefault);",
-            CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "CollectorScheduleOverlay.cs")),
-            StringComparison.Ordinal);
-        Assert.Contains(".SaveCollectorScheduleAsync(_scopeServerId, plan.Rows, plan.RunTimeChanges, plan.ClearRunTimes)", window, StringComparison.Ordinal);
-        Assert.Single(Regex.Matches(window, @"\.ResetAllServerSchedulesAsync\("));
-        Assert.DoesNotContain("ResetAllServerRunTimes", window, StringComparison.Ordinal);
-
-        var viewer = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.CollectorSchedules.cs"));
-        Assert.DoesNotContain("ResetAllServerRunTimes", viewer, StringComparison.Ordinal);
-        var start = viewer.IndexOf("public async Task<CollectorScheduleResetCounts> ResetAllServerSchedulesAsync(", StringComparison.Ordinal);
-        Assert.True(start >= 0, "the all-servers reset is gone");
-        var body = viewer[start..viewer.IndexOf("private static async Task<int> DeleteRunTimesAsync(", start, StringComparison.Ordinal)];
-        Assert.Single(Regex.Matches(body, @"BeginTransactionAsync\("));
-        Assert.True(
-            body.IndexOf("CollectorScheduleDeleteAllServerScopesSql", StringComparison.Ordinal)
-                < body.IndexOf("CollectorRunTimeDeleteAllServerScopesSql", StringComparison.Ordinal),
-            "the schedule rows are deleted first, so a failed run-time delete takes that delete back with it");
-        Assert.Contains("transaction.CommitAsync(", body, StringComparison.Ordinal);
-    }
-
+    /// <summary>The service reads the run times from their own table, never from a column of the schedules table. A store at V159
+    /// has no such table, and its load reads no run times with nothing else failing: proved live by
+    /// <see cref="CollectorRunTimeRungLiveTests.LoadViewAsync_OnAStoreWithoutTheRunTimeTable_ReadsNoRunTimes_WithNoWarningAndNoError"/>.
+    /// The window's Save and resets are driven rendered in <see cref="CollectorScheduleEditorSaveGuardTests"/>.</summary>
     [Fact]
     public void TheServiceReadsTheSchedulesWithoutARunTimeColumn_AndTheRunTimesFromTheirOwnTable()
     {
-        var service = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "StoreConfigProvider.cs");
-
-        Assert.Contains(
-            "\"SELECT server_id, collector_name, frequency_minutes, retention_days, enabled, databases FROM config_collector_schedules\"",
-            service, StringComparison.Ordinal);
-        Assert.DoesNotContain("run_at_minute FROM config_collector_schedules", service, StringComparison.Ordinal);
-
         Assert.Equal(
             $"SELECT server_id, collector_name, run_at_minute FROM config.{Table} ORDER BY server_id NULLS FIRST, collector_name",
             StoreConfigProvider.RunTimesSelectSql);
-        Assert.Contains("reader.GetInt16(2)", service, StringComparison.Ordinal);
-
-        /* A store at V159 has no table: that read, and only that one, answers 42P01 with no run times. */
-        Assert.Contains("catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)", service, StringComparison.Ordinal);
     }
 
     /* ---- the layering (pure) --------------------------------------------------------------------------- */
@@ -484,6 +414,65 @@ public sealed class CollectorRunTimeRungTests
         var rows = new[] { new ScheduleOverride(null, "index_object_stats", 1440, 30, true) };
 
         Assert.Same(rows, StoreConfigProvider.MergeRunTimes(rows, Array.Empty<RunTimeOverride>()));
+    }
+
+    /// <summary>#11009: server_config became hourly, and a row that sets only a run time of day must still run once a day at that
+    /// time, as it did when the default was on-load. Before the fix the hourly default refused the time and dropped it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ServerConfigRow_WithARunTimeAndNoFrequency_RunsDailyAtThatTime(bool perServer)
+    {
+        var rows = new[] { perServer ? Server("server_config", 195) : Fleet("server_config", 195) };
+
+        var schedule = StoreConfigProvider.ResolveSchedule("server_config", ServerId, rows);
+
+        Assert.Equal(195, schedule.RunAtMinute);
+        Assert.True(CollectorRunTime.AllowsRunAt(CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes)));
+        Assert.Equal(CollectorScheduleDefaults.OnLoadRecaptureMinutes, CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes));
+        Assert.Empty(StoreConfigProvider.FindDroppedRunTimes(new[] { Target(ServerId, "srv-a") }, rows));
+        Assert.Equal(
+            CollectorScheduleDefaults.OnLoadRecaptureMinutes,
+            CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes("server_config", ServerId, rows));
+    }
+
+    [Fact]
+    public void ServerConfigRow_WithAnExplicitFrequency_KeepsTheRunTimeRule()
+    {
+        /* An explicit hourly frequency still refuses the time, an explicit daily one keeps it, and "no fixed time" on the server
+           stops the fleet's time so the default hourly check stays. */
+        var hourly = new[] { Server("server_config", 195, frequency: 60) };
+        var hourlySchedule = StoreConfigProvider.ResolveSchedule("server_config", ServerId, hourly);
+        Assert.Equal(60, hourlySchedule.FrequencyMinutes);
+        Assert.Null(hourlySchedule.RunAtMinute);
+
+        var daily = new[] { Fleet("server_config", 195, frequency: 1440) };
+        var dailySchedule = StoreConfigProvider.ResolveSchedule("server_config", ServerId, daily);
+        Assert.Equal(1440, dailySchedule.FrequencyMinutes);
+        Assert.Equal(195, dailySchedule.RunAtMinute);
+
+        var stopped = new[] { Fleet("server_config", 195), Server("server_config", -1) };
+        Assert.Equal(60, StoreConfigProvider.ResolveSchedule("server_config", ServerId, stopped).FrequencyMinutes);
+
+        Assert.Equal(60, StoreConfigProvider.ResolveSchedule("server_config", ServerId, Array.Empty<ScheduleOverride>()).FrequencyMinutes);
+    }
+
+    [Fact]
+    public void ARunTimeOnAnotherHourlyCollector_IsStillRefused()
+    {
+        /* The rule is server_config's alone: a collector whose default is not on-load keeps dropping a time with no frequency. */
+        var rows = new[] { Fleet("wait_stats", 195) };
+
+        var schedule = StoreConfigProvider.ResolveSchedule("wait_stats", ServerId, rows);
+
+        Assert.Null(schedule.RunAtMinute);
+        Assert.Equal(CollectorScheduleDefaults.All["wait_stats"].FrequencyMinutes, schedule.FrequencyMinutes);
+    }
+
+    [Fact]
+    public void SettingARunTimeOnServerConfig_IsNotRefusedForItsHourlyDefault()
+    {
+        Assert.Null(DarlingCliCommands.RunAtIntervalRefusal("server_config", ServerId, Array.Empty<DarlingCliCommands.CollectorScheduleReadbackRow>()));
     }
 }
 

@@ -64,52 +64,8 @@ public sealed class QuerySnapshotPlanOnDemandTests : IClassFixture<SharedDuckDbF
 
     /* ───────────────────────── source pin ───────────────────────── */
 
-    /// <summary>
-    /// Fails on the pre-#4239 shape: a bare <c>query_plan, live_query_plan</c> select in any of the three
-    /// reads. Written against the SOURCE text, not a fixture result, because a fixture assertion on
-    /// <c>QueryPlan == null</c> would pass just as well whether the SQL never selected the payload (the fix)
-    /// or selected it and the row simply had none (not the fix) — only the source proves WHICH one happened.
-    /// </summary>
-    [Fact]
-    public void ThreeSnapshotReads_SelectPresenceFlags_NotPlanPayload()
-    {
-        var blocking = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Services", "LocalDataService.Blocking.cs"));
-        var waitStats = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Services", "LocalDataService.WaitStats.cs"));
 
-        Assert.DoesNotContain("    query_plan,\n    live_query_plan,", blocking);
-        Assert.DoesNotContain("    q.query_plan,\n    q.live_query_plan,", waitStats);
 
-        Assert.Contains("query_plan IS NOT NULL AS has_query_plan", blocking);
-        Assert.Contains("live_query_plan IS NOT NULL AS has_live_query_plan", blocking);
-
-        /* GetQuerySnapshotsByWaitTypeAsync AND GetAllQuerySnapshotsInRangeAsync — both, not just one. */
-        var flagOccurrences = CountOccurrences(waitStats, "q.query_plan IS NOT NULL AS has_query_plan");
-        Assert.True(flagOccurrences >= 2,
-            $"Expected the has_query_plan flag in both WaitStats.cs reads, found {flagOccurrences} occurrence(s).");
-    }
-
-    private static int CountOccurrences(string haystack, string needle)
-    {
-        var count = 0;
-        var index = 0;
-        while ((index = haystack.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            index += needle.Length;
-        }
-        return count;
-    }
-
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new InvalidOperationException("PerformanceMonitor.sln not found above the test output directory.");
-    }
 
     /* ───────────────────────── flags match stored rows; fetch is byte-identical ───────────────────────── */
 

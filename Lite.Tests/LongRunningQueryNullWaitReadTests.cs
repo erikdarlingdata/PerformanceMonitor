@@ -90,6 +90,86 @@ VALUES ($1, $2, $3, 'test-server', $4, $5, $6, 'running', $7, 5, 5, 5, $8, $9, $
     }
 
     /// <summary>
+    /// #10169: the backups switch drops a BACKUP or RESTORE statement whatever wait it is in at capture time, as well as the two
+    /// backup waits, and is off when the switch is off. A SELECT that only mentions a backup column, a statement with no text and a
+    /// statement in no wait stay in the read.
+    /// </summary>
+    [Fact]
+    public async Task TheBackupsSwitch_DropsBackupAndRestoreStatementsInAnyWait()
+    {
+        var collected = OneMinuteAgo();
+        await InsertRequestAsync(collected, 101, "ASYNC_IO_COMPLETION", queryText: "BACKUP DATABASE StackOverflow TO DISK = 'NUL'");
+        await InsertRequestAsync(collected, 102, "ASYNC_IO_COMPLETION", queryText: "\r\n\t restore database StackOverflow from disk = 'x'");
+        await InsertRequestAsync(collected, 103, "CXPACKET", queryText: "SELECT backup_finish_date FROM msdb.dbo.backupset");
+        await InsertRequestAsync(collected, 104, "BACKUPIO");
+        await InsertRequestAsync(collected, 105, "BACKUPTHREAD");
+        await InsertRequestAsync(collected, 106, waitType: null, queryText: "BACKUP LOG StackOverflow TO DISK = 'NUL'");
+        await InsertRequestAsync(collected, 107, "CXPACKET", queryText: null);
+
+        var service = new LocalDataService(_duckDb);
+
+        async Task<int[]> ReadAsync(bool backups)
+        {
+            var read = await service.GetLongRunningQueriesAsync(
+                ServerId, thresholdMinutes: 5, maxResults: 10,
+                excludeSpServerDiagnostics: false, excludeWaitFor: false, excludeBackups: backups,
+                excludeMiscWaits: false, excludeCdc: true);
+            return read.Sessions.Select(q => q.SessionId).OrderBy(id => id).ToArray();
+        }
+
+        Assert.Equal(new[] { 103, 107 }, await ReadAsync(backups: true));
+        Assert.Equal(new[] { 101, 102, 103, 104, 105, 106, 107 }, await ReadAsync(backups: false));
+    }
+
+    /// <summary>Stores the request's command on a row <see cref="InsertRequestAsync"/> wrote (#10165).</summary>
+    private async Task SetCommandAsync(int sessionId, string command)
+    {
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        using var update = connection.CreateCommand();
+        update.CommandText = "UPDATE query_snapshots SET command = $1 WHERE server_id = $2 AND session_id = $3";
+        update.Parameters.Add(new DuckDBParameter { Value = command });
+        update.Parameters.Add(new DuckDBParameter { Value = ServerId });
+        update.Parameters.Add(new DuckDBParameter { Value = sessionId });
+        await update.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>
+    /// #10165: the backups switch drops a request by its command (sys.dm_exec_requests.command), not only by its wait or statement text.
+    /// A BACKUP DATABASE request sampled in ASYNC_IO_COMPLETION whose text names no backup is dropped with the switch on and kept with it
+    /// off, and a RESTORE VERIFYONLY request in BACKUPTHREAD is dropped too. A SELECT, and a row from before the column (NULL command), stay.
+    /// </summary>
+    [Fact]
+    public async Task TheBackupsSwitch_DropsABackupRequestByItsCommand_WhateverItsWaitOrText()
+    {
+        var collected = OneMinuteAgo();
+        await InsertRequestAsync(collected, 201, "ASYNC_IO_COMPLETION", queryText: "EXEC dbo.NightlyJob");
+        await InsertRequestAsync(collected, 202, "BACKUPTHREAD", queryText: null);
+        await InsertRequestAsync(collected, 203, "ASYNC_IO_COMPLETION", queryText: "EXEC dbo.NightlyJob");
+        await InsertRequestAsync(collected, 204, "ASYNC_IO_COMPLETION", queryText: "EXEC dbo.NightlyJob");
+        await InsertRequestAsync(collected, 205, "ASYNC_IO_COMPLETION", queryText: "EXEC dbo.NightlyJob");
+        await SetCommandAsync(201, "BACKUP DATABASE");
+        await SetCommandAsync(202, "RESTORE VERIFYONLY");
+        await SetCommandAsync(203, "SELECT");
+        await SetCommandAsync(204, "BACKUP LOG");
+        /* 205 keeps a NULL command: a row stored before the column. */
+
+        var service = new LocalDataService(_duckDb);
+
+        async Task<int[]> ReadAsync(bool backups)
+        {
+            var read = await service.GetLongRunningQueriesAsync(
+                ServerId, thresholdMinutes: 5, maxResults: 10,
+                excludeSpServerDiagnostics: false, excludeWaitFor: false, excludeBackups: backups,
+                excludeMiscWaits: false, excludeCdc: true);
+            return read.Sessions.Select(q => q.SessionId).OrderBy(id => id).ToArray();
+        }
+
+        Assert.Equal(new[] { 203, 205 }, await ReadAsync(backups: true));
+        Assert.Equal(new[] { 201, 202, 203, 204, 205 }, await ReadAsync(backups: false));
+    }
+
+    /// <summary>
     /// The program-prefix, login and database exclusions, the CDC opt-out, the monitor-session filter and the statement-text half of
     /// the sp_server_diagnostics opt-out each keep a row whose column is NULL. The three named rows show each exclusion is on and counted.
     /// </summary>

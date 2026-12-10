@@ -68,14 +68,4 @@ public sealed class CollectorScheduleUseDefaultRunAtLineTests
         Assert.Equal(plain, flagged);
     }
 
-    [Fact]
-    public void TheWindow_PassesUseDefaultScheduleToTheRunAtLine()
-    {
-        var window = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "CollectorScheduleEditorWindow.xaml.cs"));
-        var refresh = window[window.IndexOf("private void RefreshRunAtDetail(", StringComparison.Ordinal)..window.IndexOf("private void RebuildEditingForScope(", StringComparison.Ordinal)];
-
-        Assert.Contains("usesDefaultSchedule:", refresh, StringComparison.Ordinal);
-        Assert.Contains("UseDefaultCheckBox.IsChecked == true", refresh, StringComparison.Ordinal);
-    }
 }

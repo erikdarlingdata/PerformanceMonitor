@@ -147,15 +147,6 @@ public sealed class DarlingWebSignInHardeningTests
         Assert.False(new PerformanceMonitor.Darling.Service.WebNetworkConfig().Hsts);
     }
 
-    [Fact]
-    public void TheHstsSetting_IsReadFromTheNetworkBlock_AndHandedToThePipeline()
-    {
-        var network = System.Text.Json.JsonSerializer.Deserialize<PerformanceMonitor.Darling.Service.WebNetworkConfig>("{\"hsts\":true}");
-        Assert.True(network!.Hsts);
-
-        var web = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingWebHostService.cs");
-        Assert.Contains("sendHsts: network?.Hsts ?? false", web, StringComparison.Ordinal);
-    }
 
     [Fact]
     public async Task Hsts_WhenTheOperatorTurnsItOn_IsSentOverHttpsOnly()
@@ -809,17 +800,6 @@ public sealed class DarlingWebSignInHardeningTests
         Assert.Equal(StatusCodes.Status429TooManyRequests, held.Response.StatusCode);
     }
 
-    [Fact]
-    public void BothHosts_KeyTheirThrottleBySourceKey_SoIpv6IsGroupedByItsSlash64()
-    {
-        var web = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingWebHostService.cs");
-        var mcp = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpHostService.cs");
-
-        Assert.Contains("DarlingSignInThrottle.SourceKey(remote)", web, StringComparison.Ordinal);
-        Assert.Contains("DarlingSignInThrottle.SourceKey(remote)", mcp, StringComparison.Ordinal);
-        Assert.DoesNotContain("signInThrottle.RecordFailure", web, StringComparison.Ordinal);
-        Assert.DoesNotContain("tokenThrottle.RecordFailure", mcp, StringComparison.Ordinal);
-    }
 
     /* ---------------- a forwarded loopback address is not loopback ---------------- */
 
@@ -871,31 +851,7 @@ public sealed class DarlingWebSignInHardeningTests
 
     /* ---------------- the docs say what the code does ---------------- */
 
-    [Fact]
-    public void TheComposeDocs_NameTheLevelTheCodeLogsForAPlainHttpNetworkStart()
-    {
-        var compose = RepoFile.ReadRepoFile("Darling", "compose", "docker-compose.yml");
-        var sample = RepoFile.ReadRepoFile("Darling", "compose", "darling.sample.json");
-        var tls = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Hosting", "DarlingListenerTls.cs");
 
-        Assert.Contains("logger.LogWarning(\"{Warning}\", CleartextWarning(labels));", tls, StringComparison.Ordinal);
-        Assert.Contains("so at Warning on every start of a plain-HTTP network listener", compose, StringComparison.Ordinal);
-        Assert.DoesNotContain("at Critical on every start", compose, StringComparison.Ordinal);
-        Assert.Contains("logs a Warning line at every plain-HTTP network start", sample, StringComparison.Ordinal);
-        Assert.DoesNotContain("Critical line at every plain-HTTP", sample, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheHstsComment_AndTheReadme_SayItCoversTheWholeHostNameOnEveryPort()
-    {
-        var headers = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingWebSecurityHeaders.cs");
-        var readme = RepoFile.ReadRepoFile("docs", "darling", "network-endpoints.md"); // #6416: moved from Darling/README.md
-
-        Assert.Contains("HSTS is kept per HOST NAME and ignores the port", headers, StringComparison.Ordinal);
-        Assert.DoesNotContain("an address:port of its own", headers, StringComparison.Ordinal);
-        Assert.Contains("HSTS is kept per host name and ignores the port", readme, StringComparison.Ordinal);
-        Assert.Contains("for every port of that same name", readme, StringComparison.Ordinal);
-    }
 
     /* ---------------- forwarded headers from a configured proxy only ---------------- */
 

@@ -51,6 +51,7 @@ public sealed class DatabaseProtectionCollectorTests
         table.Columns.Add("backups_readable", typeof(bool));
         table.Columns.Add("instance_name", typeof(string));
         table.Columns.Add("replica_allow_connections", typeof(string));
+        table.Columns.Add("group_database_id", typeof(Guid));
         return table;
     }
 
@@ -114,10 +115,10 @@ public sealed class DatabaseProtectionCollectorTests
     }
 
     private static void Add(DataTable table, string name, string recovery, DateTime? checkDb, DateTime? full, DateTime? log, bool readable = true, string state = "ONLINE", string? role = null,
-        DateTime? created = null, string instance = "INST1", string? allowConnections = null) =>
+        DateTime? created = null, string instance = "INST1", string? allowConnections = null, Guid? groupDatabaseId = null) =>
         table.Rows.Add(name, state, recovery, created ?? Checked.AddYears(-1), (object?)role ?? DBNull.Value,
             (object?)checkDb ?? DBNull.Value, (object?)full ?? DBNull.Value, (object?)log ?? DBNull.Value, readable,
-            instance, (object?)allowConnections ?? DBNull.Value);
+            instance, (object?)allowConnections ?? DBNull.Value, (object?)groupDatabaseId ?? DBNull.Value);
 
     /* The primary result set is followed by the log list unless the target is platform managed, which builds no second set. */
     private static async Task<List<DatabaseProtectionCollector.Row>> ReadAsync(DataTable table, CollectorTargetInfo? target = null)
@@ -228,6 +229,34 @@ public sealed class DatabaseProtectionCollectorTests
 
         var native = Assert.Single(await ReadAsync(table));
         Assert.Equal(DatabaseProtectionCollector.PlatformNative, native.Platform);
+    }
+
+    /* #10163: the Availability Group database identity is the same on every replica of a group, so it is what a later read matches across replicas. */
+    [Fact]
+    public async Task TheGroupDatabaseId_IsCarriedForAnAgDatabase_AndNullForADatabaseOutsideAGroup()
+    {
+        var identity = Guid.Parse("6f2a1c3e-0b6d-4f0e-9a54-3c1d2e7b8a90");
+        var table = Shape();
+        Add(table, "InGroup", "FULL", null, null, null, role: "PRIMARY", groupDatabaseId: identity);
+        Add(table, "Standalone", "FULL", null, null, null);
+
+        var rows = await ReadAsync(table);
+
+        Assert.Equal(identity, rows[0].GroupDatabaseId);
+        Assert.Null(rows[1].GroupDatabaseId);
+    }
+
+    [Fact]
+    public async Task TheGroupDatabaseId_SurvivesTheErrorLogPlan_ForASecondaryRow()
+    {
+        var identity = Guid.NewGuid();
+        var table = Shape();
+        Add(table, "Replica", "FULL", null, null, null, role: "SECONDARY", allowConnections: "NO", groupDatabaseId: identity);
+
+        var row = Assert.Single(await ReadAsync(table));
+
+        Assert.Equal(identity, row.GroupDatabaseId);
+        Assert.False(row.ReplicaReadable);
     }
 
     [Fact]
@@ -1054,11 +1083,14 @@ public sealed class DatabaseProtectionCollectorTests
 
         /* #8865: the table is V223's CREATE TABLE with the new rung's ADD COLUMNs folded in, in order, so a fresh store (the generator)
            and an upgraded one (V223 then the rung) have one physical column order, which the positional binary COPY needs. */
+        /* #10163: V329 adds group_database_id after them, the collector's last payload column. */
+        var groupRung = PgMigrations.Scripts.Single(m => m.Version == DatabaseProtectionGroupDatabaseId.Version);
+        Assert.Equal("database-protection-group-database-id", groupRung.Name);
         var columns = System.Text.RegularExpressions.Regex.Matches(
-                rung.Sql, @"ADD COLUMN IF NOT EXISTS (\w+ [a-z]+)", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(5))
+                rung.Sql + "\n" + groupRung.Sql, @"ADD COLUMN IF NOT EXISTS (\w+ [a-z]+)", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(5))
             .Select(m => m.Groups[1].Value)
             .ToList();
-        Assert.Equal(10, columns.Count);
+        Assert.Equal(11, columns.Count);
 
         var v223Table = Norm(v223);
         var close = v223Table.IndexOf(");", StringComparison.Ordinal);
@@ -1077,6 +1109,8 @@ public sealed class DatabaseProtectionCollectorTests
 [Collection("live-postgres")]
 public sealed class DatabaseProtectionStoreLiveTests
 {
+    private static readonly Guid GroupIdentity = Guid.Parse("6f2a1c3e-0b6d-4f0e-9a54-3c1d2e7b8a90");
+
     [Fact]
     public async Task RowsWrittenThroughTheCollectorsWriter_LandInTheTableWithTheirStates()
     {
@@ -1107,7 +1141,7 @@ public sealed class DatabaseProtectionStoreLiveTests
                 at.AddDays(-3), DatabaseProtectionCollector.CheckDbChecked, at.AddDays(-1), DatabaseProtectionCollector.BackupRecorded,
                 null, DatabaseProtectionCollector.BackupNotExpected,
                 DatabaseProtectionCollector.ErrorLogRead, "read ok", "grant exec", true, "2 archives", 3,
-                at.AddDays(-2), "NO_INFOMSGS", 0, true),
+                at.AddDays(-2), "NO_INFOMSGS", 0, true, GroupIdentity),
         };
 
         var writer = new PgCollectorRowWriter();
@@ -1130,6 +1164,18 @@ public sealed class DatabaseProtectionStoreLiveTests
             }
 
             await transaction.CommitAsync(ct);
+        }
+
+        /* #10163: the group identity is a uuid on the stored row, NULL for the row that had none. */
+        await using (var groups = new NpgsqlCommand("SELECT database_name, group_database_id FROM collect.database_protection ORDER BY database_name", connection))
+        await using (var groupReader = await groups.ExecuteReaderAsync(ct))
+        {
+            Assert.True(await groupReader.ReadAsync(ct));
+            Assert.Equal("AppDb", groupReader.GetString(0));
+            Assert.True(groupReader.IsDBNull(1));
+            Assert.True(await groupReader.ReadAsync(ct));
+            Assert.Equal("Other", groupReader.GetString(0));
+            Assert.Equal(GroupIdentity, groupReader.GetGuid(1));
         }
 
         await using var read = new NpgsqlCommand(
@@ -1175,6 +1221,7 @@ public sealed class DatabaseProtectionStoreLiveTests
 /// pointed at a session temp table, so a copy_only backup (which counts, #8771) and a backup older than the 60-day window can be put in front of the real
 /// query, which the fake-reader tests cannot reach.
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class DatabaseProtectionLiveSqlTests
 {
     private static string? ConnectionString()

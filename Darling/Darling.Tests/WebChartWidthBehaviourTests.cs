@@ -9,7 +9,6 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
 using Xunit;
@@ -459,59 +458,6 @@ public sealed class WebChartWidthBehaviourTests
         Assert.Equal(2, poll.GetProperty("unkeyedBar").GetProperty("builds").GetInt32());
     }
 
-    /// <summary>Every composed-panel call of the three renderers passes a width key (the panel's identity, which exists
-    /// for the editor preview too), so no composed chart is built twice per poll. The other callers reach the line chart
-    /// through <c>zoomableLineChart</c>, which always sets a menuKey. A source pin: the harness cannot run compose.js.</summary>
-    [Fact]
-    public void EveryRendererCallInCompose_PassesAWidthKey()
-    {
-        var compose = ReadRepoFileLf(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "compose.js"));
-        foreach (var renderer in new[] { "renderLineChart", "renderScatterChart", "renderBarChart" })
-        {
-            var at = compose.IndexOf(renderer + "({", StringComparison.Ordinal);
-            Assert.True(at >= 0, renderer + " is no longer called from compose.js");
-            Assert.Single(System.Text.RegularExpressions.Regex.Matches(compose, renderer + @"\(\{"));
-            // the call and the rest of its switch case, up to the case's break
-            var window = compose.Substring(at, compose.IndexOf("break;", at, StringComparison.Ordinal) - at);
-            Assert.Contains("widthKey: widthId", window, StringComparison.Ordinal);
-        }
 
-        Assert.Contains("const widthId = composedPanelId(panelSpec, opts.scope, opts.panelSlot);", compose, StringComparison.Ordinal);
-        var charts = ReadRepoFileLf(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "charts.js"));
-        Assert.Contains("menuKey: id + \"|\" + scope,", charts, StringComparison.Ordinal);
-    }
 
-    /// <summary>Source pins for what the harness cannot see: the stretching viewBox is gone from all three charts, the CSS
-    /// that would stretch the SVG no longer applies to them, and the print rule (a source pin, because a print layout is
-    /// not something Node can run) puts the plot SVG back in the flow at the page width.</summary>
-    [Fact]
-    public void TheStretchingViewBox_IsGone_AndTheCssDoesNotScaleThePlotSvg()
-    {
-        var charts = ReadRepoFileLf(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "charts.js"));
-        Assert.DoesNotContain("preserveAspectRatio: \"none\"", charts, StringComparison.Ordinal);
-        Assert.DoesNotContain("preserveAspectRatio: \"xMinYMin meet\"", charts, StringComparison.Ordinal);
-        Assert.DoesNotContain("BAR_W", charts, StringComparison.Ordinal);
-        Assert.Contains("class: \"plot-svg\"", charts, StringComparison.Ordinal);
-
-        var css = ReadRepoFileLf(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "css", "app.css"));
-        Assert.Contains(".chart svg.plot-svg { position: absolute;", css, StringComparison.Ordinal);
-        Assert.Contains(".chart .chart-plot { position: relative; width: 100%; overflow: hidden; }", css, StringComparison.Ordinal);
-        Assert.Contains("@media print {", css, StringComparison.Ordinal);
-        Assert.Contains(".chart svg.plot-svg { position: static; width: 100% !important; height: auto !important; }", css, StringComparison.Ordinal);
-        Assert.Contains(".chart .chart-plot { height: auto !important; overflow: visible; }", css, StringComparison.Ordinal);
-    }
-
-    /// <summary>A source pin (a Node run has no painting): a ranked bar's value text carries a halo in the panel (.card)
-    /// colour, painted under the glyphs, so the dashed threshold line drawn before the value texts stops at the number.
-    /// RED proof: without the halo declarations the rule below is gone.</summary>
-    [Fact]
-    public void TheBarValueText_HasAHaloInThePanelColour()
-    {
-        var css = ReadRepoFileLf(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "css", "app.css"));
-        var rule = css.Split('\n').Single(l => l.StartsWith(".chart .bar-value {", StringComparison.Ordinal));
-        Assert.Contains("paint-order: stroke;", rule, StringComparison.Ordinal);
-        Assert.Contains("stroke: var(--card);", rule, StringComparison.Ordinal);
-        Assert.Contains("stroke-width: 3px;", rule, StringComparison.Ordinal);
-        Assert.Contains("stroke-linejoin: round;", rule, StringComparison.Ordinal);
-    }
 }

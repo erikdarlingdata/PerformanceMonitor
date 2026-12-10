@@ -67,6 +67,12 @@ internal static class DarlingCollectorRunTimeReader
         WHERE server_id = $1 OR server_id IS NULL
         """;
 
+    /// <summary>Every run time, fleet-wide and every server's, for a schedule read that is not scoped to one server (#11009).</summary>
+    public const string AllRunTimeSql = """
+        SELECT server_id, collector_name, run_at_minute
+        FROM config.config_collector_run_times
+        """;
+
     private static readonly IReadOnlyDictionary<string, CollectorRunTimeReading> s_none =
         new Dictionary<string, CollectorRunTimeReading>(StringComparer.OrdinalIgnoreCase);
 
@@ -114,15 +120,19 @@ internal static class DarlingCollectorRunTimeReader
     /// read the table (42501, an mcp role provisioned before the grant existed) is answered the same way, with one warning,
     /// so the health tool never fails as a whole for a missing optional layer; any other failure propagates. The state code,
     /// not the message text, is matched: lc_messages is not always English.</summary>
-    private static Task<IReadOnlyList<RunTimeOverride>> ReadRunTimesAsync(
-        NpgsqlDataSource postgres, int serverId, Microsoft.Extensions.Logging.ILogger? logger, CancellationToken cancellationToken) =>
+    internal static Task<IReadOnlyList<RunTimeOverride>> ReadRunTimesAsync(
+        NpgsqlDataSource postgres, int? serverId, Microsoft.Extensions.Logging.ILogger? logger, CancellationToken cancellationToken) =>
         ReadRunTimesAsync(
             async () =>
             {
                 var runTimes = new List<RunTimeOverride>();
-                await using var command = postgres.CreateCommand(RunTimeSql);
+                await using var command = postgres.CreateCommand(serverId is null ? AllRunTimeSql : RunTimeSql);
                 command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-                DarlingMcpReadParameters.AddInt(command, serverId);
+                if (serverId is int scopedServerId)
+                {
+                    DarlingMcpReadParameters.AddInt(command, scopedServerId);
+                }
+
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
                 {

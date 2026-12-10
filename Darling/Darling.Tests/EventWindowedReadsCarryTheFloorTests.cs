@@ -48,13 +48,12 @@ public sealed class EventWindowedReadsCarryTheFloorTests
         { nameof(DarlingDataReader) + "." + nameof(DarlingDataReader.BlockingDurationStatsSql), DarlingDataReader.BlockingDurationStatsSql, 2 },
         { nameof(ViewerDataService) + "." + nameof(ViewerDataService.BlockingPairRowsSql), ViewerDataService.BlockingPairRowsSql, 1 },
         { nameof(ViewerDataService) + "." + nameof(ViewerDataService.MemoryPressureEventsSql), ViewerDataService.MemoryPressureEventsSql, 1 },
-        /* 2, not 1: #4229's own fix split the single job_history scan into two — job_stats (the per-job
-           GROUP BY) and base (the newest-2000 selection) — so this is the "two-CTE reads have TWO scans"
-           case the class summary calls out, and a floor on only one would leave the other opening every
-           chunk again. #4477: 3, not 2 — the per-server top-N rewrite added a third scan (active_servers,
-           the DISTINCT server_id driver) alongside the per-server LATERAL top-N scan and the job_stats
-           LATERAL, each carrying its own floor. */
-        { nameof(ViewerDataService) + ".BuildJobHistorySql(false)", ViewerDataService.BuildJobHistorySql(scopedToServer: false), 3 },
+        /* Every scan of job_history carries its own floor, because a floor on only some of them leaves the others
+           opening every chunk. The one-server statement scans it three times: active_servers (the DISTINCT
+           server_id driver, #4477), the per-server LATERAL top-N and the job_stats LATERAL (#4229). The fleet's
+           statement takes the key columns in its top-N and scans a fourth time, the lookup of the page's rows by
+           those keys (#10112). */
+        { nameof(ViewerDataService) + ".BuildJobHistorySql(false)", ViewerDataService.BuildJobHistorySql(scopedToServer: false), 4 },
         { nameof(ViewerDataService) + ".BuildJobHistorySql(true)", ViewerDataService.BuildJobHistorySql(scopedToServer: true), 3 },
     };
 

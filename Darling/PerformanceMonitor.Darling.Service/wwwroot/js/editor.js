@@ -988,7 +988,7 @@ function sampleUnavailableText(res) {
 const VIZ_LABELS = {
   scatter: "Scatter (two measures)", line: "Line", area: "Area", stacked: "Stacked area", "stacked-bar": "Stacked bar", bar: "Bar", pie: "Pie / donut", table: "Table", stat: "Single value" };
 const AGG_LABELS = { sum: "Sum", avg: "Average", min: "Minimum", max: "Maximum", count: "Count", percentile_cont: "95th percentile" };
-const OP_LABELS = { eq: "is (=)", neq: "is not (≠)", like: "matches (LIKE)", gt: ">", gte: "≥", lt: "<", lte: "≤" };
+const OP_LABELS = { eq: "is (=)", neq: "is not (≠)", like: "matches (LIKE)", not_like: "does not match (NOT LIKE)", gt: ">", gte: "≥", lt: "<", lte: "≤" };
 const BUCKET_LABELS = { minute: "Per minute", hour: "Per hour", day: "Per day", auto: "Auto (fit to range)" };
 const ARCHETYPE_LABELS = { Cumulative: "counter", Delta: "per-interval delta", Gauge: "gauge", PerEvent: "per-event" };
 const SHAPE_LABELS = { timeseries: "Over time", topseries: "Top N over time", ranked: "Ranked", scalar: "Single value" };
@@ -1542,7 +1542,7 @@ function buildComposedFiltersEditor(p, measure, compose, onLive) {
     dimSel.value = f.dimension || dims[0] || "";
     dimSel.addEventListener("change", () => {
       f.dimension = dimSel.value;
-      if (f.op === "like" && !dimMeta(compose, measure.source, f.dimension).likeable) f.op = "eq";
+      if ((f.op === "like" || f.op === "not_like") && !dimMeta(compose, measure.source, f.dimension).likeable) f.op = "eq";
       redraw();
       onLive();
     });
@@ -1550,12 +1550,14 @@ function buildComposedFiltersEditor(p, measure, compose, onLive) {
     const likeable = dimMeta(compose, measure.source, f.dimension || dims[0]).likeable;
     const opSel = el("select", { class: "editor-select", "aria-label": "filter operator" });
     for (const op of compose.filterOps || []) {
-      if (op === "like" && !likeable) continue;
+      if ((op === "like" || op === "not_like") && !likeable) continue;
       opSel.appendChild(el("option", { value: op, text: OP_LABELS[op] || op }));
     }
     opSel.value = f.op || "eq";
     opSel.addEventListener("change", () => {
       f.op = opSel.value;
+      /* #10165: the value box hint follows the operator at once, for like and not_like as for the rest. */
+      valInput.placeholder = valuePlaceholder(f.op);
       onLive();
     });
 
@@ -1582,7 +1584,7 @@ function buildComposedFiltersEditor(p, measure, compose, onLive) {
 
 function valuePlaceholder(op) {
   if (op === "eq" || op === "neq") return "value, value, …  or  $variable";
-  if (op === "like") return "pattern with % wildcards";
+  if (op === "like" || op === "not_like") return "pattern with % wildcards";
   return "threshold  or  $variable";
 }
 

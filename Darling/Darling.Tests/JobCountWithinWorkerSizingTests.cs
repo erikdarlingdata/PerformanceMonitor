@@ -87,6 +87,39 @@ public sealed class JobCountWithinWorkerSizingTests
     }
 
     /// <summary>
+    /// #10226: the V331 rung adds the io sample-count children, each a continuous aggregate with its own policy jobs, so the worker ceiling of a 16 GB host rises by
+    /// <see cref="DarlingManagedPostgres.PolicyJobsPerContinuousAggregate"/> slots per child. A store whose conf was written before the rung keeps its fingerprint (RAM and hypertables)
+    /// and holds the older worker numbers, so the stale-content half of <see cref="DarlingManagedPostgres.ShouldAppendHardwareSizing"/> replaces the block at the next start and
+    /// the store runs with a slot for every job it now has. The live test beside this one holds the ceiling to the real job count.
+    /// </summary>
+    [Fact]
+    public void AStoreWhoseWorkerBlockPredatesTheIoChildren_IsRewrittenAtTheNextStart_WithASlotForEachNewJob()
+    {
+        var children = IoHourlySampleCounts.Pairs.Length;
+        Assert.Equal(2, children);
+
+        var quantizedRam = 16 * Gb;
+        const int hypertables = 72;
+        var current = DarlingManagedPostgres.DeriveWorkerSettings(hypertables, quantizedRam);
+        var before = DarlingManagedPostgres.DeriveWorkerSettings(hypertables, TimescaleSupport.ContinuousAggregateCount - children, quantizedRam);
+        Assert.Equal(children * DarlingManagedPostgres.PolicyJobsPerContinuousAggregate, current.MaxBackgroundWorkers - before.MaxBackgroundWorkers);
+
+        var currentBlock = DarlingManagedPostgres.BuildHardwareSizingConfAppend(quantizedRam, hypertables);
+        var olderBlock = currentBlock
+            .Replace($"timescaledb.max_background_workers = {current.MaxBackgroundWorkers}\n", $"timescaledb.max_background_workers = {before.MaxBackgroundWorkers}\n", StringComparison.Ordinal)
+            .Replace($"max_worker_processes = {current.MaxWorkerProcesses}\n", $"max_worker_processes = {before.MaxWorkerProcesses}\n", StringComparison.Ordinal);
+        Assert.NotEqual(currentBlock, olderBlock);
+
+        var fingerprint = DarlingManagedPostgres.BuildHardwareFingerprint(quantizedRam, hypertables);
+        Assert.False(DarlingManagedPostgres.ShouldAppendHardwareSizing("# conf\n" + currentBlock, true, fingerprint, currentBlock));
+        Assert.True(DarlingManagedPostgres.ShouldAppendHardwareSizing("# conf\n" + olderBlock, true, fingerprint, currentBlock));
+
+        var healed = DarlingManagedPostgres.ReplaceOrAppendHardwareSizingBlock("# conf\n" + olderBlock, currentBlock);
+        Assert.Contains($"timescaledb.max_background_workers = {current.MaxBackgroundWorkers}\n", healed, StringComparison.Ordinal);
+        Assert.DoesNotContain($"timescaledb.max_background_workers = {before.MaxBackgroundWorkers}\n", healed, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A store built by the real migrations and every startup convergence step that creates jobs carries no
     /// more policy jobs than the sizing leaves room for, with one slot kept for the database's scheduler.
     /// </summary>
@@ -138,8 +171,19 @@ public sealed class JobCountWithinWorkerSizingTests
             + $"workers for {hypertables} hypertables and {aggregates} aggregates. After any downtime every job is overdue at the next "
             + "start, so the shortfall shows as 'out of background workers' launch failures (#5633 item 14). Raise "
             + "DarlingManagedPostgres.PolicyJobsPerContinuousAggregate, NonObjectPolicyJobs or WorkerSlotHeadroom.");
-        Assert.True(ceiling - (jobs + 1) <= 40,
-            $"The worker ceiling {ceiling} is more than 40 slots above the {jobs} jobs (+1 scheduler) a migrated store holds; "
+        /* The model grants the most jobs an aggregate carries (three). The hourly sample-count children (#9960, #10226) are leaves with a refresh and a
+           retention policy, two jobs, so each leaves one granted slot unused on top of the 38 the rest of the model leaves (the bound was 40 with two
+           children). A bound that follows the child count stays exact: a constant that inflates the ceiling by one slot still fails here. */
+        var sampleCountChildren = IntervalHourlySampleCounts.Pairs.Length + IoHourlySampleCounts.Pairs.Length;
+        /* Each io daily (#10226) carries one job, its refresh (no compression, no retention), so each leaves two granted slots unused. */
+        var ioDailySlack = 2 * TimescaleSupport.IoSupersededDailyRollups.Length;
+        /* The freeze (#10226) keeps each interval hourly, its sample-count child and its interval daily as continuous aggregates, so the model still
+           grants them their slots, and drops five of their jobs for each io pair: the interval hourly's refresh and compression, the child's refresh, and
+           the interval daily's refresh and compression. The hourly and the child keep their retention. Each io pair then leaves five more slots unused. */
+        var frozenSlack = 5 * TimescaleSupport.IoSupersededHourlyRollups.Length;
+        var allowedSlack = 38 + sampleCountChildren + ioDailySlack + frozenSlack;
+        Assert.True(ceiling - (jobs + 1) <= allowedSlack,
+            $"The worker ceiling {ceiling} is more than {allowedSlack} slots above the {jobs} jobs (+1 scheduler) a migrated store holds; "
             + "lower the per-aggregate or headroom constants so the ceiling stays a measured bound.");
 
         /* A host big enough for the ceiling gets every job its own worker. */

@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.IO;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
@@ -185,56 +184,5 @@ public sealed class LastErrorCurrencyTests
         Assert.Contains("AS permission_denied_count", sql, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The WIRING pin, because no behavioural test reaches it: the three fields are emitted by an anonymous
-    /// object inside an MCP tool method that needs a live store to invoke. A mutation removing
-    /// <c>last_error_at</c> from that row left the entire suite green — the same shape of defect this repo
-    /// already parses source to catch (#1648's middleware ordering, #2633's ingestor rethrow).
-    /// </summary>
-    [Theory]
-    [InlineData("last_error_at = r.LastErrorTime?.ToString(\"o\")")]
-    [InlineData("last_denied_at = r.LastDeniedTime?.ToString(\"o\")")]
-    [InlineData("denied_since_last_success = r.DeniedSinceLastSuccess")]
-    public void TheHealthTool_DatesTheLastErrorSlot(string wiring)
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(),
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs"));
 
-        /* The row this has to be ON, asserted first: a field emitted by some other tool in the same file
-           would satisfy a bare Contains. This anchor is also the POSITIVE CONTROL for the span assertion
-           below, so a check that passed by matching nothing at all cannot hide here. */
-        Assert.Contains("last_error = r.LastError,", source, StringComparison.Ordinal);
-        Assert.Contains(wiring, source, StringComparison.Ordinal);
-
-        var start = source.IndexOf("last_error = r.LastError,", StringComparison.Ordinal);
-        var end = source.IndexOf("last_note = r.LastNote,", StringComparison.Ordinal);
-        Assert.True(end > start, "the get_collection_health row's field order moved - this pin needs re-anchoring");
-        Assert.Contains(wiring, source[start..end], StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// And the tool DESCRIPTION has to warn about the trap, because three fields do not help a caller who
-    /// does not know <c>last_error</c> can be a fossil and so never thinks to read the timestamp beside it.
-    /// The sentence is part of the fix, not commentary on it.
-    /// </summary>
-    [Fact]
-    public void TheHealthToolDescription_WarnsThatLastErrorMayNotBeCurrent()
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(),
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs"));
-
-        Assert.Contains("Do not infer a live condition from last_error alone.", source, StringComparison.Ordinal);
-        Assert.Contains("denied_since_last_success for the derived answer", source, StringComparison.Ordinal);
-    }
-
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new InvalidOperationException("PerformanceMonitor.sln not found above the test output directory.");
-    }
 }

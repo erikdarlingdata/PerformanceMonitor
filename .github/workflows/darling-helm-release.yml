@@ -284,7 +284,7 @@ jobs:
           path: ${{ runner.temp }}/packaged
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v4.1.3
+        uses: sigstore/cosign-installer@v4.1.4
 
       # Docker's config as well as Helm's: cosign reads registry credentials from Docker's config only, and
       # `helm registry login` writes Helm's own file (build.yml logs Docker in before it signs the image, too).

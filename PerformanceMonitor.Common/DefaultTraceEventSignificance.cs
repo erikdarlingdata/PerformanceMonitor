@@ -13,7 +13,7 @@ namespace PerformanceMonitor.Common;
 /// <summary>The System-Events category a collected Default Trace event maps to.</summary>
 public enum DefaultTraceEventCategory
 {
-    /// <summary>Data/Log file auto-grow or auto-shrink (the collector already gated these to &gt; 1 s — a stall).</summary>
+    /// <summary>Data/Log file auto-grow or auto-shrink (user-DB auto-grow/shrink gated to &gt; 1 s; tempdb auto-grows collected at any duration).</summary>
     AutoGrowShrink,
 
     /// <summary>An error-log write (the one category with a severity floor in the significant set).</summary>
@@ -41,7 +41,7 @@ public enum DefaultTraceEventCategory
 /// must not reference the WPF viewer project — so unlike the system_health significance (a viewer class
 /// with a hand-mirrored service twin), this NEW gate is authored once, in one place.
 ///
-/// <para>The collector's own curated WHERE is the primary filter (auto-grow/shrink already gated to &gt; 1 s,
+/// <para>The collector's own curated WHERE is the primary filter (auto-grow/shrink already gated to &gt; 1 s except tempdb auto-grows, kept at any duration since #10358 and capped at 50 sub-second rows per cycle,
 /// tempdb / <c>_WA_</c> auto-stats DDL excluded, config-change events dropped so the config-snapshot diff
 /// owns them). The ONE additional refinement the significant set adds is a severity floor on ErrorLog: the
 /// default trace records every error-log write, but only a SEVERE one belongs on the System Events surface,

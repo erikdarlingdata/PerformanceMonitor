@@ -239,7 +239,43 @@ SELECT
        unlimited data file) sorts below every real cap, so MIN finds the unlimited case anywhere in the
        window; and where the cap was raised mid-window MIN keeps the more conservative of the two. NULL
        rows — collected before the v56 migration — are skipped rather than dragging the answer down. */
-    MIN(max_size_mb) AS min_max_size_mb
+    MIN(max_size_mb) AS min_max_size_mb,
+    /* #10352: tempdb log usage, gated strictly by the #9247 predicate so small active-VLF logs
+       with log_reuse_wait_desc = 'NOTHING' and no captured holder do not create noise.
+       log_used_mb and log_total_mb come from the peak-percent gated row (newest on tie) so an
+       autogrow later in the window cannot pair a lower-percent larger size with an earlier peak %. */
+    MAX(CASE WHEN log_used_percent IS NOT NULL
+              AND (UPPER(TRIM(COALESCE(log_reuse_wait_desc, ''))) <> 'NOTHING'
+                   OR holder_session_id IS NOT NULL
+                   OR holder_begin_time IS NOT NULL
+                   OR holder_log_bytes_used IS NOT NULL)
+             THEN log_used_percent END) AS max_log_used_percent,
+    arg_max_null(log_used_mb, (log_used_percent, collection_time))
+        FILTER (WHERE log_used_percent IS NOT NULL
+                  AND (UPPER(TRIM(COALESCE(log_reuse_wait_desc, ''))) <> 'NOTHING'
+                       OR holder_session_id IS NOT NULL
+                       OR holder_begin_time IS NOT NULL
+                       OR holder_log_bytes_used IS NOT NULL)) AS max_log_used_mb,
+    arg_max_null(log_total_mb, (log_used_percent, collection_time))
+        FILTER (WHERE log_used_percent IS NOT NULL
+                  AND (UPPER(TRIM(COALESCE(log_reuse_wait_desc, ''))) <> 'NOTHING'
+                       OR holder_session_id IS NOT NULL
+                       OR holder_begin_time IS NOT NULL
+                       OR holder_log_bytes_used IS NOT NULL)) AS max_log_total_mb,
+    CAST(COUNT(CASE WHEN log_used_percent IS NOT NULL
+                     AND (UPPER(TRIM(COALESCE(log_reuse_wait_desc, ''))) <> 'NOTHING'
+                          OR holder_session_id IS NOT NULL
+                          OR holder_begin_time IS NOT NULL
+                          OR holder_log_bytes_used IS NOT NULL)
+                    THEN 1 END) AS BIGINT) AS held_log_samples,
+    CAST(COUNT(CASE WHEN holder_session_id IS NOT NULL
+                      OR holder_begin_time IS NOT NULL
+                      OR holder_log_bytes_used IS NOT NULL
+                    THEN 1 END) AS BIGINT) AS holder_samples,
+    CAST(COUNT(CASE WHEN log_used_percent IS NOT NULL
+                     AND log_reuse_wait_desc IS NOT NULL
+                     AND UPPER(TRIM(log_reuse_wait_desc)) NOT IN ('', 'NOTHING')
+                    THEN 1 END) AS BIGINT) AS known_held_samples
 FROM v_tempdb_stats
 WHERE server_id = $1
 AND   collection_time >= $2
@@ -260,39 +296,67 @@ AND   collection_time <= $3";
             var minUnallocated = reader.IsDBNull(4) ? 0.0 : Convert.ToDouble(reader.GetValue(4));
             var avgReserved = reader.IsDBNull(5) ? 0.0 : Convert.ToDouble(reader.GetValue(5));
             var maxSizeMb = reader.IsDBNull(6) ? 0.0 : Convert.ToDouble(reader.GetValue(6));
+            var maxLogUsedPercent = reader.IsDBNull(7) ? 0.0 : Convert.ToDouble(reader.GetValue(7));
+            var maxLogUsedMb = reader.IsDBNull(8) ? 0.0 : Convert.ToDouble(reader.GetValue(8));
+            var maxLogTotalMb = reader.IsDBNull(9) ? 0.0 : Convert.ToDouble(reader.GetValue(9));
+            var heldLogSamples = reader.IsDBNull(10) ? 0L : Convert.ToInt64(reader.GetValue(10));
+            var holderSamples = reader.IsDBNull(11) ? 0L : Convert.ToInt64(reader.GetValue(11));
+            var knownHeldSamples = reader.IsDBNull(12) ? 0L : Convert.ToInt64(reader.GetValue(12));
 
-            if (maxReserved <= 0) return;
-
-            /* #2515: against the CEILING where tempdb has one, against the current allocation where it does
-               not (-1 unlimited, or 0 for a window collected before the ceiling was captured). reserved +
-               unallocated is the files AS ALLOCATED, so on its own this fraction measures distance to the
-               next autogrow — which reads as 96% full on an Azure SQL Database target holding one temp
-               table. TempDbSpaceInfo.CapacityMb is the alert's twin of this, and the two must agree or
-               analyze_server and the pager describe the same server differently. */
-            var allocatedMb = maxReserved + minUnallocated;
-            var totalSpace = maxSizeMb > 0 ? Math.Max(maxSizeMb, allocatedMb) : allocatedMb;
-            var usageFraction = totalSpace > 0 ? maxReserved / totalSpace : 0;
-
-            facts.Add(new Fact
+            if (maxReserved > 0)
             {
-                Source = "tempdb",
-                Key = "TEMPDB_USAGE",
-                Value = usageFraction,
-                ServerId = context.ServerId,
-                Metadata = new Dictionary<string, double>
+                /* #2515: against the CEILING where tempdb has one, against the current allocation where it does
+                   not (-1 unlimited, or 0 for a window collected before the ceiling was captured). reserved +
+                   unallocated is the files AS ALLOCATED, so on its own this fraction measures distance to the
+                   next autogrow — which reads as 96% full on an Azure SQL Database target holding one temp
+                   table. TempDbSpaceInfo.CapacityMb is the alert's twin of this, and the two must agree or
+                   analyze_server and the pager describe the same server differently. */
+                var allocatedMb = maxReserved + minUnallocated;
+                var totalSpace = maxSizeMb > 0 ? Math.Max(maxSizeMb, allocatedMb) : allocatedMb;
+                var usageFraction = totalSpace > 0 ? maxReserved / totalSpace : 0;
+
+                facts.Add(new Fact
                 {
-                    ["max_reserved_mb"] = maxReserved,
-                    ["avg_reserved_mb"] = avgReserved,
-                    ["max_user_object_mb"] = maxUserObj,
-                    ["max_internal_object_mb"] = maxInternalObj,
-                    ["max_version_store_mb"] = maxVersionStore,
-                    ["min_unallocated_mb"] = minUnallocated,
-                    /* Added, never redefined — the existing keys are a consumer surface (FactAdvice reads
-                       them by name). -1 unlimited, 0 not measured, positive = the ROWS ceiling in MB. */
-                    ["max_size_mb"] = maxSizeMb,
-                    ["usage_fraction"] = usageFraction
-                }
-            });
+                    Source = "tempdb",
+                    Key = "TEMPDB_USAGE",
+                    Value = usageFraction,
+                    ServerId = context.ServerId,
+                    Metadata = new Dictionary<string, double>
+                    {
+                        ["max_reserved_mb"] = maxReserved,
+                        ["avg_reserved_mb"] = avgReserved,
+                        ["max_user_object_mb"] = maxUserObj,
+                        ["max_internal_object_mb"] = maxInternalObj,
+                        ["max_version_store_mb"] = maxVersionStore,
+                        ["min_unallocated_mb"] = minUnallocated,
+                        /* Added, never redefined — the existing keys are a consumer surface (FactAdvice reads
+                           them by name). -1 unlimited, 0 not measured, positive = the ROWS ceiling in MB. */
+                        ["max_size_mb"] = maxSizeMb,
+                        ["usage_fraction"] = usageFraction
+                    }
+                });
+            }
+
+            if (heldLogSamples > 0 && maxLogUsedPercent > 0)
+            {
+                var logUsageFraction = maxLogUsedPercent / 100.0;
+                facts.Add(new Fact
+                {
+                    Source = "tempdb",
+                    Key = "TEMPDB_LOG_USAGE",
+                    Value = logUsageFraction,
+                    ServerId = context.ServerId,
+                    Metadata = new Dictionary<string, double>
+                    {
+                        ["max_log_used_percent"] = maxLogUsedPercent,
+                        ["max_log_used_mb"] = maxLogUsedMb,
+                        ["max_log_total_mb"] = maxLogTotalMb,
+                        ["held_log_samples"] = heldLogSamples,
+                        ["holder_samples"] = holderSamples,
+                        ["known_held_samples"] = knownHeldSamples
+                    }
+                });
+            }
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
         {

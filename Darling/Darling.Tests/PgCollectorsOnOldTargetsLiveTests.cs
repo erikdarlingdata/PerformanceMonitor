@@ -146,7 +146,7 @@ public sealed class PgCollectorsOnOldTargetsLiveTests(ITestOutputHelper output)
         try
         {
             var runtime = await DarlingServerConnector.ConnectPostgresAsync(
-                config, MonitoredServerConnection.BuildConnectionString(config, "unused"), NullLogger.Instance, ct);
+                config, MonitoredServerConnection.BuildConnectionString(config, target.Password ?? "unused"), NullLogger.Instance, ct);
             Assert.Equal(major, runtime.Target.PostgresMajorVersion);
             Assert.Equal(major, runtime.Target.PostgresVersionNum / 10000);
 

@@ -434,6 +434,8 @@ namespace PerformanceMonitor.Exporter.Vendor.PerformanceMonitor
         /// is the event, else the first event descendant). Null for null/blank or unparseable XML, mirroring
         /// <see cref="DeadlockGraphParser"/>'s never-throw contract.
         /// </summary>
+        private static readonly XmlReaderSettings EventReaderSettings = SystemHealthXml.CreateReaderSettings();
+
         private static XElement? EventRoot(string? xml)
         {
             if (string.IsNullOrWhiteSpace(xml))
@@ -449,7 +451,7 @@ namespace PerformanceMonitor.Exporter.Vendor.PerformanceMonitor
                 // element text round-trips faithfully.
                 using var reader = XmlReader.Create(
                     new StringReader(xml.TrimStart()),
-                    new XmlReaderSettings { CheckCharacters = false });
+                    EventReaderSettings);
                 root = XElement.Load(reader);
             }
             catch

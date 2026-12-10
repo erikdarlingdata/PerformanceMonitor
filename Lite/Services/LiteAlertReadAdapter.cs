@@ -206,7 +206,7 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
     }
 
     public async Task<AnomalousJobsResult> GetAnomalousJobsAsync(
-        string serverKey, int multiplier, CancellationToken cancellationToken = default)
+        string serverKey, int multiplier, int maxMinutes = 0, CancellationToken cancellationToken = default)
     {
         var serverId = ParseServerKey(serverKey);
 
@@ -222,7 +222,7 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
             return AnomalousJobsResult.Stale;
         }
 
-        var jobs = await Task.Run(() => _dataService.GetAnomalousJobsAsync(serverId, multiplier), cancellationToken);
+        var jobs = await Task.Run(() => _dataService.GetAnomalousJobsAsync(serverId, multiplier, maxMinutes), cancellationToken);
         /* #5642: the snapshot time read above is the newest collection_time this check reads; the rows come from that
            same newest snapshot, so it is each row's newest-sample instant for the alert's age line. */
         foreach (var job in jobs)
@@ -253,6 +253,31 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
     {
         var serverId = ParseServerKey(serverKey);
         return await Task.Run(() => _dataService.GetInstanceEventsAsync(serverId), cancellationToken);
+    }
+
+    /// <summary>#8890: the severe errors the system_health collector stored since <paramref name="collectedSinceUtc"/>. Off the WPF dispatcher like its siblings (#1202).</summary>
+    public async Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(
+        string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default)
+    {
+        var serverId = ParseServerKey(serverKey);
+        return await Task.Run(() => _dataService.GetSevereErrorAlertEventsAsync(serverId, collectedSinceUtc), cancellationToken);
+    }
+
+    /// <summary>#10153: the Wait Pile-up window (successful snapshot runs and per-collection wait counts). Off the WPF dispatcher like its siblings (#1202).</summary>
+    public async Task<WaitPileupWindow> GetWaitPileupWindowAsync(
+        string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default)
+    {
+        var serverId = ParseServerKey(serverKey);
+        return await Task.Run(() => _dataService.GetWaitPileupWindowAsync(serverId, lookbackMinutes, now, windowMinutes), cancellationToken);
+    }
+
+    /// <summary>#10153: the requests of one snapshot collection on the firing wait types, for the alert's card.</summary>
+    public async Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
+        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows,
+        CancellationToken cancellationToken = default)
+    {
+        var serverId = ParseServerKey(serverKey);
+        return await Task.Run(() => _dataService.GetWaitPileupRequestsAsync(serverId, collectionTimeUtc, waitTypes, excludedDatabases, maxRows), cancellationToken);
     }
 
     /// <summary>

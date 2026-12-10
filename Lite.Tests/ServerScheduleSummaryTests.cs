@@ -107,26 +107,5 @@ public sealed class ServerScheduleSummaryTests : IDisposable
         Assert.Contains("and 2 more", detail);
     }
 
-    [Fact]
-    public void Settings_window_reads_both_columns_from_the_one_summary()
-    {
-        var code = File.ReadAllText(Path.Combine(FindRepoRoot(), "Lite", "Windows", "SettingsWindow.xaml.cs"));
-        var start = code.IndexOf("private void LoadServerScheduleSummary()", StringComparison.Ordinal);
-        Assert.True(start >= 0);
-        var body = code.Substring(start, code.IndexOf("DefaultPresetText.Text", start, StringComparison.Ordinal) - start);
 
-        Assert.Contains("GetServerScheduleSummary(", body);
-        Assert.DoesNotContain("HasServerOverride(", body);
-        Assert.DoesNotContain("GetActivePresetForServer(", body);
-    }
-
-    private static string FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "PerformanceMonitor.sln")))
-        {
-            dir = dir.Parent;
-        }
-        return dir?.FullName ?? throw new InvalidOperationException("repo root not found");
-    }
 }

@@ -294,6 +294,27 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
         AssertTruncatedAt(root, floor, TableOf(tool));
     }
 
+    /// <summary>
+    /// #11187: a trace flag change row names the capture it was diffed against, as the server and database config rows do (#7662), so
+    /// the change reads as having happened between the two captures. The flag turned on at the second capture carries the first one.
+    /// </summary>
+    [Fact]
+    public async Task TraceFlagChange_CarriesThePreviousCaptureTime()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var baseline = Anchor.AddHours(-5);
+        var at = Anchor.AddHours(-2);
+        await SeedTraceFlagAsync(baseline, 1117);
+        await SeedTraceFlagAsync(at, 1117);
+        await SeedTraceFlagAsync(at, 3226);
+
+        var change = Assert.Single(Root(await CallAsync(Tool.TraceFlags)).GetProperty("changes").EnumerateArray());
+
+        Assert.Equal(3226, change.GetProperty("trace_flag").GetInt32());
+        Assert.Equal(Naive(baseline).ToString("o"), change.GetProperty("previous_capture_time").GetString());
+        Assert.Equal(Naive(at).ToString("o"), change.GetProperty("change_time").GetString());
+    }
+
     /* ───────────────────────── what each probe reads ───────────────────────── */
 
     /// <summary>
@@ -311,6 +332,8 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
         await _duckDb.InitializeFromTemplateAsync();
         await SeedDataAsync(tool, WindowStart.AddDays(-9), baselineAt: WindowStart.AddDays(-10));
         await SeedLogRunsAsync("wait_stats", Anchor.AddDays(-3), Anchor, everyMinutes: 60);
+        /* #10250: the config collector has a run logged (the snapshot's own, before the window), so this is a window it covered and not a never-ran server. */
+        await SeedLogRunsAsync(CollectorOf(tool), WindowStart.AddDays(-9), WindowStart.AddDays(-9), everyMinutes: 60);
 
         var root = Root(await CallAsync(tool));
 
@@ -454,6 +477,8 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
         await _duckDb.InitializeFromTemplateAsync();
         await SeedDataAsync(tool, WindowStart.AddDays(-9), baselineAt: WindowStart.AddDays(-10));
         await SeedLogRunsAsync("wait_stats", WindowStart.AddDays(-9), WindowStart.AddDays(-8), everyMinutes: 60);
+        /* #10250: the config collector ran once, before the window (the snapshot's own run), so the empty window is not a never-ran answer. */
+        await SeedLogRunsAsync(CollectorOf(tool), WindowStart.AddDays(-9), WindowStart.AddDays(-9), everyMinutes: 60);
         /* #7167: the server is being collected now (another collector ran a minute ago), so the empty window is this collector's
            alone and stays empty. A server with no successful run of any collector up to the window's end answers unavailable instead. */
         await SeedLogRunsAsync("cpu_utilization", DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(-1), everyMinutes: 1);
@@ -552,6 +577,14 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
     public async Task AnEmptyWindow_TheStoreHoldsNothingIn_SaysNothingWasRead(Tool tool)
     {
         await _duckDb.InitializeFromTemplateAsync();
+        /* #10250: a config read over a collector with no run logged at all answers unavailable (no window keys). This test is about a store
+           that holds nothing IN the window, so the config collector has one run, long before it. */
+        if (tool is Tool.ServerConfig or Tool.DatabaseConfig or Tool.TraceFlags)
+        {
+            await SeedLogRunsAsync(CollectorOf(tool), WindowStart.AddDays(-30), WindowStart.AddDays(-30), everyMinutes: 60);
+            /* #7167: and the server is being collected now, so the empty window is this collector's alone and not an offline server's. */
+            await SeedLogRunsAsync("cpu_utilization", DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(-1), everyMinutes: 1);
+        }
 
         var root = Root(await CallAsync(tool));
 

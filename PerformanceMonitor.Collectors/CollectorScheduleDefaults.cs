@@ -62,7 +62,11 @@ public static class CollectorScheduleDefaults
            default_trace_events). Loss bound: a storm big enough to cycle the buffer between polls drops
            events a faster poll would have caught - the buffer's capacity bounds that either way. */
         ["deadlocks"] = new(5, 30),
-        ["server_config"] = new(0, 30),
+        /* #11009: Darling checks server_config hourly, so a setting changed by someone else while the monitor stays connected shows
+           within the hour, and it stores a capture only when a value changed or the newest capture is a day old (see
+           ServerConfigChangeGate), so the hourly check does not grow the table. Lite takes its own default from its schedule
+           table (ScheduleManager, collection_schedule.json), not from this entry, so this line does not move Lite's schedule. */
+        ["server_config"] = new(60, 30),
         ["database_config"] = new(0, 30),
         /* Per-database state as a time series (#db-offline-alert): unlike the load-time
            database_config snapshot (frequency 0), this feeds the "database offline / unhealthy
@@ -94,7 +98,9 @@ public static class CollectorScheduleDefaults
         ["running_jobs"] = new(5, 7),
         ["database_size_stats"] = new(60, 90),
         ["index_object_stats"] = new(1440, 90),
-        ["server_properties"] = new(0, 365),
+        /* #10530: 396 days, the horizon of Darling's hourly CPU rollups, whose reader takes each hour's CPU count from the newest
+           server_properties row at or before it. A year of CPU and the same weeks of the year before then each have a count. */
+        ["server_properties"] = new(0, 396),
         ["session_stats"] = new(5, 30),
         ["session_summary_stats"] = new(5, 30),
         ["system_health_events"] = new(5, 30),
@@ -162,6 +168,10 @@ public static class CollectorScheduleDefaults
            this collector adds is the slow CONSEQUENCE, and 90 days is the window that shows a PVS
            trend against the database-growth trend it explains. */
         ["pvs_stats"] = new(60, 90),
+        /* #10539 Resource Governor workload group and pool counters, the PerfCast workload-group unit's CPU per group. Cumulative counters
+           differenced on write, so 5 minutes keeps it inside the delta-family bound and gives 12 samples an hour. One statement over three
+           in-memory DMVs and one catalog view, one row per group. 30 days covers PerfCast's 28-day lookback. */
+        ["resource_governor_stats"] = new(5, 30),
 
         /* PostgreSQL. Same cadence and horizon as wait_stats, deliberately: it is the same kind of
            signal (cumulative counters, delta-on-write) read at the same resolution, and matching the
@@ -426,7 +436,7 @@ public static class CollectorScheduleDefaults
         /* #3691 (V136) per-database size. HOURLY: a database's size moves in checkpoint- and
            autovacuum-sized steps, and the questions the series answers ("how fast is it growing", "when
            does it cross the volume") are rates over days, not minutes. A YEAR of retention — the existing
-           365-day tier, beside server_properties and the PostgreSQL configuration snapshots — because
+           365-day tier, beside job_history and the PostgreSQL configuration snapshots — because
            "how has this grown since last year" is what a size series is for, and the row cost is trivial:
            ~50 clusters × ~5 databases × 24 rows a day is ~6,000 rows a day fleet-wide, a rounding error
            beside any per-minute family. One read of a shared catalog per cycle, no per-database fan-out. */
@@ -449,6 +459,41 @@ public static class CollectorScheduleDefaults
         HonouredFrequency(collectorName, perServerOverride)
         ?? HonouredFrequency(collectorName, fleetOverride)
         ?? All[collectorName].FrequencyMinutes;
+
+    /// <summary>
+    /// #11009: <see cref="ResolveFrequencyMinutes(string, int?, int?)"/> for a collector that may carry a run time of day.
+    /// <c>server_config</c> was on-load (0, so daily) until #11009 made it hourly, and a row that set only a run time of day
+    /// ran it once a day at that time. Hourly would refuse that time (a run time needs a whole number of days), so a
+    /// <c>server_config</c> row that sets a run time and no frequency at either level still resolves to 0, as before.
+    /// A row with an explicit frequency, and every other collector, resolves as <see cref="ResolveFrequencyMinutes(string, int?, int?)"/>.
+    /// </summary>
+    /// <param name="runAtSet">The run time layered for this server is a time of day (see <see cref="HasLayeredRunAt"/>).</param>
+    public static int ResolveFrequencyMinutes(string collectorName, int? perServerOverride, int? fleetOverride, bool runAtSet) =>
+        runAtSet
+            && string.Equals(collectorName, "server_config", StringComparison.OrdinalIgnoreCase)
+            && HonouredFrequency(collectorName, perServerOverride) is null
+            && HonouredFrequency(collectorName, fleetOverride) is null
+        ? 0
+        : ResolveFrequencyMinutes(collectorName, perServerOverride, fleetOverride);
+
+    /// <summary>
+    /// #11009: <see cref="ResolveFrequencyMinutes(string, int?, int?, bool)"/> over two picked schedule rows, reading the layered
+    /// run time from the rows themselves. The one place the service's scheduler and every interval read resolve the cadence of
+    /// a collector that may have a run time.
+    /// </summary>
+    public static int ResolveScheduledFrequencyMinutes(string collectorName, IScheduleFrequencyOverride? perServer, IScheduleFrequencyOverride? fleet) =>
+        ResolveFrequencyMinutes(
+            collectorName, perServer?.FrequencyMinutes, fleet?.FrequencyMinutes, HasLayeredRunAt(perServer?.RunAtMinute, fleet?.RunAtMinute));
+
+    /// <summary>
+    /// #11009: true when the run time layered for a server is a time of day: the server's own when it holds a valid value (0 to
+    /// 1439, or -1 for "no fixed time", which stops the fleet's), else the fleet's. A value outside that range counts as not set,
+    /// as the service's schedule resolution reads it.
+    /// </summary>
+    public static bool HasLayeredRunAt(int? perServerRunAtMinute, int? fleetRunAtMinute) =>
+        perServerRunAtMinute is >= -1 and <= 1439
+            ? perServerRunAtMinute >= 0
+            : fleetRunAtMinute is >= 0 and <= 1439;
 
     private static int? HonouredFrequency(string collectorName, int? minutes) =>
         minutes is int v
@@ -519,7 +564,7 @@ public static class CollectorScheduleDefaults
         }
 
         var (perServer, fleet) = SelectScheduleOverrides(collectorName, serverId, overrides);
-        return EffectiveRecurringIntervalMinutes(ResolveFrequencyMinutes(collectorName, perServer?.FrequencyMinutes, fleet?.FrequencyMinutes));
+        return EffectiveRecurringIntervalMinutes(ResolveScheduledFrequencyMinutes(collectorName, perServer, fleet));
     }
 
     /// <summary>

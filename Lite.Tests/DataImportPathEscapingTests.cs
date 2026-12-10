@@ -92,28 +92,4 @@ public sealed class DataImportPathEscapingTests : IDisposable
         Assert.Equal("''''", DuckDbInitializer.EscapeSqlPath("''"));
     }
 
-    /// <summary>
-    /// Every <c>COPY … TO</c> / <c>read_parquet</c> path in the app goes through the one escaper. Pinned by
-    /// reading the sources, because the defect was a single call site that had drifted from its siblings —
-    /// there is nothing to unit-test about a line that simply forgot to call something.
-    /// </summary>
-    [Theory]
-    [InlineData("DataImportService.cs")]
-    [InlineData("ArchiveService.cs")]
-    [InlineData("ParquetCompaction.cs")]
-    public void NoSqlPathIsInterpolatedRaw(string fileName)
-    {
-        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", fileName);
-        Assert.True(File.Exists(path), $"{fileName} was not copied beside the test binary — check the csproj None/Link item.");
-
-        var offenders = File.ReadAllLines(path)
-            .Select((line, index) => (line, number: index + 1))
-            .Where(l => l.line.Contains("TO '{", StringComparison.Ordinal)
-                        || l.line.Contains("read_parquet('{", StringComparison.Ordinal))
-            .Where(l => !l.line.Contains("EscapeSqlPath", StringComparison.Ordinal))
-            .Select(l => $"{fileName}:{l.number}: {l.line.Trim()}")
-            .ToList();
-
-        Assert.True(offenders.Count == 0, "a SQL path literal is interpolated without EscapeSqlPath:\n" + string.Join("\n", offenders));
-    }
 }

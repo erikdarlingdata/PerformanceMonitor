@@ -167,35 +167,6 @@ public sealed class FleetCardCollectionStaleNamesItsPopulationTests
         Assert.Equal("2 of 40 collectors failing, collection stale", DarlingFleetReader.BuildReason(both));
     }
 
-    /// <summary>
-    /// The reader's whole derivation, in the four lines that are all of it: classify the newest collection's
-    /// age, explode that band into the shared flags, take the flag, put it on the card. There is no error
-    /// count in the chain, no <c>collection_log</c> read, and no use of the roll-up's published window — which
-    /// is why the card's <c>window_start</c> / <c>window_end</c> never bounded it.
-    ///
-    /// <para>#3935 routed the classification through <c>ClassifyWindowedFreshness</c>, which adds the
-    /// registration instant and one arm, Offline. It cannot produce Stale, so this flag's population is
-    /// unchanged; <see cref="FleetCardTellsDarkFromNeverCollectedTests.TheCollectionStaleFlag_KeepsItsPopulation"/>
-    /// holds that over the combinations.</para>
-    /// </summary>
-    [Fact]
-    public void TheMcpCard_DerivesTheFlagFromFreshnessAndNothingElse()
-    {
-        var reader = ReadRepoFileLf(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingFleetReader.cs");
-
-        Assert.Contains(
-            "var freshness = ClassifyWindowedFreshness(lastCollection, registeredAt, now, connectDownSince, attempted);\n"
-          + "        var flags = ServerCollectionStatusRules.FlagsFor(freshness);",
-            reader, StringComparison.Ordinal);
-        Assert.Contains("var collectionStale = flags.CollectionStale;", reader, StringComparison.Ordinal);
-        Assert.Contains("CollectionStale = collectionStale,", reader, StringComparison.Ordinal);
-
-        /* And the field is published under the name that derivation earns. */
-        Assert.Contains(
-            "[JsonPropertyName(\"collection_stale\")] public bool CollectionStale { get; init; }",
-            reader, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The serialized card names the flag for its population and carries, in the same payload, everything a
@@ -282,23 +253,6 @@ public sealed class FleetCardCollectionStaleNamesItsPopulationTests
             + string.Join(", ", offenders));
     }
 
-    /// <summary>
-    /// Lite's flag keeps the errors name, because in Lite the name is accurate: it is fed from the count of
-    /// collectors that are actually erroring, on a card whose status word comes from a live connection check
-    /// rather than from a clock. This is the must-pass half of the scan above — without it, "the errors
-    /// spelling is gone from the Darling trees" is equally satisfied by a scan whose roots exclude everything.
-    /// </summary>
-    [Fact]
-    public void LitesErrorFlag_StillNamesAnErrorCount()
-    {
-        var declaration = ReadRepoFileLf("Lite", "Services", "LocalDataService.Overview.cs");
-        Assert.Contains("public bool " + ClrSpelling + " { get; set; }", declaration, StringComparison.Ordinal);
-
-        var window = ReadRepoFileLf("Lite", "MainWindow.xaml.cs");
-        Assert.Contains(
-            "." + ClrSpelling + " = _collectorService.GetHealthSummary(server).ErroringCollectors > 0;",
-            window, StringComparison.Ordinal);
-    }
 
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────
 

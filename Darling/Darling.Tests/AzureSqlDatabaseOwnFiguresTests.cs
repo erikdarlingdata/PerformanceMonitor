@@ -457,7 +457,7 @@ public sealed class AzureSqlDatabaseOwnFiguresTests
     {
         /* The PostgreSQL statement reads the edition beside the count and scopes the count in SQL, identically to Lite's DuckDB read. */
         Assert.Contains(
-            "SELECT CASE WHEN engine_edition = 5 THEN vcore_count ELSE COALESCE(vcore_count, cpu_count) END AS cpu_count, hyperthread_ratio",
+            "SELECT CASE WHEN engine_edition = 5 THEN vcore_count WHEN engine_edition = 8 THEN cpu_count ELSE COALESCE(vcore_count, cpu_count) END AS cpu_count, hyperthread_ratio",
             PgFactCollector.ServerPropertiesSql, StringComparison.Ordinal);
         Assert.Contains("memory_dump_count, engine_edition", PgFactCollector.ServerPropertiesSql, StringComparison.Ordinal);
 

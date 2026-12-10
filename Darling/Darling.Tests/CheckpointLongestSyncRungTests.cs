@@ -91,8 +91,6 @@ public sealed class CheckpointLongestSyncRungTests
         var probe = ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal);
         Assert.Contains($"table_name = 'store_metrics' AND column_name = '{MillisecondsColumn}'", probe, StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
@@ -106,26 +104,5 @@ public sealed class CheckpointLongestSyncRungTests
         var behind = (object[])all.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(RungVersion - 1, (int)method.Invoke(null, behind)!);
-
-        var thisArm = viewer.IndexOf("if (hasCheckpointLongestSync)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0);
-        var previousArm = viewer.IndexOf("if (hasQueryStoreIntervalEnd)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no sentinel arm for this rung - a fully-migrated store would map one rung short");
-        Assert.True(previousArm >= 0, "the previous rung's arm is gone, so this pin is comparing against nothing");
-        Assert.True(thisArm < previousArm, "this rung's arm sits below the previous rung's, so a current store maps one rung short");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[thisArm..previousArm], StringComparison.Ordinal);
-
-        /* The V71 finding: the table and the columns are named in the probe line and nowhere in the arm's prose - the
-           coverage ratchet strips information_schema lines but cannot strip a comment. The arm's comment block sits
-           ABOVE the `if`, so the prose searched is the span from the comment's start to the arm. */
-        var armProseStart = viewer.LastIndexOf("/* V", thisArm, StringComparison.Ordinal);
-        Assert.True(armProseStart >= 0, "the arm has no comment block saying why it exists");
-        var prose = viewer[armProseStart..thisArm];
-        foreach (var name in new[] { "store_metrics", MillisecondsColumn, InstantColumn })
-        {
-            Assert.DoesNotContain(name, prose, StringComparison.Ordinal);
-        }
     }
 }

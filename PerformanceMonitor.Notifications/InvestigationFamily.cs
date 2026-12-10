@@ -74,6 +74,8 @@ public static class InvestigationFamily
         ["Poison Wait"] = Resources,
         /* Not in the draft: the scheduler queue is CPU pressure, read the other way round. */
         ["Runnable Queue"] = Resources,
+        /* #10153: requests piled up on one wait are waiting on a shared resource, like Poison Wait. */
+        ["Wait Pile-up"] = Resources,
         ["tempdb Space"] = Resources,
         ["tempdb Log Space"] = Resources,
         ["tempdb Growth Fit"] = Resources,
@@ -87,6 +89,8 @@ public static class InvestigationFamily
         /* #8884: an instance that restarted, or wrote a dump, is an availability question first. */
         ["Instance Restarted"] = Availability,
         ["Memory Dumps"] = Availability,
+        /* #8890: a corruption or fatal error is an availability question first. */
+        ["Severe Error"] = Availability,
         /* Not in the draft: a missing backup or CHECKDB is a restorability gap, which sits beside Database State. */
         ["Backup Overdue"] = Availability,
         ["Log Backup Overdue"] = Availability,

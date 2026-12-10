@@ -33,6 +33,7 @@ namespace Darling.Tests;
 /// measurement can see it. Needs <c>DARLING_TEST_SQL</c> with user and password; skips without.
 /// </summary>
 [Collection("remediation-live-sql")]
+[Trait("LiveSql", "leg")]
 public sealed class ForcedPlanCollectorNoXmlLiveTests
 {
     private const string ServerName = "darling-forced-xml-once";

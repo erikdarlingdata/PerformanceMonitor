@@ -281,9 +281,12 @@ public sealed class StoreStopNoticeTests
     /// notice counts only the rows that were not written.
     /// </summary>
     [Fact]
-    public async Task SightingsFlushAtStop_StoreGoesDownAfterTheFirstStatement_CountsOnlyTheUnwrittenRows()
+    public async Task SightingsFlushAtStop_StoreGoesDownAfterTheFirstBatch_CountsOnlyTheUnwrittenRows()
     {
-        await using var store = new RefusingStore("57P01", statementsBeforeRefusing: 1);
+        /* A batch is the sighting upsert and the stamp transaction (#10099): its BEGIN, the gate, the stamp statement and its COMMIT. This store
+           answers the gate with no row, so the gate reads as closed and the stamp statement is skipped, and it does not count the BEGIN and
+           the COMMIT (simple queries), which makes a batch two statements: the upsert and the gate. */
+        await using var store = new RefusingStore("57P01", statementsBeforeRefusing: 2);
         await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
         var logger = new CapturingTestLogger();
         var notice = new StoreStopNotice(logger);
@@ -300,8 +303,37 @@ public sealed class StoreStopNoticeTests
 
         notice.Report();
 
-        /* The only number in the line is the one row the second statement carried. */
+        /* The only number in the line is the one row the second batch carried. */
         Assert.Equal("1", new string(logger.Lines.Single().Where(char.IsDigit).ToArray()));
+    }
+
+    /// <summary>
+    /// A store that goes down between a batch's sighting upsert and its stamp transaction (#10099): the batch's rows count as not written,
+    /// so they are flushed again, and the notice counts every row from that batch on.
+    /// </summary>
+    [Fact]
+    public async Task SightingsFlushAtStop_StoreGoesDownBetweenTheTwoStatementsOfABatch_CountsTheBatchAsUnwritten()
+    {
+        await using var store = new RefusingStore("57P01", statementsBeforeRefusing: 1);
+        await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
+        var logger = new CapturingTestLogger();
+        var notice = new StoreStopNotice(logger);
+        var rows = Enumerable.Range(0, QueryTagSightingWriter.RowsPerStatement + 1)
+            .Select(i => new QueryTagSightingWriter.CollapsedSighting { ServerId = 1, Kind = "hash", Key = "k" + i.ToString("D6", CultureInfo.InvariantCulture), Count = 1 })
+            .ToList();
+
+        var written = await QueryTagSightingWriter.WriteAsync(postgres, rows, logger, CancellationToken.None, stopNotice: notice);
+
+        Assert.Equal(0, written);
+        Assert.Equal(0, logger.CountAtLevel(LogLevel.Warning));
+        Assert.Equal(1, notice.Count);
+        Assert.Equal(1, store.StatementsRefused);
+
+        notice.Report();
+
+        Assert.Equal(
+            (QueryTagSightingWriter.RowsPerStatement + 1).ToString(CultureInfo.InvariantCulture),
+            new string(logger.Lines.Single().Where(char.IsDigit).ToArray()));
     }
 
     /// <summary>
@@ -466,9 +498,9 @@ public sealed class StoreStopNoticeTests
                     _ = AnswerAsync(client);
                 }
             }
-            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException)
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException or InvalidOperationException)
             {
-                /* The test is over. */
+                /* The test is over. InvalidOperationException is Stop() landing between two accepts (#9950). */
             }
         }
 
@@ -504,6 +536,7 @@ public sealed class StoreStopNoticeTests
 
                     await stream.WriteAsync(Handshake(), _stop.Token);
                     var replies = new List<byte>();
+                    var inTransaction = false;
                     var prefix = new byte[5];
                     while (true)
                     {
@@ -527,6 +560,16 @@ public sealed class StoreStopNoticeTests
                             case 'E':
                                 replies.AddRange(Message('C', Encoding.ASCII.GetBytes("INSERT 0 1\0")));
                                 break;
+                            case 'Q':
+                                /* A simple query: the BEGIN a client pipelines in front of the first statement of a transaction, and its COMMIT.
+                                   They are answered at once and are not counted as statements. */
+                                var simple = new string(Encoding.ASCII.GetString(payload).TakeWhile(char.IsLetter).ToArray()).ToUpperInvariant();
+                                inTransaction = simple == "BEGIN";
+                                var simpleReply = new List<byte>();
+                                simpleReply.AddRange(Message('C', Encoding.ASCII.GetBytes(simple + "\0")));
+                                simpleReply.AddRange(Message('Z', inTransaction ? "T"u8.ToArray() : "I"u8.ToArray()));
+                                await stream.WriteAsync(simpleReply.ToArray(), _stop.Token);
+                                break;
                             case 'S':
                                 /* The whole statement has been read, so the client is reading when the answer goes out. */
                                 if (Interlocked.Decrement(ref _statementsLeft) < 0)
@@ -537,7 +580,7 @@ public sealed class StoreStopNoticeTests
                                     return;
                                 }
 
-                                replies.AddRange(Message('Z', "I"u8.ToArray()));
+                                replies.AddRange(Message('Z', inTransaction ? "T"u8.ToArray() : "I"u8.ToArray()));
                                 await stream.WriteAsync(replies.ToArray(), _stop.Token);
                                 replies.Clear();
                                 break;

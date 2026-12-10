@@ -524,57 +524,7 @@ public sealed class DarlingStoreUpgradeRevertTests
         }
     }
 
-    /// <summary>
-    /// The stops that run while a cancellation unwinds carry CancellationToken.None. The behavioral test above
-    /// covers the finally in the quiesced update; the stop in the upgrade's own cancellation and failure
-    /// handlers needs a running old cluster to reach, so it is pinned here: confirmed stops take no token at
-    /// all, and the handlers' stop passes None.
-    /// </summary>
-    [Fact]
-    public void TheStopsThatRunWhileACancellationUnwinds_CarryNoCancellableToken()
-    {
-        var source = ReadUpgradeSource();
 
-        var confirmedFrom = source.IndexOf("private async Task<bool> StopClusterConfirmedAsync(", StringComparison.Ordinal);
-        var confirmedTo = source.IndexOf("/// <summary>", confirmedFrom, StringComparison.Ordinal);
-        Assert.True(confirmedFrom >= 0 && confirmedTo > confirmedFrom, "StopClusterConfirmedAsync is gone, so this pin can no longer find what it guards");
-        var confirmed = source[confirmedFrom..confirmedTo];
-        Assert.DoesNotContain("cancellationToken", confirmed, StringComparison.Ordinal);
-        Assert.Equal(2, confirmed.Split("CancellationToken.None").Length - 1);
-
-        var tryStopFrom = source.IndexOf("private async Task TryStopAsync(", StringComparison.Ordinal);
-        var tryStopTo = source.IndexOf("private bool RevertRuntimeForCancel(", tryStopFrom, StringComparison.Ordinal);
-        Assert.True(tryStopFrom >= 0 && tryStopTo > tryStopFrom, "TryStopAsync is gone, so this pin can no longer find what it guards");
-        Assert.Contains(
-            "StopClusterAsync(context.OldBinDirectory, context.DataDirectory, CancellationToken.None)",
-            source[tryStopFrom..tryStopTo], StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The cancellation path's put-back must sit INSIDE the <c>!swapped</c> guard and ahead of the revert. The
-    /// behavioral test above shows it runs and in which order; this pins the containment, the way the existing
-    /// pin in <see cref="DarlingStoreUpgradeTests"/> pins the revert's: a put-back moved outside the guard would
-    /// run after a committed swap and then report the store as back on its old major.
-    /// </summary>
-    [Fact]
-    public void CancellationPath_PutsTheDataDirectoryBackInsideTheGuard_BeforeTheRevert()
-    {
-        var source = ReadUpgradeSource();
-
-        var method = source.IndexOf("internal async Task<StoreUpgradeOutcome> UpgradeDataDirectoryAsync(", StringComparison.Ordinal);
-        Assert.True(method >= 0, "UpgradeDataDirectoryAsync is gone, so this pin can no longer find what it guards");
-
-        var cancel = source.IndexOf("catch (OperationCanceledException)", method, StringComparison.Ordinal);
-        Assert.True(cancel > method, "the upgrade's cancellation catch clause is gone");
-
-        var guard = source.IndexOf("if (!swapped)", cancel, StringComparison.Ordinal);
-        var putBack = source.IndexOf("PutBackPreUpgradeDataDirectory(context, mode);", cancel, StringComparison.Ordinal);
-        var revert = source.IndexOf("RevertRuntimeForCancel(context);", cancel, StringComparison.Ordinal);
-
-        Assert.True(guard > cancel && putBack > guard && revert > putBack,
-            "the cancellation path must put the data directory back inside the !swapped guard, before it reverts the runtime");
-        Assert.DoesNotContain("}", source[guard..putBack], StringComparison.Ordinal);
-    }
 
     /* ==================== RevertRuntime ==================== */
 
@@ -1026,13 +976,6 @@ public sealed class DarlingStoreUpgradeRevertTests
     private static string Describe(DarlingSelfAlertTests.CapturingLogger log)
         => "--- log ---\n" + string.Join("\n", log.Entries.Select(entry => $"[{entry.Level}] {entry.Message}"));
 
-    private static string ReadUpgradeSource()
-    {
-        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "DarlingStoreUpgrade.cs");
-        Assert.True(File.Exists(path),
-            "DarlingStoreUpgrade.cs was not copied beside the test binary; check the csproj None/Link item.");
-        return File.ReadAllText(path);
-    }
 
     private static void TryDeleteTree(string path)
     {

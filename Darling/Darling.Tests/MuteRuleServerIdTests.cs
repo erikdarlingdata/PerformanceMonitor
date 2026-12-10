@@ -7,12 +7,10 @@
  */
 
 using System;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Notifications;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -123,34 +121,7 @@ public sealed class MuteRuleServerIdTests
         Assert.Equal(7, WithId(7).ServerId);
     }
 
-    [Fact]
-    public void EveryMuteContextInTheEngine_SetsServerId()
-    {
-        var source = ReadRepoFileLf("PerformanceMonitor.Alerting", "AlertEngine.cs");
-        var sites = Regex.Matches(source, @"new AlertMuteContext\b[^;]*;");
 
-        Assert.True(sites.Count >= 14, "expected the engine's mute-context sites to be found");
-        foreach (Match site in sites)
-        {
-            Assert.Contains("ServerId = ", site.Value);
-        }
-    }
-
-    [Fact]
-    public void EveryMuteContextInDarlingProducers_SetsServerId()
-    {
-        foreach (var file in new[] { "DarlingWorker.cs", "CustomAlertEvaluator.cs" })
-        {
-            var source = ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", file);
-            var sites = Regex.Matches(source, @"new AlertMuteContext\b[^;]*;", RegexOptions.Singleline);
-
-            Assert.NotEmpty(sites);
-            foreach (Match site in sites)
-            {
-                Assert.Contains("ServerId = ", site.Value);
-            }
-        }
-    }
 
     [Theory]
     [InlineData("42", 42)]

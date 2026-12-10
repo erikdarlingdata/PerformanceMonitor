@@ -33,13 +33,34 @@ namespace Darling.Tests;
    live collection. */
 public sealed class ComposeQueryStoreStampExactnessLiveTests
 {
-    private static readonly (string Kind, string Key, string? Aggregate)[] Measures =
+    /* #10583: the matrix is split by measure over four classes (this one and the three below), so the CI packer can put them on
+       different legs. As one fact it ran about 7 minutes, almost all of it in the comparisons, and a class runs whole on one leg.
+       Every class arranges the same store and runs every mode, scope, filter, window and the stale arm for its own measures, and
+       the four groups together are every Query Store measure x valid aggregate. */
+    internal static readonly (string Kind, string Key, string? Aggregate)[] Executions =
     {
         ("measure", "qs_executions", "sum"), ("measure", "qs_executions", "avg"), ("measure", "qs_executions", "min"), ("measure", "qs_executions", "max"),
+    };
+
+    internal static readonly (string Kind, string Key, string? Aggregate)[] MaxDuration =
+    {
         ("measure", "qs_max_duration_us", "avg"), ("measure", "qs_max_duration_us", "min"), ("measure", "qs_max_duration_us", "max"),
+    };
+
+    internal static readonly (string Kind, string Key, string? Aggregate)[] MaxCpu =
+    {
         ("measure", "qs_max_cpu_us", "avg"), ("measure", "qs_max_cpu_us", "min"), ("measure", "qs_max_cpu_us", "max"),
+    };
+
+    internal static readonly (string Kind, string Key, string? Aggregate)[] Ratios =
+    {
         ("ratio", "qs_avg_duration_us", null), ("ratio", "qs_avg_cpu_us", null), ("ratio", "qs_total_duration_us", null), ("ratio", "qs_total_cpu_us", null),
     };
+
+    /* #10583: the comparisons one measure makes. The built arm: 2 scopes x 2 filters x 2 windows x 17 panels (1 stat, 2 bars, and
+       per each of a window's 2 buckets 1 line plus 3 groupings x includeOther off and on) x 2 candidates. The stale arm: 1 window x
+       17 panels x 2 candidates. The whole matrix (14 measures) is 4,284 comparisons, past the single fact's floor of 1,500. */
+    private const int ComparedPerMeasure = (2 * 2 * 2 * 17 * 2) + (17 * 2);
 
     private static string Panel(
         (string Kind, string Key, string? Aggregate) measure, string viz, string[]? groups, int? topN, string? bucket, bool includeOther = false, string? filters = null) =>
@@ -78,7 +99,10 @@ public sealed class ComposeQueryStoreStampExactnessLiveTests
     }
 
     [Fact]
-    public async Task TheStampRoute_EqualsTheWideRoute_ForEveryMeasureAggregateAndMode_BitForBit()
+    public Task TheStampRoute_EqualsTheWideRoute_ForEveryExecutionsAggregateAndMode_BitForBit() => RunMatrixForAsync(Executions);
+
+    /// <summary>The matrix for <paramref name="measures"/> on a store of its own (#10583: one class per measure group).</summary>
+    internal static async Task RunMatrixForAsync((string Kind, string Key, string? Aggregate)[] measures)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ComposeStampLiveSupport.BaseConnectionString), ComposeStampLiveSupport.SkipReason);
         var ct = TestContext.Current.CancellationToken;
@@ -121,7 +145,7 @@ public sealed class ComposeQueryStoreStampExactnessLiveTests
                             var withStamp = QueryStoreRankedHarness.WideContext(start, end, scope) with { QueryStoreStampThrough = through };
                             var without = QueryStoreRankedHarness.WideContext(start, end, scope);
                             var windowLabel = $"{label} window={start:HH:mm}..{end:HH:mm}";
-                            foreach (var measure in Measures)
+                            foreach (var measure in measures)
                             {
                                 counter = await CompareAsync(connection, Panel(measure, "stat", null, null, null, false, filters), withStamp, without, windowLabel, counter, ct);
                                 foreach (var group in new[] { "module_name", "query_hash" })
@@ -155,7 +179,7 @@ public sealed class ComposeQueryStoreStampExactnessLiveTests
             Assert.True(await ComposeStampLiveSupport.CountAsync(connection, "SELECT count(*) FROM collect.query_store_compose_stamp_built WHERE built_seq IS DISTINCT FROM late_seq", ct) >= 2, "the late rows must make the pairs stale");
             await RunMatrixAsync(new[] { (startA, endA, (DateTime?)throughA, new[] { "hour", "day" }) }, "stale", reduced: true);
 
-            Assert.True(counter.Compared >= 1500, $"expected the full matrix; compared {counter.Compared}");
+            Assert.True(counter.Compared >= measures.Length * ComparedPerMeasure, $"expected the full matrix for these measures; compared {counter.Compared}");
             Assert.Equal(counter.Compared, counter.StampText);
             Assert.True(counter.WithRows * 10 >= counter.Compared * 8, $"the seed must give most cases rows: {counter.WithRows} of {counter.Compared}");
             bodySucceeded = true;
@@ -165,4 +189,37 @@ public sealed class ComposeQueryStoreStampExactnessLiveTests
             await ComposeStampLiveSupport.CleanupAsync(scratch, connection, source, bodySucceeded);
         }
     }
+}
+
+/// <summary>#5582 part 3, for the max-duration aggregates: see <see cref="ComposeQueryStoreStampExactnessLiveTests"/> (#10583 split).</summary>
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test reaches DARLING_TEST_PG only to CREATE and DROP its
+   own database through ScratchPostgres and works entirely inside it, so it never touches the shared database and cannot race the
+   live collection. */
+public sealed class ComposeQueryStoreStampExactnessMaxDurationLiveTests
+{
+    [Fact]
+    public Task TheStampRoute_EqualsTheWideRoute_ForEveryMaxDurationAggregateAndMode_BitForBit() =>
+        ComposeQueryStoreStampExactnessLiveTests.RunMatrixForAsync(ComposeQueryStoreStampExactnessLiveTests.MaxDuration);
+}
+
+/// <summary>#5582 part 3, for the max-CPU aggregates: see <see cref="ComposeQueryStoreStampExactnessLiveTests"/> (#10583 split).</summary>
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test reaches DARLING_TEST_PG only to CREATE and DROP its
+   own database through ScratchPostgres and works entirely inside it, so it never touches the shared database and cannot race the
+   live collection. */
+public sealed class ComposeQueryStoreStampExactnessMaxCpuLiveTests
+{
+    [Fact]
+    public Task TheStampRoute_EqualsTheWideRoute_ForEveryMaxCpuAggregateAndMode_BitForBit() =>
+        ComposeQueryStoreStampExactnessLiveTests.RunMatrixForAsync(ComposeQueryStoreStampExactnessLiveTests.MaxCpu);
+}
+
+/// <summary>#5582 part 3, for the four ratios: see <see cref="ComposeQueryStoreStampExactnessLiveTests"/> (#10583 split).</summary>
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test reaches DARLING_TEST_PG only to CREATE and DROP its
+   own database through ScratchPostgres and works entirely inside it, so it never touches the shared database and cannot race the
+   live collection. */
+public sealed class ComposeQueryStoreStampExactnessRatioLiveTests
+{
+    [Fact]
+    public Task TheStampRoute_EqualsTheWideRoute_ForEveryRatioAndMode_BitForBit() =>
+        ComposeQueryStoreStampExactnessLiveTests.RunMatrixForAsync(ComposeQueryStoreStampExactnessLiveTests.Ratios);
 }

@@ -30,6 +30,7 @@ namespace Darling.Tests;
 /// Both texts bind on a box: the Azure text's <c>committed_target_kb</c> and <c>committed_kb</c> are in every edition's
 /// <c>sys.dm_os_sys_info</c>.</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class MemoryStatsPlanCacheTotalLiveSqlTests
 {
     private const string PlanCacheTotalSql = @"

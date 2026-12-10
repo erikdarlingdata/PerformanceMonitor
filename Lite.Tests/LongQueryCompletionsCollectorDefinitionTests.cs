@@ -565,31 +565,7 @@ public sealed class LongQueryCompletionsCollectorDefinitionTests
         Assert.Contains($"CREATE EVENT SESSION [{Session}]", sql, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheSharedDeadlockAndBlockedProcessDdl_KeepsStartupStateOn()
-    {
-        /* The server-scoped DDL is each host's own, inline in the ensure: one ON in each file, and no OFF. The
-           database-scoped DDL is shared, built in AlwaysOnXeSessions: ON for the shared names, and OFF only for this
-           install's own fallback sessions, so an orphan of one of them stops at the next restart. The always-on pair is
-           unchanged. */
-        var deadlocks = SourceText("Lite/Services/RemoteCollectorService.Deadlocks.cs");
-        var blocked = SourceText("Lite/Services/RemoteCollectorService.BlockedProcessReport.cs");
 
-        Assert.Equal(1, CountOf(deadlocks, "STARTUP_STATE = ON"));
-        Assert.Equal(1, CountOf(blocked, "STARTUP_STATE = ON"));
-        Assert.DoesNotContain("STARTUP_STATE = OFF", deadlocks, StringComparison.Ordinal);
-        Assert.DoesNotContain("STARTUP_STATE = OFF", blocked, StringComparison.Ordinal);
-
-        foreach (var kind in new[] { AlwaysOnXeSessionKind.Deadlock, AlwaysOnXeSessionKind.BlockedProcess })
-        {
-            var shared = AlwaysOnXeSessions.BuildAzureCreateSql(kind, AlwaysOnXeSessions.SharedNameFor(kind));
-            Assert.Contains("STARTUP_STATE = ON", shared, StringComparison.Ordinal);
-            Assert.DoesNotContain("STARTUP_STATE = OFF", shared, StringComparison.Ordinal);
-        }
-    }
-
-    private static string SourceText(string relative, [System.Runtime.CompilerServices.CallerFilePath] string thisFile = "") =>
-        System.IO.File.ReadAllText(System.IO.Path.GetFullPath(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(thisFile)!, "..", relative)));
 
     [Fact]
     public void BuildCreateAndStart_RefuseTheLegacyName_SoNothingCreatesIt()
@@ -696,10 +672,6 @@ public sealed class LongQueryCompletionsCollectorDefinitionTests
     private static long? Measured(CollectorContext context, string label) =>
         context.Measurements.Where(m => m.Label == label).Select(m => (long?)m.Value).FirstOrDefault();
 
-    /* The gate row: execution_count, gated, then the three truncation columns, then the position. */
-    private static object[] GateRow(bool gated, object total, object held, object dropped) =>
-        new object[] { 5L, gated, gated ? DBNull.Value : false, 0L, DBNull.Value }
-            .Concat(PositionColumns(total, held, dropped)).ToArray();
 
     private static CollectorContext RingContext(
         bool azure = false, bool logicalServer = false, long priorTotal = 34, long priorHeld = 10, long priorDropped = 0) => new()

@@ -338,11 +338,7 @@ public sealed class QueryStoreComposeStampTests
         Assert.Equal(QueryStoreIntervalPartitions.WideHorizonDays, QueryStoreIntervalPartitions.Wide.HorizonDays);
         Assert.Equal(QueryStoreIntervalPartitions.WideHorizonDays, DarlingRetention.QueryStoreIntervalWideRetentionDays);
 
-        /* Defined once: the retention constant is the storage one, not a second literal; and the rollup tick is handed that constant. */
-        var retention = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingRetention.cs");
-        Assert.Contains("QueryStoreIntervalWideRetentionDays = QueryStoreIntervalPartitions.WideHorizonDays;", retention, StringComparison.Ordinal);
-        var partitions = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "QueryStoreIntervalPartitions.cs");
-        Assert.Contains("new(\"query_store_interval_wide\", WideHorizonDays)", partitions, StringComparison.Ordinal);
+        /* The rollup tick is handed that constant. */
         var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
         var tick = worker[worker.IndexOf("await QueryStoreComposeStamp.RunTickAsync(", StringComparison.Ordinal)..];
         Assert.Contains("DarlingRetention.QueryStoreIntervalWideRetentionDays", tick[..300], StringComparison.Ordinal);

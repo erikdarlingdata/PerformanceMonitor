@@ -137,14 +137,17 @@ public sealed class DarlingMcpInstructionsServedGroupsTests
 
     /// <summary>The legacy token's settings paragraph says the mute rule tools write with no <c>agent_action</c> inside the sentence
     /// that names <c>mcp.allowInvestigations</c>, tied to it with the setting, never as a sentence of its own that a client holding
-    /// the writes arm could read as describing its session. While <c>mcp.allowAgentMuteRules</c> is off no sentence names it.</summary>
+    /// the writes arm could read as describing its session. While <c>mcp.allowAgentMuteRules</c> is off no sentence says it, and the one
+    /// sentence that names the setting says the change window tools refuse (#10130), inside the investigations sentence as well.</summary>
     private static void AssertTheMuteClaimIsTiedToTheInvestigationsSentence(Served served, bool agentMuteRules)
     {
         var naming = Sentences(served.Paragraph).Where(s => s.Contains(DarlingMcpAgentMuteDirect.SettingName, StringComparison.Ordinal)).ToArray();
         if (!agentMuteRules)
         {
-            Assert.Empty(naming);
             Assert.DoesNotContain("without an agent_action", served.Paragraph, StringComparison.Ordinal);
+            var refusal = Assert.Single(naming);
+            Assert.Contains(DarlingMcpWritePolicy.InvestigationsSetting, refusal, StringComparison.Ordinal);
+            Assert.All(DarlingMcpWritePolicy.ChangeWindowTools, tool => Assert.True(Names(refusal, tool), $"{tool} is not named in the sentence that names the setting"));
             return;
         }
 
@@ -180,7 +183,7 @@ public sealed class DarlingMcpInstructionsServedGroupsTests
         Assert.NotEmpty(ArmActionTools);
         Assert.Contains(CountedActions(ArmActionTools.Length), served.Paragraph, StringComparison.Ordinal);
         Assert.Contains("agent_action", served.Paragraph, StringComparison.Ordinal);
-        Assert.Equal(agentMuteRules, served.Instructions.Contains(DarlingMcpAgentMuteDirect.SettingName, StringComparison.Ordinal));
+        Assert.Equal(agentMuteRules, served.Instructions.Contains("without an agent_action", StringComparison.Ordinal));
         AssertTheMuteClaimIsTiedToTheInvestigationsSentence(served, agentMuteRules);
     }
 
@@ -222,14 +225,15 @@ public sealed class DarlingMcpInstructionsServedGroupsTests
 
         Assert.Equal(servedOn.Tools.Order(StringComparer.Ordinal), servedOff.Tools.Order(StringComparer.Ordinal));
         AssertTheLegacyParagraphNamesEveryGroupServed(servedOff);
-        Assert.DoesNotContain(DarlingMcpAgentMuteDirect.SettingName, servedOff.Instructions, StringComparison.Ordinal);
+        Assert.DoesNotContain("without an agent_action", servedOff.Instructions, StringComparison.Ordinal);
 
-        /* The two paragraphs differ by one sentence: the one that names the setting and says the mute rule tools need no agent_action. */
-        Assert.Empty(Sentences(servedOff.Paragraph).Except(Sentences(servedOn.Paragraph), StringComparer.Ordinal));
-        var sentence = Assert.Single(Sentences(servedOn.Paragraph).Except(Sentences(servedOff.Paragraph), StringComparer.Ordinal));
-        Assert.Contains(DarlingMcpAgentMuteDirect.SettingName, sentence, StringComparison.Ordinal);
-        Assert.Contains("agent_action", sentence, StringComparison.Ordinal);
-        Assert.Contains("mute", sentence, StringComparison.Ordinal);
+        /* The sentence that says the mute rule tools need no agent_action is only in the paragraph with the setting on. The one sentence
+           only the off paragraph has is the change window tools' (#10130): the setting is off, so they are served and refuse. */
+        var offOnly = Assert.Single(Sentences(servedOff.Paragraph).Except(Sentences(servedOn.Paragraph), StringComparer.Ordinal));
+        Assert.Contains(DarlingMcpAgentMuteDirect.SettingName, offOnly, StringComparison.Ordinal);
+        Assert.All(DarlingMcpWritePolicy.ChangeWindowTools, tool => Assert.True(Names(offOnly, tool), $"{tool} is not named in {offOnly}"));
+        Assert.Single(Sentences(servedOn.Paragraph).Except(Sentences(servedOff.Paragraph), StringComparer.Ordinal),
+            s => s.Contains("without an agent_action", StringComparison.Ordinal));
     }
 
     /// <summary>The writes arm serves the write tools, the server admin tools with their own setting, and no investigation tool. Its
@@ -282,8 +286,8 @@ public sealed class DarlingMcpInstructionsServedGroupsTests
         Assert.All(agent.Investigation, tool => Assert.True(Names(agent.Paragraph, tool), $"{tool} is served and not named: {agent.Paragraph}"));
         Assert.Contains(CountedActions(agent.AgentActions.Length), agent.Paragraph, StringComparison.Ordinal);
         Assert.Contains("agent_action", agent.Paragraph, StringComparison.Ordinal);
-        Assert.Equal(agentMuteRules, agent.Paragraph.Contains(DarlingMcpAgentMuteDirect.SettingName, StringComparison.Ordinal));
-        Assert.Equal(agentMuteRules, agent.Instructions.Contains(DarlingMcpAgentMuteDirect.SettingName, StringComparison.Ordinal));
+        Assert.Equal(agentMuteRules, agent.Paragraph.Contains("without an agent_action", StringComparison.Ordinal));
+        Assert.Equal(agentMuteRules, agent.Instructions.Contains("without an agent_action", StringComparison.Ordinal));
         Assert.DoesNotContain(DarlingMcpWritePolicy.WritesSetting, agent.Paragraph, StringComparison.Ordinal);
 
         /* The operator: the write tools as plain writes, so no agent_action, no mute rule sentence and no investigation tool. */

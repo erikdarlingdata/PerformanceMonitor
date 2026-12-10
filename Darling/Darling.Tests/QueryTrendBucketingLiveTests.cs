@@ -275,7 +275,7 @@ public sealed class QueryTrendBucketingLiveTests
         try
         {
             /* Three whole days of one collection an hour, ten days back: past the raw tier's four days, inside the 90-day reach. */
-            var day0 = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-10), DateTimeKind.Unspecified);
+            var day0 = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-10), DateTimeKind.Unspecified);
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
                       delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, total_logical_reads, min_dop, max_dop,

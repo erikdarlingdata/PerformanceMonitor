@@ -34,6 +34,9 @@ public sealed class PgOwnErrorsNotInTargetLogLiveTests
     private const string Database = "pm6888_target";
     private const string Monitor = "pm6888_monitor";
 
+    /* The monitoring login has a password, so the connect works on a store that authenticates by password as well as under trust (#11165). */
+    private const string RolePassword = "pm6888-monitor-pw";
+
     [Fact]
     public async Task MissingExtension_IsRecordedWithoutSendingTheQuery_AndLeavesNoErrorInTheServerLog()
     {
@@ -170,12 +173,12 @@ public sealed class PgOwnErrorsNotInTargetLogLiveTests
         var ct = TestContext.Current.CancellationToken;
         var admin = new NpgsqlConnectionStringBuilder(adminConnectionString) { Pooling = false };
         var target = new NpgsqlConnectionStringBuilder(admin.ConnectionString) { Database = Database };
-        var monitor = new NpgsqlConnectionStringBuilder(target.ConnectionString) { Username = Monitor, Password = null, Pooling = false };
+        var monitor = new NpgsqlConnectionStringBuilder(target.ConnectionString) { Username = Monitor, Password = RolePassword, Pooling = false };
         var bodySucceeded = false;
         try
         {
             await ResetAsync(admin.ConnectionString, ct);
-            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Monitor} LOGIN; GRANT pg_monitor TO {Monitor}", ct);
+            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Monitor} LOGIN PASSWORD '{RolePassword}'; GRANT pg_monitor TO {Monitor}", ct);
             await ExecAsync(admin.ConnectionString, $"CREATE DATABASE {Database}", ct);
             var log = await ServerLog.OpenAsync(admin.ConnectionString, ct);
 
@@ -226,12 +229,12 @@ public sealed class PgOwnErrorsNotInTargetLogLiveTests
         var ct = TestContext.Current.CancellationToken;
         var admin = new NpgsqlConnectionStringBuilder(adminConnectionString) { Pooling = false };
         var target = new NpgsqlConnectionStringBuilder(admin.ConnectionString) { Database = Database };
-        var monitor = new NpgsqlConnectionStringBuilder(target.ConnectionString) { Username = Monitor, Password = null, Pooling = false };
+        var monitor = new NpgsqlConnectionStringBuilder(target.ConnectionString) { Username = Monitor, Password = RolePassword, Pooling = false };
         var bodySucceeded = false;
         try
         {
             await ResetAsync(admin.ConnectionString, ct);
-            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Monitor} LOGIN; GRANT pg_monitor TO {Monitor}", ct);
+            await ExecAsync(admin.ConnectionString, $"CREATE ROLE {Monitor} LOGIN PASSWORD '{RolePassword}'; GRANT pg_monitor TO {Monitor}", ct);
             await ExecAsync(admin.ConnectionString, $"CREATE DATABASE {Database}", ct);
             var log = await ServerLog.OpenAsync(admin.ConnectionString, ct);
 

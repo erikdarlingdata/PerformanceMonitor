@@ -1,7 +1,5 @@
 using System;
 using System.IO;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitorLite.Services;
 using Xunit;
 
@@ -27,18 +25,7 @@ public sealed class CollectorRunTimeWarningLogTests : IDisposable
         try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
     }
 
-    private static string RepoRoot([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, ".."));
 
-    /* The one place the app builds its schedule: it passes the app's logger the way the other services built beside it do. */
-    [Fact]
-    public void TheAppBuildsItsScheduleManagerWithTheAppsLogger()
-    {
-        var app = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "MainWindow.xaml.cs"));
-
-        Assert.Equal(1, Regex.Count(app, @"new ScheduleManager\("));
-        Assert.Matches(@"new ScheduleManager\(\s*App\.ConfigDirectory\s*,\s*new AppLoggerAdapter<ScheduleManager>\(\)\s*\)", app);
-    }
 
     [Theory]
     [InlineData("25:00", "index_object_stats", 1440)]

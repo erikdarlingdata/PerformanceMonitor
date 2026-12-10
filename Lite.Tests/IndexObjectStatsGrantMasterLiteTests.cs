@@ -1,0 +1,165 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor Lite.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Models;
+using PerformanceMonitorLite.Services;
+using PerformanceMonitorLite.Tests;
+using Xunit;
+
+namespace Lite.Tests;
+
+/// <summary>
+/// #10202: a logical server lists master beside its user databases, and index_object_stats reads master too. master holds no user
+/// objects there, so whether the monitoring user has VIEW DEFINITION in master says nothing about the monitored data. These run the
+/// definition runner's real per-database loop with each database's answer faked: a user database that holds the grant while master
+/// does not is a success with no note, every user database lacking the grant is PERMISSIONS whatever master answers, and a partial
+/// loss names only the user databases that lack it.
+/// </summary>
+public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
+{
+    private readonly List<DuckDbInitializer> _initializers = [];
+    private readonly string _tempDir;
+
+    public IndexObjectStatsGrantMasterLiteTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), "LiteTests_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(Path.Combine(_tempDir, "config"));
+    }
+
+    public void Dispose()
+    {
+        foreach (var initializer in _initializers)
+        {
+            initializer.Dispose();
+        }
+
+        try
+        {
+            Directory.Delete(_tempDir, recursive: true);
+        }
+        catch (IOException)
+        {
+            /* temp dir */
+        }
+    }
+
+    /// <summary>The batch an Azure database answers: the index rows (none, or one row), then the grant probe.</summary>
+    private static DataTableReader Batch(string answer, string database)
+    {
+        var set = new DataSet();
+        var rows = set.Tables.Add("rows");
+        for (var i = 0; i < 60; i++)
+        {
+            rows.Columns.Add("c" + i, typeof(object));
+        }
+
+        if (answer == "rows")
+        {
+            var row = new object[60];
+            Array.Fill(row, DBNull.Value);
+            row[1] = database;
+            row[2] = 5;
+            row[3] = "dbo";
+            row[4] = 100;
+            row[5] = "Posts";
+            row[6] = 1;
+            rows.Rows.Add(row);
+        }
+
+        var probe = set.Tables.Add("probe");
+        probe.Columns.Add("has_view_definition", typeof(int));
+        probe.Columns.Add("database_user", typeof(string));
+        probe.Columns.Add("database_name", typeof(string));
+        probe.Columns.Add("login_name", typeof(string));
+        probe.Rows.Add(answer == "lack" ? 0 : 1, "monitor_user", database, "monitor_login");
+        return set.CreateDataReader();
+    }
+
+    private async Task<(RemoteCollectorService Service, ServerConnection Server, int ServerId)> BuildAsync(Dictionary<string, string> answers)
+    {
+        var duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "test.duckdb"));
+        _initializers.Add(duckDb);
+        await duckDb.InitializeFromTemplateAsync();
+
+        var configDir = Path.Combine(_tempDir, "config");
+        var serverManager = new ServerManager(configDir);
+        var server = new ServerConnection { ServerName = "azure-grant-test", DisplayName = "azure-grant-test" };
+        serverManager.AddServer(server);
+        serverManager.GetConnectionStatus(server.Id).SqlEngineEdition = 5;
+
+        var service = new RemoteCollectorService(duckDb, serverManager, new ScheduleManager(configDir));
+        service.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(answers.Keys.ToList());
+        service.AzureDatabaseReaderOverrideForTests = (database, _) => Batch(answers[database], database);
+        return (service, server, RemoteCollectorService.GetServerId(server));
+    }
+
+    /* Master is listed first, as a real server lists it. */
+
+    [Fact]
+    public async Task UserDatabasesHoldTheGrant_AndMasterDoesNot_IsASuccessWithNoNote()
+    {
+        var (service, server, serverId) = await BuildAsync(new()
+        {
+            ["master"] = "lack",
+            ["alpha"] = "grant",
+            ["zeta"] = "grant",
+        });
+
+        var written = await service.RunCollectorDefinitionAsync(IndexObjectStatsCollector.Instance, server, CancellationToken.None);
+
+        Assert.Equal(0, written);
+        Assert.Null(service.TelemetryFor(serverId).Note);
+    }
+
+    [Theory]
+    [InlineData("grant")]
+    [InlineData("lack")]
+    public async Task EveryUserDatabaseLacksTheGrant_IsRaisedWhateverMasterAnswers(string masterAnswer)
+    {
+        var (service, server, _) = await BuildAsync(new()
+        {
+            ["master"] = masterAnswer,
+            ["alpha"] = "lack",
+            ["zeta"] = "lack",
+        });
+
+        var ex = await Assert.ThrowsAsync<AzureDatabaseGrantMissingException>(
+            () => service.RunCollectorDefinitionAsync(IndexObjectStatsCollector.Instance, server, CancellationToken.None));
+
+        Assert.NotEqual("master", ex.DatabaseName);
+    }
+
+    [Fact]
+    public async Task SomeUserDatabasesLackTheGrant_KeepTheRows_AndTheNoteNamesOnlyThem()
+    {
+        var (service, server, serverId) = await BuildAsync(new()
+        {
+            ["master"] = "lack",
+            ["alpha"] = "rows",
+            ["zeta"] = "lack",
+        });
+
+        var written = await service.RunCollectorDefinitionAsync(IndexObjectStatsCollector.Instance, server, CancellationToken.None);
+
+        Assert.Equal(1, written);
+        var note = service.TelemetryFor(serverId).Note;
+        Assert.NotNull(note);
+        Assert.Contains("zeta", note!, StringComparison.Ordinal);
+        Assert.DoesNotContain("master", note!.Split("first error")[0], StringComparison.Ordinal);
+        Assert.Contains("1 of 2", note!, StringComparison.Ordinal);
+    }
+}

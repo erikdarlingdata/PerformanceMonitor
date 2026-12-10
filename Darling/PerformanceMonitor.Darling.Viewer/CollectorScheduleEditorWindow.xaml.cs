@@ -16,6 +16,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -71,6 +72,39 @@ public partial class CollectorScheduleEditorWindow : Window
     /// <summary>True when the user saved changes (the caller then re-reads if it cares).</summary>
     public bool Saved { get; private set; }
 
+    /* #11044: the Save's re-read is cancelled when the window closes, and a Save whose window closed during it writes nothing. */
+    private readonly CancellationTokenSource _closing = new();
+    private bool _closed;
+
+    /// <summary>The Save's re-read of the schedule rows (#11044), the store's read unless a test sets it.</summary>
+    internal Func<CancellationToken, Task<List<CollectorScheduleRow>>> ReadSchedulesForSave { get; set; }
+
+    /// <summary>The Save's re-read of the run times (#11130), the store's read unless a test sets it.</summary>
+    internal Func<CancellationToken, Task<List<CollectorRunTimeRow>>> ReadRunTimesForSave { get; set; }
+
+    /// <summary>The Save's write (scope, rows, run-time changes, clear the scope's run times), the store's unless a test sets it.</summary>
+    internal Func<int?, IEnumerable<CollectorScheduleRow>, IReadOnlyList<CollectorRunTimeChange>, bool, Task> WriteSchedules { get; set; }
+
+    /// <summary>The window's read of the schedule rows (at open and after "Apply Default to All Servers"), the store's read unless a test sets it.</summary>
+    internal Func<Task<List<CollectorScheduleRow>>> ReadSchedules { get; set; }
+
+    /// <summary>The window's read of the run times (at open and after "Apply Default to All Servers"), the store's read unless a test sets it.</summary>
+    internal Func<Task<List<CollectorRunTimeRow>>> ReadRunTimes { get; set; }
+
+    /// <summary>"Apply Default to All Servers"'s one write (every server's schedule rows and run times), the store's unless a test sets it.</summary>
+    internal Func<Task<CollectorScheduleResetCounts>> ResetAllServerSchedules { get; set; }
+
+    /// <summary>How "Reset to Defaults" and "Apply Default to All Servers" ask to go on (text, caption, icon), a Yes/No message box unless a test sets it.</summary>
+    internal Func<string, string, MessageBoxImage, MessageBoxResult> AskYesNo { get; set; } =
+        static (text, caption, image) => MessageBox.Show(text, caption, MessageBoxButton.YesNo, image);
+
+    /// <summary>How the Save and "Apply Default to All Servers" show a refusal or an error (text, caption, icon), a message box unless a test sets it.</summary>
+    internal Action<string, string, MessageBoxImage> ShowSaveMessage { get; set; } =
+        static (text, caption, image) => MessageBox.Show(text, caption, MessageBoxButton.OK, image);
+
+    /// <summary>How long the Save's re-read may take before the Save is refused (#11044).</summary>
+    internal TimeSpan SaveReReadBound { get; set; } = TimeSpan.FromSeconds(30);
+
     public CollectorScheduleEditorWindow(ViewerDataService dataService, IReadOnlyList<DarlingServer> servers)
     {
         ArgumentNullException.ThrowIfNull(dataService);
@@ -79,8 +113,20 @@ public partial class CollectorScheduleEditorWindow : Window
         InitializeComponent();
         _dataService = dataService;
         _servers = servers;
+        ReadSchedules = () => _dataService.GetCollectorSchedulesAsync();
+        ReadRunTimes = () => _dataService.GetCollectorRunTimesAsync();
+        ResetAllServerSchedules = () => _dataService.ResetAllServerSchedulesAsync();
+        ReadSchedulesForSave = cancellationToken => _dataService.GetCollectorSchedulesAsync(cancellationToken);
+        ReadRunTimesForSave = cancellationToken => _dataService.GetCollectorRunTimesAsync(cancellationToken);
+        WriteSchedules = (serverId, rows, runTimeChanges, clearRunTimes) =>
+            _dataService.SaveCollectorScheduleAsync(serverId, rows, runTimeChanges, clearRunTimes);
 
         Loaded += OnLoaded;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _closing.Cancel();
+        };
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
@@ -105,6 +151,13 @@ public partial class CollectorScheduleEditorWindow : Window
             $" Delta collectors ({string.Join(", ", deltaNames)}) accept at most {CollectorDeltaCalculator.MaxDeltaFrequencyMinutes} minutes: " +
             $"past the {CollectorDeltaCalculator.DefaultMaxGapSeconds / 60}-minute delta gap policy every reading would be discarded as stale and recorded as zero.";
 
+        /* #11043: the collectors whose raw rows the anomaly baselines read keep at least the baseline window, so the hint names them. */
+        var baselineNames = CollectorSchedulePresets.BuildDefaultSchedule()
+            .Where(s => CollectorScheduleBounds.RetentionFloorDays(s.Name) > 1)
+            .Select(s => s.Name);
+        FooterHintText.Text +=
+            $" Keep (days) is at least {BaselineMath.BaselineWindowDays} for {string.Join(", ", baselineNames)}: the anomaly baselines read {BaselineMath.BaselineWindowDays} days of their rows, so a lower value is refused.";
+
         await ReloadSchedulesAsync();
         await ReloadRunTimesAsync();
 
@@ -125,7 +178,7 @@ public partial class CollectorScheduleEditorWindow : Window
     {
         try
         {
-            _allOverrides = await _dataService.GetCollectorSchedulesAsync();
+            _allOverrides = await ReadSchedules();
             _scheduleReadWarning = "";
         }
         catch (Exception ex)
@@ -146,7 +199,7 @@ public partial class CollectorScheduleEditorWindow : Window
     {
         try
         {
-            _runTimes = await _dataService.GetCollectorRunTimesAsync();
+            _runTimes = await ReadRunTimes();
             _runTimeReadWarning = "";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -161,7 +214,7 @@ public partial class CollectorScheduleEditorWindow : Window
     private void ShowStatus(string text) =>
         StatusText.Text = string.Join(" ", new[] { _scheduleReadWarning, _runTimeReadWarning, text }.Where(t => t.Length > 0));
 
-    private void PopulateScopeCombos()
+    internal void PopulateScopeCombos()
     {
         ScopeCombo.Items.Clear();
         ScopeCombo.Items.Add(new ComboBoxItem { Content = "All servers (default schedule)", Tag = null });
@@ -295,7 +348,7 @@ public partial class CollectorScheduleEditorWindow : Window
         {
             RunAtDetailText.Text = $"{item.Name}: " + CollectorScheduleRunAtText.Describe(
                 item.Name, item.RunAtText, item.FrequencyMinutes, _scopeServerId, fleetRunAt,
-                _scopeClock, _scopeIsAzureSqlDatabase, DateTime.UtcNow, usesDefaultSchedule: usesDefaultSchedule);
+                _scopeClock, _scopeIsAzureSqlDatabase, DateTime.UtcNow, usesDefaultSchedule: usesDefaultSchedule, scheduleRows: _allOverrides);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or FormatException)
         {
@@ -456,9 +509,9 @@ public partial class CollectorScheduleEditorWindow : Window
 
     private void ResetDefaults_Click(object sender, RoutedEventArgs e)
     {
-        var result = MessageBox.Show(
+        var result = AskYesNo(
             "Replace the current values with the built-in default frequencies and retention, and clear every run time?",
-            "Reset to Defaults", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            "Reset to Defaults", MessageBoxImage.Question);
 
         if (result != MessageBoxResult.Yes)
         {
@@ -499,18 +552,24 @@ public partial class CollectorScheduleEditorWindow : Window
         /* Flush any in-progress cell edit into the bound items before we read them. */
         ScheduleGrid.CommitEdit(DataGridEditingUnit.Row, true);
 
-        var usesDefault = _scopeServerId is not null && UseDefaultCheckBox.IsChecked == true;
+        /* #11044: every value the Save uses is taken here, before the re-read's await, and the scope, the preset and the grid are
+           disabled while it runs, so a scope picked during the re-read never receives the plan of the scope the Save started on. */
+        var scopeServerId = _scopeServerId;
+        var usesDefault = scopeServerId is not null && UseDefaultCheckBox.IsChecked == true;
+        var editing = _editing;
+        var runTimes = _runTimes;
+        var resetToDefaults = _resetToDefaults;
+        var schedulesRead = SchedulesRead;
+        var runTimesRead = RunTimesRead;
+        var scheduleRows = _allOverrides;
 
-        if (!usesDefault && !CollectorScheduleOverlay.ValidateSchedule(_editing, out var error))
-        {
-            /* #6768: the refusal names a collector that the filter may be hiding, so show every row. */
-            FilterBox.Clear();
-            DisabledOnlyCheckBox.IsChecked = false;
-            MessageBox.Show(error, "Collector Schedules", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
-
+        var scopeWasEnabled = ScopeCombo.IsEnabled;
+        var presetWasEnabled = PresetCombo.IsEnabled;
+        var gridWasEnabled = ScheduleGrid.IsEnabled;
         SaveButton.IsEnabled = false;
+        ScopeCombo.IsEnabled = false;
+        PresetCombo.IsEnabled = false;
+        ScheduleGrid.IsEnabled = false;
         try
         {
             /* #4938: the run times go to their own table, each change a statement of its own and never through the
@@ -523,34 +582,50 @@ public partial class CollectorScheduleEditorWindow : Window
                worked out against an empty scope: no delete for a "Use default" cell, and an insert for every time the grid holds.
                No successful read, no write: after a failed run-time read the plan carries no run-time change and no clear, and
                after a failed schedule read the Save is refused (CollectorScheduleOverlay.BuildSavePlan). */
-            var plan = CollectorScheduleOverlay.BuildSavePlan(
-                _editing, _runTimes, _scopeServerId, usesDefault, _resetToDefaults, schedulesRead: SchedulesRead, runTimesRead: RunTimesRead);
-            if (plan.Refusal is string refusal)
+            /* #11044, #11130: the schedule rows, and the run times when the plan writes one, are read again first, and a Save is
+               refused when the rows it writes changed since this window read them (the fleet rows under a server's own rows too), so
+               it never overwrites another session's change or is judged on rows that are no longer stored. */
+            var plan = await CollectorScheduleOverlay.PlanSaveAsync(
+                editing, runTimes, scopeServerId, usesDefault, resetToDefaults, schedulesRead, runTimesRead,
+                scheduleRows, ReadSchedulesForSave, ReadRunTimesForSave, SaveReReadBound, _closing.Token);
+            if (_closed)
             {
-                MessageBox.Show(refusal, "Collector Schedules", MessageBoxButton.OK, MessageBoxImage.Warning);
+                /* The window closed during the re-read: nothing is saved and nothing is shown. */
                 return;
             }
 
-            await _dataService.SaveCollectorScheduleAsync(_scopeServerId, plan.Rows, plan.RunTimeChanges, plan.ClearRunTimes);
+            if (plan.Refusal is string refusal)
+            {
+                /* #6768: a refusal can name a collector that the filter may be hiding, so show every row. */
+                FilterBox.Clear();
+                DisabledOnlyCheckBox.IsChecked = false;
+                ShowSaveMessage(refusal, "Collector Schedules", MessageBoxImage.Warning);
+                return;
+            }
+
+            await WriteSchedules(scopeServerId, plan.Rows, plan.RunTimeChanges, plan.ClearRunTimes);
 
             Saved = true;
             Close();
         }
         catch (ViewerReadOnlyException ex)
         {
-            MessageBox.Show(ex.Message, "Read-only connection", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ShowSaveMessage(ex.Message, "Read-only connection", MessageBoxImage.Warning);
         }
         catch (ViewerSchemaSkewException ex)
         {
-            MessageBox.Show(ex.Message, "Store out of date", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ShowSaveMessage(ex.Message, "Store out of date", MessageBoxImage.Warning);
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"Could not save the collector schedules:\n\n{ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            ShowSaveMessage($"Could not save the collector schedules:\n\n{ex.Message}", "Error", MessageBoxImage.Error);
         }
         finally
         {
             SaveButton.IsEnabled = !_dataService.IsReadOnly;
+            ScopeCombo.IsEnabled = scopeWasEnabled;
+            PresetCombo.IsEnabled = presetWasEnabled;
+            ScheduleGrid.IsEnabled = gridWasEnabled;
         }
     }
 
@@ -568,11 +643,11 @@ public partial class CollectorScheduleEditorWindow : Window
             return;
         }
 
-        var result = MessageBox.Show(
+        var result = AskYesNo(
             "Reset EVERY server to the fleet-wide default schedule?\n\n" +
             "This removes all per-server schedule overrides and run times; the fleet-wide default schedule and run times are not changed. " +
             "This can't be undone.",
-            "Apply Default to All Servers", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            "Apply Default to All Servers", MessageBoxImage.Warning);
 
         if (result != MessageBoxResult.Yes)
         {
@@ -584,7 +659,7 @@ public partial class CollectorScheduleEditorWindow : Window
         {
             /* #4938: a server's run time is part of its override, so this one call deletes every server's schedule rows and
                run times together, in one transaction. */
-            var removed = await _dataService.ResetAllServerSchedulesAsync();
+            var removed = await ResetAllServerSchedules();
             Saved = true;
 
             /* Re-read the overrides so the editor reflects the reset (every per-server row is now gone) and
@@ -598,15 +673,15 @@ public partial class CollectorScheduleEditorWindow : Window
         }
         catch (ViewerReadOnlyException ex)
         {
-            MessageBox.Show(ex.Message, "Read-only connection", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ShowSaveMessage(ex.Message, "Read-only connection", MessageBoxImage.Warning);
         }
         catch (ViewerSchemaSkewException ex)
         {
-            MessageBox.Show(ex.Message, "Store out of date", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ShowSaveMessage(ex.Message, "Store out of date", MessageBoxImage.Warning);
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"Could not reset the schedules:\n\n{ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            ShowSaveMessage($"Could not reset the schedules:\n\n{ex.Message}", "Error", MessageBoxImage.Error);
         }
         finally
         {

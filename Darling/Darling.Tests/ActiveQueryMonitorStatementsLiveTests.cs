@@ -34,8 +34,13 @@ public sealed class ActiveQueryMonitorStatementsLiveTests
     private const string Skip = "Set DARLING_TEST_PG to a Postgres connection string to run the live active-query monitor-statement test.";
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    /// <summary>One capture a minute for each program name, newest first, so the snapshot list holds one row per name.</summary>
-    private static async Task<DateTime> SeedAsync(string cs, string?[] apps, CancellationToken ct)
+    /// <summary>
+    /// One capture a minute for each program name, newest first, so the snapshot list holds one row per name. <paramref name="oneInstant"/> puts
+    /// every row at the newest capture's time instead (#10391): a test that would otherwise UPDATE the rows to one time seeds them there, because
+    /// the table is a TimescaleDB hypertable with daily chunks and an UPDATE that moves a row into another chunk is refused (23514). Seeded a few
+    /// minutes after 00:00 UTC, the minute-apart rows straddle midnight and that UPDATE moved them.
+    /// </summary>
+    private static async Task<DateTime> SeedAsync(string cs, string?[] apps, CancellationToken ct, bool logRun = false, bool oneInstant = false)
     {
         using var connection = new NpgsqlConnection(cs);
         await connection.OpenAsync(ct);
@@ -49,8 +54,18 @@ public sealed class ActiveQueryMonitorStatementsLiveTests
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 @"INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, elapsed_time_formatted, query_text, status, blocking_session_id, wait_type, wait_time_ms, cpu_time_ms, total_elapsed_time_ms, reads, writes, logical_reads, granted_query_memory_gb, transaction_isolation_level, dop, parallel_worker_count, login_name, host_name, program_name, open_transaction_count, request_id)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)",
-                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddMinutes(-2 - i)), ServerId, ServerName, 60 + i, "AppDb", "00 00:00:05.000",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddMinutes(oneInstant ? -2 : -2 - i)), ServerId, ServerName, 60 + i, "AppDb", "00 00:00:05.000",
                 "SELECT " + i, "running", 0, null, 0L, 1000L, 1000L, 100L, 0L, 2000L, 0.5m, "Read Committed", 1, 0, "sa", "APP01", (object?)apps[i] ?? DBNull.Value, 1, 0);
+        }
+
+        if (logRun)
+        {
+            /* #10204: a collector that wrote rows logged its run (a read that finds nothing from a collector with no logged run answers
+               unavailable), so a fixture standing for a server whose collector ran seeds the run too. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                  VALUES ($1, $2, $3, 'query_snapshots', $4, 12, 'SUCCESS', $5)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(end.AddMinutes(-1)), apps.Length);
         }
 
         return end;
@@ -59,7 +74,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand(
-            $"DELETE FROM collect.query_snapshots WHERE server_id = {ServerId}; DELETE FROM collect.servers WHERE server_id = {ServerId};", connection);
+            $"DELETE FROM collect.query_snapshots WHERE server_id = {ServerId}; DELETE FROM collect.collection_log WHERE server_id = {ServerId}; DELETE FROM collect.servers WHERE server_id = {ServerId};", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 
@@ -130,12 +145,13 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
             {
                 "PerformanceMonitorDarling", "PerformanceMonitorLite", "PerformanceMonitorDarling-Remediation",
                 "MyPerformanceMonitorTool", "Orders.Api", null,
-            }, ct);
+            }, ct, oneInstant: true);
             using (var connection = new NpgsqlConnection(cs))
             {
                 await connection.OpenAsync(ct);
+                /* #10391: the rows are seeded at one instant, so this UPDATE leaves collection_time alone and no row changes chunk. */
                 await DarlingMcpTestData.ExecAsync(connection, ct,
-                    $"UPDATE collect.query_snapshots SET query_hash = '0xABC', wait_type = 'LCK_M_X', total_elapsed_time_ms = 600000, session_id = session_id + 60, collection_time = (SELECT MAX(collection_time) FROM collect.query_snapshots WHERE server_id = {ServerId}) WHERE server_id = {ServerId}");
+                    $"UPDATE collect.query_snapshots SET query_hash = '0xABC', wait_type = 'LCK_M_X', total_elapsed_time_ms = 600000, session_id = session_id + 60 WHERE server_id = {ServerId}");
             }
 
             var start = end.AddHours(-1);
@@ -240,7 +256,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
         var bodySucceeded = false;
         try
         {
-            await SeedAsync(cs!, new string?[] { "PerformanceMonitorDarling" }, ct);
+            await SeedAsync(cs!, new string?[] { "PerformanceMonitorDarling" }, ct, logRun: true);
 
             using var def = JsonDocument.Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, 24, cancellationToken: ct));
             Assert.Equal("empty", def.RootElement.GetProperty("status").GetString());

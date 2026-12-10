@@ -34,6 +34,11 @@ public static class ExtensionsNotOffered
     /// fact (<c>pg_available_extensions</c>), so every database row of one capture agrees. $1 extension names, $2 lookback start,
     /// $3 server id or NULL for every server.
     /// </summary>
+    /// <remarks>
+    /// #10420: the outer scan repeats the subquery's three predicates (extension, lookback, server). Without its own bound the outer
+    /// <c>pg_extension_availability</c> scan read every chunk just to hash-join the few rows the subquery keeps. The rows are the same,
+    /// because the join keeps only outer rows the subquery already selected, and each of those passes all three predicates.
+    /// </remarks>
     public const string Sql = @"
 SELECT a.server_id, a.extension_name
 FROM pg_extension_availability AS a
@@ -48,6 +53,9 @@ JOIN (
   ON  l.server_id = a.server_id
   AND l.extension_name = a.extension_name
   AND l.newest = a.collection_time
+WHERE a.collection_time >= $2
+  AND a.extension_name = ANY($1)
+  AND ($3::integer IS NULL OR a.server_id = $3)
 GROUP BY a.server_id, a.extension_name
 HAVING count(*) FILTER (WHERE a.state IS DISTINCT FROM 'absent') = 0";
 

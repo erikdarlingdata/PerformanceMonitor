@@ -69,12 +69,8 @@ public sealed class OfflineServerStatusTextTests
                 host.UpdateLayout();
             }
 
-            var one = new FormattedText("Xg", CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-                new Typeface(status.FontFamily, status.FontStyle, status.FontWeight, status.FontStretch), status.FontSize, Brushes.Black,
-                VisualTreeHelper.GetDpi(status).PixelsPerDip);
-            var full = new FormattedText(status.Text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-                new Typeface(status.FontFamily, status.FontStyle, status.FontWeight, status.FontStretch), status.FontSize, Brushes.Black,
-                VisualTreeHelper.GetDpi(status).PixelsPerDip);
+            var one = Measure(status, "Xg");
+            var full = Measure(status, status.Text);
             return (full.WidthIncludingTrailingWhitespace, status.ActualWidth, status.TextTrimming, status.ActualHeight / one.Height, column.ActualWidth);
         });
 
@@ -83,6 +79,310 @@ public sealed class OfflineServerStatusTextTests
             $"\"{text}\" needs {natural:F0} but the status bar gives it {actual:F0} at 900x600 with the sidebar open ({trimming}), so it is cut");
         Assert.True(lines < 1.5, $"the status text is {lines:F1} lines high");
     }
+
+    /// <summary>
+    /// #10317: the status shows whole when its text and the four counters measure wider than the bar holds side by side, which is
+    /// what a longer server name or larger text does at 900x600 with the sidebar open. The counters give way, and the bar stays one
+    /// line inside the window.
+    /// </summary>
+    [Theory]
+    [InlineData("SQL2022-REPORTING-EAST", 0.0)]
+    [InlineData("SQL2022-REPORTING-EAST", 1.0)]
+    public void AnOfflineServersStatus_ShowsWhole_WhenTheBarCannotHoldEveryPartWhole(string serverName, double pointsLarger)
+    {
+        var text = MainWindow.OfflineStatusText(serverName);
+        var (natural, actual, needed, bar, lines, rightEdge, hostWidth, sidebar) = Run(w =>
+        {
+            var status = (TextBlock)w.FindName("StatusText");
+            status.Text = text;
+            ((TextBlock)w.FindName("CollectorHealthText")).Text = "Collectors: 40 erroring";
+            ((TextBlock)w.FindName("DatabaseSizeText")).Text = "Database: 48.2 MB";
+            ((TextBlock)w.FindName("CollectionStatusText")).Text = "Collection: 32s ago";
+            ((TextBlock)w.FindName("ServerCountText")).Text = "Servers: 4";
+            var parts = new[] { "CollectorHealthText", "DatabaseSizeText", "CollectionStatusText", "ServerCountText" }.Select(n => (TextBlock)w.FindName(n)).ToArray();
+            foreach (var t in parts.Append(status))
+            {
+                t.FontSize += pointsLarger * 96.0 / 72.0;
+            }
+
+            var host = HostOf(w);
+            host.Width = 900;
+            host.Height = 600;
+            StaTestThread.WaitForIdle(host.Dispatcher, StaTestThread.IdleLimit);
+            var column = (ColumnDefinition)w.FindName("SidebarColumn");
+            if (column.ActualWidth < 100)
+            {
+                ((Button)w.FindName("SidebarToggleButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                host.UpdateLayout();
+            }
+
+            var row = (FrameworkElement)VisualTreeHelper.GetParent(status);
+            var one = Measure(status, "Xg");
+            var whole = parts.Sum(t => Measure(t, t.Text).WidthIncludingTrailingWhitespace + t.Margin.Left + t.Margin.Right);
+            var servers = parts[^1];
+            var right = servers.TransformToAncestor((Visual)host.Content).TransformBounds(new Rect(servers.RenderSize)).Right;
+            return (Measure(status, status.Text).WidthIncludingTrailingWhitespace, status.ActualWidth, whole, row.ActualWidth,
+                status.ActualHeight / one.Height, right, ((FrameworkElement)host.Content).ActualWidth, column.ActualWidth);
+        });
+
+        Assert.True(sidebar >= 100, $"the sidebar is {sidebar:F0} wide, not open");
+        Assert.True(natural + needed > bar, $"\"{text}\" ({natural:F0}) and the counters ({needed:F0}) fit the {bar:F0} wide bar side by side, so nothing has to give way");
+        Assert.True(natural <= actual + 0.5, $"\"{text}\" needs {natural:F0} but the status bar gives it {actual:F0} of {bar:F0} at 900x600 with the sidebar open, so it is cut");
+        Assert.True(lines < 1.5, $"the status text is {lines:F1} lines high");
+        Assert.True(rightEdge <= hostWidth + 0.5, $"the server count ends at {rightEdge:F0}, past the {hostWidth:F0} wide window");
+    }
+
+    /// <summary>
+    /// #10317: with the window's own layout rounding and text formatting, a bar that holds the message and every part whole shows each
+    /// of them whole, each part in a slot of exactly its own desired width (margins included), with no room added to it.
+    /// </summary>
+    [Fact]
+    public void TheMessageAndEveryPart_ShowWhole_WhenTheBarHoldsThemAll()
+    {
+        var (blocks, needed, bar) = Run(w =>
+        {
+            var status = (TextBlock)w.FindName("StatusText");
+            status.Text = "Connected to SQL2022";
+            FillParts(w);
+            var host = HostOf(w);
+            host.Width = 1200;
+            host.Height = 700;
+            ClippedTextProbe.Settle(host);
+            var row = (FrameworkElement)VisualTreeHelper.GetParent(status);
+            return (Blocks(w), Needed(w), row.ActualWidth);
+        });
+
+        var widths = Shown(blocks);
+        Assert.True(needed + blocks.Length < bar, $"the message and the parts need {needed:F1} of the {bar:F0} wide bar, so they do not all fit whole");
+        var trimmed = blocks.Where(b => b.Natural > b.ActualWidth + 0.01).ToList();
+        Assert.True(trimmed.Count == 0, "trimmed although the bar holds every part whole: " + widths);
+        AssertEachPartsSlotIsItsDesiredWidth(blocks, "at scale 1", widths);
+    }
+
+    /// <summary>The message and each part: its text, the width its text needs, the width it shows in, its layout slot and its desired width.</summary>
+    private static (string Name, string Text, double Natural, double ActualWidth, double Slot, double Desired)[] Blocks(MainWindow w) =>
+        new[] { "StatusText" }.Concat(Parts).Select(n => (TextBlock)w.FindName(n))
+            .Select(t => (t.Name, t.Text, Measure(t, t.Text).WidthIncludingTrailingWhitespace, t.ActualWidth, LayoutInformation.GetLayoutSlot(t).Width, t.DesiredSize.Width))
+            .ToArray();
+
+    /// <summary>The width the message and the parts need side by side, margins included.</summary>
+    private static double Needed(MainWindow w) =>
+        new[] { "StatusText" }.Concat(Parts).Select(n => (TextBlock)w.FindName(n)).Sum(t => Measure(t, t.Text).WidthIncludingTrailingWhitespace + t.Margin.Left + t.Margin.Right);
+
+    private static string Shown((string Name, string Text, double Natural, double ActualWidth, double Slot, double Desired)[] blocks) =>
+        string.Join("; ", blocks.Select(b => $"{b.Name} '{b.Text}' needs {b.Natural:F3}, has {b.ActualWidth:F3}, slot {b.Slot:F3}, desired {b.Desired:F3}"));
+
+    /// <summary>A part the bar holds whole is given its desired width and nothing more, so no part takes room the message could have.</summary>
+    private static void AssertEachPartsSlotIsItsDesiredWidth((string Name, string Text, double Natural, double ActualWidth, double Slot, double Desired)[] blocks, string where, string widths)
+    {
+        foreach (var b in blocks.Where(b => b.Name != "StatusText"))
+        {
+            Assert.True(Math.Abs(b.Slot - b.Desired) <= 0.01,
+                $"{where} {b.Name} '{b.Text}' is given a {b.Slot:F3} slot for its {b.Desired:F3} desired width, so the bar adds room it does not need: " + widths);
+        }
+    }
+
+    /// <summary>
+    /// #10317: the same bar at a display scale other than 1, where a device pixel is a fraction of a unit and layout rounding snaps
+    /// each width to one. The window's content is laid out in a root the test gives that scale, with the window's own text formatting
+    /// and layout rounding.
+    /// </summary>
+    [Theory]
+    [InlineData(1.25)]
+    [InlineData(1.5)]
+    [InlineData(1.75)]
+    public void TheMessageAndEveryPart_ShowWhole_WhenTheBarHoldsThemAll_AtAScaleOtherThanOne(double scale)
+    {
+        var (blocks, needed, bar, dpi) = RunAtScale(scale, 1200, 700, w =>
+        {
+            ((TextBlock)w.FindName("StatusText")).Text = "Connected to SQL2022";
+            FillParts(w);
+        }, w =>
+        {
+            var status = (TextBlock)w.FindName("StatusText");
+            var row = (FrameworkElement)VisualTreeHelper.GetParent(status);
+            return (Blocks(w), Needed(w), row.ActualWidth, VisualTreeHelper.GetDpi(status).DpiScaleX);
+        });
+
+        var widths = Shown(blocks);
+        Assert.True(Math.Abs(dpi - scale) < 1e-6, $"the bar lays out at scale {dpi}, not {scale}");
+        Assert.True(needed + blocks.Length < bar, $"the message and the parts need {needed:F1} of the {bar:F0} wide bar, so they do not all fit whole");
+        var trimmed = blocks.Where(b => b.Natural > b.ActualWidth + 0.01).ToList();
+        Assert.True(trimmed.Count == 0, $"at scale {scale} trimmed although the bar holds every part whole: " + widths);
+        AssertEachPartsSlotIsItsDesiredWidth(blocks, $"at scale {scale}", widths);
+    }
+
+    /// <summary>
+    /// The window built as <see cref="Run"/> builds it, its content laid out in a root of the given size at the given display scale
+    /// (<see cref="VisualTreeHelper.SetRootDpi"/>), with the window's text formatting and layout rounding. <paramref name="fill"/> runs
+    /// before the layout and <paramref name="read"/> after it.
+    /// </summary>
+    private static T RunAtScale<T>(double scale, double width, double height, Action<MainWindow> fill, Func<MainWindow, T> read) =>
+        StaTestThread.Run(() =>
+        {
+            var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var saved = app.Resources.MergedDictionaries.ToList();
+            app.Resources.MergedDictionaries.Clear();
+            app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitorLite;component/Themes/DarkTheme.xaml") });
+            var dir = Path.Combine(Path.GetTempPath(), "OfflineStatusScale_" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(dir);
+            try
+            {
+                using var paths = new AppPathsScope(dir);
+                var w = new MainWindow();
+                var content = (UIElement)w.Content;
+                w.Content = null;
+                var root = new Border { Child = content, Width = width, Height = height, UseLayoutRounding = true };
+                TextOptions.SetTextFormattingMode(root, TextFormattingMode.Display);
+                VisualTreeHelper.SetRootDpi(root, new DpiScale(scale, scale));
+                fill(w);
+                root.Measure(new Size(width, height));
+                root.Arrange(new Rect(0, 0, width, height));
+                root.UpdateLayout();
+                return read(w);
+            }
+            finally
+            {
+                app.Resources.MergedDictionaries.Clear();
+                foreach (var d in saved)
+                {
+                    app.Resources.MergedDictionaries.Add(d);
+                }
+
+                try { Directory.Delete(dir, recursive: true); } catch { /* best-effort cleanup */ }
+            }
+        });
+
+    /// <summary>
+    /// #10317: a part's whole text is its tooltip only while the bar trims it, so a bar that holds every part whole opens no tooltip on
+    /// them, and a part the bar trimmed loses its tooltip again when the bar holds it whole once more. A tooltip the code sets (the
+    /// collector health's list of failing collectors) stays whether the part is trimmed or not. The bar goes wide, narrow, wide again
+    /// and narrow again.
+    /// </summary>
+    [Fact]
+    public void APartsTooltip_IsItsWholeText_OnlyWhileThePartIsTrimmed()
+    {
+        const string failing = "Failing: query_stats";
+        var phases = Run(w =>
+        {
+            var status = (TextBlock)w.FindName("StatusText");
+            FillParts(w);
+            /* What the collector health's paint sets while collectors fail. */
+            ((TextBlock)w.FindName("CollectorHealthText")).ToolTip = failing;
+            var host = HostOf(w);
+            var seen = new System.Collections.Generic.List<(string Phase, (string Name, string Text, object? ToolTip, bool Trimmed)[] Tips)>();
+            foreach (var phase in new[] { "wide", "narrow", "wide again", "narrow again" })
+            {
+                var wide = phase.StartsWith("wide", StringComparison.Ordinal);
+                status.Text = wide ? "Connected to SQL2022" : MainWindow.OfflineStatusText("SQL2022-REPORTING-EAST-WAREHOUSE-ARCHIVE");
+                host.Width = wide ? 1200 : 900;
+                host.Height = wide ? 700 : 600;
+                ClippedTextProbe.Settle(host);
+                /* 1200 wide opens on the rail and 900 wide is read with the sidebar open, so the wide phases put the rail back. */
+                var column = (ColumnDefinition)w.FindName("SidebarColumn");
+                if (wide == column.ActualWidth >= 100)
+                {
+                    ((Button)w.FindName("SidebarToggleButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                    ClippedTextProbe.Settle(host);
+                }
+
+                seen.Add((phase, Tips(w)));
+            }
+
+            return seen;
+        });
+
+        foreach (var (phase, tips) in phases)
+        {
+            if (phase.StartsWith("wide", StringComparison.Ordinal))
+            {
+                foreach (var p in tips)
+                {
+                    Assert.False(p.Trimmed, $"{phase}: {p.Name} '{p.Text}' is trimmed at 1200 wide, so the wide case is not under test");
+                    Assert.True(p.Name == "CollectorHealthText" ? Equals(p.ToolTip, failing) : p.ToolTip is null,
+                        $"{phase}: {p.Name} '{p.Text}' shows whole and has the tooltip '{p.ToolTip}'");
+                }
+
+                continue;
+            }
+
+            Assert.True(tips.Any(x => x.Trimmed && x.Name != "CollectorHealthText"), $"{phase}: no part but the collector health is trimmed, so the narrow case is not under test");
+            foreach (var p in tips.Where(x => x.Trimmed || x.Name == "CollectorHealthText"))
+            {
+                var expected = p.Name == "CollectorHealthText" ? failing : p.Text;
+                Assert.True(Equals(p.ToolTip, expected), $"{phase}: {p.Name} '{p.Text}' (trimmed: {p.Trimmed}) has the tooltip '{p.ToolTip}', not '{expected}'");
+            }
+        }
+    }
+
+    /// <summary>
+    /// #10317: the window's own collector health paint, failing and then healthy, on the part the bar trims at 900x600 with the sidebar
+    /// open. While collectors fail the part's tooltip is the paint's list of failing collectors. Once they are healthy the paint drops
+    /// its own tooltip, so the trimmed "Collectors: N OK" shows its whole text as its tooltip.
+    /// </summary>
+    [Fact]
+    public void TheHealthyCollectorCount_ThatTheBarTrims_HasItsWholeTextAsItsTooltip_AfterTheFailingList()
+    {
+        var (failingTip, failingTrimmed, text, tip, natural, actual) = Run(w =>
+        {
+            var status = (TextBlock)w.FindName("StatusText");
+            status.Text = MainWindow.OfflineStatusText("SQL2022-REPORTING-EAST-WAREHOUSE-ARCHIVE");
+            FillParts(w);
+            var health = (TextBlock)w.FindName("CollectorHealthText");
+            var host = HostOf(w);
+            host.Width = 900;
+            host.Height = 600;
+            ClippedTextProbe.Settle(host);
+            var column = (ColumnDefinition)w.FindName("SidebarColumn");
+            if (column.ActualWidth < 100)
+            {
+                ((Button)w.FindName("SidebarToggleButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                ClippedTextProbe.Settle(host);
+            }
+
+            MainWindow.PaintCollectorHealth(health, new CollectorHealthSummary
+            {
+                TotalCollectors = 40,
+                ErroringCollectors = 1,
+                Errors = { new CollectorHealthEntry { CollectorName = "query_stats", ConsecutiveErrors = 3, LastErrorMessage = "the server did not answer" } },
+            });
+            ClippedTextProbe.Settle(host);
+            var whileFailing = (health.ToolTip, Measure(health, health.Text).WidthIncludingTrailingWhitespace > health.ActualWidth + 0.5);
+
+            MainWindow.PaintCollectorHealth(health, new CollectorHealthSummary { TotalCollectors = 40 });
+            ClippedTextProbe.Settle(host);
+            return (whileFailing.ToolTip, whileFailing.Item2, health.Text, health.ToolTip, Measure(health, health.Text).WidthIncludingTrailingWhitespace, health.ActualWidth);
+        });
+
+        Assert.True(failingTrimmed, "the failing collector health shows whole, so the bar does not trim it");
+        Assert.True(failingTip is string s && s.StartsWith("Failing: query_stats", StringComparison.Ordinal),
+            $"while collectors fail the collector health's tooltip is '{failingTip}', not the paint's list of failing collectors");
+        Assert.Equal("Collectors: 40 OK", text);
+        Assert.True(natural > actual + 0.5, $"'{text}' needs {natural:F0} and has {actual:F0}, so the bar does not trim it and nothing is under test");
+        Assert.True(Equals(tip, text), $"the trimmed '{text}' has the tooltip '{tip}', not its whole text");
+    }
+
+    private static readonly string[] Parts = { "CollectorHealthText", "DatabaseSizeText", "CollectionStatusText", "ServerCountText" };
+
+    /// <summary>Gives the four counters the texts a running app shows.</summary>
+    private static void FillParts(MainWindow w)
+    {
+        ((TextBlock)w.FindName("CollectorHealthText")).Text = "Collectors: 40 erroring";
+        ((TextBlock)w.FindName("DatabaseSizeText")).Text = "Database: 48.2 MB";
+        ((TextBlock)w.FindName("CollectionStatusText")).Text = "Collection: 32s ago";
+        ((TextBlock)w.FindName("ServerCountText")).Text = "Servers: 4";
+    }
+
+    /// <summary>Each counter's text, its tooltip, and whether its text needs more than the width it shows in.</summary>
+    private static (string Name, string Text, object? ToolTip, bool Trimmed)[] Tips(MainWindow w) =>
+        Parts.Select(n => (TextBlock)w.FindName(n))
+            .Select(t => (t.Name, t.Text, (object?)t.ToolTip, Measure(t, t.Text).WidthIncludingTrailingWhitespace > t.ActualWidth + 0.01))
+            .ToArray();
+
+    /// <summary>The text in <paramref name="t"/>'s font, in the text formatting mode the window lays it out in.</summary>
+    private static FormattedText Measure(TextBlock t, string text) =>
+        new(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, new Typeface(t.FontFamily, t.FontStyle, t.FontWeight, t.FontStretch),
+            t.FontSize, Brushes.Black, new NumberSubstitution(), TextOptions.GetTextFormattingMode(t), VisualTreeHelper.GetDpi(t).PixelsPerDip);
 
     /// <summary>
     /// The wiring: a server tab is selected, its cached connection status flips, and the connection check the 30-second timer
@@ -165,7 +465,7 @@ public sealed class OfflineServerStatusTextTests
     private static void RunConnectionCheck(MainWindow w) => w.RunConnectionCheck();
 
     /* The window is built the way the chrome tests build it: the app's three paths point at a folder of the test's own, and the
-       window's content moves into a plain host window whose size the test sets. */
+       window's content moves into a host window whose size the test sets, with the window's own text formatting and layout rounding. */
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MainWindow, Window> s_hosts = new();
 
     private static Window HostOf(MainWindow w) => s_hosts.TryGetValue(w, out var host) ? host : throw new InvalidOperationException("not hosted");
@@ -188,6 +488,9 @@ public sealed class OfflineServerStatusTextTests
                 var root = (UIElement)w.Content;
                 w.Content = null;
                 var host = new Window { Content = root, Width = 900, Height = 600, Left = 0, Top = 0, WindowStartupLocation = WindowStartupLocation.Manual, ShowInTaskbar = false };
+                /* The main window sets these on itself, and its content inherits them; the host stands in for the window, so it sets the same. */
+                TextOptions.SetTextFormattingMode(host, TextFormattingMode.Display);
+                host.UseLayoutRounding = true;
                 s_hosts.Add(w, host);
                 StaTestThread.ShowOffScreen(host);
                 try

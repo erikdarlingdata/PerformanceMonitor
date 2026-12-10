@@ -196,6 +196,20 @@ public sealed class DarlingFileLoggerProvider : ILoggerProvider
         "PerformanceMonitorDarling",
         "logs");
 
+    /// <summary>
+    /// The log folder, resolved, created and locked down exactly as this provider does at construction, for another file that
+    /// lives beside the service log (#10446: the MCP request timing log). A folder this provider would refuse to write to is
+    /// refused here too, so no second writer lands in a folder the first one judged unsafe.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The folder or its parent is a link that may not be followed, or is not the service's own.</exception>
+    internal static string PrepareLogDirectory(string logDirectory)
+    {
+        var resolved = ResolveLogDirectory(logDirectory);
+        Directory.CreateDirectory(resolved);
+        RestrictLogDirectory(resolved);
+        return resolved;
+    }
+
     /// <summary>Today's log file path (darling-service_yyyyMMdd.log under the log directory).</summary>
     public string CurrentLogFile() =>
         Path.Combine(_logDirectory, $"darling-service_{DateTime.Now:yyyyMMdd}.log");
@@ -327,7 +341,9 @@ public sealed class DarlingFileLoggerProvider : ILoggerProvider
         try
         {
             var cutoff = DateTime.Now.AddDays(-RetentionDays);
+            /* #10446: the MCP request timing log's daily files go by the same cutoff, whether or not the timing log is on now. */
             foreach (var file in Directory.EnumerateFiles(logDirectory, "darling-service_*.log")
+                .Concat(Directory.EnumerateFiles(logDirectory, Mcp.McpRequestTimingLog.FilePattern))
                 .Where(f => File.GetLastWriteTime(f) < cutoff))
             {
                 File.Delete(file);

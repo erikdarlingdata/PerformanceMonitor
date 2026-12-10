@@ -580,6 +580,38 @@ public sealed class MigrationDataMovingRungCensusPins
             + "plpgsql function body of the new three argument set_web_access_advanced, which runs only when an administrator flips the switch later. The rung "
             + "itself executes none of it, so it reads and rewrites no row at migration time. What it does run is catalog work: two function definitions and the "
             + "hardening function's grant and revoke statements, all under the lock_timeout the rung opens with. Does not move the MigrationLockWaitTimeoutSeconds multiple."),
+        new(
+            324,
+            SetsTheFloor: false,
+            "#10007: CREATE INDEX on collect.aggregate_compression_order_history (created V279), the rung's sentinel. V294's case on the same table, "
+            + "which holds a handful of rows on any store, so the build is instant. The rung's other statements are catalog-only ALTERs of the plan "
+            + "cache daily rollups' compression settings (no chunk is rewritten) and an INSERT of one history row each. Far inside one command timeout, "
+            + "so it does not move the MigrationLockWaitTimeoutSeconds multiple."),
+        new(
+            330,
+            SetsTheFloor: false,
+            "#10262: an UPDATE of rehash_due on collect.plan_regression_daily_built (created V168), V175's shape on the same table, in the same "
+            + "guarded block as the ADD COLUMN query_hash on collect.plan_regression_daily. The built table holds one row per server per closed "
+            + "day, and the UPDATE touches at most one row per server and day of the window (PlanRegressionDaily.WindowDays), joined to the "
+            + "interval coverage claim, one row per server, so it is milliseconds. The three ADD COLUMNs are nullable with no default or carry "
+            + "the constant default false, so each is catalog-only and rewrites no row. It does not move the MigrationLockWaitTimeoutSeconds multiple."),
+        new(
+            337,
+            SetsTheFloor: false,
+            "#10530: an UPDATE of retention_days on config.config_collector_schedules, only the server_properties rows still at 365, "
+            + "one fleet row and at most one row per server on the narrow schedule table, so it is milliseconds. Where a raw CPU table is a "
+            + "hypertable, the rung creates its hourly rollup WITH NO DATA, which is catalog-only and reads no row, and when it created it over "
+            + "a raw table that holds rows it INSERTs one refill marker row into collect.collector_state (created V44), found by one "
+            + "EXISTS (... LIMIT 1) probe that reads at most one raw row. Far inside one command timeout, so it does not move the "
+            + "MigrationLockWaitTimeoutSeconds multiple."),
+        new(
+            348,
+            SetsTheFloor: true,
+            "#11050: CREATE INDEX (partial, WHERE delta_spills > 0 AND delta_execution_count > 0) over collect.query_stats (created V1). On a "
+            + "hypertable the build reads only the uncompressed chunks, and a compressed chunk's index is an empty shell. On a store without "
+            + "TimescaleDB the table is one plain heap, the largest raw table of a store that collects query stats, and the build reads all of it "
+            + "in one statement, so it sets the floor as V293's build does, and the lock-wait budget gains one default bound (2,700 s). It runs under "
+            + "V348CommandTimeoutSeconds, equal to V293's, so the longest declared bound does not move."),
     ];
 
     /// <summary>

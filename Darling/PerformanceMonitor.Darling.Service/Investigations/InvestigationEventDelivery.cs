@@ -81,6 +81,12 @@ internal sealed class ServiceInvestigationEventSends(
 /// the settings' own channel when the route has none); a disabled route sends nothing. The root cause and each change's object are
 /// masked at <c>mcp.dataDetail</c>.</para>
 ///
+/// <para><b>Report correction notice (#10345).</b> After the report notices, each correction made in the last
+/// <see cref="ReportNoticeWindow"/> to a report whose notice was sent (its mark exists) goes to the route's current report-notice
+/// destinations (Slack and Teams), oldest first, with the correction's time and its text masked at <c>mcp.dataDetail</c>. A correction has its own mark
+/// (<c>report_correction_notice:&lt;correction_id&gt;</c>), written first, so a restart or a second pass never sends it twice. A report whose notice
+/// was never sent sends no correction notice.</para>
+///
 /// <para><b>Slack threads (#7656).</b> Last, the <see cref="Chat.SlackThreadPass"/> posts each request's new journal rows into its
 /// Slack thread on a route with a bot channel. It runs after every other send and its failure is logged, never thrown, so the agent
 /// deliveries do not wait on Slack.</para>
@@ -172,7 +178,8 @@ public sealed class InvestigationEventDelivery
             }
         }
 
-        var notices = await NoticePassAsync(routes, cancellationToken);
+        /* #10345: the corrections go after the reports' own notices, so a correction made before its report's notice goes out follows it. */
+        var notices = await NoticePassAsync(routes, cancellationToken) + await CorrectionNoticePassAsync(routes, cancellationToken);
         var proposals = await ProposalNoticePassAsync(routes, cancellationToken);
         await SlackThreadPassAsync(cancellationToken);
         await SlackChatSweepAsync(cancellationToken);
@@ -486,6 +493,99 @@ public sealed class InvestigationEventDelivery
         }
 
         return reached > 0;
+    }
+
+    /// <summary>#10345: the mark reason of a correction notice that was sent.</summary>
+    internal const string ReportCorrectionNoticeSentReason = "sent";
+
+    /// <summary>
+    /// #10345: the correction notices this pass sends: each correction, oldest first, made in the last <see cref="ReportNoticeWindow"/> to a
+    /// report whose notice was sent, goes to the route's current report-notice destinations (Slack and Teams). Answers how many corrections reached
+    /// at least one channel. The correction's mark is written first and the send made only when this pass wrote it; a failed send is logged and
+    /// not retried, as a report notice is not. A route with nowhere to send writes a mark that says so.
+    /// </summary>
+    private async Task<int> CorrectionNoticePassAsync(IReadOnlyList<NotificationRoute> routes, CancellationToken cancellationToken)
+    {
+        if (_reportNotices is null || _defaults is null)
+        {
+            return 0;
+        }
+
+        var since = DateTime.SpecifyKind(_utcNow(), DateTimeKind.Utc) - ReportNoticeWindow;
+        var sent = 0;
+        foreach (var candidate in await _store.PendingReportCorrectionNoticesAsync(since, BatchSize, cancellationToken))
+        {
+            var route = routes.FirstOrDefault(r => r.RouteId == candidate.RouteId);
+            if (route is null || !route.Enabled)
+            {
+                continue;
+            }
+
+            var targets = ReportNoticeTargets(route, _defaults);
+            if (targets.Count == 0)
+            {
+                await _store.MarkReportCorrectionNoticeAsync(candidate, NoReportNoticeDestination, cancellationToken);
+                continue;
+            }
+
+            if (!await _store.MarkReportCorrectionNoticeAsync(candidate, ReportCorrectionNoticeSentReason, cancellationToken))
+            {
+                continue;
+            }
+
+            var content = new ReportCorrectionNoticeContent(
+                candidate.RequestId, candidate.Verdict, candidate.ServerName, candidate.Metric, candidate.CorrectedAtUtc,
+                CorrectionText(candidate.Text, _dataDetail), _baseUrl() ?? "");
+            var reached = 0;
+            foreach (var (channel, destination) in targets)
+            {
+                string? error;
+                try
+                {
+                    error = await _reportNotices.TrySendReportCorrectionNoticeAsync(channel, destination, content, cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    error = ex.Message;
+                }
+
+                if (error is null)
+                {
+                    reached++;
+                }
+                else
+                {
+                    _logger.LogWarning("Report correction notice {CorrectionId} for investigation request {RequestId} was not delivered to {Channel}: {Error}",
+                        candidate.CorrectionId, candidate.RequestId, channel, error);
+                }
+            }
+
+            if (reached > 0)
+            {
+                sent++;
+            }
+        }
+
+        return sent;
+    }
+
+    /// <summary>
+    /// #10345: a correction's text at <paramref name="mode"/>, masked as <see cref="RootCauseFirstLine"/> masks a root cause but whole, not cut to
+    /// its first line (the sender bounds it): <c>maskLiterals</c> masks the literals, <c>metadataOnly</c> leaves the text out (null), as the MCP
+    /// tools withhold a correction's text there.
+    /// </summary>
+    internal static string? CorrectionText(string? text, McpDataDetail mode)
+    {
+        if (mode == McpDataDetail.MetadataOnly || string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        return (mode == McpDataDetail.MaskLiterals ? McpDataDetailMasker.MaskProse(text) : text).Trim();
     }
 
     /// <summary>#6979: whether the route's setting takes this report: <c>all</c> every report, <c>needs_person_or_change</c> a

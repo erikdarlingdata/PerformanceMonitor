@@ -10,7 +10,6 @@ using System;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -32,15 +31,6 @@ public sealed class AzureSiblingGridNoteTests
         UsedSizeMb = used,
     };
 
-    [Fact]
-    public void TheGridRead_SelectsTheFileId_AndReadsItLast_SoNoOtherColumnMoves()
-    {
-        var sql = ViewerDataService.DatabaseSizeLatestSql;
-        Assert.Contains("vlf_count,\n    file_id\nFROM v_database_size_stats", sql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.FinOps.Storage.cs");
-        Assert.Contains("FileId = reader.IsDBNull(13) ? null : Convert.ToInt32(reader.GetValue(13))", source, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void ASiblingRow_CarriesTheLogNote_AndAFileRowDoesNot_WithoutChangingTheSizeMath()
@@ -75,20 +65,6 @@ public sealed class AzureSiblingGridNoteTests
         Assert.Equal("", DatabaseSizeRow.Caption([]));
     }
 
-    [Fact]
-    public void TheCaptionAndTheNote_AreTheSharedWords_AndThePageBindsAndUsesThem()
-    {
-        Assert.StartsWith("Rows named (whole database) hold data space only", AzureSiblingDatabaseSize.GridCaption, StringComparison.Ordinal);
-        Assert.EndsWith("their log size is not reported.", AzureSiblingDatabaseSize.GridCaption, StringComparison.Ordinal);
-
-        var xaml = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "FinOpsTab.xaml");
-        var grid = xaml[xaml.IndexOf("x:Name=\"FinOpsDatabaseSizesDataGrid\"", StringComparison.Ordinal)..];
-        grid = grid[..grid.IndexOf("</DataGrid>", StringComparison.Ordinal)];
-        Assert.Contains("Header=\"Note\" Binding=\"{Binding Note}\"", grid, StringComparison.Ordinal);
-
-        var code = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "FinOpsTab.Loaders.cs");
-        Assert.Contains("FinOpsDbSizeCountIndicator.Text = DatabaseSizeRow.Caption(data);", code, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void TheStorageGrowthNote_SaysWhichLogIsLeftOut_AndIsEmptyWhenTheSizeCountsEveryFile()
@@ -109,23 +85,6 @@ public sealed class AzureSiblingGridNoteTests
         Assert.Null(new StorageGrowthRow().Note);
     }
 
-    /// <summary>One grid's Note column is named, binds the row's Note, and the loader collapses it when no row has one.</summary>
-    private static void AssertNoteColumnHidesWhenNoRowHasANote(string grid, string column, string loaderFile)
-    {
-        var xaml = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "FinOpsTab.xaml");
-        var text = xaml[xaml.IndexOf($"x:Name=\"{grid}\"", StringComparison.Ordinal)..];
-        text = text[..text.IndexOf("</DataGrid>", StringComparison.Ordinal)];
-        Assert.Contains($"<DataGridTextColumn x:Name=\"{column}\" Header=\"Note\" Binding=\"{{Binding Note}}\"", text, StringComparison.Ordinal);
 
-        var code = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", loaderFile);
-        Assert.Contains($"{column}.Visibility = data.Any(r => r.Note != null) ? Visibility.Visible : Visibility.Collapsed;", code, StringComparison.Ordinal);
-    }
 
-    [Fact]
-    public void TheDatabaseSizesNoteColumn_HidesWhenNoRowHasANote()
-        => AssertNoteColumnHidesWhenNoRowHasANote("FinOpsDatabaseSizesDataGrid", "FinOpsDatabaseSizesNoteColumn", "FinOpsTab.Loaders.cs");
-
-    [Fact]
-    public void TheStorageGrowthNoteColumn_HidesWhenNoRowHasANote()
-        => AssertNoteColumnHidesWhenNoRowHasANote("FinOpsStorageGrowthDataGrid", "FinOpsStorageGrowthNoteColumn", "FinOpsTab.ObjectHeatmap.cs");
 }

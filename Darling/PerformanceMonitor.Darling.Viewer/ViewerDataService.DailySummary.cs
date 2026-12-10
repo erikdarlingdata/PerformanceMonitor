@@ -137,7 +137,7 @@ public sealed partial class ViewerDataService
         Task<IReadOnlyList<string>> separatelyMonitoredRead;
         using (ViewerReadFanOut.Of(5))
         {
-            availabilityRead = GetRollupAvailabilityAsync(cancellationToken).AsTask();
+            availabilityRead = GetRollupAvailabilityAsync(TimescaleSupport.DailySummaryFloorViews, cancellationToken).AsTask(); // #10098: only the floors this statement reads, inline
             deadlockRatesRead = GetDeadlockRateThresholdsAsync(cancellationToken);
             blockingBandsRead = GetBlockingBandThresholdsAsync(cancellationToken);
             horizonRead = ReadRetentionHorizonAsync(cancellationToken);

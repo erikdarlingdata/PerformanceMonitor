@@ -1585,6 +1585,75 @@ GRANT INSERT, UPDATE, DELETE ON {config}.custom_alert_rules TO {mcp};
 -- read, get_database_state_expectations, already runs on mcp's SELECT on all of config. Nothing wider, and no sibling table.
 GRANT INSERT, UPDATE, DELETE ON {config}.database_state_expected TO {web};
 GRANT INSERT, UPDATE, DELETE ON {config}.database_state_expected TO {mcp};
+-- The MCP Identity Capacity exclusion tools (#10154): set_identity_capacity_exclusion upserts (INSERT, UPDATE) one row of
+-- config.identity_capacity_exclusions and remove_identity_capacity_exclusion deletes one (DELETE). The reads that apply them run on
+-- SELECT on all of config. Created by V336, so provisioning runs after migration. Nothing wider, and no grant to web (no web editor).
+GRANT INSERT, UPDATE, DELETE ON {config}.identity_capacity_exclusions TO {mcp};
+-- The MCP PerfCast mark tools (#10531): mark_perfcast_problem_resolved inserts one config.perfcast_problem_marks row and
+-- dismiss_perfcast_problem sets one's second dismissal. UPDATE is by column: only the dismissal's three, since no MCP statement sets the
+-- sighting and check columns. remove_perfcast_problem_mark deletes one mark: DELETE has no column form, so it is on
+-- this one table only. get_saved_perfcast_projections runs on SELECT on all of config. Created by V338 and guarded
+-- on the table like provision-roles.sql, so a store below V338 skips the grant and still commits the rest. Nothing wider, and no
+-- grant to web (no web editor). The retention purge runs as the owner.
+DO $$
+BEGIN
+   IF pg_catalog.to_regclass('{config}.perfcast_problem_marks') IS NOT NULL THEN
+      EXECUTE $v338m$
+GRANT INSERT, UPDATE (dismissed_again_at, dismissed_again_by, dismissed_again_reason) ON {config}.perfcast_problem_marks TO {mcp};
+GRANT DELETE ON {config}.perfcast_problem_marks TO {mcp};
+$v338m$;
+   END IF;
+END $$;
+-- The MCP PerfCast save tool (#10531): save_perfcast_projection inserts one config.perfcast_saved_projections header and its
+-- config.perfcast_projection_hours, config.perfcast_projection_consumers and config.perfcast_projection_headroom rows in one
+-- transaction. INSERT only: a saved projection is never changed or removed over MCP, and the retention purge runs as the owner.
+-- The ids are GENERATED ALWAYS AS IDENTITY, so no sequence grant, and the header's RETURNING projection_id reads on SELECT on all
+-- of config. Created by V338 and guarded on the header table, so a store below V338 skips the grant and still commits the rest.
+-- No grant to web (no web route saves one).
+DO $$
+BEGIN
+   IF pg_catalog.to_regclass('{config}.perfcast_saved_projections') IS NOT NULL THEN
+      EXECUTE $v338s$
+GRANT INSERT ON {config}.perfcast_saved_projections TO {mcp};
+GRANT INSERT ON {config}.perfcast_projection_hours TO {mcp};
+GRANT INSERT ON {config}.perfcast_projection_consumers TO {mcp};
+GRANT INSERT ON {config}.perfcast_projection_headroom TO {mcp};
+$v338s$;
+   END IF;
+END $$;
+-- The MCP PerfCast applied change tools (#10536): record_perfcast_applied_change inserts one config.perfcast_applied_changes row, and
+-- remove_perfcast_applied_change deletes one and returns the rows its record may have changed to measuring (DELETE, and UPDATE on state
+-- and measured_at only: COLUMN-level, so no other column of a record changes over MCP). The hourly applied-change pass that writes the
+-- control set and the result runs as the owner. The id is GENERATED ALWAYS AS IDENTITY, so no sequence grant, and the RETURNING rows and
+-- get_change_watches read on SELECT on all of config. Created by V346 and guarded on the table, so a store below V346 skips the grants
+-- and still commits the rest. No grant to web.
+DO $$
+BEGIN
+   IF pg_catalog.to_regclass('{config}.perfcast_applied_changes') IS NOT NULL THEN
+      EXECUTE $v346a$
+GRANT INSERT ON {config}.perfcast_applied_changes TO {mcp};
+GRANT DELETE ON {config}.perfcast_applied_changes TO {mcp};
+GRANT UPDATE (state, measured_at) ON {config}.perfcast_applied_changes TO {mcp};
+$v346a$;
+   END IF;
+END $$;
+-- The MCP PerfCast maintenance job tools (#10527): set_maintenance_job upserts (INSERT, UPDATE) one row of
+-- config.perfcast_maintenance_jobs and remove_maintenance_job deletes one (DELETE). get_maintenance_jobs and the projection that reads
+-- the tags run on SELECT on all of config. Created by V339, so provisioning runs after migration. Nothing wider, and no grant to web.
+GRANT INSERT, UPDATE, DELETE ON {config}.perfcast_maintenance_jobs TO {mcp};
+
+-- The PerfCast projection checks (#10531, V340): get_saved_perfcast_projections and get_headroom_projection's guardrail read
+-- config.perfcast_projection_checks, so mcp and the read roles get SELECT on it. The SELECT on all of config above already reaches it once
+-- the table exists, and this names it on its own. The writer is the service's hourly check pass, which runs as the owner, so no role gets a
+-- write. Guarded on the table like provision-roles.sql, so a store below V340 skips it and still commits the rest.
+DO $$
+BEGIN
+   IF pg_catalog.to_regclass('{config}.perfcast_projection_checks') IS NOT NULL THEN
+      EXECUTE $v340c$
+GRANT SELECT ON {config}.perfcast_projection_checks TO {mcp}, {admin}, {viewer}, {web};
+$v340c$;
+   END IF;
+END $$;
 
 -- 8. Alert tuning (the MCP alert-tuning write tools): the mcp role's alert-config writes, mirroring section 7's
 --    custom_views grant model (EXPLICIT single-table statements, NO ALTER DEFAULT PRIVILEGES). update_alert_settings
@@ -2166,6 +2235,14 @@ GRANT SELECT ON {config}.investigation_person_messages TO {admin};
 REVOKE ALL ON {config}.investigation_change_windows FROM PUBLIC, {admin}, {viewer}, {web}, {mcp} CASCADE;
 GRANT SELECT ON {config}.investigation_change_windows TO {admin}, {viewer}, {web};
 GRANT SELECT ON {config}.investigation_change_windows TO {mcp};
+
+-- 10e9. The dated corrections an agent adds to its own report (V332, #10245), append-only. Every role reads them, mcp alone inserts (the correct tool runs as that
+--       login), and no role may change or remove a row: REVOKE ALL ... CASCADE takes every privilege the default privileges gave, then SELECT goes back to all four
+--       and INSERT to mcp. provision-roles.sql step 3j9 does the same.
+REVOKE ALL ON {config}.investigation_report_corrections FROM PUBLIC, {admin}, {viewer}, {web}, {mcp} CASCADE;
+GRANT SELECT ON {config}.investigation_report_corrections TO {admin}, {viewer}, {web};
+GRANT SELECT ON {config}.investigation_report_corrections TO {mcp};
+GRANT INSERT ON {config}.investigation_report_corrections TO {mcp};
 
 -- 10f. Phase C tables (V193, #5997): the evidence of a request, the daily deadlock signature counts and the signature
 --     merges. Only the store owner (the service) writes them. The default privileges would give admin INSERT/UPDATE/DELETE
@@ -5093,7 +5170,7 @@ WHERE u.rolname = current_user";
 
     private static string DescribeForeignRoleMarker(string? marker) => marker switch
     {
-        RoleMarker => "created by tools/provision-roles.sql",
+        RoleMarker => "created by provision-roles.sql",
         null => "not created by Darling",
         _ => $"comment '{marker}'",
     };

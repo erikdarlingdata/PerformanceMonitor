@@ -607,7 +607,7 @@ public sealed class McpHealthParserTools
                 */
                 return await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, await EmptyAsync(dataService, resolved.ServerId, resolved.DisplayName, hours_back, windowEnd, SystemHealthParser.WaitInfoEvent,
                     $"none was significant (needs a real session, a non-BACKUP statement, at least {SystemHealthSignificance.SignificantWaitMinDurationMs} ms, and a wait type off the idle list)",
-                    capturedInWindow: captured, lastCapturedAt), windowEnd.AddHours(-hours_back));
+                    capturedInWindow: captured, lastCapturedAt, healthyWhenNoNote: true), windowEnd.AddHours(-hours_back));
             }
 
             var notice = await WindowNoticeAsync(dataService, resolved.ServerId, hours_back, windowEnd);
@@ -684,8 +684,16 @@ public sealed class McpHealthParserTools
     /// </summary>
     private static async Task<string> EmptyAsync(
         LocalDataService dataService, int serverId, string serverName, int hoursBack, DateTime windowEnd, string eventType,
-        string noneQualifiedBecause, int? capturedInWindow, DateTime? lastCapturedAt, IReadOnlyDictionary<string, int>? notificationCounts = null)
+        string noneQualifiedBecause, int? capturedInWindow, DateTime? lastCapturedAt, IReadOnlyDictionary<string, int>? notificationCounts = null,
+        bool healthyWhenNoNote = false)
     {
+        /* #10212: the engine gate first (permanent outranks fixable). The collector's newest run (a named skip: a stopped session, a refused
+           grant) is asked below, after the rungs that answer from what the window measured. Darling's twin does the same. */
+        if (await McpEngineCapability.NotCollectedStatusAsync(dataService, serverId, serverName, SystemHealthCollectorName, awsRdsKind: AwsRdsKind.None) is { } notCollected)
+        {
+            return notCollected;
+        }
+
         var captured = capturedInWindow
             ?? await dataService.CountSystemHealthEventsAsync(serverId, eventType, hoursBack, asOfUtc: windowEnd);
         /* The type-scoped probe runs on every rung: on rung 1 the type exists in the window, and the stamp it
@@ -719,6 +727,13 @@ public sealed class McpHealthParserTools
                 hints: notice.AsHints(), notificationCounts: notificationCounts);
         }
 
+        /* #10212: the precondition answers only where the window holds no measured answer, so it comes after rung 1 and the truncation rung above
+           (events of this type captured, or a truncated run in the window, are measured) and before the rungs that say nothing was measured. */
+        if (await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, SystemHealthCollectorName) is { } precondition)
+        {
+            return precondition;
+        }
+
         if (lastOfType is DateTime seen)
         {
             var notice = await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true);
@@ -741,11 +756,6 @@ public sealed class McpHealthParserTools
                 hints: (await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true)).AsHints());
         }
 
-        if (await McpEngineCapability.NotCollectedStatusAsync(dataService, serverId, serverName, SystemHealthCollectorName, awsRdsKind: AwsRdsKind.None) is { } notCollected)
-        {
-            return notCollected;
-        }
-
         /* #6453: nothing of any type ever, but the collector's newest run is SUCCESS and read the live session through its
            event_file target (no ring buffer fallback, no truncation): a running session was read to the end and held no
            events. That is a true negative. Every other newest run (a ring buffer read, a fallback, no run) keeps the
@@ -756,6 +766,20 @@ public sealed class McpHealthParserTools
             return WitnessStatus(
                 "empty",
                 $"No system_health events of ANY type have been captured for {serverName}, and that is a true negative rather than missing data: the system_health collector's newest run read the live session through its event_file target and found no events. get_collection_health shows the run history.",
+                sourceObserved: true, lastCapturedAt: null, lastCapturedOfTypeAt: null, eventsInWindow: 0,
+                hints: (await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true)).AsHints());
+        }
+
+        /* #10212: get_health_parser_significant_waits only. system_health_events can finish a run with nothing to store, so a newest run that
+           SUCCEEDED and left no note at all is a true negative: empty. A run that left a note (event_file_fallback and the other ring buffer
+           notes) is not taken for one above, because the ring buffer path also records SUCCESS for a dead session. Darling's twin. */
+        if (healthyWhenNoNote
+            && string.IsNullOrWhiteSpace(runNote)
+            && await McpRuntimePrecondition.HealthyEmptyMessageAsync(dataService, serverId, serverName, SystemHealthCollectorName, "system_health events") is { } healthyEmpty)
+        {
+            return WitnessStatus(
+                "empty",
+                healthyEmpty,
                 sourceObserved: true, lastCapturedAt: null, lastCapturedOfTypeAt: null, eventsInWindow: 0,
                 hints: (await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true)).AsHints());
         }

@@ -117,7 +117,7 @@ public sealed class AuditConfigEditionTests : IClassFixture<SharedDuckDbFixture>
         Assert.DoesNotContain("may not have run yet", azure, StringComparison.Ordinal);
 
         var box = await McpAnalysisTools.AuditConfig(analysis, service, _serverManager, BoxServerName);
-        Assert.Equal("no_config_data", StatusOf(box));
+        Assert.Equal("unavailable", StatusOf(box));
         Assert.Contains("may not have run yet", box, StringComparison.Ordinal);
     }
 

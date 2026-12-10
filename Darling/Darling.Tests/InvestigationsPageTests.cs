@@ -101,6 +101,22 @@ public sealed class InvestigationsPageTests
         Assert.Equal(new[] { "reported", "claimed", "opened" }, journal.Select(r => r[1]));
     }
 
+    /// <summary>#10245: a report's corrections are drawn beside it, oldest first as the read gave them, each with its own time and its text
+    /// as text (markup in a correction is never built into an element). Before, the page ignored the array and showed only the wrong claim.</summary>
+    [Fact]
+    public void PickingARequest_DrawsTheReportsCorrections_BesideTheReport_AsText()
+    {
+        var picked = Run().GetProperty("picked");
+        var text = picked.GetProperty("text").GetString()!;
+        var first = text.IndexOf("CORRECTION-ONE <img src=x onerror=alert(2)>", StringComparison.Ordinal);
+        var second = text.IndexOf("CORRECTION-TWO", StringComparison.Ordinal);
+        Assert.True(first >= 0, "the first correction is on the page");
+        Assert.True(second > first, "the second correction follows the first");
+        Assert.True(text.IndexOf("ROOTCAUSE", StringComparison.Ordinal) < first, "the corrections sit after the report's root cause");
+        Assert.Equal(2, text.Split("Correction, ").Length - 1);
+        Assert.Equal(0, picked.GetProperty("createdImgOrScript").GetInt32());
+    }
+
     /// <summary>A seat that can edit but has no signed-in admin (a dashboard with no sign-in, or a signed-in viewer's twin) is told to
     /// sign in, and is given no Close form: the service would answer 403 to it.</summary>
     [Fact]

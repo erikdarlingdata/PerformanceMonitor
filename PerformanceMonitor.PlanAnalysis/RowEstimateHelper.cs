@@ -82,4 +82,13 @@ public static class RowEstimateHelper
         => expectedRows > 0
             ? actualRows / expectedRows
             : (actualRows > 0 ? double.MaxValue : 1.0);
+
+    /// <summary>
+    /// How often the optimizer expects <paramref name="node"/> to run. The RelOp EstimateExecutions
+    /// attribute when the plan carries it (2022 CU28 and 2025 CU11 do not write it), otherwise once,
+    /// plus once per rebind and once per rewind, which is what SSMS shows as Estimated Number of
+    /// Executions. The estimates are fractional, so the count is too.
+    /// </summary>
+    public static double GetEstimatedExecutions(PlanNode node) =>
+        node.EstimateExecutions > 0 ? node.EstimateExecutions : 1 + node.EstimateRebinds + node.EstimateRewinds;
 }

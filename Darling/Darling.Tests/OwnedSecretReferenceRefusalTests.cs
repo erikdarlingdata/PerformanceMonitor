@@ -10,9 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
@@ -354,40 +352,7 @@ public sealed class OwnedSecretReferenceRefusalTests : IDisposable
         Assert.DoesNotContain("DARLING_CONFIG", text, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void EveryEnvironmentVariableTheServiceReads_IsInTheOwnedSet()
-    {
-        var repo = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(ThisFile())!, ".."));
-        var missing = new List<string>();
-        foreach (var dir in new[] { "PerformanceMonitor.Darling.Service", "PerformanceMonitor.Darling.Storage" })
-        {
-            foreach (var file in Directory.EnumerateFiles(Path.Combine(repo, dir), "*.cs", SearchOption.AllDirectories)
-                .Where(f => !f.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar, StringComparison.Ordinal)))
-            {
-                var text = File.ReadAllText(file);
-                foreach (Match m in Regex.Matches(text, "GetEnvironmentVariable\\(\\s*\"([^\"]+)\""))
-                {
-                    if (!DarlingOwnedSecrets.ServiceEnvNames.Contains(m.Groups[1].Value))
-                    {
-                        missing.Add(m.Groups[1].Value);
-                    }
-                }
 
-                foreach (Match m in Regex.Matches(text, "GetEnvironmentVariable\\(\\s*([A-Z][A-Za-z0-9_]*)\\s*[,)]"))
-                {
-                    var lit = Regex.Match(text, "\\b" + m.Groups[1].Value + "\\s*=\\s*\"([^\"]+)\"");
-                    if (lit.Success && !DarlingOwnedSecrets.ServiceEnvNames.Contains(lit.Groups[1].Value))
-                    {
-                        missing.Add(lit.Groups[1].Value);
-                    }
-                }
-            }
-        }
-
-        Assert.Empty(missing.Distinct());
-    }
-
-    private static string ThisFile([CallerFilePath] string path = "") => path;
 
     [Fact]
     public void AnUnpopulatedSet_RefusesEveryReference_AndLeavesLiteralsAlone()

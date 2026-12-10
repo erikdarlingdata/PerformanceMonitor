@@ -9,7 +9,9 @@
   callers is passed in; the env blocks, the cluster set-up, the build fetching and the path gates stay in each
   workflow. Run from the repository root, after Darling.Tests was built in Release.
 
-  -Shard / -ShardCount   this leg's index and the matrix's leg count (strategy.job-total).
+  -Shard / -ShardCount   this leg's index and the matrix's leg count (strategy.job-total). With -ShardCount 1 nothing is cut
+                         and -Shard only names the files and log lines, so it may be a label: run-ci-leg.ps1 runs a leg as
+                         several processes and names each by part (3-main, 3-p, 3-m, #10541).
   -EventName             the workflow event. Only 'pull_request' leaves out Cost=Slow classes (#5459 change 5);
                          the SLOW_PR, SLOW_REPO and SLOW_BASE_REF environment variables carry the rest of that lookup
                          (a pull request into main, SLOW_BASE_REF=main, skips nothing).
@@ -19,6 +21,7 @@
   -SelectionFile         the test map selection the pull request's test-map-select job wrote (#5459); empty or
                          missing: no selection. A usable one replaces the Cost=Slow skip and keeps only the
                          classes it names; FULL, unreadable or empty means every class this leg was cut runs.
+  -QuarantineFile        the plan's CI quarantine decision as a JSON file (#10400); empty: nothing is left out or tolerated.
   -ScopeFilter           extra runner arguments for the class listing, for a caller that runs part of the suite
                          (the build job's Lite-reads pass: '-trait Stage=Guard -trait Reads=Lite'). Empty: all.
   -OnlyClasses           comma list of simple class names (#6734): keep only those classes of the listing, before the
@@ -34,13 +37,14 @@
                          caller needs only the Release build (nightly.yml and run-ci-leg.ps1 both have it).
 #>
 param(
-    [Parameter(Mandatory)][int] $Shard,
+    [Parameter(Mandatory)][string] $Shard,
     [Parameter(Mandatory)][int] $ShardCount,
     [string] $EventName = '',
     [string] $GuardBuildUsed = '',
     [string] $ResultPrefix = 'darling-pr',
     [string] $RunAttempt = '1',
     [string] $SelectionFile = '',
+    [string] $QuarantineFile = '',
     [string] $ScopeFilter = '',
     [string] $OnlyClasses = '',
     [string[]] $ClassList = @(),
@@ -164,19 +168,11 @@ elseif ($EventName -eq 'pull_request') {
     if ($mine.Count -eq 0) { Write-Host "shard ${Shard}: every class of this shard is a skipped Cost=Slow class, so nothing runs"; exit 0 }
 }
 
-# #5942 the CI quarantine: a test that dev's own latest push broke is left out of an unrelated pull request. The
-# test-map-select job decided it once and put quarantine.json beside the selection (ci-select.py quarantine); the
-# honored tests of this suite become `-method- <test>` arguments on every chunk below. A missing or unreadable decision
-# leaves nothing out, so every doubt runs the test.
-$quarantineArgs = @()
-if ($EventName -eq 'pull_request' -and $SelectionFile) {
-    $quarantineFile = Join-Path (Split-Path -Parent $SelectionFile) 'quarantine.json'
-    if (Test-Path -LiteralPath $quarantineFile) {
-        $quarantineArgs = @(python .github/scripts/ci-select.py quarantine-args --quarantine $quarantineFile --suite darling | Where-Object { $_ })
-        if ($LASTEXITCODE -ne 0) { $quarantineArgs = @() }
-        if ($quarantineArgs.Count -gt 0) { Write-Host "shard ${Shard}: the CI quarantine leaves out $($quarantineArgs.Count / 2) test(s): $(($quarantineArgs | Where-Object { $_ -ne '-method-' }) -join ', ')" }
-    }
-}
+# #10400 the CI quarantine, decided once by the plan job and saved by run-ci-leg.ps1 as -QuarantineFile: a pull request leaves the
+# honored tests out (`-method- <test>` on every chunk below), and a dev run runs them and tolerates a shard that failed only on
+# them (see the end). Without a decision nothing is left out and nothing is tolerated.
+. (Join-Path $PSScriptRoot 'quarantine-leg.ps1')
+$quarantineArgs = @(Get-QuarantineArgs $QuarantineFile 'darling')
 
 # One runner invocation per chunk, never one for the whole shard: Windows CreateProcess caps the
 # complete command line at 32,767 characters, and a Darling PG shard's -class list alone reached ~32,660
@@ -208,6 +204,7 @@ New-Item -ItemType Directory -Force -Path TestResults | Out-Null
 . (Join-Path $PSScriptRoot 'crash-dumps.ps1')
 Enable-CrashDumps
 $failedChunks = 0
+$failedNumbers = [System.Collections.Generic.List[string]]::new()
 $chunkNumber = 0
 foreach ($chunk in $chunks) {
     $chunkNumber++
@@ -219,9 +216,11 @@ foreach ($chunk in $chunks) {
     & $TestRunner @chunkArgs @quarantineArgs -trx TestResults/$ResultPrefix-${Shard}-$chunkNumber.trx -xml TestResults/darling-timing-${Shard}-$chunkNumber-a${RunAttempt}.xml -longRunning 300 | Tee-Object -FilePath TestResults/darling-runner-${Shard}.log -Append
     if ($LASTEXITCODE -ne 0) {
         $failedChunks++
+        $failedNumbers.Add("${chunkNumber}:$LASTEXITCODE")
         Write-Host "shard ${Shard} chunk $chunkNumber of $($chunks.Count) failed with exit code $LASTEXITCODE"
     }
     Write-CrashMarker "darling shard $Shard chunk $chunkNumber" $LASTEXITCODE
 }
+if ($failedChunks -gt 0 -and (Resolve-QuarantinedFailure $QuarantineFile 'darling' "TestResults/darling-runner-${Shard}.log" $chunks.Count $failedNumbers.ToArray())) { $failedChunks = 0 }
 if ($failedChunks -gt 0) { Write-Host "shard ${Shard}: $failedChunks of $($chunks.Count) chunks failed"; exit 1 }
 exit 0

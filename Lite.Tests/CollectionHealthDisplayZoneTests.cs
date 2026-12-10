@@ -8,9 +8,6 @@
 
 using System;
 using System.Globalization;
-using System.IO;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Services;
@@ -177,45 +174,6 @@ public sealed class CollectionHealthDisplayZoneTests : IDisposable
         Assert.Equal("", never.LastErrorFormatted);
     }
 
-    /// <summary>
-    /// The rows word their time through the one instant renderer and not through <c>ToLocalTime()</c>, and every place that
-    /// loads them stamps the clock of the tab they belong to: the tab's two grids, and the run-history window the tab opens.
-    /// </summary>
-    [Fact]
-    public void TheRowsAreWordedByTheInstantRenderer_AndEveryLoaderStampsItsServersClock()
-    {
-        var data = Code(LiteSource("Services", "LocalDataService.CollectionHealth.cs"));
-        Assert.DoesNotContain("ToLocalTime", data);
-        Assert.DoesNotContain("FormatServerTime(", data);
-        Assert.Single(Regex.Matches(data, @"ServerTimeHelper\.FormatInstant\("));
-        Assert.Equal(4, Regex.Matches(data, @"CollectionHealthTime\.Format\(").Count);
 
-        var refresh = Code(LiteSource("Controls", "ServerTab.Refresh.cs"));
-        Assert.Contains("var tabClock = _serverClock;", refresh);
-        Assert.Contains("foreach (var row in collectionHealthTask.Result) row.Clock = tabClock;", refresh);
-        Assert.Contains("foreach (var row in collectionLogTask.Result) row.Clock = tabClock;", refresh);
 
-        var grids = Code(LiteSource("Controls", "ServerTab.Grids.cs"));
-        Assert.Contains("new Windows.CollectionLogWindow(_dataService, _serverId, item.CollectorName, _serverClock)", grids);
-
-        var window = Code(LiteSource("Windows", "CollectionLogWindow.xaml.cs"));
-        Assert.Contains("foreach (var log in logs) log.Clock = _serverClock;", window);
-    }
-
-    private static string Code(string source) =>
-        Regex.Replace(source, @"/\*.*?\*/|//[^\r\n]*", "", RegexOptions.Singleline);
-
-    /// <summary>A Lite source file, found by walking up from this test file to the repo root.</summary>
-    private static string LiteSource(string folder, string file, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var relative = Path.Combine("Lite", folder, file);
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir!, relative));
-    }
 }

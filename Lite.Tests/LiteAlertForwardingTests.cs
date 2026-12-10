@@ -159,13 +159,23 @@ public partial class LiteAlertForwardingTests : IDisposable
         public Task<InstanceEventInfo> GetInstanceEventsAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(new InstanceEventInfo(null, null));
 
+        public Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new List<SevereErrorEventInfo>());
+
+        public Task<WaitPileupWindow> GetWaitPileupWindowAsync(string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default) =>
+            Task.FromResult(WaitPileupWindow.Empty);
+
+        public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
+            string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<WaitPileupRequest>>(Array.Empty<WaitPileupRequest>());
+
         public Task<List<PvsPressureInfo>> GetPvsPressureAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<PvsPressureInfo>());
 
         /* #1812: fresh by default so pre-existing scenarios keep their meaning. */
         public bool SnapshotIsStale { get; set; }
 
-        public Task<AnomalousJobsResult> GetAnomalousJobsAsync(string serverKey, int multiplier, CancellationToken cancellationToken = default) =>
+        public Task<AnomalousJobsResult> GetAnomalousJobsAsync(string serverKey, int multiplier, int maxMinutes = 0, CancellationToken cancellationToken = default) =>
             Task.FromResult(SnapshotIsStale
                 ? AnomalousJobsResult.Stale
                 : new AnomalousJobsResult(SnapshotIsFresh: true, new List<AnomalousJobInfo>(AnomalousJobs)));

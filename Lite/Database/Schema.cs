@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 
 namespace PerformanceMonitorLite.Database;
 
@@ -85,7 +86,9 @@ CREATE TABLE IF NOT EXISTS mcp_slow_calls (
     hours_back DOUBLE,
     peak_working_set_bytes BIGINT,
     duckdb_memory_bytes BIGINT,
-    memory_source VARCHAR
+    memory_source VARCHAR,
+    answered_from VARCHAR,
+    phase_split VARCHAR
 )";
 
     /// <summary>
@@ -153,6 +156,22 @@ CREATE TABLE IF NOT EXISTS object_usage_runs (
         yield return CreateObjectUsageSnapshotsTable;
         yield return CreateObjectUsageDeltasTable;
         yield return CreateObjectUsageRunsTable;
+    }
+
+    /// <summary>
+    /// The hot newest-row-per-interval tables (v89, #9994 part 2): <c>qs_interval_newest</c> (the newest Regular row of every key of
+    /// query_store_stats plus its bounds), <c>qs_interval_pending</c> (the rows committed since the last refresh) and
+    /// <c>qs_interval_state</c> (one row: ready). Typed from query_store_stats itself, so a derived row has the source's types, and
+    /// created empty. No index: Lite avoids ART indexes. Yielded after the collector tables, which they read their types from.
+    /// </summary>
+    public static IEnumerable<string> QueryStoreIntervalNewestTableStatements()
+    {
+        var columns = string.Join(", ", QueryStoreIntervalNewestSql.KeyColumns
+            .Concat(["execution_type_desc"]).Concat(QueryStoreIntervalNewestSql.PayloadColumns));
+        yield return $"CREATE TABLE IF NOT EXISTS {QueryStoreIntervalNewestSql.PendingTable} AS SELECT {columns} FROM query_store_stats LIMIT 0";
+        yield return $"CREATE TABLE IF NOT EXISTS {QueryStoreIntervalNewestSql.NewestTable} AS SELECT {columns}, " +
+            "collection_time AS first_ct, last_execution_time AS min_let, last_execution_time AS max_let FROM query_store_stats LIMIT 0";
+        yield return $"CREATE TABLE IF NOT EXISTS {QueryStoreIntervalNewestSql.StateTable} (ready BOOLEAN NOT NULL, rebuilt_at TIMESTAMP)";
     }
 
     public const string CreateCollectionLogIndex = @"
@@ -677,6 +696,22 @@ CREATE TABLE IF NOT EXISTS investigation_evidence (
     CHECK (state IN ('pending', 'ready', 'not_collected'))
 )";
 
+    /// <summary>
+    /// The dated corrections the agent that submitted a report added to it after its request closed (v91, #10245). Mirrors Darling's
+    /// <c>config.investigation_report_corrections</c> (V332). Append-only: the store only inserts, and the report row beside it never changes.
+    /// No foreign key, as the tables above (DuckDB has no ON DELETE CASCADE): the ids are max + 1 under the write lock and retention
+    /// deletes a request's corrections before its report. The CHECK holds the text to <c>InvestigationRules.MaxReportCorrectionChars</c>.
+    /// </summary>
+    public const string CreateInvestigationReportCorrectionsTable = @"
+CREATE TABLE IF NOT EXISTS investigation_report_corrections (
+    correction_id BIGINT PRIMARY KEY,
+    report_id BIGINT NOT NULL,
+    corrected_at TIMESTAMP NOT NULL,
+    agent_id VARCHAR NOT NULL,
+    text VARCHAR NOT NULL,
+    CHECK (length(text) BETWEEN 1 AND 4000)
+)";
+
     /// <summary>The investigation tables in the order the v69 step creates them (none depends on another).</summary>
     public static IEnumerable<string> InvestigationTableStatements()
     {
@@ -687,6 +722,7 @@ CREATE TABLE IF NOT EXISTS investigation_evidence (
         yield return CreateInvestigationNotesTable;
         yield return CreateAgentEnvironmentProfilesTable;
         yield return CreateInvestigationEvidenceTable;
+        yield return CreateInvestigationReportCorrectionsTable;
     }
 
     /// <summary>
@@ -732,6 +768,12 @@ CREATE TABLE IF NOT EXISTS investigation_evidence (
         yield return LiteTextDimensions.CreateQueryTextDimTable;
 
         foreach (var statement in DuckDbSchemaGenerator.CreateTableStatements())
+        {
+            yield return statement;
+        }
+
+        /* #9994 part 2 (v89): after the collector tables, whose types they copy. */
+        foreach (var statement in QueryStoreIntervalNewestTableStatements())
         {
             yield return statement;
         }

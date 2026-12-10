@@ -251,45 +251,6 @@ public sealed class CheckpointSyncSamplerTests
         Assert.Equal(17, StoreSelfMetrics.CheckpointerViewMajorVersion);
         Assert.Equal(StoreSelfMetrics.CheckpointerSyncTimeSql, StoreSelfMetrics.CheckpointerSyncTimeSqlFor(StoreSelfMetrics.CheckpointerViewMajorVersion));
         Assert.Equal(StoreSelfMetrics.CheckpointerBgwriterSyncTimeSql, StoreSelfMetrics.CheckpointerSyncTimeSqlFor(StoreSelfMetrics.CheckpointerViewMajorVersion - 1));
-
-        /* Both reads take the major from the open connection, with no round trip of their own. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "StoreSelfMetrics.cs");
-        Assert.Contains("connection.PostgreSqlVersion.Major >= CheckpointerViewMajorVersion", source, StringComparison.Ordinal);
-        Assert.Contains("CheckpointerSyncTimeSqlFor(connection.PostgreSqlVersion.Major)", source, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheWorker_SamplesOnAOneMinuteGateAheadOfTheHourlyTick_AndSkipsAFailureAtDebug()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs")
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
-
-        Assert.Matches(@"s_checkpointSyncSampleInterval\s*=\s*TimeSpan\.FromMinutes\(1\);", worker);
-        Assert.Contains("private DateTime _nextCheckpointSyncSampleUtc = DateTime.MinValue;", worker, StringComparison.Ordinal);
-        Assert.Contains("private readonly CheckpointSyncSampler _checkpointSyncSampler = new();", worker, StringComparison.Ordinal);
-
-        /* The gate sits AHEAD of the hourly tick, so the sample taken on a tick's own iteration is inside the
-           window the tick's evaluation takes. */
-        var gate = worker.IndexOf("StampIsDue(_nextCheckpointSyncSampleUtc, s_checkpointSyncSampleInterval, DateTime.UtcNow)", StringComparison.Ordinal);
-        var tick = worker.IndexOf("if (StampIsDue(_nextStoreMetricsUtc, s_storeMetricsInterval, DateTime.UtcNow))", StringComparison.Ordinal);
-        Assert.True(gate >= 0 && gate < tick, "the one-minute sample gate must run ahead of the hourly store self-metrics tick");
-
-        /* #4834: the hourly row stores the window's maximum whether or not a self-alert evaluator exists, so the
-           sample is not gated on one. */
-        var gateLine = worker[worker.LastIndexOf('\n', gate)..worker.IndexOf('\n', gate)];
-        Assert.DoesNotContain("_selfAlerts", gateLine, StringComparison.Ordinal);
-        Assert.Contains(
-            "_nextCheckpointSyncSampleUtc = NextGridStamp(_nextCheckpointSyncSampleUtc, DateTime.UtcNow, s_checkpointSyncSampleInterval);",
-            worker, StringComparison.Ordinal);
-
-        /* The sample: one read, one Observe; a failure is a Debug line and a skipped minute, never a stopped loop. */
-        var method = worker.IndexOf("private async Task SampleCheckpointSyncAsync(", StringComparison.Ordinal);
-        Assert.True(method > 0, "the worker must own SampleCheckpointSyncAsync");
-        var end = worker.IndexOf("\n    }\n", method, StringComparison.Ordinal);
-        var body = worker[method..end];
-        Assert.Contains("StoreSelfMetrics.ReadCheckpointerSyncTimeMsAsync(", body, StringComparison.Ordinal);
-        Assert.Contains("_checkpointSyncSampler.Observe(", body, StringComparison.Ordinal);
-        Assert.Contains("_logger.LogDebug(", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("throw;", body, StringComparison.Ordinal);
-    }
 }

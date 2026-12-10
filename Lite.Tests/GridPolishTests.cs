@@ -48,7 +48,7 @@ public sealed class GridPolishTests
                 SelectTabOf(grid);
                 ClippedTextProbe.Settle(window);
                 Assert.Empty(grid.Items);
-                found.AddRange(ClippedTextProbe.ClippedHeaders(grid).Select(c => $"[{name}] {c}"));
+                found.AddRange(ClippedTextProbe.ClippedHeadersAcrossScroll(grid, window).Select(c => $"[{name}] {c}"));
             }
 
             return found;

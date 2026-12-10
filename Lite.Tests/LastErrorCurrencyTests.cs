@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.IO;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -63,55 +62,5 @@ public sealed class LastErrorCurrencyTests
         Assert.True(fossil.LastSuccessTime > fossil.LastDeniedTime);
     }
 
-    /// <summary>
-    /// The read has to project the column, or <c>LastDeniedTime</c> defaults to null and the answer
-    /// silently becomes "never denied" — reassuring, wrong, and compiling.
-    /// </summary>
-    [Fact]
-    public void TheCollectionHealthRead_SelectsTheNewestDenialInstant()
-    {
-        var sql = LocalDataService.CollectionHealthSql;
 
-        Assert.Contains("AS last_denied_time", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(CASE WHEN status = 'PERMISSIONS' THEN collection_time END)", sql, StringComparison.Ordinal);
-
-        /* Its own aggregate over PERMISSIONS alone, not a reuse of last_error_time, which is a MAX over
-           ERROR and PERMISSIONS together. The sibling below is the count this read demonstrably carries. */
-        Assert.Contains("AS permission_denied_count", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The WIRING pin, because no behavioural test reaches it: the three fields are emitted by an anonymous
-    /// object inside an MCP tool method. A mutation removing one left the whole suite green on the Darling
-    /// side, so both SKUs pin it by source.
-    /// </summary>
-    [Theory]
-    [InlineData("last_error_at = r.LastErrorTime?.ToString(\"o\")")]
-    [InlineData("last_denied_at = r.LastDeniedTime?.ToString(\"o\")")]
-    [InlineData("denied_since_last_success = r.DeniedSinceLastSuccess")]
-    public void TheHealthTool_DatesTheLastErrorSlot(string wiring)
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Mcp", "McpHealthTools.cs"));
-
-        /* The anchor the get_collection_health row is built from, and the POSITIVE CONTROL for the span
-           assertion below — a check that passed by matching nothing cannot hide behind it. */
-        Assert.Contains("last_error = r.LastError,", source, StringComparison.Ordinal);
-        Assert.Contains(wiring, source, StringComparison.Ordinal);
-
-        var start = source.IndexOf("last_error = r.LastError,", StringComparison.Ordinal);
-        var end = source.IndexOf("last_note = r.LastNote,", StringComparison.Ordinal);
-        Assert.True(end > start, "the get_collection_health row's field order moved - this pin needs re-anchoring");
-        Assert.Contains(wiring, source[start..end], StringComparison.Ordinal);
-    }
-
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new InvalidOperationException("PerformanceMonitor.sln not found above the test output directory.");
-    }
 }

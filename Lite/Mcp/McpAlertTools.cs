@@ -420,6 +420,21 @@ public sealed partial class McpAlertTools
                 {
                     enabled = App.AlertMemoryDumpsEnabled
                 },
+                severe_error = new
+                {
+                    enabled = App.AlertSevereErrorEnabled
+                },
+                /* #10153: EFFECTIVE values, like runnable_queue above and Darling's payload: the bars through WaitPileupEvaluator.ClampBars and
+                   the window through ClampWindow, the same calls AppAlertEngineSettings makes for the engine. */
+                wait_pileup = new
+                {
+                    enabled = App.AlertWaitPileupEnabled,
+                    warning_requests = WaitPileupEvaluator.ClampBars(
+                        App.AlertWaitPileupWarningRequests, App.AlertWaitPileupCriticalRequests).Warning,
+                    critical_requests = WaitPileupEvaluator.ClampBars(
+                        App.AlertWaitPileupWarningRequests, App.AlertWaitPileupCriticalRequests).Critical,
+                    window_minutes = WaitPileupEvaluator.ClampWindow(App.AlertWaitPileupWindowMinutes)
+                },
                 tempdb_space = new
                 {
                     enabled = App.AlertTempDbSpaceEnabled,
@@ -476,7 +491,8 @@ public sealed partial class McpAlertTools
                 long_running_job = new
                 {
                     enabled = App.AlertLongRunningJobEnabled,
-                    multiplier = App.AlertLongRunningJobMultiplier
+                    multiplier = App.AlertLongRunningJobMultiplier,
+                    max_minutes = App.AlertLongRunningJobMaxMinutes
                 },
                 failed_job = new
                 {

@@ -63,6 +63,13 @@ public sealed class QueryStoreReplicaRunnerLiveTests
         public List<DateTime> Cutoffs { get; } = new();
         public int PrimaryReads;
         public DateTime CommitTime { get; set; } = DateTime.UtcNow;
+
+        /* #10800: given a primary item read's text, the server error it raises (null to answer). Every primary item read's text, in order. */
+        public Func<string, Exception?>? PrimaryReadFault { get; set; }
+        public List<string> PrimaryReadTexts { get; } = new();
+
+        /* #10800: given any per-database read's text (any collector), the server error it raises (null to answer as before). */
+        public Func<string, Exception?>? ItemReadFault { get; set; }
     }
 
     private sealed class CapturingLogger : ILogger
@@ -648,6 +655,122 @@ public sealed class QueryStoreReplicaRunnerLiveTests
 
     // ---- the fake target ----------------------------------------------------------------------------------------------------
 
+    /* #10800: the retry shape is the normal batch with both options off on its first line. */
+    private static bool IsRetryShape(string text) =>
+        text.Contains("READ UNCOMMITTED; SET ANSI_WARNINGS OFF; SET ARITHABORT OFF;", StringComparison.Ordinal);
+
+    /// <summary>
+    /// #10800: a divide by zero raised in the slice stage reads the database once more in the retry shape, ships its rows, and
+    /// the log names the stage. Before #10800 the database failed, and with it the run.
+    /// </summary>
+    [Fact]
+    public async Task ADivideByZeroInTheSliceStage_IsReadOnceMoreInTheRetryShape_ShipsTheRows_AndNamesTheStage()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #10800 runner pins.");
+        var token = TestContext.Current.CancellationToken;
+        var target = new Target();
+        target.PrimaryReadFault = text => IsRetryShape(text)
+            ? null
+            : QueryStoreFailedStageTests.ErrorAt(QueryStoreCollector.DivideByZeroErrorNumber, text, "INTO #pm_qs_slice");
+        await using var rig = await Rig.OpenAsync(target, token);
+
+        target.Rows.Add(Row(1, WholeSeconds(DateTime.UtcNow.AddMinutes(-20))));
+        var result = await rig.Runner.RunAsync(QueryStoreCollector.Instance, MakeServer(null), token);
+
+        Assert.Equal(1, result.Rows);
+        Assert.Equal(2, target.PrimaryReads);
+        Assert.False(IsRetryShape(target.PrimaryReadTexts[0]));
+        Assert.True(IsRetryShape(target.PrimaryReadTexts[1]));
+        Assert.Equal(new Dictionary<long, long> { [1] = 1 }, await StoredAsync(rig, token));
+        Assert.Contains("database [" + Db + "]: the slice stage raised a divide by zero inside a Query Store view", rig.Log.Text, StringComparison.Ordinal);
+        Assert.Contains("database [" + Db + "]: read 1 row(s) on the retry", rig.Log.Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>#10800: a divide by zero on the retry too fails the database after exactly two reads, and the failure line names the stage.</summary>
+    [Fact]
+    public async Task ADivideByZeroOnTheRetry_FailsTheDatabase_AndTheFailureLineNamesTheStage()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #10800 runner pins.");
+        var token = TestContext.Current.CancellationToken;
+        var target = new Target();
+        target.PrimaryReadFault = text => QueryStoreFailedStageTests.ErrorAt(QueryStoreCollector.DivideByZeroErrorNumber, text, "INTO #pm_qs_slice");
+        await using var rig = await Rig.OpenAsync(target, token);
+
+        target.Rows.Add(Row(1, WholeSeconds(DateTime.UtcNow.AddMinutes(-20))));
+        var thrown = await Record.ExceptionAsync(() => rig.Runner.RunAsync(QueryStoreCollector.Instance, MakeServer(null), token));
+
+        Assert.IsType<Microsoft.Data.SqlClient.SqlException>(thrown);
+        Assert.Equal(2, target.PrimaryReads);
+        Assert.Empty(await StoredAsync(rig, token));
+        Assert.Contains("Failed to collect query_store from [" + Db + "] on '", rig.Log.Text, StringComparison.Ordinal);
+        Assert.Contains("' in the slice stage: Divide by zero error encountered.", rig.Log.Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>#10800: any other server error is not read again, fails the database as before, and its failure line names the stage it hit.</summary>
+    [Theory]
+    [InlineData("INTO #pm_qs_plan", "plan")]
+    [InlineData("INTO #pm_qs_query", "query")]
+    [InlineData("FROM #pm_qs_slice AS qsrs", "final read")]
+    public async Task AnotherServerError_IsNotReadAgain_AndTheFailureLineNamesItsStage(string anchor, string stage)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #10800 runner pins.");
+        var token = TestContext.Current.CancellationToken;
+        var target = new Target();
+        target.PrimaryReadFault = text => QueryStoreFailedStageTests.ErrorAt(208, text, anchor);
+        await using var rig = await Rig.OpenAsync(target, token);
+
+        target.Rows.Add(Row(1, WholeSeconds(DateTime.UtcNow.AddMinutes(-20))));
+        var thrown = await Record.ExceptionAsync(() => rig.Runner.RunAsync(QueryStoreCollector.Instance, MakeServer(null), token));
+
+        Assert.IsType<Microsoft.Data.SqlClient.SqlException>(thrown);
+        Assert.Equal(1, target.PrimaryReads);
+        Assert.Contains("Failed to collect query_store from [" + Db + "] on '", rig.Log.Text, StringComparison.Ordinal);
+        Assert.Contains("' in the " + stage + " stage: Invalid object name.", rig.Log.Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #10800: only a divide by zero the read's open and drain stamped with its stage is read again. One that names no stage (no
+    /// line) fails the database after one read, and its failure line names no stage.
+    /// </summary>
+    [Fact]
+    public async Task ADivideByZeroThatNamesNoStage_IsNotReadAgain_AndFailsTheDatabase()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #10800 runner pins.");
+        var token = TestContext.Current.CancellationToken;
+        var target = new Target();
+        target.PrimaryReadFault = _ => QueryStoreFailedStageTests.Create(QueryStoreCollector.DivideByZeroErrorNumber, 0, "Divide by zero error encountered.");
+        await using var rig = await Rig.OpenAsync(target, token);
+
+        target.Rows.Add(Row(1, WholeSeconds(DateTime.UtcNow.AddMinutes(-20))));
+        var thrown = await Record.ExceptionAsync(() => rig.Runner.RunAsync(QueryStoreCollector.Instance, MakeServer(null), token));
+
+        Assert.IsType<Microsoft.Data.SqlClient.SqlException>(thrown);
+        Assert.Equal(1, target.PrimaryReads);
+        Assert.DoesNotContain("reading once more", rig.Log.Text, StringComparison.Ordinal);
+        Assert.Contains("Failed to collect query_store from [" + Db + "] on '", rig.Log.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(" stage: ", rig.Log.Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #10800: another enumerated collector reads through the same per-database step, and its batch has no Query Store stages, so a
+    /// server error with a line keeps the failure line it always had.
+    /// </summary>
+    [Fact]
+    public async Task AnotherEnumeratedCollectorsServerError_KeepsItsFailureLine_WithNoStage()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #10800 runner pins.");
+        var token = TestContext.Current.CancellationToken;
+        var target = new Target();
+        target.ItemReadFault = _ => QueryStoreFailedStageTests.Create(208, 3, "Invalid object name.");
+        await using var rig = await Rig.OpenAsync(target, token);
+
+        _ = await Record.ExceptionAsync(() => rig.Runner.RunAsync(DatabaseScopedConfigCollector.Instance, MakeServer(null), token));
+
+        Assert.Contains("Failed to collect database_scoped_config from [" + Db + "] on '", rig.Log.Text, StringComparison.Ordinal);
+        Assert.Contains("': Invalid object name.", rig.Log.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(" stage: ", rig.Log.Text, StringComparison.Ordinal);
+    }
+
     private sealed class FakeTargetProvider(Target target) : ITargetProvider
     {
         public CollectorTargetEngine Engine => CollectorTargetEngine.SqlServer;
@@ -735,6 +858,11 @@ public sealed class QueryStoreReplicaRunnerLiveTests
                 return Task.FromResult<DbDataReader>(redo.CreateDataReader());
             }
 
+            if (text.Contains("].sys.sp_executesql", StringComparison.Ordinal) && target.ItemReadFault?.Invoke(text) is { } itemFault)
+            {
+                return Task.FromException<DbDataReader>(itemFault);
+            }
+
             var cutoff = query.Parameters?.FirstOrDefault(static p => p.Name == "@cutoff_time")?.Value as DateTime?;
             if (cutoff is null && text.Contains("sys.databases", StringComparison.Ordinal))
             {
@@ -758,6 +886,15 @@ public sealed class QueryStoreReplicaRunnerLiveTests
             else
             {
                 Interlocked.Increment(ref target.PrimaryReads);
+                lock (target.PrimaryReadTexts)
+                {
+                    target.PrimaryReadTexts.Add(text);
+                }
+
+                if (target.PrimaryReadFault?.Invoke(text) is { } fault)
+                {
+                    return Task.FromException<DbDataReader>(fault);
+                }
             }
 
             lock (target.Cutoffs)

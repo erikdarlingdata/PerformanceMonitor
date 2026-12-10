@@ -230,8 +230,9 @@ public sealed class QueryFleetSummaryDailyMidLiveTests
     {
         var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(pg, ct);
         var start = t.Start;
-        var hourlyRelation = coverage.StitchedRelationSql(TimescaleSupport.QueryStatsHourlyView, "f", start, RollupCoverage.StitchTier.Hourly);
-        var ceiling = coverage.HourlyEndCeiling(TimescaleSupport.QueryStatsHourlyView, start);
+        var served = coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, start);
+        var hourlyRelation = coverage.StitchedRelationSql(served, "f", start, RollupCoverage.StitchTier.Hourly);
+        var ceiling = coverage.HourlyEndCeiling(served, start);
         Assert.NotNull(ceiling);
         var rawFrom = ceiling!.Value > start ? ceiling.Value : start;
         var plan = DarlingMcpQueryFleetSummaryTools.PlanDailyMid(coverage, hourlyRelation, start, t.End, ceiling, LiveClock.Now());
@@ -334,6 +335,84 @@ public sealed class QueryFleetSummaryDailyMidLiveTests
             Assert.Equal(t.DStart, plan!.DStart);
             Assert.Equal(t.MidEnd, plan.DEnd);
             Assert.Equal(TimescaleSupport.QueryStatsIntervalDailyView, plan.DailyView);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>#10226: with the io hourly materialized beside the interval hourly the hourly half is the io hourly, and the mid route still plans the interval daily
+    /// and answers what the old statement answers over that relation.</summary>
+    [Fact]
+    public async Task MidRoute_WithTheHourlyHalfOnTheIoHourly_PlansTheIntervalDaily_AndAnswersWhatTheOldStatementAnswers()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = NewTimeline();
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var connection = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            await SeedAsync(connection, ct, t);
+            await RefreshHourlyAsync(connection, ct, t);
+            await Refresh(connection, TimescaleSupport.QueryStatsIoHourlyView, t.Start.Date.AddDays(-1), t.End, ct);
+            await RefreshDailyAsync(connection, ct, t, t.DEnd);
+            await InsertTailAsync(connection, ct, t);
+            await using var pg = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            var (_, hourlyRelation, _, _) = await PlanAsync(pg, t, ct);
+            Assert.Contains($"collect.{TimescaleSupport.QueryStatsIoHourlyView} ", hourlyRelation, StringComparison.Ordinal);
+
+            var plan = await AssertSameAsOldAsync(pg, t, ct);
+            Assert.NotNull(plan);
+            Assert.Equal(t.DStart, plan!.DStart);
+            Assert.Equal(t.MidEnd, plan.DEnd);
+            Assert.Equal(TimescaleSupport.QueryStatsIntervalDailyView, plan.DailyView);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>The hourly rollup's ceiling instant: the rollup holds no bucket that starts there, so a raw row exactly at it is counted once,
+    /// from the raw rows. The old statement reads raw from the ceiling inclusive, and the mid statement answers what it answers.</summary>
+    [Fact]
+    public async Task MidRoute_CountsARawRowExactlyAtTheHourlyCeiling_Once()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = NewTimeline();
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var connection = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            await SeedAsync(connection, ct, t);
+            await RefreshHourlyAsync(connection, ct, t);
+            await RefreshDailyAsync(connection, ct, t, t.DEnd);
+            await using var pg = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            var (_, _, ceiling, _) = await PlanAsync(pg, t, ct);
+            Assert.True(ceiling > t.Start && ceiling <= t.End, $"the hourly ceiling {ceiling:o} lies inside the window");
+            await Insert(connection, ct, 0, "Zeta", ceiling, "0xH9", 3, 300, 600);
+            await InsertTailAsync(connection, ct, t);
+
+            var (plan, hourlyRelation, rawFrom, _) = await PlanAsync(pg, t, ct);
+            Assert.NotNull(plan);
+            var routed = await RunAsync(pg, DarlingMcpQueryFleetSummaryTools.BuildMidSql(hourlyRelation, plan!.DailyRelation), t, rawFrom, plan, ct);
+            var zeta = routed.SingleOrDefault(r => r.Database == "Zeta");
+            Assert.True(zeta is not null && zeta.Executions == 3,
+                $"a raw row exactly at the hourly ceiling is counted once, from the raw rows: expected 3 executions for Zeta, the mid statement counts {(zeta is null ? "no row" : zeta.Executions.ToString(CultureInfo.InvariantCulture))}");
+            Assert.Equal(ceiling, zeta!.First);
+
+            var oneRoute = await RunAsync(pg, DarlingMcpQueryFleetSummaryTools.BuildSql(hourlyRelation, RollupCoverage.HourlyCeilingClause(4)), t, rawFrom, null, ct);
+            Assert.Equal(3, oneRoute.Single(r => r.Database == "Zeta").Executions);
+            await AssertSameAsOldAsync(pg, t, ct);
             bodySucceeded = true;
         }
         finally

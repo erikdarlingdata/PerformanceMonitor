@@ -48,8 +48,12 @@ public sealed partial class DarlingMcpPlanForceTools
         internal static PlanPrepared<T> End(string answer) => new(null, null, answer);
     }
 
-    /// <summary>Force or unforce. Binding: <see cref="Statement"/>, <see cref="ForcedPlanId"/> (the plan of the query forced now) and <see cref="IsForced"/> (the asked plan). <see cref="Before"/> is the image the journal keeps.</summary>
-    internal sealed record ForcePlanFacts(bool Force, string Database, long QueryId, long PlanId, string Statement, long? ForcedPlanId, bool IsForced, PlanForceState Before);
+    /// <summary>
+    /// Force or unforce. Binding: <see cref="Statement"/>, <see cref="ForcedPlanId"/> (the plan of the query forced now) and <see cref="IsForced"/> (the asked plan). <see cref="Before"/> is the image the journal keeps.
+    /// <see cref="ProposalPlanHash"/> is the plan a force proposal stores for its press (<see cref="ProposalPlanHashFor"/>), not binding; null on an unforce.
+    /// </summary>
+    internal sealed record ForcePlanFacts(bool Force, string Database, long QueryId, long PlanId, string Statement, long? ForcedPlanId, bool IsForced, PlanForceState Before,
+        string? ProposalPlanHash = null);
 
     /// <summary>Evict. Binding: <see cref="Statement"/>; the dry run proved the handle is cached. <see cref="Before"/> comes from statistics that change every minute, so it is not binding.</summary>
     internal sealed record EvictPlanFacts(string Handle, string Statement, object Before, string[] Warnings);
@@ -108,19 +112,23 @@ public sealed partial class DarlingMcpPlanForceTools
     /// </summary>
     internal const string PlanQueryChanged = "plan_query_changed";
 
-    /// <summary>One collected (database, query_hash) of the pair. <see cref="QueryHash"/> is the <c>0x</c> text the collector stores; null on a row that carries none.</summary>
-    internal sealed record CollectedPlan(string Database, string? QueryHash);
+    /// <summary>
+    /// One collected (database, query_hash, query_plan_hash) of the pair. <see cref="QueryHash"/> and <see cref="QueryPlanHash"/> are the <c>0x</c> text the collector
+    /// stores; each is null on a row that carries none.
+    /// </summary>
+    internal sealed record CollectedPlan(string Database, string? QueryHash, string? QueryPlanHash = null);
 
     /// <summary>
-    /// The databases of one server whose collected Query Store rows hold the (query_id, plan_id) pair, with each distinct <c>query_hash</c> those rows carry: the raw
-    /// <c>query_store_stats</c> rows and the <c>query_store_interval_wide</c> table, which keeps <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/> days. A pair
-    /// whose rows have aged out of both is not collected.
+    /// The databases of one server whose collected Query Store rows hold the (query_id, plan_id) pair, with each distinct <c>query_hash</c> and <c>query_plan_hash</c>
+    /// those rows carry: the raw <c>query_store_stats</c> rows and the <c>query_store_interval_wide</c> table, which keeps
+    /// <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/> days. A pair whose rows have aged out of both is not collected. A plan_id the store collected
+    /// under two <c>query_plan_hash</c> values (Query Store reuses an id after its ids restart) comes back as one row per hash.
     /// </summary>
     internal const string CollectedPlanDatabasesSql = @"
-SELECT database_name, query_hash FROM collect.query_store_stats WHERE server_id = $1 AND query_id = $2 AND plan_id = $3
+SELECT database_name, query_hash, query_plan_hash FROM collect.query_store_stats WHERE server_id = $1 AND query_id = $2 AND plan_id = $3
 UNION
-SELECT database_name, query_hash FROM collect.query_store_interval_wide WHERE server_id = $1 AND query_id = $2 AND plan_id = $3
-ORDER BY database_name, query_hash";
+SELECT database_name, query_hash, query_plan_hash FROM collect.query_store_interval_wide WHERE server_id = $1 AND query_id = $2 AND plan_id = $3
+ORDER BY database_name, query_hash, query_plan_hash";
 
     internal static async Task<IReadOnlyList<CollectedPlan>> ReadCollectedPlansAsync(NpgsqlDataSource postgres, int serverId, long queryId, long planId, CancellationToken ct)
     {
@@ -132,9 +140,72 @@ ORDER BY database_name, query_hash";
         var rows = new List<CollectedPlan>();
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
-            rows.Add(new CollectedPlan(reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
+            rows.Add(new CollectedPlan(reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
         return rows;
     }
+
+    /// <summary>
+    /// The plan behind the plan_id on the server is not one the store collected under that plan_id: its <c>query_plan_hash</c> is none the collected rows carry. Query
+    /// Store reuses a plan_id after its ids restart, so the same id can name another plan than the one a row or a card described. Nothing is run.
+    /// </summary>
+    internal const string PlanHashChanged = "plan_hash_changed";
+
+    /// <summary>
+    /// The store collected the plan_id under two or more <c>query_plan_hash</c> values and the call did not say which plan it means. Nothing is run. The call names
+    /// the plan by passing <c>expected_plan_hash</c>.
+    /// </summary>
+    internal const string PlanHashAmbiguous = "plan_hash_ambiguous";
+
+    /// <summary>The call's <c>expected_plan_hash</c> is not the <c>query_plan_hash</c> of the plan the server has behind the plan_id now. Nothing is run.</summary>
+    internal const string PlanHashNotExpected = "plan_hash_not_expected";
+
+    /// <summary>
+    /// The force's plan-hash check, on the plan the server has behind the plan_id (<paramref name="liveHash"/>), against the <c>query_plan_hash</c> values the store
+    /// collected for the (database, query_id, plan_id) triple (<paramref name="collectedHashes"/>) and the plan the call named (<paramref name="expectedHash"/>, null
+    /// when it named none). Hashes are the <c>0x</c> text on every side, compared with case ignored, as <see cref="CollectedQueryMatches"/> compares a query_hash.
+    /// <list type="bullet">
+    /// <item>A named hash that is not the live one refuses (<see cref="PlanHashNotExpected"/>).</item>
+    /// <item>A live hash that is none of the collected ones refuses (<see cref="PlanHashChanged"/>).</item>
+    /// <item>A triple collected under two or more hashes refuses unless the call named the live one (<see cref="PlanHashAmbiguous"/>).</item>
+    /// </list>
+    /// No live hash (the plan is not on the server, which the block check refuses on its own, or the server reports none for it) and no collected hash (every row
+    /// carries none, so the store says nothing about which plan the triple belonged to) leave nothing to compare, so a call that names no hash is not refused for them.
+    /// A call that names a hash is never run on a plan nothing confirms: with no live hash it is refused as <see cref="PlanHashNotExpected"/>, and with no collected
+    /// hash as <see cref="PlanHashChanged"/>, the live hash being none of the collected ones.
+    /// </summary>
+    internal static (string Reason, string Message)? PlanHashRefusal(string serverDisplayName, string database, long queryId, long planId,
+        IEnumerable<string?> collectedHashes, string? liveHash, string? expectedHash)
+    {
+        var known = collectedHashes.Where(hash => hash is not null).Select(hash => hash!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var carried = known.Count == 0 ? "none" : string.Join(", ", known);
+        if (liveHash is null)
+            return expectedHash is null
+                ? null
+                : (PlanHashNotExpected,
+                    $"expected_plan_hash {expectedHash} cannot be confirmed against the plan behind plan_id {planId} for query {queryId} in {database} on {serverDisplayName}: the server reports no query_plan_hash for it, and the collected rows carry {carried}. Read the query again with get_query_store_top and pass the ids of a current row. Nothing was run.");
+        if (expectedHash is not null && !string.Equals(expectedHash, liveHash, StringComparison.OrdinalIgnoreCase))
+            return (PlanHashNotExpected,
+                $"expected_plan_hash {expectedHash} is not the plan behind plan_id {planId} for query {queryId} in {database} on {serverDisplayName} now: the server's query_plan_hash is {liveHash}, and the collected rows carry {carried}. Read the query again with get_query_store_top and pass the hash of the plan you mean. Nothing was run.");
+        if (known.Count == 0 && expectedHash is not null)
+            return (PlanHashChanged,
+                $"Darling has no query_plan_hash for plan_id {planId} of query {queryId} in {database} on {serverDisplayName}: the collected rows carry none, so expected_plan_hash {expectedHash} cannot be checked against the store. The server's plan behind plan_id {planId} now has query_plan_hash {liveHash}. To force that plan, call again without expected_plan_hash. Nothing was run.");
+        if (known.Count > 0 && !known.Contains(liveHash, StringComparer.OrdinalIgnoreCase))
+            return (PlanHashChanged,
+                $"The plan behind plan_id {planId} for query {queryId} in {database} on {serverDisplayName} is not one Darling collected under that plan_id: the server's query_plan_hash is {liveHash}, and the collected rows carry {carried}. Query Store reuses a plan_id after its ids restart, so the same plan_id can name another plan than the one the row or card described. Read the query again with get_query_store_top and pass the ids of a current row. Nothing was run.");
+        if (known.Count >= 2 && expectedHash is null)
+            return (PlanHashAmbiguous,
+                $"Darling collected plan_id {planId} for query {queryId} in {database} on {serverDisplayName} under {known.Count} different plans (query_plan_hash {carried}), because Query Store reuses a plan_id after its ids restart. The server's plan behind it now has query_plan_hash {liveHash}. Pass expected_plan_hash with the hash of the plan you mean. It must equal {liveHash} for the force to run. Nothing was run.");
+        return null;
+    }
+
+    /// <summary>
+    /// The plan a force proposal stores for its press, after <see cref="PlanHashRefusal"/> passed: the hash the call named, else the live hash when the collected rows carry
+    /// it. The press runs the plan-hash check with it as the named hash, so a plan_id that names another plan by the press is refused as plan_hash_not_expected even when
+    /// the rows of the proposal's plan have aged out of the store. A live hash the collected rows do not carry (they carry none) is not stored: the press would refuse it
+    /// as a hash the store cannot check, where the call that named none runs.
+    /// </summary>
+    internal static string? ProposalPlanHashFor(string? expectedHash, string? liveHash, IEnumerable<string?> collectedHashes) =>
+        expectedHash ?? (liveHash is not null && collectedHashes.Any(hash => string.Equals(hash, liveHash, StringComparison.OrdinalIgnoreCase)) ? liveHash : null);
 
     /// <summary>
     /// Whether the query the server has behind the ids is one the store collected the pair for: true when <paramref name="serverHash"/> equals one of
@@ -187,9 +258,12 @@ ORDER BY database_name, query_hash";
     /// <paramref name="planId"/> name one plan Darling collected on this server, before the server is read. The server is then read, and written, in the database
     /// as the store spells it: the returned <see cref="PlanPrepared{T}.Permit"/> carries that spelling when the caller's differs from it by case alone. The server's
     /// <c>query_hash</c> must be one the collected rows carry (<see cref="PlanQueryChanged"/> otherwise), so ids a restore renumbered reach no other query's plan.
+    /// <para>A force also checks the plan: the server's <c>query_plan_hash</c> for the plan_id must be one the collected rows carry under that plan_id, and when the
+    /// store collected the plan_id under two or more hashes the call must name the live one in <paramref name="expectedPlanHash"/> (<see cref="PlanHashRefusal"/>).
+    /// An unforce runs no plan-hash check: removing a force is the way back and stays open.</para>
     /// </summary>
     internal static async Task<PlanPrepared<ForcePlanFacts>> PrepareForcePlanAsync(NpgsqlDataSource postgres, NpgsqlDataSource owner, ILogger logger, ServerActionPermit permit, int serverId,
-        string serverDisplayName, bool force, string database, long queryId, long planId, bool dryRun, PlanRefusalSink onRefusal, CancellationToken ct)
+        string serverDisplayName, bool force, string database, long queryId, long planId, bool dryRun, PlanRefusalSink onRefusal, string? expectedPlanHash, CancellationToken ct)
     {
         var (executor, ended, excluded) = await OpenExecutorAsync(owner, logger, serverId, serverDisplayName, database, onRefusal, ct);
         if (ended is not null)
@@ -237,8 +311,25 @@ ORDER BY database_name, query_hash";
             return PlanPrepared<ForcePlanFacts>.End(Answer("refused", block.Reason, block.Message, new { dry_run = dryRun, before = beforeState }));
         }
 
+        /* The query is the one the rows came from, but a plan_id can still name another plan: Query Store reuses an id after its ids restart, so the store may hold the
+           plan_id under two plans, and the server holds only the newest. A force pins the plan the server has behind the id, so the plan the caller means (the hash it names, or
+           the only hash the store collected) must be that one. An unforce removes a force and stays open. */
+        string? proposalPlanHash = null;
+        if (force)
+        {
+            var collectedPlanHashes = collectedRows.Where(row => string.Equals(row.Database, spelling, StringComparison.Ordinal)).Select(row => row.QueryPlanHash).ToList();
+            if (PlanHashRefusal(serverDisplayName, beforeState.Database, queryId, planId, collectedPlanHashes, beforeState.RequestedPlan?.QueryPlanHash, expectedPlanHash) is { } hashRefusal)
+            {
+                await onRefusal(hashRefusal.Reason, ct);
+                return PlanPrepared<ForcePlanFacts>.End(Answer("refused", hashRefusal.Reason, hashRefusal.Message, new { dry_run = dryRun, before = beforeState }));
+            }
+
+            proposalPlanHash = ProposalPlanHashFor(expectedPlanHash, beforeState.RequestedPlan?.QueryPlanHash, collectedPlanHashes);
+        }
+
         var statement = PlanForceStatement.For(beforeState.Database, queryId, planId, force);
-        var facts = new ForcePlanFacts(force, beforeState.Database, queryId, planId, statement, beforeState.ForcedPlan?.PlanId, beforeState.RequestedPlan!.IsForced, beforeState);
+        var facts = new ForcePlanFacts(force, beforeState.Database, queryId, planId, statement, beforeState.ForcedPlan?.PlanId, beforeState.RequestedPlan!.IsForced, beforeState,
+            proposalPlanHash);
         if (!dryRun)
             return new PlanPrepared<ForcePlanFacts>(facts, executor, null, changedPermit);
 

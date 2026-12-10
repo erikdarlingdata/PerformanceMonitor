@@ -39,7 +39,7 @@ public sealed class StatementScrubLiveReadTests
 
     private static object[] SnapshotRow(string text, string? estimatedPlan, string? livePlan)
     {
-        var row = new object[35];
+        var row = new object[36];
         Array.Fill(row, DBNull.Value);
         row[0] = 55;                                  /* session_id */
         row[3] = text;                                /* query text */
@@ -79,7 +79,8 @@ public sealed class StatementScrubLiveReadTests
         using var reader = new FakeCollectorDataReader(SnapshotRow(StatementScrubCanary.PlainStatement, plain, plain));
         Assert.True(reader.Read());
 
-        var live = ServerTab.ReadLiveSnapshotRow(reader, new DateTime(2026, 10, 8, 12, 0, 0));
+        /* The held judge (#10306): host load cannot withhold the plain statement or plan. */
+        var live = ServerTab.ReadLiveSnapshotRow(reader, new DateTime(2026, 10, 8, 12, 0, 0), StatementScrubHeldJudge.NewSession());
 
         Assert.Equal(StatementScrubCanary.PlainStatement, live.QueryText);
         Assert.Equal(plain, live.QueryPlan);

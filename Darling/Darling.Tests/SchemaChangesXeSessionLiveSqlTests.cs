@@ -23,6 +23,7 @@ namespace Darling.Tests;
 /// creates a session and a database. Each test uses its own install id, so it never touches another install's session.
 /// </summary>
 [Collection("schema-xe-live-sql")]
+[Trait("LiveSql", "leg")]
 public sealed class SchemaChangesXeSessionLiveSqlTests
 {
     private const string SkipMessage =

@@ -51,7 +51,7 @@ PerformanceMonitor_Install_*.txt
 .internal/
 .claude/*
 !.claude/skills/
-CLAUDE.md
+CLAUDE.local.md
 AGENTS.md
 Dashboard/todo.md
 Lite/TODO.md

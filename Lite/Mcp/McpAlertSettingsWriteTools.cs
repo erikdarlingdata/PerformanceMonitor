@@ -82,6 +82,12 @@ public sealed class McpAlertSettingsWriteTools
             v => App.AlertLongRunningQueryExcludedLogins = LongRunningQueryExclusions.Normalize(v).ToList()),
         B("instance_restarted.enabled", () => App.AlertInstanceRestartedEnabled, v => App.AlertInstanceRestartedEnabled = v),
         B("memory_dumps.enabled", () => App.AlertMemoryDumpsEnabled, v => App.AlertMemoryDumpsEnabled = v),
+        B("severe_error.enabled", () => App.AlertSevereErrorEnabled, v => App.AlertSevereErrorEnabled = v),
+        B("wait_pileup.enabled", () => App.AlertWaitPileupEnabled, v => App.AlertWaitPileupEnabled = v),
+        I("wait_pileup.warning_requests", 1, int.MaxValue, () => App.AlertWaitPileupWarningRequests, v => App.AlertWaitPileupWarningRequests = v),
+        I("wait_pileup.critical_requests", 1, int.MaxValue, () => App.AlertWaitPileupCriticalRequests, v => App.AlertWaitPileupCriticalRequests = v),
+        I("wait_pileup.window_minutes", WaitPileupEvaluator.MinWindowMinutes, WaitPileupEvaluator.MaxWindowMinutes,
+            () => App.AlertWaitPileupWindowMinutes, v => App.AlertWaitPileupWindowMinutes = v),
         B("tempdb_space.enabled", () => App.AlertTempDbSpaceEnabled, v => App.AlertTempDbSpaceEnabled = v),
         I("tempdb_space.threshold_percent", 1, 100, () => App.AlertTempDbSpaceThresholdPercent, v => App.AlertTempDbSpaceThresholdPercent = v),
         B("tempdb_log_space.enabled", () => App.AlertTempDbLogSpaceEnabled, v => App.AlertTempDbLogSpaceEnabled = v),
@@ -101,6 +107,7 @@ public sealed class McpAlertSettingsWriteTools
         I("file_growth.lookback_minutes", 5, 1440, () => App.AlertFileGrowthLookbackMinutes, v => App.AlertFileGrowthLookbackMinutes = v),
         B("long_running_job.enabled", () => App.AlertLongRunningJobEnabled, v => App.AlertLongRunningJobEnabled = v),
         I("long_running_job.multiplier", 2, 20, () => App.AlertLongRunningJobMultiplier, v => App.AlertLongRunningJobMultiplier = v),
+        I("long_running_job.max_minutes", 0, 10080, () => App.AlertLongRunningJobMaxMinutes, v => App.AlertLongRunningJobMaxMinutes = v),
         B("failed_job.enabled", () => App.AlertFailedJobEnabled, v => App.AlertFailedJobEnabled = v),
         I("failed_job.lookback_minutes", 1, 1440, () => App.AlertFailedJobLookbackMinutes, v => App.AlertFailedJobLookbackMinutes = v),
         B("database_state.enabled", () => App.AlertDatabaseStateEnabled, v => App.AlertDatabaseStateEnabled = v),
@@ -150,7 +157,7 @@ public sealed class McpAlertSettingsWriteTools
         "get_alert_settings returns (e.g. {\"cpu\":{\"threshold_percent\":90},\"cooldown_minutes\":10}); every setting you do not include is " +
         "left unchanged. Each provided field is validated against the rules the Settings window enforces (thresholds in range, cpu.mode " +
         "'sql'|'total', delivery.mode 'Summary'|'PerEvent', analysis.uncorroborated_route 'digest'|'page', counts within their bounds, " +
-        "runnable_queue and client_timeouts keeping Critical at or above Warning once both are applied); an out-of-range value, a wrong type " +
+        "runnable_queue, wait_pileup and client_timeouts keeping Critical at or above Warning once both are applied); an out-of-range value, a wrong type " +
         "or an unknown field returns {status:\"invalid\", message} naming the field and writes NOTHING. The change is applied to the running " +
         "app and written to settings.json, so it is in force on the next collection and survives a restart. TWO cooldowns are writable and " +
         "they are different stages: cooldown_minutes gates whether an alert FIRES, delivery.cooldown_minutes bounds the resulting " +
@@ -424,7 +431,7 @@ public sealed class McpAlertSettingsWriteTools
         }
     }
 
-    /// <summary>The both-or-neither rules the window applies to its three paired boxes, over the values as they would stand
+    /// <summary>The both-or-neither rules the window applies to its paired boxes, over the values as they would stand
     /// after this call (a lone bar is compared with the stored other one).</summary>
     private static Refused? CheckPairs(List<(Field Field, object Value)> parsed)
     {
@@ -449,6 +456,15 @@ public sealed class McpAlertSettingsWriteTools
             ClientTimeoutsBarsInput.Validate(
                 Merged("client_timeouts.warning_per_minute", () => App.AlertClientTimeoutsWarningPerMinute).ToString(CultureInfo.CurrentCulture),
                 Merged("client_timeouts.critical_per_minute", () => App.AlertClientTimeoutsCriticalPerMinute).ToString(CultureInfo.CurrentCulture),
+                errors);
+        }
+
+        if (errors.Count == 0 && Sent("wait_pileup.warning_requests", "wait_pileup.critical_requests"))
+        {
+            parameter = "wait_pileup.critical_requests";
+            WaitPileupSettingsInput.ValidateBars(
+                Merged("wait_pileup.warning_requests", () => App.AlertWaitPileupWarningRequests).ToString(CultureInfo.CurrentCulture),
+                Merged("wait_pileup.critical_requests", () => App.AlertWaitPileupCriticalRequests).ToString(CultureInfo.CurrentCulture),
                 errors);
         }
 

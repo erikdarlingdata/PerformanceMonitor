@@ -8,6 +8,7 @@ namespace PerformanceMonitor.Analysis;
 /// for plan regression pairs no earlier pass cached. One allowance is shared by every <see cref="AnalysisContext"/> of the
 /// call, so a two-window compare spends one allowance, not one per window. It holds the fetches left and a wall clock for
 /// the whole fetch step: the clock starts at the call's first fetch attempt, and each fetch is limited to what is left.
+/// A pair's two fetches run at the same time (#9994), so every member takes the one gate.
 /// </summary>
 public sealed class InteractivePlanFetchAllowance
 {
@@ -21,21 +22,25 @@ public sealed class InteractivePlanFetchAllowance
     public static readonly TimeSpan MinimumFetchTime = TimeSpan.FromMilliseconds(50);
 
     private readonly TimeSpan _total;
+    private readonly object _gate = new();
     private long _started;
+    private int _left;
+    private int _fetches;
+    private TimeSpan _fetchTime;
 
     public InteractivePlanFetchAllowance(int fetches = DefaultFetches, TimeSpan? total = null)
     {
-        Left = fetches;
+        _left = fetches;
         _total = total ?? DefaultTotalTime;
     }
 
     /// <summary>Fetches still allowed.</summary>
-    public int Left { get; private set; }
+    public int Left { get { lock (_gate) return _left; } }
 
     /// <summary>Fetches the call made, and the time they took, for the call's slow-read line.</summary>
-    public int Fetches { get; private set; }
+    public int Fetches { get { lock (_gate) return _fetches; } }
 
-    public TimeSpan FetchTime { get; private set; }
+    public TimeSpan FetchTime { get { lock (_gate) return _fetchTime; } }
 
     /// <summary>
     /// Takes one fetch when one is left and the step's time is not spent, starting the clock on the first attempt. The caller
@@ -43,15 +48,21 @@ public sealed class InteractivePlanFetchAllowance
     /// </summary>
     public bool TryTake(out TimeSpan remaining)
     {
-        if (_started == 0) _started = Stopwatch.GetTimestamp();
-        remaining = _total - Stopwatch.GetElapsedTime(_started);
-        if (Left <= 0 || remaining < MinimumFetchTime) return false;
+        lock (_gate)
+        {
+            if (_started == 0) _started = Stopwatch.GetTimestamp();
+            remaining = _total - Stopwatch.GetElapsedTime(_started);
+            if (_left <= 0 || remaining < MinimumFetchTime) return false;
 
-        Left--;
-        Fetches++;
-        return true;
+            _left--;
+            _fetches++;
+            return true;
+        }
     }
 
     /// <summary>Adds one finished fetch's time.</summary>
-    public void RecordFetchTime(TimeSpan elapsed) => FetchTime += elapsed;
+    public void RecordFetchTime(TimeSpan elapsed)
+    {
+        lock (_gate) _fetchTime += elapsed;
+    }
 }

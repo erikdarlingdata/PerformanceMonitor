@@ -222,6 +222,12 @@ public class PlanNode
     public double EstimateCPU { get; set; }
     public double EstimateRebinds { get; set; }
     public double EstimateRewinds { get; set; }
+    /// <summary>
+    /// The RelOp EstimateExecutions attribute when the plan carries it, else 0. Builds such as 2022 CU28
+    /// and 2025 CU11 do not write it; <see cref="RowEstimateHelper.GetEstimatedExecutions"/> then
+    /// falls back to rebinds + rewinds + 1.
+    /// </summary>
+    public double EstimateExecutions { get; set; }
     public int EstimatedRowSize { get; set; }
 
     // Actual runtime stats (0 if estimated plan only)
@@ -248,6 +254,19 @@ public class PlanNode
     public string IconName { get; set; } = "iterator_catch_all";
     public int CostPercent { get; set; }
     public bool IsExpensive => CostPercent >= 25;
+
+    /// <summary>
+    /// True when SQL Server lowered this operator's subtree cost to the statement cost: a node at the
+    /// statement cost that costs more than its parent. Its real cost is unknown and larger, so
+    /// <see cref="EstimatedOperatorCost"/> and <see cref="CostPercent"/> are 0 and stay out of rankings.
+    /// </summary>
+    public bool CostCapped { get; set; }
+
+    /// <summary>NodeId of the first child whose subtree cost is capped, else null. Subtracting a capped child leaves this operator's own cost unknown.</summary>
+    public int? CappedChildNodeId { get; set; }
+
+    /// <summary>True when the operator's own cost cannot be told: its subtree cost is capped, or a child's is.</summary>
+    public bool OperatorCostUnknown => CostCapped || CappedChildNodeId != null;
 
     // Detail properties (for tooltip/properties panel)
     public string? DatabaseName { get; set; }

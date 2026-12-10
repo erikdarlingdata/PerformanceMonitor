@@ -89,10 +89,10 @@ public sealed class PlanRegressionDailyBoundaryTests
         Assert.EndsWith(tail, PgFactCollector.PlanRegressionDailySql, StringComparison.Ordinal);
     }
 
-    /// <summary>The fact runs the built-days read and the daily read in one REPEATABLE READ READ ONLY transaction (#5448),
-    /// and the daily read's live floor is a bound parameter the planner can see, not a sub-select of the statement.</summary>
+    /// <summary>The fact's transaction is READ ONLY, raises work memory for itself only (#5812), and binds the window floor.
+    /// The REPEATABLE READ isolation (#5448) is proven by <c>PlanRegressionBuiltDaysFallbackLiveTests</c>.</summary>
     [Fact]
-    public void TheFact_RunsBothReadsInOneRepeatableReadReadOnlyTransaction_WithTheLiveFloorBound()
+    public void TheFact_SetsTheTransactionReadOnly_RaisesWorkMemInIt_AndBindsTheWindowFloor()
     {
         var dir = AppContext.BaseDirectory;
         while (dir is not null && !System.IO.File.Exists(System.IO.Path.Combine(dir, "Darling", "PerformanceMonitor.Darling.Analysis", "PgFactCollector.QueryPerf.cs")))
@@ -105,24 +105,13 @@ public sealed class PlanRegressionDailyBoundaryTests
         var start = source.IndexOf("private async Task CollectPlanRegressionFactsAsync(", StringComparison.Ordinal);
         var fact = source[start..source.IndexOf("public const string ProcedureStatsSql", start, StringComparison.Ordinal)];
 
-        Assert.Contains("BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead", fact, StringComparison.Ordinal);
         Assert.Contains("SET TRANSACTION READ ONLY", fact, StringComparison.Ordinal);
         /* #5812 bound 2: the work memory is raised for this transaction only (SET LOCAL), inside the snapshot. */
         Assert.Contains("new NpgsqlCommand(PlanRegressionWorkMemSql, connection, snapshot)", fact, StringComparison.Ordinal);
         Assert.StartsWith("SET LOCAL work_mem = ", PgFactCollector.PlanRegressionWorkMemSql, StringComparison.Ordinal);
         Assert.Contains("connection, snapshot, context.ServerId, windowFloor", fact, StringComparison.Ordinal);
-        /* #7730: the read's SQL is chosen as before, then passed through the key-table gate, which asks in the same snapshot; the read
-           itself is still built on the snapshot, so the daily read cannot leave the transaction. */
+        /* #7730: the read's SQL goes through the key-table gate, which asks in the same snapshot. */
         Assert.Contains("connection, snapshot, FactCommandTimeoutSeconds,", fact, StringComparison.Ordinal);
-        Assert.Contains("readsDays ? (readsBlocks ? (anchored ? PlanRegressionDailyBlocksAsOfSql : PlanRegressionDailyBlocksSql)", fact, StringComparison.Ordinal);
-        Assert.Contains(": anchored ? (readsTable ? PlanRegressionTableAsOfSql : PlanRegressionAsOfSql)", fact, StringComparison.Ordinal);
-        Assert.Contains(": readsTable ? PlanRegressionTableSql : PlanRegressionSql, context.CancellationToken)", fact, StringComparison.Ordinal);
-        Assert.Contains("new NpgsqlCommand(regressionSql, connection, snapshot)", fact, StringComparison.Ordinal);
-
-        var sql = PgFactCollector.PlanRegressionDailySql;
-        Assert.Contains("l.first_execution_time >= $4::timestamp", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("live_floor", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("built_days", sql, StringComparison.Ordinal);
     }
 
     private static PlanRegressionDaily.BuiltDay Whole(int day) => new(D(day), null);

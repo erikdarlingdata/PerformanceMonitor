@@ -204,11 +204,11 @@ public sealed class DailySummaryClosedHoursLiveTests
         Assert.Contains("queries_ceiling_successor", stitchedSql, StringComparison.Ordinal);
         Assert.Equal(credited, await UniqueQueriesAsync(connection, stitchedSql, yesterday, today, ct));
 
-        /* The interval-honest daily alone: the successor reaches the window start, so the legacy daily drops out of the statement. */
-        await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, today.AddDays(-6), today.AddDays(-3), ct);
-        await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalDailyView, today.AddDays(-6), today.AddDays(-3), ct);
+        /* The interval-honest daily alone: the successor reaches the window start, so the legacy daily drops out of the statement. #10226: the
+           interval daily is frozen, so nothing in the product fills its earlier days and the coverage cycle reads no earlier floor for it. The window
+           starts at the successor's floor instead of the successor reaching down to the window. */
         var alone = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, await TimescaleSupport.DetectRollupsAsync(dataSource, ct), ct);
-        var aloneSql = DailySummarySql.RangeSqlFor(RetentionTier.Daily, alone, start);
+        var aloneSql = DailySummarySql.RangeSqlFor(RetentionTier.Daily, alone, today.AddDays(-3));
         Assert.DoesNotContain("queries_ceiling_successor", aloneSql, StringComparison.Ordinal);
         Assert.Contains(TimescaleSupport.QueryStatsIntervalDailyView, aloneSql, StringComparison.Ordinal);
         Assert.Equal(credited, await UniqueQueriesAsync(connection, aloneSql, yesterday, today, ct));

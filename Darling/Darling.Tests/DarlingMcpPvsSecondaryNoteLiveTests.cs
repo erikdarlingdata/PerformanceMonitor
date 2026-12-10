@@ -49,6 +49,13 @@ public sealed class DarlingMcpPvsSecondaryNoteLiveTests
 VALUES ($1,$2,$3,$4,$5,9,TRUE,10,1000)",
             CollectionIdGenerator.Next(), Naive(age), ServerId, ServerName, database);
 
+    /// <summary>#10204: one logged run of the pvs_stats collector, so a read that finds no row reads as a collector that ran and had none to write.</summary>
+    private static Task LogPvsRunAsync(NpgsqlConnection connection, TimeSpan age, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'pvs_stats',$4,12,'SUCCESS',0)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, Naive(age));
+
     /// <summary>One AG snapshot taken <paramref name="age"/> ago: the local replica has <paramref name="localRole"/> and holds <paramref name="databases"/>.</summary>
     private static async Task SeedAgAsync(NpgsqlConnection connection, string localRole, TimeSpan age, CancellationToken ct, params string[] databases)
     {
@@ -180,6 +187,8 @@ VALUES ($1,$2,$3,$4,$5,9,TRUE,10,1000)",
 
         await SetMajorVersionAsync(connection, 15, ct);
         await SeedAgAsync(connection, "SECONDARY", TimeSpan.FromMinutes(2), ct, "AgDb");
+        /* #10204: the collector ran on the secondary and had no row to write, so the store holds a run of it. */
+        await LogPvsRunAsync(connection, TimeSpan.FromMinutes(2), ct);
 
         var reply = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, null, ct);
         Assert.Equal("empty", StatusOf(reply));

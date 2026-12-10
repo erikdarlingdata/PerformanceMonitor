@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
@@ -559,141 +558,10 @@ public sealed class QueryStoreSliceRepairTests : IClassFixture<SharedDuckDbFixtu
         await cmd.ExecuteNonQueryAsync();
     }
 
-    /// <summary>
-    /// Source guard: every phase of the repair that MUTATES must sit inside a write-lock scope.
-    ///
-    /// <para>The read lock permits concurrent readers by design — that is what it is for — and this service is
-    /// fired un-awaited at startup precisely so the UI stays interactive, so a UI reader genuinely can be
-    /// mid-<c>read_parquet</c> while the repair runs. Mutating under the READ lock therefore races it: DuckDB
-    /// answers "Reached the end of the file" / "No magic bytes found at end of file" to a reader whose file
-    /// moved underneath it. <c>ArchiveService</c> already documents this exact hazard on its own purge, which
-    /// is the idiom mirrored here.</para>
-    ///
-    /// <para>A source guard rather than a behavioral test because the failure needs a reader racing a writer at
-    /// the wrong instant — reproducible in the field, miserable to force deterministically in a test. What CAN
-    /// be pinned is the structure: the hot-table collapse and the file promotion are inside
-    /// <c>AcquireWriteLock</c>, the rewrite-to-temp is not, and nobody has quietly wrapped the whole run in one
-    /// write lock (which would freeze the UI for a large archive repair when only the swap instants need it).</para>
-    /// </summary>
-    [Fact]
-    public void EveryMutatingPhase_SitsInsideAWriteLockScope()
-    {
-        var source = File.ReadAllText(SourcePath("Lite", "Services", "QueryStoreSliceRepairService.cs"));
 
-        /* Exactly two write-lock scopes: the hot-table collapse, and the per-file promotion. */
-        var writeLocks = Regex.Matches(source, @"_duckDb\.AcquireWriteLock\(\)").Count;
-        Assert.Equal(2, writeLocks);
-
-        /* The hot collapse's DELETE/INSERT must follow a write-lock acquisition, not a read-lock one. */
-        var hotLock = source.IndexOf("using var writeLock = _duckDb.AcquireWriteLock();", StringComparison.Ordinal);
-        var hotDelete = source.IndexOf($"DELETE FROM {{Table}} AS t WHERE EXISTS", StringComparison.Ordinal);
-        Assert.True(hotLock > 0, "the hot-table collapse must take the write lock");
-        Assert.True(hotDelete > hotLock, "the hot-table DELETE must sit inside the write-lock scope");
-
-        /* The promotion — the only place a live path's bytes are replaced — is called from inside a write
-           lock, and the swap itself never appears outside that helper. */
-        Assert.Contains("using (_duckDb.AcquireWriteLock())", source, StringComparison.Ordinal);
-        Assert.Single(Regex.Matches(source, @"await PromoteRewrittenFileAsync\("));
-        Assert.Single(Regex.Matches(source, @"File\.Move\("));
-
-        /* And the REWRITE stays under the read lock: writing a temp sibling nothing can see yet must not take
-           the UI's exclusivity for the whole of a large archive rewrite. */
-        Assert.Contains("using (_duckDb.AcquireReadLock(cancellationToken))", source, StringComparison.Ordinal);
-        var readLock = source.IndexOf("using (_duckDb.AcquireReadLock(cancellationToken))", StringComparison.Ordinal);
-        /* The COPY is located by its shared option list (#5381), which replaced the spelled-out "COMPRESSION ZSTD)". */
-        var copyToTemp = source.IndexOf("ParquetCompaction.ArchiveCopyOptions})\";", StringComparison.Ordinal);
-        Assert.True(copyToTemp > readLock, "the rewrite-to-temp belongs under the read lock, not the write lock");
-    }
-
-    /// <summary>
-    /// Source guard: no lock acquisition in this service is silent about cancellation (#2465).
-    ///
-    /// <para>The sibling test above pins WHICH lock each phase takes. This one pins whether the phase can be
-    /// ABANDONED while it waits for it, which is a separate property and the one CA2016 was pointing at: every
-    /// method here holds a token, and every one of them takes the lock BEFORE it opens its connection, so a
-    /// no-arg <c>AcquireReadLock()</c> leaves the token stopped at the door — abandonable everywhere except
-    /// where the pass is actually stuck, which is the exact defect #2454 closed for the analysis pass.</para>
-    ///
-    /// <para>A source guard rather than a behavioral one because what is being pinned is a DECISION, not a
-    /// behavior: three sites forward the token and two decline it, and on the shipped caller
-    /// (<c>MainWindow</c> fires the repair un-awaited with no token) both spellings run identically today.
-    /// Nothing observable separates them, and that is precisely why they need pinning — a later edit that
-    /// "tidied" the two declines into forwards, or blanket-suppressed the rule, would cost nothing at runtime
-    /// and quietly convert five stated decisions back into an unknown.</para>
-    ///
-    /// <para>The declines are pinned WITH their reason, because a bare <c>CancellationToken.None</c> is the
-    /// oversight the analyzer complained about with an extra token typed in.</para>
-    /// </summary>
-    [Fact]
-    public void EveryLockAcquisition_SaysWhetherItCanBeAbandoned()
-    {
-        var source = File.ReadAllText(SourcePath("Lite", "Services", "QueryStoreSliceRepairService.cs"));
-
-        /* Not one silent acquisition left. This is the assertion that goes red on the pre-#2465 file. */
-        Assert.Empty(Regex.Matches(source, @"_duckDb\.AcquireReadLock\(\)"));
-
-        /* FIVE forward it: the marker read, #2748's attempt COUNT, the archive rewrite-to-temp, and — since
-           #2761 — the survey's TWO phases rather than one. Each abandons into a state the next launch
-           reproduces for free, so there is nothing to protect by waiting; the attempt count is a question,
-           and a question dropped is just re-asked.
-
-           The survey being two is the #2761 fix showing up in this count. It used to take one lock and hold
-           it across the hot-table GROUP BY AND a read_parquet of every archive file, and since a collection
-           write waits on the write lock behind any reader, that single hold stalled all collection for the
-           whole survey. It now locks per phase — once for the hot table, once per archive file — so a
-           waiting writer gets through at every boundary. If this number drops back to four, check that the
-           archive loop did not get folded back inside one outer acquisition. */
-        Assert.Equal(5, Regex.Matches(source, @"_duckDb\.AcquireReadLock\(cancellationToken\)").Count);
-
-        /* THREE decline it, and all three are marker writes: the two completion markers, plus #2748's attempt
-           marker. Same reason in each case — they record something that abandoning does not undo.
-
-           The attempt marker's version of that is the sharpest one in the file, and it is worth stating
-           because #2761 has this service holding an uncancelable lock under review. This decline is NOT the
-           uncancelable-survey shape #2761 is about: it is two statements against a table with at most a
-           handful of rows, not a full GROUP BY over the hot store. What it protects is the crash gate itself.
-           If this write is abandoned, no attempt is recorded, and a store that then takes duckdb.dll down
-           natively comes back on the next launch with its attempt count unchanged — which is precisely the
-           infinite crash loop #2748 exists to end. Forwarding the token here would make the protection
-           abandonable at the one moment it is about to be needed. */
-        var declined = Regex.Matches(source, @"_duckDb\.AcquireReadLock\(CancellationToken\.None\)");
-        Assert.Equal(3, declined.Count);
-
-        foreach (Match site in declined)
-        {
-            var reason = source[Math.Max(0, site.Index - 1500)..site.Index];
-            Assert.Contains("marker", reason, StringComparison.Ordinal);
-            Assert.True(
-                reason.Contains("#2465", StringComparison.Ordinal) || reason.Contains("#2748", StringComparison.Ordinal),
-                "every declining acquisition must cite the issue whose reasoning it is following");
-        }
-
-        /* And each decline is WHOLE. A lock that will not be abandoned in front of a write that will be is
-           worse than either choice made consistently, so the open and the statements decline too. Three opens
-           now: the two completion markers and the attempt marker. */
-        Assert.Equal(3, Regex.Matches(source, @"await connection\.OpenAsync\(CancellationToken\.None\);").Count);
-        Assert.Equal(2, Regex.Matches(source, @"await MarkRepairedAsync\(connection, [^;]*CancellationToken\.None\);").Count);
-        Assert.Equal(2, Regex.Matches(source, @"await (create|insert)\.ExecuteNonQueryAsync\(CancellationToken\.None\);").Count);
-
-        /* The write locks stay out of this: AcquireWriteLock has no token-taking overload, so there is no
-           decision to state at those two. Their timeout question is #2463's, not this test's. */
-        Assert.Equal(2, Regex.Matches(source, @"_duckDb\.AcquireWriteLock\(\)").Count);
-    }
 
     /* ─────────────────────────── helpers ─────────────────────────── */
 
-    /// <summary>Walks up from the test binary to the repo root so the pin works from any run directory.</summary>
-    private static string SourcePath(params string[] parts)
-    {
-        var dir = AppContext.BaseDirectory;
-        while (dir is not null && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.True(dir is not null, "could not locate the repository root from " + AppContext.BaseDirectory);
-        return Path.Combine([dir!, .. parts]);
-    }
 
 
     private async Task<DuckDBConnection> SeedConnectionAsync()

@@ -62,8 +62,10 @@ public sealed class QueryStoreSliceTieBreakSourceTests
            rather than globbed — so all seven are held to the tie-break, not just the first.
 
            8 since #5631: the plan-regression dedup also picks avg_rowcount (rows per call, for the output-size rule)
-           with the same ordered array_agg, ORDER BY collection_time DESC, execution_count DESC like the seven around it. */
-        (Path.Combine("Darling", "PerformanceMonitor.Darling.Analysis", "PgFactCollector.QueryPerf.cs"), 8),
+           with the same ordered array_agg, ORDER BY collection_time DESC, execution_count DESC like the seven around it.
+
+           9 since #10262: the plan-regression dedup also picks query_hash, the statement the compare is keyed by, with the same ordered array_agg. */
+        (Path.Combine("Darling", "PerformanceMonitor.Darling.Analysis", "PgFactCollector.QueryPerf.cs"), 9),
         (Path.Combine("Darling", "PerformanceMonitor.Darling.Analysis", "PgDrillDownCollector.Queries.cs"), 1),
     ];
 
@@ -123,8 +125,9 @@ public sealed class QueryStoreSliceTieBreakSourceTests
            (7) where the window form stated it once, so the same logical site now contributes seven.
            18 -> 19 with #5631: the eighth ordered array_agg in that dedup (avg_rowcount).
            19 -> 18 with #5506: the viewer's two regressions dedups became the one shared window in Storage.
-           18 -> 19 with #8549: the viewer's raw grid read dedupes twice (narrow, then wide). */
-        Assert.Equal(19, total);
+           18 -> 19 with #8549: the viewer's raw grid read dedupes twice (narrow, then wide).
+           19 -> 20 with #10262: the ninth ordered array_agg in the plan-regression dedup (query_hash). */
+        Assert.Equal(20, total);
     }
 
     /// <summary>

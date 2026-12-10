@@ -35,7 +35,7 @@ public sealed class ViewerDailySummaryAzureMasterScopeLiveTests
     private const int LoneId = 8203;
     private const int PlainId = 8204;
     private static readonly string[] Separate = { "GP" };
-    private static readonly DateTime Day1 = DateTime.UtcNow.Date.AddDays(-3);
+    private static readonly DateTime Day1 = LiveClock.Now().Date.AddDays(-3);
     private static readonly DateTime Day2 = Day1.AddDays(1);
 
     private static string Graph(params string[] dbs) =>

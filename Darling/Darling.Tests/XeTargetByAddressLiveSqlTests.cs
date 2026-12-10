@@ -33,6 +33,7 @@ namespace Darling.Tests;
 /// not get any. The database-scoped pair (Azure SQL Database) is not reachable from a test server: its fragment differs only in
 /// the two DMV names.</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class XeTargetByAddressLiveSqlTests
 {
     private const string SkipMessage =

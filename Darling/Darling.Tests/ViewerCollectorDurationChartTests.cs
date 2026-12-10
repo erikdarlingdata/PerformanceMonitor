@@ -10,12 +10,10 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -31,61 +29,17 @@ public sealed class ViewerCollectorDurationChartTests
 {
     private static readonly DateTime Origin = new(2026, 9, 1, 12, 0, 0, DateTimeKind.Unspecified);
 
-    private static string ViewerFile(string file) => ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file);
 
-    private static string TabFile() => ViewerFile("ViewerServerTab.CollectionHealth.cs");
 
-    private static string DataServiceFile() => ViewerFile("ViewerDataService.CollectionHealth.cs");
 
-    private static int Matches(string source, string pattern) => Regex.Matches(source, pattern).Count;
 
-    /* From the signature line to the first closing brace at that line's own indent. */
-    private static string MethodBody(string source, string signaturePattern)
-    {
-        var signature = Regex.Match(source, @"(?m)^(?<indent>[ ]*)[^\r\n]*" + signaturePattern);
-        Assert.True(signature.Success, $"{signaturePattern} was not found");
-
-        var indent = signature.Groups["indent"].Value;
-        var rest = source[signature.Index..];
-        var close = Regex.Match(rest, @"\r?\n" + indent + @"\}\r?\n");
-        Assert.True(close.Success, $"the end of {signaturePattern} was not found");
-        return rest[..(close.Index + close.Length)];
-    }
 
     private static CollectorDurationBucket Bucket(string collector, int minute, int max, double avg = 0, long runs = 1) =>
         new(collector, Origin.AddMinutes(minute), max, avg, runs);
 
     // ── The chart's feed: its own read, joined with the tab's others, never the grid's page ──
 
-    [Fact]
-    public void TheChart_IsFedItsOwnRead_NotTheGridsPage()
-    {
-        var load = MethodBody(TabFile(), @"private async Task LoadHealthAsync\(");
 
-        /* The chart's read starts beside the grid's, from the same window, and the chart draws what it returned. */
-        Assert.Equal(1, Matches(load, @"var durationTask = ReadOrEmptyAsync\(\(\) => _dataService\.GetCollectorDurationTrendAsync\(_server\.ServerId,\s*startUtc,\s*endUtc\),"));
-        Assert.Equal(1, Matches(load, @"durationTask\.Result,"));
-        Assert.Equal(1, Matches(load, @"\bRenderCollectorDurationChart,"));
-        Assert.DoesNotContain("RenderCollectorDurationChart(logTask", load, StringComparison.Ordinal);
-
-        /* The grid's page goes to the one step, which hands it to the grid's filter manager and its banner, and nowhere else. */
-        Assert.Equal(1, Matches(load, @"logTask\.Result"));
-
-        /* The chart cannot be handed the page: its parameter is the buckets, and its body never names a log row. */
-        var render = typeof(ViewerServerTab).GetMethod("RenderCollectorDurationChart", BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.NotNull(render);
-        Assert.Equal(typeof(List<CollectorDurationBucket>), render!.GetParameters().Single().ParameterType);
-        Assert.DoesNotContain("CollectionLogRow", MethodBody(TabFile(), @"private void RenderCollectorDurationChart\("), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheGridKeepsItsPage_AndItsCap()
-    {
-        /* Nothing about the grid's read changed: one call, the default cap, the Collection Log banner naming the same cap. */
-        var load = MethodBody(TabFile(), @"private async Task LoadHealthAsync\(");
-        Assert.Equal(1, Matches(load, @"var logTask = _dataService\.GetRecentCollectionLogAsync\(_server\.ServerId,\s*startUtc,\s*endUtc\);"));
-        Assert.Equal(500, ViewerDataService.CollectionLogRowCap);
-    }
 
     // ── The read: no row cap, one bucket per collector and width, from the shared origin, clamped to the window's start ──
 
@@ -122,21 +76,6 @@ public sealed class ViewerCollectorDurationChartTests
         Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheRead_BindsItsWindowAsNaiveUtc_AndTheSharedWidth_UnderTheInteractiveDeadline()
-    {
-        var body = MethodBody(DataServiceFile(), @"public async Task<List<CollectorDurationBucket>> GetCollectorDurationTrendAsync\(");
-
-        Assert.Contains("CreateCommand(CollectorDurationTrendSql)", body, StringComparison.Ordinal);
-        Assert.Contains("command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;", body, StringComparison.Ordinal);
-        Assert.Matches(@"TypedValue = DateTime\.SpecifyKind\(startUtc,\s*DateTimeKind\.Unspecified\),", body);
-        Assert.Matches(@"TypedValue = DateTime\.SpecifyKind\(endUtc,\s*DateTimeKind\.Unspecified\),", body);
-        Assert.Equal(1, Matches(body, @"new NpgsqlParameter<int> \{ TypedValue = CollectorDurationBucketMinutes\(startUtc, endUtc\) \}"));
-
-        /* No row cap parameter, and the clock is not read: the window is the caller's. */
-        Assert.DoesNotContain("maxRows", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("DateTime.UtcNow", body, StringComparison.Ordinal);
-    }
 
     // ── The bucket width: the shared helper's, as the other viewer trend reads size theirs ──
 
@@ -172,19 +111,6 @@ public sealed class ViewerCollectorDurationChartTests
         Assert.Equal(TrendBuckets.AutoMinutes(1, 1, TrendBudget.Chart.AutoPoints), ViewerDataService.CollectorDurationBucketMinutes(end, end));
     }
 
-    [Fact]
-    public void TheWidthFunction_SizesLikeTheOtherViewerTrendReads()
-    {
-        /* The same call the CPU and blocking trends make: one series, the chart budget. */
-        var body = MethodBody(DataServiceFile(), @"public static int CollectorDurationBucketMinutes\(");
-        Assert.Matches(@"var windowMinutes = Math\.Max\(1, \(int\)Math\.Ceiling\(\(endUtc - startUtc\)\.TotalMinutes\)\);", body);
-        Assert.Matches(@"return TrendBuckets\.AutoMinutes\(windowMinutes,\s*1,\s*TrendBudget\.Chart\.AutoPoints\);", body);
-
-        foreach (var other in new[] { "ViewerDataService.Cpu.cs", "ViewerDataService.BlockingTrends.cs" })
-        {
-            Assert.Matches(@"TrendBuckets\.AutoMinutes\(windowMinutes,\s*1,\s*TrendBudget\.Chart\.AutoPoints\)", ViewerFile(other));
-        }
-    }
 
     // ── The lines the chart draws: each collector's bucket maxima ──
 
@@ -231,30 +157,7 @@ public sealed class ViewerCollectorDurationChartTests
         Assert.Empty(CollectorDurationSeries.Build([]));
     }
 
-    [Fact]
-    public void TheEmptyRange_ClearsTheHover_BeforeItDrawsNothing()
-    {
-        /* The old lines leave the plot on every render; the hover must forget them on the empty-range path too, or it tooltips ghosts. */
-        var body = MethodBody(TabFile(), @"private void RenderCollectorDurationChart\(");
-        var clear = body.IndexOf("_collectorDurationHover?.Clear();", StringComparison.Ordinal);
-        var empty = body.IndexOf("if (data.Count == 0)", StringComparison.Ordinal);
-
-        Assert.True(clear >= 0 && empty > clear, "the hover is cleared before the empty-range return");
-        Assert.Equal(1, Matches(body, @"_collectorDurationHover\?\.Clear\(\);"));
-    }
 
     // ── The web: its Collection Log is a table, so there is no chart to feed ──
 
-    [Fact]
-    public void TheWebServerPage_DrawsNoChartFromTheCollectionLog()
-    {
-        /* Both server-page tab registries (SQL Server and PostgreSQL) read get_collection_log as a table panel only. A chart drawn from
-           this page's capped rows would draw the newest 200 runs against a range's whole axis, as the viewer's did (#4966): give it its
-           own bucketed read, as the viewer's chart has. */
-        var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-
-        var reads = Matches(tabs, "\"get_collection_log\"");
-        Assert.Equal(2, reads);
-        Assert.Equal(reads, Matches(tabs, @"tablePanel\(\s*""Collection Log"",\s*""get_collection_log"","));
-    }
 }

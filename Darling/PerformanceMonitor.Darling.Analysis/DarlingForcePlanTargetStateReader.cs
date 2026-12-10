@@ -250,6 +250,15 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
         ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
+        var (states, reason, _) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, nowUtc, logger, cancellationToken);
+        return (states, reason);
+    }
+
+    /// <summary><see cref="TryReadAsync"/> and the exception a failed read ended with (null when it did not fail), so a caller can tell why it failed.</summary>
+    private static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason, Exception? Failure)> TryReadWithFailureAsync(
+        NpgsqlDataSource postgres, int serverId, IEnumerable<AnalysisFinding> findings, int commandTimeoutSeconds,
+        DateTime? nowUtc, ILogger? logger, CancellationToken cancellationToken)
+    {
         var targets = new List<ForcePlanTarget>();
         foreach (var finding in findings)
         {
@@ -258,11 +267,11 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
         }
 
         if (targets.Count == 0)
-            return (new Dictionary<ForcePlanTargetKey, ForcePlanTargetState>(ForcePlanTargetKey.Comparer), null);
+            return (new Dictionary<ForcePlanTargetKey, ForcePlanTargetState>(ForcePlanTargetKey.Comparer), null, null);
 
         try
         {
-            return (await ReadAsync(postgres, serverId, targets, nowUtc ?? DateTime.UtcNow, commandTimeoutSeconds, cancellationToken), null);
+            return (await ReadAsync(postgres, serverId, targets, nowUtc ?? DateTime.UtcNow, commandTimeoutSeconds, cancellationToken), null, null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -277,9 +286,49 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
                only the type and (for a Postgres fault) the SQLSTATE. */
             logger?.LogWarning(ex, "The forcing and automatic-plan-correction state read failed for server {ServerId}.", serverId);
 
-            return (null, $"the forcing and automatic-plan-correction state read failed ({CollectionFailure.Describe(ex, CollectionFailureOutcome.Error)}); eligible reflects only the finding's own evidence. Check get_plan_corrections and sys.query_store_plan before forcing.");
+            return (null, $"the forcing and automatic-plan-correction state read failed ({CollectionFailure.Describe(ex, CollectionFailureOutcome.Error)}); eligible reflects only the finding's own evidence. Check get_plan_corrections and sys.query_store_plan before forcing.", ex);
         }
     }
+
+    /// <summary>
+    /// What <see cref="TryReadByAsync"/> says when the pass's last instant ended its read. Worded like the failed read's
+    /// reason, so each target's <c>state_note</c> reads the same way for both.
+    /// </summary>
+    public const string LeftOutForTimeReason =
+        "the forcing and automatic-plan-correction state read was left out for time (this call's last instant ended it); eligible reflects only the finding's own evidence";
+
+    /// <summary>
+    /// #10446: <see cref="TryReadAsync"/> for an on-demand pass's reply, which runs after the drill-downs and so ends at the
+    /// pass's last instant (<paramref name="passEnd"/>). The third element is true when that instant ended the read: the
+    /// states are then null and the reason is <see cref="LeftOutForTimeReason"/>, and the caller names the read in the
+    /// reply's <c>reads_left_out</c>. A read that failed for another reason keeps <see cref="TryReadAsync"/>'s answer.
+    /// </summary>
+    public static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason, bool LeftOutForTime)> TryReadByAsync(
+        NpgsqlDataSource postgres, int serverId, IEnumerable<AnalysisFinding> findings, int commandTimeoutSeconds,
+        CancellationToken passEnd, ILogger? logger = null)
+    {
+        try
+        {
+            var (states, reason, failure) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, null, logger, passEnd);
+            /* A read is left out for time only when the instant ended it. One that failed for its own reason just before the
+               instant fired keeps its failed reason, so the reply does not say time ended a read that a fault ended. */
+            return states is null && passEnd.IsCancellationRequested && IsCancellation(failure)
+                ? (null, LeftOutForTimeReason, true)
+                : (states, reason, false);
+        }
+        catch (OperationCanceledException) when (passEnd.IsCancellationRequested)
+        {
+            return (null, LeftOutForTimeReason, true);
+        }
+    }
+
+    /// <summary>
+    /// Whether a failed read's exception is the token's own <see cref="OperationCanceledException"/>. Npgsql reports a statement it
+    /// cancels for a token as that exception, with the server's 57014 inside it. A bare 57014 (a server statement_timeout, or a
+    /// pg_cancel_backend from another session) is a fault of its own, so the read keeps its failed reason (#10446 review).
+    /// </summary>
+    private static bool IsCancellation(Exception? failure) =>
+        failure is OperationCanceledException;
 
     /// <summary>Runs the statement. Distinct targets only (a finding can carry one key twice across
     /// replicas, #1882).</summary>

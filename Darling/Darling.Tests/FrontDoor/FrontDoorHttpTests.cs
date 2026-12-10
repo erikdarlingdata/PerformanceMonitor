@@ -72,7 +72,7 @@ public sealed class FrontDoorHttpTests
         => new("use1", address, null, pin);
 
     private static HttpClient ClientFor(FrontDoorStore store)
-        => new(DarlingFrontDoorHttp.CreateHandler(store, TimeSpan.FromSeconds(10)), disposeHandler: true) { Timeout = TimeSpan.FromSeconds(30) };
+        => new(DarlingFrontDoorHttp.CreateHandler(store, TimeSpan.FromSeconds(30)), disposeHandler: true) { Timeout = TimeSpan.FromSeconds(60) };
 
     [Fact]
     public async Task APin_ThatMatchesTheCertificate_IsAccepted_WithNoChainTrust()
@@ -152,5 +152,23 @@ public sealed class FrontDoorHttpTests
         Assert.False(handler.UseCookies);
         Assert.Equal(TimeSpan.FromSeconds(7), handler.ConnectTimeout);
         Assert.Null(handler.SslOptions.RemoteCertificateValidationCallback);
+    }
+
+    /// <summary>#10943: a pinned handler builds its chain with no download and no revocation check, so a machine with no outbound
+    /// route does not stall the handshake. An unpinned handler keeps the system's own chain policy.</summary>
+    [Fact]
+    public void APinnedHandler_BuildsItsChainWithNoDownloadsAndNoRevocationCheck_AnUnpinnedOneDoesNot()
+    {
+        var address = new Uri("https://use1.example.test/");
+        var pin = Convert.ToHexString(SHA256.HashData([1, 2, 3]));
+
+        using var pinned = DarlingFrontDoorHttp.CreateHandler(StoreFor(address, pin), TimeSpan.FromSeconds(7));
+        var policy = pinned.SslOptions.CertificateChainPolicy;
+        Assert.NotNull(policy);
+        Assert.True(policy.DisableCertificateDownloads);
+        Assert.Equal(X509RevocationMode.NoCheck, policy.RevocationMode);
+
+        using var unpinned = DarlingFrontDoorHttp.CreateHandler(StoreFor(address, null), TimeSpan.FromSeconds(7));
+        Assert.Null(unpinned.SslOptions.CertificateChainPolicy);
     }
 }

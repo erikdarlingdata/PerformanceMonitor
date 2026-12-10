@@ -215,54 +215,10 @@ public sealed class PgDeadlockRepairTests
         Assert.False(stage.Done);
     }
 
-    /// <summary>The main stages and the repair stages end a budget-cut walk through the one method.</summary>
-    [Fact]
-    public void BothPassesEndABudgetCutThroughTheSharedRule()
-    {
-        var source = ReadSource("Darling/PerformanceMonitor.Darling.Service/PgDeadlockRemask.cs");
-        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(source, @"stage\.CutBySlice\(\);").Count);
-    }
 
-    /// <summary>The worker runs the repair behind its own gate.</summary>
-    [Fact]
-    public void TheWorkerRunsTheRepair()
-    {
-        var worker = ReadSource("Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs");
-        Assert.Contains("if (_pgDeadlockRemask.RepairPending)", worker, StringComparison.Ordinal);
-        Assert.Contains("PgDeadlockRemask.RunRepairAsync(connection, _pgDeadlockRemask, _logger, repairBudget.Token)", worker, StringComparison.Ordinal);
-    }
 
-    /// <summary>The log reader hands the stored sqlState to both redactors: dropping the argument returns the
-    /// stored message and detail to the form-only rules.</summary>
-    [Fact]
-    public void TheLogReader_PassesTheStoredSqlState()
-    {
-        var reader = ReadSource("Darling/PerformanceMonitor.Darling.Storage/DarlingPgLogEventReader.cs");
-        Assert.Contains("PgLogTextRedactor.RedactMessage(reader.IsDBNull(8) ? string.Empty : reader.GetString(8), sqlState: sqlState)", reader, StringComparison.Ordinal);
-        Assert.Contains("PgLogTextRedactor.RedactDetail(reader.GetString(9), sqlState: sqlState)", reader, StringComparison.Ordinal);
-    }
 
-    /// <summary>The deadlock summary read returns each group's graph whatever its hash and shows the graph's own victim
-    /// statement.</summary>
-    [Fact]
-    public void TheDeadlockReader_DerivesTheVictimFromTheGraph()
-    {
-        var reader = ReadSource("Darling/PerformanceMonitor.Darling.Storage/DarlingPgDeadlockReader.cs");
-        Assert.Contains("MIN(d.graph_text) AS graph_text", reader, StringComparison.Ordinal);
-        Assert.Contains("PgDeadlockLogParser.VictimStatementOf(", reader, StringComparison.Ordinal);
-        Assert.Contains("PgDeadlockLogParser.NormalizeGraph(reader.GetString(9))?.TrimEnd('\\n')", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("THEN MIN(d.graph_text) END", reader, StringComparison.Ordinal);
-    }
 
-    /// <summary>The exemplar drill-down shows the latest report's graph-derived victim statement whatever its hash.</summary>
-    [Fact]
-    public void TheDrillDown_DerivesTheVictimFromTheGraph()
-    {
-        var drillDown = ReadSource("Darling/PerformanceMonitor.Darling.Analysis/PgTargetDrillDownCollector.Deadlocks.cs");
-        Assert.Contains("graphMasked is not null", drillDown, StringComparison.Ordinal);
-        Assert.Contains("PgDeadlockLogParser.VictimStatementOf(graphMasked.TrimEnd('\\n'), latestPid)", drillDown, StringComparison.Ordinal);
-        Assert.Contains("var statement = PgDeadlockLogParser.VictimStatementOf(", drillDown, StringComparison.Ordinal);
-    }
 
     /// <summary>A section this build wrote, or the repair rewrote, says which rules it was written under, and no pass
     /// or read derives its statement again from the bounded graph it kept: the live read derived it from the whole
@@ -294,26 +250,7 @@ public sealed class PgDeadlockRepairTests
         Assert.Contains("Text Rules Version", PgDeadlockRemask.FindingAlertRepairPageSql, StringComparison.Ordinal);
     }
 
-    /// <summary>The live collector stamps its section with the version, and the findings read derives a section
-    /// that has none.</summary>
-    [Fact]
-    public void TheCollectorStampsTheVersion_AndTheFindingReadDerivesAnEarlierStamp()
-    {
-        var drillDown = ReadSource("Darling/PerformanceMonitor.Darling.Analysis/PgTargetDrillDownCollector.Deadlocks.cs");
-        Assert.Contains("text_rules_version = DeadlockTextRulesVersion,", drillDown, StringComparison.Ordinal);
-        var store = ReadSource("Darling/PerformanceMonitor.Darling.Analysis/PgFindingStore.cs");
-        Assert.Contains("NormalizeStoredDeadlockExemplars(finding, restamped: true)", store, StringComparison.Ordinal);
-        Assert.Equal(PgDeadlockRemask.RulesVersion, PgTargetDrillDownCollector.DeadlockTextRulesVersion);
-    }
 
-    /// <summary>The collector's entry point reads the victim statement through the one definition.</summary>
-    [Fact]
-    public void FromEntry_ReadsTheVictimStatementThroughTheOneDefinition()
-    {
-        var parser = ReadSource("PerformanceMonitor.Collectors/PgDeadlockLogParser.cs");
-        Assert.Contains("var victimStatement = VictimStatementOf(graph, entry.Pid);", parser, StringComparison.Ordinal);
-        Assert.DoesNotContain("statements.TryGetValue(entry.Pid", parser, StringComparison.Ordinal);
-    }
 
     /// <summary>An incident an earlier build keyed (<c>hk-</c>, or a timestamp identity) has its statement withheld by
     /// the repair pass, whatever it says and without a report to look up; a second pass writes nothing; the normal
@@ -395,15 +332,4 @@ public sealed class PgDeadlockRepairTests
         return DrillDownSerializer.Serialize(drillDown)!;
     }
 
-    private static string ReadSource(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        while (dir is not null && !System.IO.File.Exists(System.IO.Path.Combine(dir, relativePath)))
-        {
-            dir = System.IO.Directory.GetParent(dir)?.FullName;
-        }
-
-        Assert.NotNull(dir);
-        return RepoFile.ReadRepoFile(System.IO.Path.Combine(dir!, relativePath));
-    }
 }

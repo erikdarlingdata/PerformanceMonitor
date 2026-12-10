@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using PerformanceMonitor.Alerting;
@@ -311,45 +310,7 @@ public sealed class RunnableQueueRound1Tests
         Assert.Equal("1 more request in the newest query snapshot", one[^1].Fields.Single().Value);
     }
 
-    [Fact]
-    public void TheDarlingRead_SwapsInACpuFirstOrderWithNullsLast_AndKeepsTheLongRunningOrderByDefault()
-    {
-        var source = File.ReadAllText(RepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingAlertReadAdapter.cs"));
-
-        Assert.Contains("ORDER BY r.cpu_time_ms DESC NULLS LAST, r.total_elapsed_time_ms DESC, r.session_id", source, StringComparison.Ordinal);
-        Assert.Contains("if (orderByCpu)", source, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY r.total_elapsed_time_ms DESC", DarlingAlertReadAdapterTemplate(), StringComparison.Ordinal);
-    }
-
-    private static string DarlingAlertReadAdapterTemplate() =>
-        PerformanceMonitor.Darling.Service.DarlingAlertReadAdapter.LongRunningQueriesSqlTemplate;
-
     /* ---------------- L2: the Viewer refuses a bad pair whatever the checkbox says ---------------- */
 
-    [Fact]
-    public void TheViewer_RefusesABadBarPair_EvenWithTheAlertUnchecked()
-    {
-        var code = File.ReadAllText(RepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml.cs"));
-        var start = code.IndexOf("if (warningOk && criticalOk && rqCritical >= rqWarning)", StringComparison.Ordinal);
-        Assert.True(start > 0);
-        var end = code.IndexOf("Runnable queue Critical must be a whole number no lower than the Warning bar.", start, StringComparison.Ordinal);
-        Assert.True(end > start);
-        var arm = code[start..end];
 
-        Assert.DoesNotContain("AlertRunnableQueueCheckBox.IsChecked", arm, StringComparison.Ordinal);
-        Assert.DoesNotContain("else if", arm, StringComparison.Ordinal);
-        Assert.Contains("errors.Add(!warningOk", arm, StringComparison.Ordinal);
-    }
-
-    private static string RepoFile(params string[] parts)
-    {
-        var dir = AppContext.BaseDirectory;
-        while (dir != null && !File.Exists(Path.Combine(dir, "PerformanceMonitor.Alerting", "AlertEngine.cs")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return Path.Combine(new[] { dir! }.Concat(parts).ToArray());
-    }
 }

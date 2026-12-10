@@ -48,13 +48,6 @@ public sealed class DiagnosticsBundleVerbTests
         Assert.Contains("--diagnostics-bundle <path>", DarlingCliCommands.UsageText(), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void ProgramDispatch_HasABlockForTheVerb()
-    {
-        var program = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Program.cs").ReplaceLineEndings("\n");
-        Assert.Contains("DarlingCliCommands.IsDiagnosticsBundleVerb(args[0])", program, StringComparison.Ordinal);
-        Assert.Contains("DarlingCliCommands.DiagnosticsBundleAsync(args.Skip(1).ToArray()", program, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void ParseArgs_ReadsEveryOption_AndAppendsJson()

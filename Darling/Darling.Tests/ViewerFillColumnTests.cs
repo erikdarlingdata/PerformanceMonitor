@@ -89,8 +89,9 @@ public sealed class ViewerFillColumnTests
                 var declared = Declared(grid);
                 /* A grid with no rows has no content to scroll over, so it never scrolls sideways; one empty row stands in for the data. */
                 grid.ItemsSource = new[] { new object() };
-                var window = new Window { Content = tab, Width = width, Height = 1000 };
-                StaTestThread.ShowOffScreen(window);
+                var window = new Window { Content = tab };
+                /* #10515: the tab gets the content area of a window this wide whatever the desktop: Windows clamps a shown window to the desktop. */
+                StaTestThread.ShowAt(window, new Size(width, 1000));
                 try
                 {
                     typeof(ViewerServerTab).GetField("_suppressDrillDownAutoRefresh", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(tab, true);

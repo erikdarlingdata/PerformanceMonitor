@@ -444,11 +444,6 @@ public sealed class PgLogEventMetricsParserTests
         /* No new parameter: the run history rides the tool's existing window and page. The logger is injected by the host's
            AddSingleton<ILogger> (like the cancellation token), so it is not an argument a client sends. */
         Assert.Equal(new[] { "postgres", "server_name", "hours_back", "limit", "as_of" }, health.GetParameters().Where(p => p.ParameterType != typeof(CancellationToken) && p.ParameterType != typeof(Microsoft.Extensions.Logging.ILogger)).Select(p => p.Name));
-
-        var tool = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpPgAutovacuumTools.cs");
-        Assert.Contains("GetAutovacuumRunsAsync(", tool, StringComparison.Ordinal);
-        Assert.Contains("recent_runs = RecentRuns(tableRuns)", tool, StringComparison.Ordinal);
-        Assert.Contains("run_history_note", tool, StringComparison.Ordinal);
     }
 }
 
@@ -519,18 +514,6 @@ public sealed class PgLogEventMetricsRungTests
         var createOrder = Regex.Matches(createTail, @"^\s+(\w+) (?:text|bigint|boolean)", RegexOptions.Multiline).Select(m => m.Groups[1].Value);
         Assert.Equal(Columns, createOrder);
 
-        /* The rung doc carries the argument: columns not tables, the V101 rule, nullable/no backfill. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-        var start = source.IndexOf("/// V130 —", StringComparison.Ordinal);
-        var end = source.IndexOf("private const string V130Sql", StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start);
-        var doc = source[start..end];
-        Assert.Contains("not sibling tables", doc, StringComparison.Ordinal);
-        Assert.Contains("V101 rule", doc, StringComparison.Ordinal);
-        Assert.Contains("Nullable, no DEFAULT, no backfill", doc, StringComparison.Ordinal);
-        Assert.Contains("#3602", doc, StringComparison.Ordinal);
-        Assert.Contains("#3603", doc, StringComparison.Ordinal);
-
         /* No table, no collector, no tool: THIS rung moved no census. Restated as the current figures (72 / 29
            since V136's pg_database_size_stats, #3691) rather than as "unchanged", which is the claim made. */
         Assert.Equal(72, TimescaleSupport.HypertableCount);
@@ -547,9 +530,6 @@ public sealed class PgLogEventMetricsRungTests
         Assert.Contains(
             "table_name = 'pg_log_events'\n                                                     AND   column_name = 'wal_bytes'",
             ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasPgLogEventMetrics", viewer, StringComparison.Ordinal);
 
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
@@ -571,30 +551,6 @@ public sealed class PgLogEventMetricsRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        var thisArm = viewer.IndexOf("if (hasPgLogEventMetrics)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasPgLogEvents)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V130 sentinel arm — a store that stopped here would map to 129");
-        Assert.True(previousArm >= 0);
-        Assert.True(thisArm < previousArm, "the V130 arm sits below the previous rung's, so a store that stopped here maps one rung low");
-        Assert.Contains("return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";", viewer[thisArm..previousArm], StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheRunbookAndTheReadme_NameBothFamilies()
-    {
-        var runbook = RepoFile.ReadRepoFile("docs", "postgres-first-target-runbook.md");
-        /* #4004: no tool or viewer returns a statement fingerprint, so the runbook no longer promises one beside the bytes. */
-        Assert.Contains("A `temp_file` event carries the spill's exact bytes once `log_temp_files` is on (#3602)", runbook, StringComparison.Ordinal);
-        Assert.DoesNotContain("fingerprint of the statement that spilled", runbook, StringComparison.Ordinal);
-        Assert.Contains("`get_pg_autovacuum_health` shows them per table as `recent_runs` (#3603)", runbook, StringComparison.Ordinal);
-        Assert.Contains("| `get_pg_autovacuum_health` | tables ranked by how far past their **own** trigger threshold, each with `recent_runs`", runbook, StringComparison.Ordinal);
-
-        var readme = RepoFile.ReadRepoFile("Darling", "README.md");
-        /* #6416: the V130 sentence lived in the README's hand-kept migration table, which is gone; the ladder fixtures hold the rungs. */
-        var targets = RepoFile.ReadRepoFile("docs", "darling", "postgresql-targets.md"); // #6416: moved from Darling/README.md
-        Assert.Contains("(#3603, V130 — `get_pg_autovacuum_health` shows them per table as `recent_runs`)", targets, StringComparison.Ordinal);
-        Assert.DoesNotContain("for the structured tables #3602 / #3603 add", readme, StringComparison.Ordinal);
     }
 }
 

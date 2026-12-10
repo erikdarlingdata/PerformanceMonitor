@@ -21,7 +21,7 @@ Agent dispatch needs three settings in `darling.json`, and the MCP server must r
 | Key | Value | What it does |
 |---|---|---|
 | `mcp.enabled` | `true` | Starts the MCP server. This key seeds the store on the first start. After that, the store decides. To change it later, run `--enable-mcp` or `--disable-mcp`. |
-| `mcp.allowInvestigations` | `true` | Serves `claim_investigation_request`, `submit_investigation_report` and `post_investigation_message` to your agent. |
+| `mcp.allowInvestigations` | `true` | Serves `claim_investigation_request`, `submit_investigation_report`, `correct_investigation_report` and `post_investigation_message` to your agent. |
 | `mcp.network.encryptedToken` or `mcp.network.token` | a token | The bearer token. Every MCP request must present it, loopback included. It must have at least 16 characters, and at least 6 of them must differ. Make an encrypted token with `--encrypt-password`. |
 | `mcp.dataDetail` | `full`, `maskLiterals` or `metadataOnly` | Optional. It decides how much collected text the brief and every tool answer carry. The default is `full`. |
 
@@ -31,7 +31,7 @@ The reads `list_investigation_requests`, `get_investigation_reports`, `get_inves
 
 `mcp.allowWrites` serves the write tools to a person's MCP client. Today the investigation tools are served only when `mcp.allowWrites` is `false`. One token cannot tell an agent from a person, so Darling does not serve both to one token.
 
-If both settings are `true`, `mcp.allowWrites` wins. The write tools are served. `claim_investigation_request`, `submit_investigation_report` and `post_investigation_message` are not served. The start logs one Critical line, and `--validate-config` prints a warning. Neither one stops the service or changes the exit code.
+If both settings are `true`, `mcp.allowWrites` wins. The write tools are served. `claim_investigation_request`, `submit_investigation_report`, `correct_investigation_report` and `post_investigation_message` are not served. The start logs one Critical line, and `--validate-config` prints a warning. Neither one stops the service or changes the exit code.
 
 For a setup, this means you choose one use for the MCP service at a time:
 
@@ -80,8 +80,8 @@ What each role sees:
 | Role | Sees | Never sees |
 |---|---|---|
 | `operator` | The reads and the write tools, whatever `mcp.allowWrites` says. The server administration tools (`add_servers`, `edit_server`, `remove_server`, `set_server_action`, `add_alert_source`, `rotate_alert_source`, `remove_alert_source`, `new_password_key` and `reset_password_key`, and the web access group tools among them) only when `mcp.allowWrites` and `mcp.allowServerAdmin` are both on. | `claim_investigation_request` and `submit_investigation_report`. |
-| `agent` | The reads, the three investigation tools (`claim_investigation_request`, `submit_investigation_report` and `post_investigation_message`), and the Level 2 action tools through the `agent_action` gate, whatever `mcp.allowInvestigations` says. | Every tool in the never-agent list: the route tools, alert settings, Custom Views, tags, collector and server controls. |
-| `reader` | The read tools only. | Every write tool, the server admin tools, the three investigation tools and the Level 2 action tools. `mcp.allowWrites`, `mcp.allowServerAdmin` and `mcp.allowInvestigations` never widen it. |
+| `agent` | The reads, the four investigation tools (`claim_investigation_request`, `submit_investigation_report`, `correct_investigation_report` and `post_investigation_message`), and the Level 2 action tools through the `agent_action` gate, whatever `mcp.allowInvestigations` says. | Every tool in the never-agent list: the route tools, alert settings, Custom Views, tags, collector and server controls. |
+| `reader` | The read tools only. | Every write tool, the server admin tools, the four investigation tools and the Level 2 action tools. `mcp.allowWrites`, `mcp.allowServerAdmin` and `mcp.allowInvestigations` never widen it. |
 
 The switches `mcp.allowWrites` and `mcp.allowInvestigations` set the tools of the legacy token only. A named token follows its role. Only `mcp.allowServerAdmin` still applies to an `operator`, and only together with `mcp.allowWrites`.
 
@@ -170,6 +170,7 @@ The agent calls these tools in order:
 3. The agent calls the read tools that the brief names. The brief has a budget of minutes and tool calls.
 4. `get_investigation_evidence` reads the evidence sections that Darling froze for the request. A section that is still collecting says `pending`. The call never waits. A request that a Client Timeouts alert opened also gets a `client_timeouts` section. It lists the top client applications, client hosts, databases and statements of the alert window, and the brief names `get_client_timeouts` first in `next_calls`.
 5. `submit_investigation_report` ends the work.
+6. `correct_investigation_report` adds a dated correction to the report afterward, even when the request is closed. Call it with the `request_id`, the report's `claim_id` and the `text` (1 to 4,000 characters). A report holds at most 10 corrections. The report does not change and a correction is never edited or deleted. The web page, the Viewer, the feedback list and the export show the corrections beside the report, and `get_investigation_reports` lists them oldest first.
 
 ### The brief
 
@@ -340,7 +341,7 @@ To undo a change, select **Undo** on its row. Undo restores what the setting was
 
 To stop all agent changes at once, use **Turn off agent changes** in the Viewer or the web. The gate then refuses every change as `actions_off`. Nothing already made is undone. Over MCP, `set_agent_actions_enabled` can turn the switch off but never back on. A person turns it on in the Viewer or the web.
 
-The web can undo and switch only under the store's admin login. On a managed or compose store, the web signs in as the `web` role, so use the Viewer app there.
+The web can undo and switch only through a login that holds the write grants, which the `web` role does not. On a managed or compose store the web signs in as the `web` role, so use the Viewer app there.
 
 ## Agent notes
 
@@ -356,4 +357,4 @@ Start one in the Viewer: Manage Investigations, **Practice** tab. Every Level 2 
 
 ## Lite
 
-Lite is advise-only. Lite has four investigation tools: `list_investigation_requests`, `claim_investigation_request`, `submit_investigation_report` and `get_investigation_reports`. The two that claim and report need `mcp_allow_investigations` on and `mcp_allow_writes` off in `settings.json`; the two reads are served in every configuration, as in Darling. Lite has no `wait_for_investigation_requests`, no `get_investigation_evidence`, no `agent_action`, and no tool that changes a monitored server. Its route dialog offers Off, Inherit and Investigate. See [MCP server](mcp-server.md).
+Lite is advise-only. Lite has five investigation tools: `list_investigation_requests`, `claim_investigation_request`, `submit_investigation_report`, `correct_investigation_report` and `get_investigation_reports`. The three that claim, report and correct need `mcp_allow_investigations` on and `mcp_allow_writes` off in `settings.json`; the two reads are served in every configuration, as in Darling. Lite has no `wait_for_investigation_requests`, no `get_investigation_evidence`, no `agent_action`, and no tool that changes a monitored server. Its route dialog offers Off, Inherit and Investigate. See [MCP server](mcp-server.md).

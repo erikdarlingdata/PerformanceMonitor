@@ -17,7 +17,7 @@ using static Darling.Tests.RepoFile;
 namespace Darling.Tests;
 
 /// <summary>
-/// #7257: a saved custom view starts its panel reads two at a time, sends a read the service refused busy once more, and puts a Retry button on a
+/// #7257: a saved custom view starts its panel reads three at a time (#9960), sends a read the service refused busy once more, and puts a Retry button on a
 /// panel whose read failed. Run as the shipped page scripts under Node against a scripted <c>/api/compose/run</c>
 /// (<c>custom-view-panel-limit-harness.mjs</c>). Node is skipped when it is not installed.
 /// </summary>
@@ -62,31 +62,31 @@ public sealed class CustomViewPanelLimitBehaviourTests
     private static int[] Ints(JsonElement e) => e.EnumerateArray().Select(x => x.GetInt32()).ToArray();
 
     [Fact]
-    public void SevenPanels_StartTwoReads_AndEachNextReadStartsWhenAnEarlierOneEnds()
+    public void SevenPanels_StartThreeReads_AndEachNextReadStartsWhenAnEarlierOneEnds()
     {
         var run = Result.Value;
         var started = run.GetProperty("sevenStarted").EnumerateArray().Select(Strings).ToArray();
-        Assert.Equal(new[] { "s1", "s2" }, started[0]);
+        Assert.Equal(new[] { "s1", "s2", "s3" }, started[0]);
         // Each answer frees one slot, and the next panel in order takes it.
-        for (var i = 1; i <= 5; i++) Assert.Equal(2 + i, started[i].Length);
+        for (var i = 1; i <= 4; i++) Assert.Equal(3 + i, started[i].Length);
         Assert.Equal(new[] { "s1", "s2", "s3", "s4", "s5", "s6", "s7" }, started[^1]);
-        Assert.Equal(5, run.GetProperty("sevenWaitingAtStart").GetInt32());
-        Assert.Equal(2, run.GetProperty("sevenMaxOpen").GetInt32());
+        Assert.Equal(4, run.GetProperty("sevenWaitingAtStart").GetInt32());
+        Assert.Equal(3, run.GetProperty("sevenMaxOpen").GetInt32());
         Assert.Equal(0, run.GetProperty("sevenLoadingAtEnd").GetInt32());
         Assert.Equal(0, run.GetProperty("sevenErrorsAtEnd").GetInt32());
     }
 
     [Fact]
-    public void ABusyRefusalThenAnAnswer_ShowsTheRetryStrip_ThenDraws_WithTwoReadsSent_AndTheSlotKept()
+    public void ABusyRefusalThenAnAnswer_ShowsTheRetryStrip_ThenDraws_WithOneReadMoreSent_AndTheSlotKept()
     {
         var run = Result.Value;
         Assert.Contains(Strings(run.GetProperty("busyOnceStrips")), s => s.StartsWith("The service is running as many long reads as it allows. Retrying in 1 second"));
-        // While the first panel waits to retry it keeps its slot, so the third panel has not started.
-        Assert.Equal(new[] { "s1", "s2" }, Strings(run.GetProperty("busyOnceCallsWhileWaiting")));
+        // While the first panel waits to retry it keeps its slot, so the fourth panel has not started.
+        Assert.Equal(new[] { "s1", "s2", "s3" }, Strings(run.GetProperty("busyOnceCallsWhileWaiting")));
         // #8511: the wait the page armed is the Retry-After the service named, one second.
         Assert.Equal(new[] { 1000 }, Ints(run.GetProperty("busyOnceRetryDelaysMs")));
-        Assert.Equal(new[] { "s1", "s2", "s1" }, Strings(run.GetProperty("busyOnceCallsAfterWait")));
-        Assert.Equal(new[] { "s1", "s2", "s1", "s3" }, Strings(run.GetProperty("busyOnceCallsAtEnd")));
+        Assert.Equal(new[] { "s1", "s2", "s3", "s1" }, Strings(run.GetProperty("busyOnceCallsAfterWait")));
+        Assert.Equal(new[] { "s1", "s2", "s3", "s1", "s4" }, Strings(run.GetProperty("busyOnceCallsAtEnd")));
         Assert.Equal(0, run.GetProperty("busyOnceLoadingAtEnd").GetInt32());
         Assert.Equal(0, run.GetProperty("busyOnceErrorsAtEnd").GetInt32());
     }
@@ -103,36 +103,36 @@ public sealed class CustomViewPanelLimitBehaviourTests
         Assert.Equal(new[] { "s1", "s2", "s1", "s1" }, Strings(run.GetProperty("retryCalls")));
         Assert.Equal(0, run.GetProperty("retryLoadingAtEnd").GetInt32());
         Assert.Equal(0, run.GetProperty("retryButtonsAtEnd").GetInt32());
-        // A server error has the button too, and a Retry made while two other reads hold both slots waits for one to end.
+        // A server error has the button too, and a Retry made while three other reads hold all the slots waits for one to end.
         Assert.Equal(1, run.GetProperty("serverErrorRetryButtons").GetInt32());
-        Assert.Equal(new[] { "s1", "s2", "s3" }, Strings(run.GetProperty("serverErrorRetryCallsWhileFull")));
+        Assert.Equal(new[] { "s1", "s2", "s3", "s4" }, Strings(run.GetProperty("serverErrorRetryCallsWhileFull")));
         Assert.Contains("Waiting for the panels above to finish…", Strings(run.GetProperty("serverErrorRetryStrips")));
-        Assert.Equal(new[] { "s1", "s2", "s3", "s1" }, Strings(run.GetProperty("serverErrorRetryCallsAfterOneEnds")));
+        Assert.Equal(new[] { "s1", "s2", "s3", "s4", "s1" }, Strings(run.GetProperty("serverErrorRetryCallsAfterOneEnds")));
     }
 
     [Fact]
     public void AScopeChange_OrACancelledRefresh_NeverStartsThePanelsOfTheOldRenderThatStillWait()
     {
         var run = Result.Value;
-        // Four panels: two started under the old scope, and the change drew new panels that started two reads of their own.
-        Assert.Equal(new[] { "old:s1", "old:s2", "new:s1", "new:s2" }, Strings(run.GetProperty("scopeCallsAfterChange")));
-        // The old scope's slots ending let the old waiting panels ask for a slot, and they start nothing.
-        Assert.Equal(new[] { "old:s1", "old:s2", "new:s1", "new:s2", "new:s3", "new:s4" }, Strings(run.GetProperty("scopeCallsAtEnd")));
+        // Four panels: three started under the old scope, and the change drew new panels that started three reads of their own.
+        Assert.Equal(new[] { "old:s1", "old:s2", "old:s3", "new:s1", "new:s2", "new:s3" }, Strings(run.GetProperty("scopeCallsAfterChange")));
+        // The old scope's slots ending let the old waiting panel ask for a slot, and it starts nothing.
+        Assert.Equal(new[] { "old:s1", "old:s2", "old:s3", "new:s1", "new:s2", "new:s3", "new:s4" }, Strings(run.GetProperty("scopeCallsAtEnd")));
         Assert.Equal(0, run.GetProperty("scopeLoadingAtEnd").GetInt32());
-        // An in-place refresh that a newer poll cancels: the first poll started two reads, and only the second poll's four reads follow.
-        Assert.Equal(new[] { "s1", "s2" }, Strings(run.GetProperty("pollFirstStarted")));
-        Assert.Equal(new[] { "s1", "s2", "s1", "s2", "s3", "s4" }, Strings(run.GetProperty("pollCallsAtEnd")));
+        // An in-place refresh that a newer poll cancels: the first poll started three reads, and only the second poll's four reads follow.
+        Assert.Equal(new[] { "s1", "s2", "s3" }, Strings(run.GetProperty("pollFirstStarted")));
+        Assert.Equal(new[] { "s1", "s2", "s3", "s1", "s2", "s3", "s4" }, Strings(run.GetProperty("pollCallsAtEnd")));
     }
 
     [Fact]
-    public void AReadPanelRefusedBusyThenAnswered_ShowsTheRetryStrip_ThenDraws_WithTwoReadsSent_AndTheSlotKept()
+    public void AReadPanelRefusedBusyThenAnswered_ShowsTheRetryStrip_ThenDraws_WithOneReadMoreSent_AndTheSlotKept()
     {
         var run = Result.Value;
         Assert.Contains(Strings(run.GetProperty("readBusyOnceStrips")), s => s.StartsWith("The service is running as many long reads as it allows. Retrying in 1 second"));
-        Assert.Equal(new[] { "r1", "r2" }, Strings(run.GetProperty("readBusyOnceCallsWhileWaiting")));
+        Assert.Equal(new[] { "r1", "r2", "r3" }, Strings(run.GetProperty("readBusyOnceCallsWhileWaiting")));
         Assert.Equal(new[] { 1000 }, Ints(run.GetProperty("readBusyOnceRetryDelaysMs")));
-        Assert.Equal(new[] { "r1", "r2", "r1" }, Strings(run.GetProperty("readBusyOnceCallsAfterWait")));
-        Assert.Equal(new[] { "r1", "r2", "r1", "r3" }, Strings(run.GetProperty("readBusyOnceCallsAtEnd")));
+        Assert.Equal(new[] { "r1", "r2", "r3", "r1" }, Strings(run.GetProperty("readBusyOnceCallsAfterWait")));
+        Assert.Equal(new[] { "r1", "r2", "r3", "r1", "r4" }, Strings(run.GetProperty("readBusyOnceCallsAtEnd")));
         Assert.Equal(0, run.GetProperty("readBusyOnceLoadingAtEnd").GetInt32());
         Assert.Equal(0, run.GetProperty("readBusyOnceErrorsAtEnd").GetInt32());
     }
@@ -165,15 +165,15 @@ public sealed class CustomViewPanelLimitBehaviourTests
     public void AMarkdownCell_AndAPanelWithAnUnknownSource_TakeNoSlot_AndGetNoRetryButton()
     {
         var run = Result.Value;
-        // Two unknown-source panels and a markdown cell come first, and the first two real panels still start at once.
-        Assert.Equal(new[] { "s1", "s2" }, Strings(run.GetProperty("noSlotStarted")));
+        // Two unknown-source panels and a markdown cell come first, and the first three real panels still start at once.
+        Assert.Equal(new[] { "s1", "s2", "s3" }, Strings(run.GetProperty("noSlotStarted")));
         var text = run.GetProperty("noSlotText").GetString()!;
         Assert.Contains("Unknown source 'nope'", text);
         Assert.Contains("Unknown source 'nope2'", text);
         Assert.Contains("Notes", text);
         Assert.Equal(1, run.GetProperty("noSlotWaiting").GetInt32());
         Assert.Equal(0, run.GetProperty("noSlotRetryButtons").GetInt32());
-        Assert.Equal(new[] { "s1", "s2", "s3" }, Strings(run.GetProperty("noSlotStartedAfterOne")));
+        Assert.Equal(new[] { "s1", "s2", "s3", "s4" }, Strings(run.GetProperty("noSlotStartedAfterOne")));
     }
 
     /// <summary>A saved view whose table reads get_alert_history with its own columns (a view built from a sample read keeps each column's key,

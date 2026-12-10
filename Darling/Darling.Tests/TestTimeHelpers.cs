@@ -26,7 +26,7 @@ namespace Darling.Tests;
 /// <para>Linked into Lite.Tests (see <c>Lite.Tests.csproj</c> and <c>lite_linked_shard</c> in
 /// <c>.github/lite-paths-filter.yml</c>).</para>
 /// </summary>
-internal static class TestWait
+internal static partial class TestWait
 {
     private static readonly TimeSpan s_defaultPoll = TimeSpan.FromMilliseconds(10);
 

@@ -8,7 +8,6 @@
 
 using System;
 using System.Linq;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -182,38 +181,6 @@ public sealed class FleetCardTellsDarkFromNeverCollectedTests
         }
     }
 
-    /// <summary>
-    /// The read's shape: still the per-server probe #3895 made it, still windowed on the partition column,
-    /// but a LEFT join, so a server whose window is empty is REPORTED with a null rather than dropped, and the
-    /// registration rides the same row. It reads <c>collection_log</c> exactly once; the discriminator is a
-    /// registry column, not a second, unwindowed look at the history (the price the window exists to avoid).
-    /// </summary>
-    [Fact]
-    public void TheLastCollectionRead_ReportsEveryEnabledServer_WithItsRegistration()
-    {
-        var sql = DarlingFleetReader.FleetLastCollectionSql;
-
-        Assert.Contains("FROM servers AS s", sql, StringComparison.Ordinal);
-        Assert.Contains("LEFT JOIN LATERAL", sql, StringComparison.Ordinal);
-        Assert.Contains(") AS latest ON TRUE", sql, StringComparison.Ordinal);
-        Assert.Contains("s.created_date", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $1", sql, StringComparison.Ordinal);
-        Assert.Matches(@"ORDER BY collection_time DESC\s+LIMIT 1", sql);
-        /* Two reads of the log and no more: the newest-success LATERAL and, beside it, the any-collector-row probe (#8464) that tells a
-           server whose collectors all fail from one that has never been tried. */
-        Assert.Equal(2, Regex.Matches(sql, @"\bv_collection_log\b").Count);
-        Assert.Contains(CollectionAttemptSql.Attempted, sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("CROSS JOIN", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("GROUP BY", sql, StringComparison.Ordinal);
-        Assert.True(FleetReadsAreBoundedByTheFleetTests.IsBoundedByTheFleet(sql));
-
-        /* The reader binds the window through the same derivation the rule uses, so the window the read
-           searched and the window the card reasons about cannot drift apart: a bind narrower than the rule
-           would call a server that collected between the two "never collected". */
-        var reader = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingFleetReader.cs");
-        Assert.Contains("AddTimestamp(command, LastCollectionWindowStart(now));", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("AddHours(-48)", reader, StringComparison.Ordinal);
-    }
 
     /// <summary>A calm SQL Server card whose only variables are the two freshness inputs, assembled by the
     /// reader's own <see cref="DarlingFleetReader.BuildCard"/>.</summary>

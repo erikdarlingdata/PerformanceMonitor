@@ -34,10 +34,11 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// empty, never before it. That costs nothing in the common case, and — more importantly — a server whose
 /// registry row says one engine while its collected rows say another (a re-registration, a restored
 /// database) still gets its DATA rather than a confident explanation of why it cannot have any.
-/// The one exception is <see cref="PostgresTargetSqlServerReadStatusAsync"/> (#7159), which runs BEFORE the read: a PostgreSQL target
+/// The first exception is <see cref="PostgresTargetSqlServerReadStatusAsync"/> (#7159), which runs BEFORE the read: a PostgreSQL target
 /// has collection rows, so <c>get_server_summary</c>, <c>get_daily_summary</c> and <c>get_daily_summary_range</c> never miss there and
 /// would answer zeros and Healthy bands nothing measured. The price is that a <c>server_id</c> re-pointed from SQL Server to PostgreSQL
-/// no longer reads its SQL Server history through those three tools.</para>
+/// no longer reads its SQL Server history through those three tools. <see cref="PostgresTargetNotCollectedStatusAsync"/> (#10565) runs before
+/// <c>get_query_store_aborts</c>' read for the same kind of reason, and also decides by the engine kind alone.</para>
 /// </summary>
 internal static class DarlingEngineCapability
 {
@@ -140,6 +141,28 @@ WHERE server_id = ANY($1)";
         string collectorName,
         CancellationToken cancellationToken = default)
     {
+        try
+        {
+            return await NotCollectedReasonsOrThrowAsync(postgres, servers, collectorName, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new System.Collections.Generic.Dictionary<int, string>();
+        }
+    }
+
+    /// <summary>
+    /// #10750: <see cref="NotCollectedReasonsAsync"/> for a caller whose own fallback is not a miss, where no claim would be a wrong answer.
+    /// A registry read that fails throws here, so the caller answers the failure. Only <c>get_headroom_projection</c>'s maintenance section
+    /// calls it: with no reason it goes down the SQL Server path, whose answer for an untagged server is a tagging hint, so a failed read
+    /// answers that section's <c>failed</c> instead. A server it can run on, or whose registry row is missing, is left out, as there.
+    /// </summary>
+    internal static async Task<System.Collections.Generic.Dictionary<int, string>> NotCollectedReasonsOrThrowAsync(
+        NpgsqlDataSource postgres,
+        System.Collections.Generic.IReadOnlyCollection<(int ServerId, string ServerName)> servers,
+        string collectorName,
+        CancellationToken cancellationToken = default)
+    {
         var reasons = new System.Collections.Generic.Dictionary<int, string>();
         if (servers.Count == 0)
         {
@@ -147,32 +170,35 @@ WHERE server_id = ANY($1)";
         }
 
         var names = servers.ToDictionary(s => s.ServerId, s => s.ServerName);
-        try
+        if (ReasonsReadSeam.Value is { } seam)
         {
-            await using var command = postgres.CreateCommand(ServersEngineSql);
-            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-            command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = names.Keys.ToArray() });
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                var serverId = reader.GetInt32(0);
-                var edition = reader.IsDBNull(1) ? CollectorEngineCapability.UnknownEngineEdition : reader.GetInt32(1);
-                var kind = reader.IsDBNull(2) ? null : reader.GetString(2);
-                var awsRdsKind = CollectorEngineCapability.AwsRdsKindOf(!reader.IsDBNull(3) && reader.GetBoolean(3), !reader.IsDBNull(4) && reader.GetBoolean(4));
-                var sqlMajorVersion = reader.IsDBNull(5) ? 0 : reader.GetInt32(5);
-                if (NotCollectedMessage(names[serverId], edition, kind, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion) is { } message)
-                {
-                    reasons[serverId] = message;
-                }
-            }
+            await seam(collectorName, cancellationToken);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+
+        await using var command = postgres.CreateCommand(ServersEngineSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = names.Keys.ToArray() });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
-            reasons.Clear();
+            var serverId = reader.GetInt32(0);
+            var edition = reader.IsDBNull(1) ? CollectorEngineCapability.UnknownEngineEdition : reader.GetInt32(1);
+            var kind = reader.IsDBNull(2) ? null : reader.GetString(2);
+            var awsRdsKind = CollectorEngineCapability.AwsRdsKindOf(!reader.IsDBNull(3) && reader.GetBoolean(3), !reader.IsDBNull(4) && reader.GetBoolean(4));
+            var sqlMajorVersion = reader.IsDBNull(5) ? 0 : reader.GetInt32(5);
+            if (NotCollectedMessage(names[serverId], edition, kind, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion) is { } message)
+            {
+                reasons[serverId] = message;
+            }
         }
 
         return reasons;
     }
+
+    /// <summary>Test seam (#10750): runs before the registry read of <see cref="NotCollectedReasonsAsync"/> and
+    /// <see cref="NotCollectedReasonsOrThrowAsync"/>, handed the collector name, so a test can fail that one read while the reads beside it
+    /// succeed. Unset in production.</summary>
+    internal static readonly AsyncLocal<Func<string, CancellationToken, Task>?> ReasonsReadSeam = new();
 
     /// <summary>The collectors that skip a readable secondary's databases (bit 8 of readonly_reason), so a read of what they store can be empty by design there (#6554).</summary>
     internal static bool IsReadableSecondaryGated(string collectorName) =>
@@ -203,6 +229,43 @@ WHERE server_id = ANY($1)";
         }
 
         return PostgresTargetSqlServerReadStatus(serverName, engineKind, toolName);
+    }
+
+    /// <summary>
+    /// #10565: the <c>not_collected</c> envelope <see cref="NotCollectedStatusAsync"/> gives a PostgreSQL target for
+    /// <paramref name="collectorName"/>, in the same words, or <c>null</c> on any other engine. It runs BEFORE the read, for a read whose
+    /// own fault (a gate's coverage read that times out) would answer <c>unavailable</c> on a PostgreSQL target. Like
+    /// <see cref="PostgresTargetSqlServerReadStatusAsync"/> it decides by the engine kind alone, so on a SQL Server target the read always runs:
+    /// the edition and version gates and the readable-secondary gate (#6554) stay on the empty path, where they never answer over stored rows.
+    /// A registry read that fails answers null, for the reason <see cref="NotCollectedStatusAsync"/> gives.
+    /// </summary>
+    public static async Task<string?> PostgresTargetNotCollectedStatusAsync(
+        NpgsqlDataSource postgres,
+        int serverId,
+        string serverName,
+        string collectorName,
+        CancellationToken cancellationToken = default)
+    {
+        int engineEdition;
+        string? engineKind;
+        AwsRdsKind awsRdsKind;
+        int sqlMajorVersion;
+        try
+        {
+            (engineEdition, engineKind, awsRdsKind, sqlMajorVersion) = await ReadServerEngineAsync(postgres, serverId, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+
+        if (!MonitoredEngineKind.IsPostgres(engineKind))
+        {
+            return null;
+        }
+
+        var notOffered = await NotOfferedExtensionsAsync(postgres, serverId, engineKind, collectorName, cancellationToken);
+        return Envelope(serverName, engineEdition, engineKind, collectorName, awsRdsKind, notOffered, sqlMajorVersion);
     }
 
     /// <summary>The pure half of <see cref="PostgresTargetSqlServerReadStatusAsync"/>: the envelope for this engine kind, or <c>null</c> for a SQL Server target or a kind the store does not record.</summary>

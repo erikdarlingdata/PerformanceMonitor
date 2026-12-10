@@ -1695,11 +1695,14 @@ INSERT INTO config_alert_settings (
     tempdb_log_space_enabled, tempdb_log_space_threshold_percent,
     tempdb_growth_fit_enabled,
     instance_restarted_enabled, memory_dumps_enabled,
-    self_store_growth_enabled, self_store_growth_floor_gb, self_store_growth_object_floor_gb)
+    self_store_growth_enabled, self_store_growth_floor_gb, self_store_growth_object_floor_gb,
+    severe_error_enabled,
+    wait_pileup_enabled, wait_pileup_warning_requests, wait_pileup_critical_requests, wait_pileup_window_minutes,
+    long_running_job_max_minutes)
 VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
         $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42,
         $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63,
-        $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76, $77, $78, $79, $80, $81, $82, $83, $84, $85, $86, $87, $88, $89, $90, $91, $92, $93, $94, $95, $96, $97, $98, $99, $100, $101, $102, $103, $104, $105, $106, $107)
+        $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76, $77, $78, $79, $80, $81, $82, $83, $84, $85, $86, $87, $88, $89, $90, $91, $92, $93, $94, $95, $96, $97, $98, $99, $100, $101, $102, $103, $104, $105, $106, $107, $108, $109, $110, $111, $112, $113)
 ON CONFLICT (id) DO NOTHING", connection) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds };
         command.Parameters.AddWithValue(a.Enabled);
         command.Parameters.AddWithValue(a.CpuEnabled);
@@ -1856,6 +1859,14 @@ ON CONFLICT (id) DO NOTHING", connection) { CommandTimeout = ServiceCommandDeadl
         command.Parameters.AddWithValue(a.SelfStoreGrowthEnabled);
         command.Parameters.AddWithValue(a.SelfStoreGrowthFloorGb);
         command.Parameters.AddWithValue(a.SelfStoreGrowthObjectFloorGb);
+        /* #8890, bound last in the order the column was appended. The switch seeds FALSE (darling.json's default): the alert ships off. */
+        command.Parameters.AddWithValue(a.SevereErrorEnabled);
+        /* #10153, bound last in the order the columns were appended. The switch seeds FALSE (darling.json's default): the alert ships off. */
+        command.Parameters.AddWithValue(a.WaitPileupEnabled);
+        command.Parameters.AddWithValue(a.WaitPileupWarningRequests);
+        command.Parameters.AddWithValue(a.WaitPileupCriticalRequests);
+        command.Parameters.AddWithValue(a.WaitPileupWindowMinutes);
+        command.Parameters.AddWithValue(a.LongRunningJobMaxMinutes);
         await command.ExecuteNonQueryAsync(ct);
     }
 
@@ -2550,7 +2561,10 @@ SELECT enabled, cpu_enabled, cpu_threshold_percent, cpu_mode, blocking_enabled, 
        tempdb_log_space_enabled, tempdb_log_space_threshold_percent,
        tempdb_growth_fit_enabled,
        instance_restarted_enabled, memory_dumps_enabled,
-       self_store_growth_enabled, self_store_growth_floor_gb, self_store_growth_object_floor_gb
+       self_store_growth_enabled, self_store_growth_floor_gb, self_store_growth_object_floor_gb,
+       severe_error_enabled,
+       wait_pileup_enabled, wait_pileup_warning_requests, wait_pileup_critical_requests, wait_pileup_window_minutes,
+       long_running_job_max_minutes
 FROM config_alert_settings WHERE id = 1", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoopSeconds };
         using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))
@@ -2749,6 +2763,14 @@ FROM config_alert_settings WHERE id = 1", connection) { CommandTimeout = Service
             SelfStoreGrowthEnabled = reader.GetBoolean(104),
             SelfStoreGrowthFloorGb = reader.GetInt32(105),
             SelfStoreGrowthObjectFloorGb = reader.GetInt32(106),
+            /* #8890: the Severe Error switch at 107. */
+            SevereErrorEnabled = reader.GetBoolean(107),
+            /* #10153 (V342): the Wait Pile-up switch, its two bars and its window at 108-111. */
+            WaitPileupEnabled = reader.GetBoolean(108),
+            WaitPileupWarningRequests = reader.GetInt32(109),
+            WaitPileupCriticalRequests = reader.GetInt32(110),
+            WaitPileupWindowMinutes = reader.GetInt32(111),
+            LongRunningJobMaxMinutes = reader.GetInt32(112),
         };
         var analysis = new AnalysisConfig
         {
@@ -3713,7 +3735,9 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
            V17 CHECK constraints, the viewer editor's ValidateSchedule, and the DarlingRetention sink clamp. */
         /* #3896: the frequency rule lives in CollectorScheduleDefaults so the analysis pass bounds its
            latest-value reads by exactly the cadence this schedules the collector at. */
-        var frequency = CollectorScheduleDefaults.ResolveFrequencyMinutes(collectorName, perServer?.FrequencyMinutes, fleet?.FrequencyMinutes);
+        /* #11009: a server_config row that sets a run time and no frequency resolves to on-load (daily), as it did before the
+           default became hourly, so its run time is not dropped below. */
+        var frequency = CollectorScheduleDefaults.ResolveScheduledFrequencyMinutes(collectorName, perServer, fleet);
         var retention = ValidRetention(perServer?.RetentionDays) ?? ValidRetention(fleet?.RetentionDays) ?? def.RetentionDays;
         /* No override row falls back to the collector's shared default enabled state — true for nearly
            every collector, but false for an opt-in one like long_query_completions (#1496). Falling back

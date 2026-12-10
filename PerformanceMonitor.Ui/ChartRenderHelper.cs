@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using PerformanceMonitor.Common;
 
@@ -21,9 +22,108 @@ public sealed class ChartRenderHelper
 {
     private readonly Dictionary<ScottPlot.WPF.WpfPlot, ScottPlot.IPanel?> _legendPanels = new();
 
+    /// <summary>
+    /// #10090: what one chart remembers across redraws. <see cref="User"/> is the view the user zoomed or panned to, put back after the
+    /// next render sets its own limits. <see cref="Program"/> is the view the last render drew, so a chart whose limits differ from it
+    /// at the next clear was moved by the user. <see cref="Pending"/> is true from a clear until the first render that has data.
+    /// </summary>
+    private sealed class ViewState
+    {
+        public ScottPlot.AxisLimits? User;
+        public ScottPlot.AxisLimits? Program;
+        public bool Pending;
+    }
+
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ScottPlot.WPF.WpfPlot, ViewState> _views = new();
+
+    private static bool SameLimits(ScottPlot.AxisLimits a, ScottPlot.AxisLimits b)
+        => a.Left == b.Left && a.Right == b.Right && a.Bottom == b.Bottom && a.Top == b.Top;
+
+    /// <summary>
+    /// Run before <c>Reset</c> drops the plot: a chart whose limits are not the ones its last render drew was zoomed or panned, so its
+    /// view is saved. A chart not rendered since the last clear (a hidden tab) still holds the program's limits, so the saved view stands.
+    /// </summary>
+    private static void SaveUserView(ScottPlot.WPF.WpfPlot chart, ViewState state)
+    {
+        if (state.Pending)
+        {
+            return;
+        }
+
+        var current = chart.Plot.Axes.GetLimits();
+        if (state.User is not null || (state.Program is { } drawn && !SameLimits(drawn, current)))
+        {
+            state.User = current;
+        }
+    }
+
+    /// <summary>
+    /// Run after <c>Reset</c>: the first render that has data records the limits the caller set, then puts the user's view over them.
+    /// <c>Reset</c> dropped the old plot's handlers, so these go on the new plot, and each runs once so the user can move the chart again.
+    /// </summary>
+    private static void WatchRender(ScottPlot.WPF.WpfPlot chart, ViewState state)
+    {
+        state.Pending = true;
+        var plot = chart.Plot;
+        var applied = false;
+        var recorded = false;
+        // ScottPlot's render hooks are plain delegate fields, so a handler is not taken off: a flag makes it run once, and the next Reset drops the plot with it.
+        plot.RenderManager.RenderStarting += (_, _) =>
+        {
+            if (applied || plot.PlottableList.Count == 0)
+            {
+                return; // already applied, or a render before the caller drew anything
+            }
+
+            applied = true;
+            state.Pending = false;
+            if (state.User is { } user)
+            {
+                plot.Axes.SetLimits(user);
+            }
+        };
+        plot.RenderManager.RenderFinished += (_, _) =>
+        {
+            if (recorded || !applied)
+            {
+                return;
+            }
+
+            recorded = true;
+            state.Program = plot.Axes.GetLimits();
+        };
+    }
+
+    /// <summary>
+    /// #10090: drops the saved view of every chart, so the next render of each takes the program's limits. For a range or display-zone
+    /// change on the tab, which is a different window and not a refresh of the one the user zoomed.
+    /// </summary>
+    public void ForgetUserViews()
+    {
+        foreach (var (_, state) in _views)
+        {
+            state.User = null;
+            state.Program = null;
+        }
+    }
+
+    /// <summary>
+    /// #10090: the user reset this chart's view. Call after the reset set its limits: those limits are the program's again, so the
+    /// next refresh keeps them and a later zoom is told apart from them.
+    /// </summary>
+    public void ResetUserView(ScottPlot.WPF.WpfPlot chart)
+    {
+        var state = _views.GetOrCreateValue(chart);
+        state.User = null;
+        state.Program = chart.Plot.Axes.GetLimits();
+    }
+
     /// <summary>Clears a chart and removes any existing legend panel to prevent duplication.</summary>
     public void ClearChart(ScottPlot.WPF.WpfPlot chart)
     {
+        var view = _views.GetOrCreateValue(chart);
+        SaveUserView(chart, view);
+
         if (_legendPanels.TryGetValue(chart, out var existingPanel) && existingPanel != null)
         {
             chart.Plot.Axes.Remove(existingPanel);
@@ -36,6 +136,7 @@ public sealed class ChartRenderHelper
         chart.Reset();
         ChartDisplayScale.Apply(chart); // #6678: Reset swaps in a plot at scale 1
         chart.Plot.Clear();
+        WatchRender(chart, view);
     }
 
     /// <summary>
@@ -174,6 +275,11 @@ public sealed class ChartRenderHelper
             chart.Plot.Remove(loading.Note);
             _loading.Remove(chart);
         }
+
+        /* #10090: a note sets its own -1..1 limits, so a view saved for the chart's data is not put over it. */
+        var view = _views.GetOrCreateValue(chart);
+        view.User = null;
+        view.Program = null;
 
         ScottPlot.Plottables.Annotation? pinned = null;
         if (pinToPlotCenter)

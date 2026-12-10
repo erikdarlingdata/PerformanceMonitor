@@ -65,6 +65,10 @@ public static class OptionalTableRunner
         var failed = new List<FailedOptionalTable>();
         var entries = new List<ManifestTableEntry>();
         var pgTextKeys = new List<(string? ServerName, long QueryId)>();
+        // State that says "this was sent": recorded by the caller only after the files reach their destination.
+        var dailySnapshots = new List<(string Table, DateTime Day)>();
+        var querySnapshotPlanKeys = new List<(string? ServerName, string QueryPlanHash)>();
+        var querySnapshotFeatureDigests = new List<(string PlanDigest, int FeatureVersion)>();
 
         // Registry order, not request order. This also satisfies ordering rule for pg_statement_text: it is registered
         // after pg_statement_stats in OptionalTables.All, whatever order the caller named them in --also.
@@ -145,7 +149,8 @@ public static class OptionalTableRunner
 
                     var result = await DailySnapshotExporter.ExportAsync(
                         table, options, options.Store, options.OutDir,
-                        (readFrom, readTo, innerCt) => OpenRangeReaderAsync(connectionStringBuilder, sql, readFrom, readTo, options, table, innerCt),
+                        (readFrom, readTo, innerCt) => OpenRangeReaderAsync(
+                            connectionStringBuilder, sql, readFrom, readTo, options, table, innerCt, allowCompressed: AllowsCompressedDailyRead(table)),
                         ct, dayAlreadyExported).ConfigureAwait(false);
 
                     if (result.SkippedReason is not null)
@@ -155,7 +160,10 @@ public static class OptionalTableRunner
                         continue;
                     }
 
-                    dailyState?.RecordDailySnapshot(options.Store, table.Name, day);
+                    if (dailyState is not null)
+                    {
+                        dailySnapshots.Add((table.Name, day));
+                    }
 
                     foreach (var part in result.Parts)
                     {
@@ -259,6 +267,8 @@ public static class OptionalTableRunner
                 if (table.Name == "query_snapshots")
                 {
                     var qsResult = await QuerySnapshotsExporter.ExportAsync(connectionStringBuilder, options, columns.Select(c => c.Name).ToList(), ct).ConfigureAwait(false);
+                    querySnapshotPlanKeys.AddRange(qsResult.NewPlanKeys ?? []);
+                    querySnapshotFeatureDigests.AddRange(qsResult.NewFeatureDigests ?? []);
 
                     entries.Add(BuildQuerySnapshotsEntry(
                         table, "query_snapshots", qsResult.FactOutputPath, qsResult.FactRowCount, part: null,
@@ -309,7 +319,10 @@ public static class OptionalTableRunner
                     continue;
                 }
 
-                snapshotState?.RecordDailySnapshot(options.Store, table.Name, day);
+                if (snapshotState is not null)
+                {
+                    dailySnapshots.Add((table.Name, day));
+                }
 
                 if (table.Name == "pg_statement_stats")
                 {
@@ -347,7 +360,12 @@ public static class OptionalTableRunner
         }
 
         var deniedCount = skipped.Count(s => s.Reason == "denied");
-        return new OptionalRunResult(entries, skipped, failed, deniedCount, pgTextKeys);
+        return new OptionalRunResult(entries, skipped, failed, deniedCount, pgTextKeys)
+        {
+            DailySnapshots = dailySnapshots,
+            QuerySnapshotPlanKeys = querySnapshotPlanKeys,
+            QuerySnapshotFeatureDigests = querySnapshotFeatureDigests,
+        };
     }
 
     /// <summary>
@@ -494,6 +512,9 @@ public static class OptionalTableRunner
             return;
         }
 
+        // Both DuckDB instances spill under these folders; they are removed in the finally below, after the instances are disposed.
+        var keySetSpillDirectory = Path.Combine(Path.GetTempPath(), $"darling-export-pgtext-{Guid.NewGuid():N}");
+        var writeSpillDirectory = Path.Combine(Path.GetTempPath(), $"darling-export-pgtext-write-{Guid.NewGuid():N}");
         try
         {
             var storeStopwatch = Stopwatch.StartNew();
@@ -503,7 +524,7 @@ public static class OptionalTableRunner
             // Key set: read the already-written pg_statement_stats Parquet parts into DuckDB and compute the distinct
             // (server_name, queryid) pairs there -- never a second store read.
             var globs = string.Join(", ", pgStatementStatsPartPaths.Select(p => $"'{p.Replace("'", "''")}'"));
-            using var duckDb = DuckDbSession.OpenInMemory(Path.Combine(Path.GetTempPath(), $"darling-export-pgtext-{Guid.NewGuid():N}"));
+            using var duckDb = DuckDbSession.OpenInMemory(keySetSpillDirectory);
             using (var createCommand = duckDb.CreateCommand())
             {
                 createCommand.CommandText = $"CREATE TABLE pg_statement_stats_run AS SELECT * FROM read_parquet([{globs}])";
@@ -591,7 +612,7 @@ public static class OptionalTableRunner
             var relativePath = OutputPaths.RelativeParquetPath(options.Store, table.Name, options.FromUtc, options.ToUtc);
             var absolutePath = Path.Combine(options.OutDir, options.Store, relativePath.Replace('/', Path.DirectorySeparatorChar));
 
-            using var writeDb = DuckDbSession.OpenInMemory(Path.Combine(Path.GetTempPath(), $"darling-export-pgtext-write-{Guid.NewGuid():N}"));
+            using var writeDb = DuckDbSession.OpenInMemory(writeSpillDirectory);
             using (var createCommand = writeDb.CreateCommand())
             {
                 var columnDefs = string.Join(", ", columns.Select(c => $"\"{c.Name}\" {c.DuckDbType}"));
@@ -651,6 +672,11 @@ public static class OptionalTableRunner
         {
             failed.Add(new FailedOptionalTable { Table = table.Name, Error = ex.Message });
             output.WriteLine($"  FAILED: {ex.Message}");
+        }
+        finally
+        {
+            DuckDbSession.DeleteSpillDirectory(keySetSpillDirectory);
+            DuckDbSession.DeleteSpillDirectory(writeSpillDirectory);
         }
     }
 
@@ -826,19 +852,31 @@ public static class OptionalTableRunner
     }
 
     /// <summary>
+    /// True for the daily-snapshot read of a Daily-grain, Window-kind table: its range is the lookback before the
+    /// window's own 00:00Z (at most a day), whichever window of the day runs it. After a long export outage a later
+    /// day's window reads the day before, which Timescale compresses roughly a day after it closes; refusing that read
+    /// loses the day for good (the scheduler treats the resulting exit 3 as a success). These tables are low-rate
+    /// (one snapshot cycle per server per day), so decompressing one day of one is cheap and the guard's reason, a large
+    /// hypertable window, does not apply. A manual `--allow-compressed` keeps working for every other table.
+    /// </summary>
+    internal static bool AllowsCompressedDailyRead(OptionalTable table) =>
+        table.Grain == ExportGrain.Daily && table.Kind == OptionalTableKind.Window && table.DailyLookbackHours is > 0 and <= 24;
+
+    /// <summary>
     /// Opens a reader for a table's own read range rather than the caller's window: a Daily-grain table's lookback
     /// range, or an Hourly-grain table's window plus its counter bridge lookback. The chunk guard and the @from/@to
     /// parameters are both bound to <paramref name="readFrom"/>/ <paramref name="readTo"/>.
+    /// <paramref name="allowCompressed"/> lets this one read pass the compressed-chunk guard, as `--allow-compressed` does.
     /// </summary>
     private static async Task<System.Data.Common.DbDataReader> OpenRangeReaderAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder, string sql, DateTime readFrom, DateTime readTo,
-        ExportOptions options, OptionalTable table, CancellationToken ct)
+        ExportOptions options, OptionalTable table, CancellationToken ct, bool allowCompressed = false)
     {
         var connection = await StoreConnectionFactory.OpenAsync(connectionStringBuilder, ct).ConfigureAwait(false);
         var command = new NpgsqlCommand(sql, connection);
 
         await StoreCapabilities.GuardAgainstCompressedChunksAsync(
-            connection, table.Schema, table.Name, readFrom, readTo, options.AllowCompressed, ct)
+            connection, table.Schema, table.Name, readFrom, readTo, options.AllowCompressed || allowCompressed, ct)
             .ConfigureAwait(false);
 
         command.Parameters.Add(new NpgsqlParameter("from", NpgsqlTypes.NpgsqlDbType.Timestamp)
@@ -890,4 +928,14 @@ public sealed record OptionalRunResult(
     List<SkippedOptionalTable> Skipped,
     List<FailedOptionalTable> Failed,
     int DeniedCount = 0,
-    List<(string? ServerName, long QueryId)>? PgTextKeys = null);
+    List<(string? ServerName, long QueryId)>? PgTextKeys = null)
+{
+    /// <summary>The (table, UTC day) daily snapshots this run produced; recorded after the manifest is published.</summary>
+    public List<(string Table, DateTime Day)>? DailySnapshots { get; init; }
+
+    /// <summary>The `query_snapshots` plan keys written this run; recorded after the manifest is published.</summary>
+    public List<(string? ServerName, string QueryPlanHash)>? QuerySnapshotPlanKeys { get; init; }
+
+    /// <summary>The `query_snapshots` plan digests whose features were written this run; recorded after the manifest is published.</summary>
+    public List<(string PlanDigest, int FeatureVersion)>? QuerySnapshotFeatureDigests { get; init; }
+}

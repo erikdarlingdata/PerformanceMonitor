@@ -116,28 +116,15 @@ public sealed class DarlingMcpSessionToolsSurfaceAndSqlTests
     }
 
     /// <summary>
-    /// #5235: the wait_type filter is a predicate in the <c>population</c> CTE, beside database_name and blocking_only,
-    /// so the <c>COUNT(*) OVER ()</c> behind total_snapshots and truncated, and the <c>LIMIT</c>, are measured on the
-    /// filtered rows. A predicate moved to the outer SELECT would shrink the page and leave the count at the whole
-    /// window. It is an <c>upper()</c> equality (one value, so a % or _ in the input is literal) that also takes the
-    /// name with a trailing space, which an older collector stored.
+    /// #5235: the wait_type filter is an <c>upper()</c> equality (one value, so a % or _ in the input is literal) that also
+    /// takes the name with a trailing space, which an older collector stored. Where it sits in the population (count and page
+    /// alike) is covered by the live tests that read the count and the page against the same filter.
     /// </summary>
     [Fact]
-    public void ActiveQueriesSql_FiltersWaitTypeInThePopulation_BeforeTheCount()
+    public void ActiveQueriesSql_FiltersWaitTypeWithAnUpperEquality_NotALike()
     {
         var sql = DarlingSessionReader.ActiveQueriesSql;
-        const string predicate = "($7::text IS NULL OR upper(w.wait_type) IN (upper($7), upper($7) || ' '))";
-        var predicateAt = sql.IndexOf(predicate, StringComparison.Ordinal);
-        Assert.True(predicateAt >= 0, "the wait_type predicate is not in the statement");
-
-        var populationAt = sql.IndexOf("population AS (", StringComparison.Ordinal);
-        var blockingAt = sql.IndexOf("(NOT $6::boolean OR w.blocking_session_id > 0 OR h.session_id IS NOT NULL)", StringComparison.Ordinal);
-        var countAt = sql.IndexOf("COUNT(*) OVER ()", StringComparison.Ordinal);
-        var limitAt = sql.IndexOf("LIMIT $4", StringComparison.Ordinal);
-        Assert.True(populationAt >= 0 && populationAt < blockingAt && blockingAt < predicateAt,
-            "the wait_type predicate must sit in the population CTE's WHERE, after database_name and blocking_only");
-        Assert.True(predicateAt < countAt && countAt < limitAt,
-            "the wait_type predicate must be applied before the population count and the cap, or they count the unfiltered window");
+        Assert.Contains("($7::text IS NULL OR upper(w.wait_type) IN (upper($7), upper($7) || ' '))", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("wait_type LIKE", sql, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -286,6 +273,11 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
 
             await DeleteRowsAsync(connection, ct, keepServer: true);
             Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(await DarlingMcpSessionTools.GetSessionStats(postgres, ServerName)));
+            /* #10250: empty means the collector ran and found nothing, so the store holds one run of it (a store with no run answers unavailable). */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'waiting_tasks',$4,12,'SUCCESS',0)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-1)));
             Assert.Equal("empty", DarlingMcpTestData.StatusOf(await DarlingMcpSessionTools.GetWaitingTasks(postgres, ServerName)));
 
             bodySucceeded = true;
@@ -546,6 +538,18 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         await ForEachWindowToolAsync("norun", async (connection, postgres, tool, name, end) =>
         {
             await SeedWindowServerAsync(connection, tool, name, end.AddDays(-30), null, 30, null, end, ct);
+            /* #10250, #10204: empty means the collector ran, so the store holds one run of it, five days before the window (a store with no run
+               answers unavailable, in the next test). */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,$4,$5,12,'SUCCESS',0)",
+                CollectionIdGenerator.Next(), ServerIdHelper.GetDeterministicHashCode(name), name,
+                tool == "get_waiting_tasks" ? "waiting_tasks" : "query_snapshots", DarlingMcpTestData.Naive(end.AddDays(-5)));
+            /* #7167: the server is being collected now (a run of another collector a minute before the window's end), so the empty window is the collector's alone. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'wait_stats',$4,12,'SUCCESS',0)",
+                CollectionIdGenerator.Next(), ServerIdHelper.GetDeterministicHashCode(name), name, DarlingMcpTestData.Naive(end.AddMinutes(-1)));
 
             var root = Parse(await CallAsync(postgres, tool, name, 1, end));
 
@@ -557,6 +561,22 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
                 DarlingMcpWindowNotice.Build(null, end.AddHours(-1), TableOf(tool), emptyAnswer: true).TruncationNote,
                 hints.GetProperty("truncation_note").GetString());
             Assert.Contains("no collection of " + TableOf(tool), hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10250, #10204: a waiting_tasks or query_snapshots collector with no logged run at all has collected nothing, so the empty window is unavailable, with no window notice.</summary>
+    [Fact]
+    public async Task AWindowTool_WithNoRunEverLogged_IsUnavailable_AndCarriesNoWindowNotice_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await ForEachWindowToolAsync("neverran", async (connection, postgres, tool, name, end) =>
+        {
+            await SeedWindowServerAsync(connection, tool, name, end.AddDays(-30), null, 30, null, end, ct);
+
+            var root = Parse(await CallAsync(postgres, tool, name, 1, end));
+
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
+            Assert.False(root.TryGetProperty("hints", out var hints) && hints.TryGetProperty("window_truncated", out _));
         });
     }
 
@@ -579,16 +599,6 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
             Assert.Equal(System.Text.Json.JsonValueKind.Null, hints.GetProperty("truncation_note").ValueKind);
             Assert.Equal(McpHelpers.FormatEffectiveStart(start), hints.GetProperty("effective_start").GetString());
         });
-    }
-
-    /// <summary>The empty answers carry the hints and the not_collected answer stays bare: the hints ride only on the empty status. (#7167: the empty answer is now inside the offline wrapper, so the pin is the status call and not the text around it.)</summary>
-    [Fact]
-    public void TheEmptyAnswers_CarryTheHints_AndNotCollectedStaysBare_InTheToolSource()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpSessionTools.cs").ReplaceLineEndings("\n");
-        Assert.Contains("McpHelpers.Status(\"empty\", \"No active query snapshots found in the requested time range.\" + MonitorLeftOutNote(includeMonitor), notice.AsHints())", source, StringComparison.Ordinal);
-        Assert.Contains("McpHelpers.Status(\"empty\", \"No waiting tasks captured in the specified time range.\" + MonitorLeftOutNote(includeMonitor), notice.AsHints())", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.ServerName, \"query_snapshots\", cancellationToken, notice", source, StringComparison.Ordinal);
     }
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct, bool keepServer = false)

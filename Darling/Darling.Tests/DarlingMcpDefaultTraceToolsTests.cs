@@ -170,7 +170,7 @@ public sealed class DarlingMcpDefaultTraceToolsSurfaceAndSqlTests
     {
         foreach (var name in new[]
         {
-            "ErrorLog", "Data File Auto Grow", "Object:Created", "Audit Change Audit Event",
+            "ErrorLog", "Data File Auto Grow", "Log File Auto Grow", "Object:Created", "Audit Change Audit Event",
             "Server Memory Change", "Something Else",
         })
         {
@@ -178,6 +178,23 @@ public sealed class DarlingMcpDefaultTraceToolsSurfaceAndSqlTests
         }
 
         Assert.Equal(DefaultTraceEventSignificance.SevereErrorLogMinSeverity, SystemEventSignificance.DefaultTraceSevereErrorLogMinSeverity);
+    }
+
+    [Fact]
+    public void EventsByWindowSql_HasNoDurationFilter_SoSubSecondTempDbAutoGrowsSurfaceCleanly()
+    {
+        /* #10351: the collector admits sub-1-second tempdb auto-grows; the Darling reader must never filter them
+           out by duration, and significance must classify and accept both Data and Log File Auto Grow. */
+        var sql = DarlingDefaultTraceReader.EventsByWindowSql;
+        Assert.DoesNotContain("duration_us >", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("duration_us >=", sql, StringComparison.OrdinalIgnoreCase);
+
+        foreach (var eventName in new[] { "Data File Auto Grow", "Log File Auto Grow" })
+        {
+            Assert.Equal(DefaultTraceEventCategory.AutoGrowShrink, DefaultTraceEventSignificance.Classify(eventName));
+            Assert.True(DefaultTraceEventSignificance.IsSignificant(eventName, null));
+            Assert.True(SystemEventSignificance.IsSignificantDefaultTraceEvent(eventName, null));
+        }
     }
 }
 
@@ -246,6 +263,12 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
             /* Unknown server → the listing error; empty store → the miss. */
             Assert.StartsWith("Could not resolve server.", McpHelpers.ErrorMessageOf(await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(postgres, "darling-no-such-server")), StringComparison.Ordinal);
             await DeleteRowsAsync(connection, ct, keepServer: true);
+            /* #10250: a store with no logged run of the collector answers unavailable, and once one run is logged the same empty store is a true negative. */
+            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(postgres, ServerName)));
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'default_trace_events',$4,12,'SUCCESS',0)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-1)));
             Assert.Equal("empty", DarlingMcpTestData.StatusOf(await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(postgres, ServerName)));
 
             bodySucceeded = true;
@@ -259,7 +282,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct, bool keepServer = false)
     {
-        var sql = $"DELETE FROM default_trace_events WHERE server_id = {ServerId};";
+        var sql = $"DELETE FROM default_trace_events WHERE server_id = {ServerId}; DELETE FROM collection_log WHERE server_id = {ServerId};";
         if (!keepServer) sql += $" DELETE FROM servers WHERE server_id = {ServerId};";
         using var cleanup = new NpgsqlCommand(sql, connection);
         await cleanup.ExecuteNonQueryAsync(ct);

@@ -7,6 +7,8 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -154,5 +156,74 @@ VALUES ($1, $2, $3, $4, 'DbA', 'Enabled', $5, 'ok', 'PlanRegression_1', 'Active'
         var tuning = Assert.Single(JsonDocument.Parse(json).RootElement.GetProperty("automatic_tuning").EnumerateArray().ToArray());
 
         Assert.Equal("OLD", tuning.GetProperty("force_last_good_plan_actual_state").GetString());
+    }
+
+    /// <summary>#10488: the plan_correction collector's schedule for this server, through the service the host registers.</summary>
+    private McpCollectorRunTimes PlanCorrectionSchedule(bool enabled, int frequencyMinutes)
+    {
+        var schedules = new ScheduleManager(_configDir);
+        schedules.SetScheduleForServer(_serverManager.GetAllServers().Single().Id, new List<CollectorSchedule>
+        {
+            new() { Name = "plan_correction", Enabled = enabled, FrequencyMinutes = frequencyMinutes, RetentionDays = 30 },
+        });
+        return new McpCollectorRunTimes(schedules, _serverManager);
+    }
+
+    private async Task<JsonElement> AnswerAsOfAsync(DateTime asOfUtc, McpCollectorRunTimes? runTimes = null)
+    {
+        var json = await McpPlanCorrectionTools.GetPlanCorrections(
+            _service, _serverManager, ServerName, 24, 25,
+            as_of: DateTime.SpecifyKind(asOfUtc, DateTimeKind.Utc).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
+            runTimes: runTimes);
+        return JsonDocument.Parse(json).RootElement.Clone();
+    }
+
+    /// <summary>#10488: read a day after the newest capture, the snapshot is stale at that instant, and the note says how old it is,
+    /// names the collector's shipped cadence, and points at the as_of each automatic_tuning row carries.</summary>
+    [Fact]
+    public async Task TheTool_AsOfADayAfterTheNewestCapture_NotesTheSnapshotIsStale()
+    {
+        await SeedBothCapturesAsync();
+
+        var answer = await AnswerAsOfAsync(SecondCapture.AddDays(1));
+
+        Assert.Equal("NEW", Assert.Single(answer.GetProperty("automatic_tuning").EnumerateArray().ToArray()).GetProperty("force_last_good_plan_actual_state").GetString());
+        var note = answer.GetProperty("automatic_tuning_note").GetString();
+        Assert.NotNull(note);
+        Assert.Contains("1 day 0 hours old", note, StringComparison.Ordinal);
+        Assert.Contains("the plan_correction collector runs every 5 minutes", note, StringComparison.Ordinal);
+        Assert.Contains("the as_of on each automatic_tuning row", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("captured_at", note, StringComparison.Ordinal);
+    }
+
+    /// <summary>#10488: read an hour after the newest capture, the snapshot is fresh, and the note key is present and null, the shape
+    /// Darling's twin sends.</summary>
+    [Fact]
+    public async Task TheTool_AsOfAnHourAfterTheNewestCapture_CarriesANullNote()
+    {
+        await SeedBothCapturesAsync();
+
+        var answer = await AnswerAsOfAsync(SecondCapture.AddHours(1));
+
+        Assert.Equal(JsonValueKind.Null, answer.GetProperty("automatic_tuning_note").ValueKind);
+    }
+
+    /// <summary>#10488: the note names the cadence the plan_correction collector is scheduled at on this server, and says it is
+    /// disabled where its schedule is off, instead of naming the shipped cadence.</summary>
+    [Fact]
+    public async Task TheTool_OverAStaleSnapshot_NamesTheServersPlanCorrectionSchedule()
+    {
+        await SeedBothCapturesAsync();
+
+        var everyThirty = (await AnswerAsOfAsync(SecondCapture.AddDays(1), PlanCorrectionSchedule(enabled: true, frequencyMinutes: 30)))
+            .GetProperty("automatic_tuning_note").GetString();
+        Assert.NotNull(everyThirty);
+        Assert.Contains("the plan_correction collector runs every 30 minutes", everyThirty, StringComparison.Ordinal);
+
+        var disabled = (await AnswerAsOfAsync(SecondCapture.AddDays(1), PlanCorrectionSchedule(enabled: false, frequencyMinutes: 30)))
+            .GetProperty("automatic_tuning_note").GetString();
+        Assert.NotNull(disabled);
+        Assert.Contains("the plan_correction collector is disabled for this server", disabled, StringComparison.Ordinal);
+        Assert.DoesNotContain("runs every", disabled, StringComparison.Ordinal);
     }
 }

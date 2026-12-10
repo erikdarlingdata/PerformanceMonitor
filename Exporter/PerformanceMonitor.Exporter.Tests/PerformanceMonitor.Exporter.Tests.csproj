@@ -29,6 +29,11 @@
     <ProjectReference Include="..\PerformanceMonitor.Exporter.TestChild\PerformanceMonitor.Exporter.TestChild.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- #10270: the loopback TLS lab (a per-test certificate authority and a counting AIA and CRL responder) is one file in Darling.Tests. -->
+    <Compile Include="..\..\Darling\Darling.Tests\TlsChainLab.cs" Link="TlsChainLab.cs" />
+  </ItemGroup>
+
   <Target Name="CopyTestChild" AfterTargets="Build">
     <ItemGroup>
       <TestChildFile Include="..\PerformanceMonitor.Exporter.TestChild\bin\$(Configuration)\net10.0\**\*" />

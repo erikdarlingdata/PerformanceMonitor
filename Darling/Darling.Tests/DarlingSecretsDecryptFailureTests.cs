@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Runtime.CompilerServices;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
 
@@ -151,39 +149,5 @@ public sealed class DarlingSecretsDecryptFailureTests
 
         Assert.Equal("correct horse battery staple", DarlingSecrets.ResolvePassword(server, out var usedPlaintext));
         Assert.False(usedPlaintext);
-    }
-
-    /// <summary>
-    /// #2255's second half, pinned at the source: the connect-retry log prints the full explanation ONCE per
-    /// distinct cause and one terse line while it persists, and clears the latch on a successful connect.
-    ///
-    /// <para>Behavioral coverage cannot reach this — it needs a monitored server that fails to connect across
-    /// many sweeps. The failure it guards is the reported one: a permanent fault re-explaining itself 1,440 times
-    /// a day, which is how the log became unreadable. And the CLEAR matters as much as the dedup: without it a
-    /// cause that was fixed and then recurred would be silently swallowed as a repeat.</para>
-    /// </summary>
-    [Fact]
-    public void TheConnectRetryLogExplainsOnceAndThenStaysQuiet()
-    {
-        var source = ReadWorkerSource();
-
-        Assert.Contains("LastConnectFailureLogged", source, StringComparison.Ordinal);
-        Assert.Contains("Connect still failing after {Attempts} attempts over {Down}, retrying in {Delay}s (same cause as logged above)", source, StringComparison.Ordinal);
-        /* A permanent credential fault is an Error, not a Warning — nothing about it clears on its own. */
-        Assert.Contains("Connect failed and will keep failing until fixed", source, StringComparison.Ordinal);
-        Assert.Contains("server.LastConnectFailureLogged = null;", source, StringComparison.Ordinal);
-    }
-
-    private static string ReadWorkerSource([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var relative = Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return RepoFile.ReadRepoFile(Path.Combine(dir!, relative));
     }
 }

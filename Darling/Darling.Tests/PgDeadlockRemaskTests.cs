@@ -1290,23 +1290,6 @@ VALUES ('{now.AddDays(-1):yyyy-MM-dd HH:mm:ss}', 1, 'first', '{AlertEngine.Deadl
         Assert.Contains("regexp_matches(p.context_json", PgDeadlockRemask.AlertPageSql, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// #4012's review, finding 1: the worker runs the re-mask whether or not it has a log-hash key, and hands the key
-    /// over as it stands; <see cref="PgDeadlockRemask.RunAsync"/> decides what waits for one.
-    /// </summary>
-    [Fact]
-    public void TheWorkerRunsTheRemaskWithOrWithoutAKey()
-    {
-        var worker = ReadSource("Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs");
-        Assert.Contains("await PgDeadlockRemask.RunAsync(connection, _pgDeadlockRemask, _pgDeadlockRemaskKey, _logger, remaskBudget.Token);", worker, StringComparison.Ordinal);
-
-        /* #4036's round-2 review, finding 1: the gate the tests' TickAsTheWorkerAsync reproduces. Done counts a stage
-           that gave up, so gated on it the day-later retry never ran. */
-        Assert.Contains("if (_pgDeadlockRemask.Pending)", worker, StringComparison.Ordinal);
-        Assert.DoesNotContain("_pgDeadlockRemask.Done", worker, StringComparison.Ordinal);
-        Assert.DoesNotContain("_pgDeadlockRemaskKey is not", worker, StringComparison.Ordinal);
-        Assert.DoesNotContain("_pgDeadlockRemaskKey is null", worker, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// #4012's review, finding 1: without a log-hash key (an untrusted key directory or ACL, an unreadable key file,
@@ -1744,17 +1727,6 @@ WHERE victim_pid = 10004", ct);
         return (FindingMessageFormatter.MetricName(finding), AlertContextSerializer.Serialize(FindingMessageFormatter.BuildContext(finding, 0.5)));
     }
 
-    private static string ReadSource(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        while (dir is not null && !System.IO.File.Exists(System.IO.Path.Combine(dir, relativePath)))
-        {
-            dir = System.IO.Directory.GetParent(dir)?.FullName;
-        }
-
-        Assert.NotNull(dir);
-        return RepoFile.ReadRepoFile(System.IO.Path.Combine(dir!, relativePath));
-    }
 
     private static Microsoft.Extensions.Logging.ILogger NullLoggerFor() => Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
 

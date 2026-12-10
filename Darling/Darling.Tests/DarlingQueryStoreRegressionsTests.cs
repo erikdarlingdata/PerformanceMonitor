@@ -724,6 +724,51 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
     }
 
     /// <summary>
+    /// #10212: the collector's newest run is asked only where the window holds no measured answer. Both sides collected with nothing
+    /// regressed is measured, so a newest <c>query_store</c> run that was refused does not replace it with <c>precondition</c>.
+    /// </summary>
+    [Fact]
+    public async Task TheAllClear_IsNotReplacedByAPreconditionFromTheNewestRun_AgainstDevPostgres()
+    {
+        await WithServerAsync(async (connection, postgres, baseNow, ct) =>
+        {
+            await SeedAsync(connection, ct, baseNow.AddDays(-9), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 3);
+            await SeedAsync(connection, ct, baseNow.AddDays(-3), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2);
+            await SeedAsync(connection, ct, baseNow.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1);
+            await SeedRunAsync(connection, ct, "SUCCESS", baseNow.AddMinutes(-2), null);
+            await SeedRunAsync(connection, ct, "PERMISSIONS", baseNow.AddMinutes(-1), "VIEW DATABASE STATE permission was denied.");
+
+            var clear = Root(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, 24, cancellationToken: ct));
+
+            Assert.Equal("empty", clear.GetProperty("status").GetString());
+            Assert.StartsWith("No query on ", clear.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>
+    /// #10212: a replay (<c>as_of</c>) reads the window, so a newest run that was refused today does not replace the window's all-clear.
+    /// </summary>
+    [Fact]
+    public async Task AReplay_KeepsItsAllClear_AndSkipsThePrecondition_AgainstDevPostgres()
+    {
+        await WithServerAsync(async (connection, postgres, baseNow, ct) =>
+        {
+            /* The window ends two days back, its baseline starts eight days before the window does, and the oldest row sits before that. */
+            var asOf = baseNow.AddDays(-2);
+            await SeedAsync(connection, ct, asOf.AddDays(-9), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 3);
+            await SeedAsync(connection, ct, asOf.AddDays(-3), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2);
+            await SeedAsync(connection, ct, asOf.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1);
+            await SeedRunAsync(connection, ct, "SUCCESS", baseNow.AddMinutes(-2), null);
+            await SeedRunAsync(connection, ct, "PERMISSIONS", baseNow.AddMinutes(-1), "VIEW DATABASE STATE permission was denied.");
+            var asOfText = asOf.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+
+            var clear = Root(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, 24, as_of: asOfText, cancellationToken: ct));
+            Assert.Equal("empty", clear.GetProperty("status").GetString());
+            Assert.StartsWith("No query on ", clear.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>
     /// #4966: the all-clear over a cut baseline keeps its factual first sentence (the 25% threshold included) and swaps only the
     /// claim for the cut sentence its hints select: the one that points at <c>effective_start</c> when the notice names one.
     /// </summary>
@@ -754,9 +799,17 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
             database, queryId, 9L, executionType, executions, avgDurationUs, avgCpuUs, 100L, intervalId,
             "SELECT * FROM dbo.Widgets", DarlingMcpTestData.Naive(collectionTime));
 
+    /// <summary>One <c>query_store</c> collector run, for the read that asks the collector's newest outcome (#10212).</summary>
+    private static async Task SeedRunAsync(NpgsqlConnection connection, CancellationToken ct, string status, DateTime collectionTime, string? error) =>
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, 'query_store', $3, 12, $4, 5, $5 FROM collection_log",
+            ServerId, ServerName, DarlingMcpTestData.Naive(collectionTime), status, error);
+
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM query_store_stats WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", ServerId);
     }

@@ -692,6 +692,21 @@
         </Setter>
     </Style>
 
+    <!-- #8222, #10487: the keyboard focus cue. A 1 px accent outline instead of the stock dotted box. WPF draws a FocusVisualStyle
+         only when focus arrived by keyboard (Tab, arrows), so a mouse click leaves nothing. The tab styles below name it, and
+         KeyboardFocusCue.Install (PerformanceMonitor.Ui), called by App after the first theme Apply, makes it the default for every
+         other control. The brush is a DynamicResource so one style instance follows a theme switch. -->
+    <Style x:Key="KeyboardFocusVisualStyle">
+        <Setter Property="Control.Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Rectangle Stroke="{DynamicResource AccentBrush}" StrokeThickness="1" RadiusX="2" RadiusY="2"
+                               SnapsToDevicePixels="True" IsHitTestVisible="False"/>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- ============================================ -->
     <!-- TabControl Style                             -->
     <!-- ============================================ -->
@@ -778,6 +793,7 @@
         <Setter Property="BorderThickness" Value="0"/>
         <Setter Property="Padding" Value="12,8"/>
         <Setter Property="Margin" Value="0,0,2,0"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="TabItem">
@@ -843,6 +859,7 @@
         <Setter Property="BorderThickness" Value="0"/>
         <Setter Property="Padding" Value="6,6"/>
         <Setter Property="Margin" Value="0,0,2,0"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="TabItem">

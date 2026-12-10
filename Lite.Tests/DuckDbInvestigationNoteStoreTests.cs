@@ -26,6 +26,7 @@ namespace PerformanceMonitorLite.Tests;
 /// in, rejecting it keeps it out and keeps the row with its verdict, who decided and when are stamped, a decided note cannot
 /// be decided again, and every decision writes its journal row.
 /// </summary>
+[Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public sealed class DuckDbInvestigationNoteStoreTests : IDisposable
 {
     private static readonly DateTime T0 = new(2026, 10, 15, 12, 0, 0, DateTimeKind.Utc);

@@ -35,8 +35,10 @@ namespace PerformanceMonitor.Darling.Storage;
 ///
 /// <para><b>The page contract (#3594, #3613).</b> <c>LIMIT</c> is the caller's, bound as a parameter;
 /// the tool fetches one more than it will show and OBSERVES truncation; <c>window_total</c> is
-/// <c>COUNT(*) OVER ()</c> on the same statement, after the distinct and the filters and before the
-/// limit, so it counts every distinct event the window holds under the same filters, not the page.</para>
+/// the count of the deduped keys on the same statement, after the distinct and the filters and before the
+/// limit, so it counts every distinct event the window holds under the same filters, not the page.
+/// The dedupe, the sightings count and the count run over the hash and the two times alone (#10110), so
+/// the window's message, detail and context text is read for the page's rows only.</para>
 /// </summary>
 public static class DarlingPgLogEventReader
 {
@@ -123,7 +125,33 @@ public static class DarlingPgLogEventReader
     /// one severity. <c>$4</c> is the family or NULL for all; <c>$5</c> is the minimum rank (0 for all).
     /// </summary>
     public static readonly string EventsSql = $$"""
-        WITH distinct_events AS (
+        WITH first_sightings AS MATERIALIZED (
+            /* Keys only (#10110): the dedupe, the sightings count and the newest-first order run over the hash and the two times, never over the
+               message, detail and context text, so a wide window is held as narrow rows. The first sighting of an entry is its earliest collection. */
+            SELECT DISTINCT ON (e.raw_line_hash)
+                e.raw_line_hash,
+                e.collection_time,
+                e.occurred_at,
+                /* Sightings of the SAME entry, never a count of events -- see the class remarks. Evaluated
+                   before DISTINCT ON, so it counts every sighting the distinct then collapses. */
+                COUNT(*) OVER (PARTITION BY e.raw_line_hash)::int AS times_seen
+            FROM pg_log_events AS e
+            WHERE e.server_id = $1
+            AND   e.occurred_at > $2
+            AND   e.occurred_at <= $3
+            AND   e.collection_time >= $2
+            AND   e.raw_line_hash IS NOT NULL
+            AND   ($4::text IS NULL OR e.family = $4)
+            AND   {{SeverityRankSql}} >= $5
+            ORDER BY e.raw_line_hash, e.collection_time
+        ),
+        page AS (
+            SELECT f.raw_line_hash, f.collection_time, f.occurred_at, f.times_seen
+            FROM first_sightings AS f
+            ORDER BY f.occurred_at DESC
+            LIMIT $6
+        ),
+        distinct_events AS (
             SELECT DISTINCT ON (e.raw_line_hash)
                 e.occurred_at,
                 e.family,
@@ -138,9 +166,7 @@ public static class DarlingPgLogEventReader
                 e.context,
                 e.statement_fingerprint,
                 e.raw_line_hash,
-                /* Sightings of the SAME entry, never a count of events -- see the class remarks. Evaluated
-                   before DISTINCT ON, so it counts every sighting the distinct then collapses. */
-                COUNT(*) OVER (PARTITION BY e.raw_line_hash)::int AS times_seen,
+                p.times_seen,
                 /* V130 (#3602, #3603): the family's numbers, null wherever the family has none. */
                 e.relation_name,
                 e.bytes,
@@ -155,15 +181,13 @@ public static class DarlingPgLogEventReader
                 e.wal_records,
                 e.wal_bytes,
                 e.is_analyze
-            FROM pg_log_events AS e
-            WHERE e.server_id = $1
-            AND   e.occurred_at > $2
-            AND   e.occurred_at <= $3
-            AND   e.collection_time >= $2
-            AND   e.raw_line_hash IS NOT NULL
-            AND   ($4::text IS NULL OR e.family = $4)
-            AND   {{SeverityRankSql}} >= $5
-            ORDER BY e.raw_line_hash, e.collection_time
+            FROM page AS p
+            JOIN pg_log_events AS e
+              ON  e.server_id = $1
+              AND e.raw_line_hash = p.raw_line_hash
+              AND e.collection_time = p.collection_time
+              AND e.collection_time >= $2
+            ORDER BY e.raw_line_hash
         )
         SELECT
             d.occurred_at,
@@ -181,8 +205,9 @@ public static class DarlingPgLogEventReader
                reads dedupe on above, never a column any surface returns, so the page does not carry them. */
             d.times_seen,
             /* The window's distinct-event count under the SAME filters, on the SAME statement: after the
-               distinct, before the limit. The page is what LIMIT admits; this is what it was cut from. */
-            COUNT(*) OVER ()::int AS window_total,
+               distinct, before the limit. The page is what LIMIT admits; this is what it was cut from. It is a
+               count of the keys, so no row of the page's wide text is held to know it (#10110). */
+            (SELECT COUNT(*) FROM first_sightings)::int AS window_total,
             d.relation_name,
             d.bytes,
             d.duration_ms,

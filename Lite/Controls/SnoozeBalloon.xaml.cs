@@ -7,6 +7,7 @@
  */
 
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using Hardcodet.Wpf.TaskbarNotification;
@@ -56,23 +57,34 @@ public partial class SnoozeBalloon : UserControl
             case BalloonIcon.Error:
                 SeverityIcon.Text = "⚠"; /* warning sign */
                 SeverityIcon.Foreground = new SolidColorBrush(Color.FromRgb(0xDC, 0x26, 0x26));
+                SayFirst("Critical");
                 break;
             case BalloonIcon.Warning:
                 SeverityIcon.Text = "⚠";
                 SeverityIcon.Foreground = new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B));
+                SayFirst("Warning");
                 break;
             default:
                 SeverityIcon.Text = "ℹ"; /* info */
                 SeverityIcon.Foreground = new SolidColorBrush(Color.FromRgb(0x3B, 0x82, 0xF6));
+                AutomationProperties.SetName(SeverityIcon, "Information");
                 break;
         }
     }
 
-    private void Snooze15Button_Click(object sender, RoutedEventArgs e) => Snooze(TimeSpan.FromMinutes(15));
-    private void Snooze1hButton_Click(object sender, RoutedEventArgs e) => Snooze(TimeSpan.FromHours(1));
-    private void Snooze4hButton_Click(object sender, RoutedEventArgs e) => Snooze(TimeSpan.FromHours(4));
+    /* #10092: severity was colour alone (the same glyph for Error and Warning). The word leads the title and names the glyph for a
+       screen reader. Resolved and information cards already say what they are, so they get the glyph name only. */
+    private void SayFirst(string severityWord)
+    {
+        TitleText.Text = severityWord + ": " + TitleText.Text;
+        AutomationProperties.SetName(SeverityIcon, severityWord);
+    }
 
-    private async void Snooze(TimeSpan duration)
+    private async void Snooze15Button_Click(object sender, RoutedEventArgs e) => await Snooze(TimeSpan.FromMinutes(15));
+    private async void Snooze1hButton_Click(object sender, RoutedEventArgs e) => await Snooze(TimeSpan.FromHours(1));
+    private async void Snooze4hButton_Click(object sender, RoutedEventArgs e) => await Snooze(TimeSpan.FromHours(4));
+
+    internal async System.Threading.Tasks.Task Snooze(TimeSpan duration)
     {
         if (_closed) return;
         _closed = true;
@@ -103,6 +115,8 @@ public partial class SnoozeBalloon : UserControl
         catch (Exception ex)
         {
             AppLogger.Warn("SnoozeBalloon", $"Failed to add snooze rule: {ex.Message}");
+            /* #10088: a save that threw looks the same to the user as one that returned false, so it gets the same notice. */
+            PendingRestoreNotice.SaveFailed();
         }
 
         CloseBalloon();

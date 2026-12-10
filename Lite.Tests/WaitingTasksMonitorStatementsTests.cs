@@ -106,6 +106,10 @@ VALUES ($1, $2, $3, $4, $5, 'PAGEIOLATCH_SH', $6, 0, 'TestDb', $7)",
     [Fact]
     public async Task OnlyMonitorWaits_AnswerEmpty_AndTheTextSaysTheyAreLeftOut()
     {
+        /* #10250: empty means the collector ran, so the store holds a run of it (no run ever logged answers unavailable). */
+        await ExecAsync(@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected) VALUES ($1, $2, $3, 'waiting_tasks', $4, 'SUCCESS', 0)",
+            9_000_003L, _serverId, ServerName, DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-2), DateTimeKind.Unspecified));
+
         await ExecAsync(@"
 INSERT INTO waiting_tasks
     (collection_id, collection_time, server_id, server_name, session_id, wait_type, wait_duration_ms, blocking_session_id, database_name, program_name)

@@ -28,13 +28,13 @@ public partial class LocalDataService
     /// This prevents SQL injection via malicious database names.
     /// </summary>
     private static async Task<string?> GetValidatedDatabaseNameAsync(
-        SqlConnection connection, string databaseName, CancellationToken cancellationToken = default)
+        SqlConnection connection, string databaseName, int commandTimeoutSeconds = 30, CancellationToken cancellationToken = default)
     {
         using var command = new SqlCommand(@"
 SELECT
     quoted_name = QUOTENAME(d.name)
 FROM sys.databases AS d
-WHERE d.name = @database_name;", connection);
+WHERE d.name = @database_name;", connection) { CommandTimeout = commandTimeoutSeconds };
         command.Parameters.Add(new SqlParameter("@database_name", SqlDbType.NVarChar, 128) { Value = databaseName });
         var result = await command.ExecuteScalarAsync(cancellationToken);
         return result as string;
@@ -42,7 +42,8 @@ WHERE d.name = @database_name;", connection);
 
     /// <summary>
     /// Gets the Top Queries strip's buckets for a server over a time period, at the width <see cref="SlicerBuckets"/> picks for the
-    /// window: a minute over a short window, an hour over a day.
+    /// window: a minute over a short window, an hour over a day. A restart row (a stored sample interval of 0) is left out, so its
+    /// query is not counted and a bucket that holds only restart rows is not drawn. A row with no stored interval is kept.
     /// </summary>
     public async Task<List<TimeSliceBucket>> GetQueryStatsSlicerDataAsync(
         int serverId, int hoursBack, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null)
@@ -73,7 +74,8 @@ SELECT
 FROM v_query_stats
 WHERE server_id = $1
 AND   collection_time > $2
-AND   collection_time <= $3" + dbClause + @"
+AND   collection_time <= $3
+AND   sample_interval_seconds IS DISTINCT FROM 0" + dbClause + @"
 GROUP BY " + bucket + @"
 ORDER BY bucket";
 
@@ -914,7 +916,7 @@ LIMIT 1";
         return result as string;
     }
 
-    public async Task<string?> GetCachedProcedurePlanAsync(int serverId, string planHandle)
+    public async Task<string?> GetCachedProcedurePlanAsync(int serverId, string planHandle, CancellationToken cancellationToken = default)
     {
         const string query = @"
 SELECT query_plan_xml
@@ -926,12 +928,12 @@ AND   query_plan_xml <> ''
 ORDER BY collection_time DESC
 LIMIT 1";
 
-        using var connection = await OpenConnectionAsync();
+        using var connection = await OpenConnectionAsync(timer: null, cancellationToken);
         using var cmd = connection.CreateCommand();
         cmd.CommandText = query;
         cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = serverId });
         cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = planHandle });
-        var result = await cmd.ExecuteScalarAsync();
+        var result = await cmd.ExecuteScalarAsync(cancellationToken);
         return result as string;
     }
 
@@ -1075,7 +1077,8 @@ OPTION(RECOMPILE);',
 
     /// <summary>
     /// Gets the Top Procedures strip's buckets for a server, at the width <see cref="SlicerBuckets"/> picks for the window: a minute
-    /// over a short window, an hour over a day.
+    /// over a short window, an hour over a day. A restart row (a stored sample interval of 0) is left out, so a bucket that holds
+    /// only restart rows is not drawn. A row with no stored interval is kept.
     /// </summary>
     public async Task<List<TimeSliceBucket>> GetProcStatsSlicerDataAsync(
         int serverId, int hoursBack, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null)
@@ -1108,7 +1111,8 @@ SELECT
 FROM v_procedure_stats
 WHERE server_id = $1
 AND   collection_time > $2
-AND   collection_time <= $3" + dbClause + @"
+AND   collection_time <= $3
+AND   sample_interval_seconds IS DISTINCT FROM 0" + dbClause + @"
 GROUP BY " + bucket + @"
 ORDER BY bucket";
 
@@ -2214,6 +2218,11 @@ public class QueryTrendPoint
     /// The rates are over this, not over the whole interval, and are null when it is under 60 seconds. Null on a closed interval and
     /// on every other trend. Darling's twin is <c>QueryDurationTrendPoint.PartialCoveredSeconds</c>.</summary>
     public double? PartialCoveredSeconds { get; set; }
+
+    /// <summary>#11187: set only on a Query Store point: the stored end of its interval (naive UTC, as <see cref="CollectionTime"/> is the
+    /// start), so the span is read, not guessed from the gap to the next point. Null where the point stored no end, and on every
+    /// other trend. Darling's twin is <c>QueryDurationTrendPoint.IntervalEnd</c>.</summary>
+    public DateTime? IntervalEnd { get; set; }
 }
 
 public class QueryStatsRow

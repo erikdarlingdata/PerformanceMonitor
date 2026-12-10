@@ -123,6 +123,19 @@ public sealed partial class DarlingCollectorRunner
             }
         }
 
+        /* #11009: server_config is checked hourly and stores a capture only when a value differs from the server's newest
+           stored capture, or that capture is a day old or more, or there is none. A check that stores nothing returns 0
+           rows and is logged as a successful run like any other collector with nothing new. Before the #3099 retry loop,
+           so a re-attempt reuses the decision. */
+        if (string.Equals(definition.Name, ServerConfigCollector.Instance.Name, StringComparison.Ordinal)
+            && (object)rows is List<ServerConfigCollector.Row> configRows
+            && !await ServerConfigChangeGate.ShouldWriteAsync(
+                pgConnection, server.ServerId, _collectorFrequencyMinutes(definition.Name, server.ServerId), configRows,
+                DateTime.UtcNow, CommandTimeoutSeconds, cancellationToken))
+        {
+            return 0;
+        }
+
         /* A deadlock both of an Azure master registration's reads return is stored once: read the batch's
            own identities (time and full graph text) back from the store ONCE, here, before the #3099 retry
            loop below, and keep only the rows it does not already hold. A start-phase re-attempt reuses this
@@ -644,6 +657,12 @@ public sealed partial class DarlingCollectorRunner
            at procedure_stats that is not the catalog's ProcedureStatsCollector (an import or backfill) writes its totals too. */
         var totalsBatch = string.Equals(definition.TargetTable, ProcedureStatsCollector.Instance.TargetTable, StringComparison.OrdinalIgnoreCase);
 
+        /* #10573: a server_properties batch stamps the host type and connected database (V341) onto the row it copies. */
+        var hostFactsBatch = string.Equals(definition.TargetTable, ServerPropertiesCollector.Instance.TargetTable, StringComparison.OrdinalIgnoreCase);
+
+        /* #10597: a database_size_stats batch stamps each Azure SQL Database's own service objective and max size (V343) onto the file rows it copies. */
+        var sizeObjectiveBatch = string.Equals(definition.TargetTable, DatabaseSizeStatsCollector.Instance.TargetTable, StringComparison.OrdinalIgnoreCase);
+
         /* #9357: a procedure_stats batch also adds its non-restart row count to the procedure hour ledger (V300), tallied and written exactly
            as the query_stats ledger above is: the writer's tally of the value sent into sample_interval_seconds, one upsert on the COPY's own
            transaction. Chosen by the table this COPY writes, so an import or backfill aimed at procedure_stats is counted too, or fails loudly. */
@@ -692,11 +711,13 @@ public sealed partial class DarlingCollectorRunner
         var commitSent = false;
         try
         {
-            /* Only the diverting collectors, Query Store (#3953) and the ledger's query_stats batches (#4605) need a
-               transaction; everything else keeps the pre-#1767 single-COPY commit and pays nothing. query_stats diverts
-               its text and plans today, so the ledger term does not add a transaction; it is named so that the ledger
-               upsert can never be left without the transaction its atomicity with the COPY depends on. */
-            await using var transaction = diversionPlan.Count > 0 || queryStoreDatabases is not null || ledgerBatch || totalsBatch || watermarkBatch
+            /* Only the diverting collectors, Query Store (#3953), the ledger's query_stats batches (#4605) and the
+               server_properties host-facts stamp (#10573) need a transaction; everything else keeps the pre-#1767
+               single-COPY commit and pays nothing. query_stats diverts its text and plans today, so the ledger term does
+               not add a transaction; it is named so that the ledger upsert can never be left without the transaction its
+               atomicity with the COPY depends on. server_properties diverts nothing, so its term is what opens one for the
+               stamp, which runs behind its own savepoint and never fails the batch. */
+            await using var transaction = diversionPlan.Count > 0 || queryStoreDatabases is not null || ledgerBatch || totalsBatch || watermarkBatch || hostFactsBatch || sizeObjectiveBatch
                 ? await pgConnection.BeginTransactionAsync(cancellationToken)
                 : null;
 
@@ -911,6 +932,34 @@ public sealed partial class DarlingCollectorRunner
                         rows.OfType<ProcedureStatsCollector.Row>(), ServiceCommandDeadlines.CollectionSweepSeconds, _logger, cancellationToken);
                 }
 
+                /* #10573: the host type and connected database, onto the server_properties row just copied, on this transaction behind
+                   its own savepoint. A fault leaves both NULL on that row, which the limits read as an older collection. */
+                if (hostFactsBatch)
+                {
+                    await ServerPropertiesHostFacts.StampAsync(
+                        pgConnection, transaction, server.ServerId, storedCollectionTime,
+                        rows.OfType<ServerPropertiesCollector.Row>(), ServiceCommandDeadlines.CollectionSweepSeconds, _logger, cancellationToken);
+
+                    /* #10935: the database guid, behind its own savepoint, so a fault there leaves only the guid NULL. */
+                    await DatabaseGuidFacts.StampPropertiesAsync(
+                        pgConnection, transaction, server.ServerId, storedCollectionTime,
+                        rows.OfType<ServerPropertiesCollector.Row>(), ServiceCommandDeadlines.CollectionSweepSeconds, _logger, cancellationToken);
+                }
+
+                /* #10597: each database's service objective and max size, onto the file rows just copied, on this transaction behind its own
+                   savepoint. A fault leaves both NULL on those rows, which the limits read as unknown. */
+                if (sizeObjectiveBatch)
+                {
+                    await DatabaseSizeStatsObjective.StampAsync(
+                        pgConnection, transaction, server.ServerId, storedCollectionTime,
+                        rows.OfType<DatabaseSizeStatsCollector.Row>(), ServiceCommandDeadlines.CollectionSweepSeconds, _logger, cancellationToken);
+
+                    /* #10935: each database's guid, behind its own savepoint, so a fault there leaves only the guid NULL. */
+                    await DatabaseGuidFacts.StampSizesAsync(
+                        pgConnection, transaction, server.ServerId, storedCollectionTime,
+                        rows.OfType<DatabaseSizeStatsCollector.Row>(), ServiceCommandDeadlines.CollectionSweepSeconds, _logger, cancellationToken);
+                }
+
                 /* #5638: the collection's per-database totals, read back from the rows the store now holds for this
                    collection_time and upserted, on THIS transaction after the COPY and before the commit, so rows and totals
                    commit together or not at all. No savepoint and no catch HERE, like the ledger above: a fault in the upsert
@@ -931,6 +980,19 @@ public sealed partial class DarlingCollectorRunner
                         ProcedureStatsTotalsWriter.DatabaseNamesOf(rows),
                         cancellationToken,
                         _logger, server.StorageName);
+                }
+
+                /* #10442: the batch's handles into the procedure plan locator, on THIS transaction behind its own savepoint, after the totals.
+                   A fault rolls back to the savepoint and is logged, and the batch commits either way: the plan read walks procedure_stats
+                   until the catch-up the next hourly pass launches (ProcedurePlanLocator.CatchUpAsync) heals the lost write. The lost write is
+                   counted after the commit below. A batch of 0 rows writes nothing. */
+                var locatorWritten = 0;
+                if (totalsBatch)
+                {
+                    locatorWritten = await ProcedurePlanLocator.TryWriteBatchAsync(
+                        pgConnection, transaction, server.ServerId, storedCollectionTime,
+                        rowsWritten, ServiceCommandDeadlines.CollectionSweepSeconds,
+                        _logger, server.StorageName, cancellationToken);
                 }
 
                 /* #3953: after the COPY and the dimension flush, in the unstamped region (#3095): a fault here is not
@@ -987,7 +1049,20 @@ public sealed partial class DarlingCollectorRunner
                 }
 
                 commitSent = true;
-                await transaction.CommitAsync(cancellationToken);
+                try
+                {
+                    await transaction.CommitAsync(cancellationToken);
+                }
+                finally
+                {
+                    /* #10442: a lost locator write counts after the commit attempt, so a catch-up that started before the commit, whose walk
+                       could not see the batch's rows, does not heal it. It counts whether the commit returns or throws: a commit that throws
+                       may still have committed on the server, and a commit that really failed only costs one more catch-up walk. */
+                    if (locatorWritten < 0)
+                    {
+                        ProcedurePlanLocator.CountLostWrite();
+                    }
+                }
             }
 
             /* Last statement: reaching it means the commit was acknowledged. Any exit before it leaves the write's

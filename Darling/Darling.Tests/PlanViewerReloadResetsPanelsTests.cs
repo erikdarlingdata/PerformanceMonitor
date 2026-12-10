@@ -143,10 +143,18 @@ public sealed class PlanViewerReloadResetsPanelsTests
         });
     }
 
-    /// <summary>The CI screen is 1024x768, so the size comes from an explicitly sized host, not from a Window.</summary>
+    /// <summary>
+    /// The CI screen is 1024x768, so the size comes from an explicitly sized host, not from the window's size: the host sits on a Canvas, which
+    /// gives it the width and height asked for whatever the window or screen is. #10145: the host is in a window, so the viewer's cells load,
+    /// and unload when the host's drain closes the window after the body. Laid out with Measure and Arrange alone they never unloaded, and
+    /// their text watchers stayed on the shared thread.
+    /// </summary>
     private static Border Host(PlanViewerControl control)
     {
         var host = new Border { Width = 1000, Height = 700, Child = control };
+        var canvas = new Canvas();
+        canvas.Children.Add(host);
+        StaTestThread.Settle(new Window { Width = host.Width, Height = host.Height, WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, Content = canvas });
         LayOut(host);
         return host;
     }

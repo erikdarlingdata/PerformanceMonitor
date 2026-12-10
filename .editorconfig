@@ -12,6 +12,7 @@ root = true
 # a larger separate effort. Until then, this rule is pure noise.
 dotnet_diagnostic.CA1873.severity = none
 
-# RS0030: a symbol listed in a BannedSymbols.txt is an error (#5943). Only the two test projects carry the
-# analyzer and a BannedSymbols.txt (Thread.Sleep); the rule is idle everywhere else.
+# RS0030: a symbol listed in a BannedSymbols.txt is an error (#5943). The two test projects carry the analyzer and their own
+# BannedSymbols.txt (Thread.Sleep). The product projects that open PostgreSQL carry it with Darling/BannedSymbols.txt (#10270).
+# The rule is idle in a project without the analyzer.
 dotnet_diagnostic.RS0030.severity = error

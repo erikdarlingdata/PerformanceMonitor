@@ -207,6 +207,7 @@ public sealed class DatabaseExclusionPatternTests
 /// are lower case, so the engine's collation and the C# case folding agree.
 /// </summary>
 [Collection("live-postgres")]
+[Trait("LiveSql", "leg")]
 public sealed class DatabaseExclusionPatternLiveTests
 {
     private static readonly string[] Names =

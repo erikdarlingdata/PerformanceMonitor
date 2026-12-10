@@ -36,20 +36,14 @@ internal static class DarlingQueryStoreAbortsReader
         string DatabaseName, long QueryId, string QueryHash, long RegularRuns, long AbortedRuns, long ExceptionRuns, long TotalRuns,
         double? AvgAbortedDurationMs, DateTime? LastFailedTime, string? QueryText);
 
-    /// <summary>The rows, the interval-table plan when that table served them (null when the raw tier did).</summary>
-    internal readonly record struct AbortsRead(List<AbortRow> Rows, QueryStoreIntervalWide.WideReadPlan? Table);
+    /// <summary>The rows, the interval-table plan when that table served them (null when the raw tier did), and whether the raw tier
+    /// answered in place of a table read that faulted (#10687): the gate failed, or it chose the table and the table read faulted, a
+    /// timeout included. Raw then holds only what it still retains, so its empty page is not a measured zero.</summary>
+    internal readonly record struct AbortsRead(List<AbortRow> Rows, QueryStoreIntervalWide.WideReadPlan? Table, bool TableFaulted = false);
 
-    /// <summary>The raw dedupe: <c>DarlingDataReader.QueryStoreTopSql</c>'s own, with no outcome filter (the denominator needs the Regular rows).</summary>
-    private const string RawPrefix = $$"""
-        WITH deduped AS (
-            SELECT
-                database_name, query_id, query_hash, execution_type_desc, execution_count, avg_duration_us, last_execution_time,
-                ROW_NUMBER() OVER
-                (
-                    PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
-                    ORDER BY collection_time DESC, execution_count DESC
-                ) AS rn
-            FROM query_store_stats
+    /// <summary>The raw window both steps of <see cref="RawPrefix"/> read: the server, the interval's start placed in the window, the
+    /// collection_time slack and ceiling, and the database list. Columns are unqualified, so the join's own columns carry other names.</summary>
+    private const string RawWindowWhere = $$"""
             WHERE server_id = $1
             /* #7814: placed by the interval's start and bounded by collection_time for chunk exclusion only, as the top read's raw dedupe is
                (DarlingDataReader.QueryStoreTopSql), so this read and get_query_store_top list the same intervals for one window. */
@@ -58,6 +52,35 @@ internal static class DarlingQueryStoreAbortsReader
             AND   collection_time >= $2 - {{QueryStoreIntervalWide.CollectionFloorSlackSql}}
             AND   collection_time <= $3 + {{QueryStoreIntervalWide.CollectionCeilingSql}}
             AND   ($5::text[] IS NULL OR database_name = ANY($5))
+        """;
+
+    /// <summary>The raw dedupe: <c>DarlingDataReader.QueryStoreTopSql</c>'s own, with no outcome filter (the denominator needs the Regular rows).
+    /// <para>#10417: <c>failing</c> first finds the (database, query id) pairs with an Aborted or Exception row in the window, and the dedupe
+    /// numbers the rows of those pairs only, not every row of the server in the window. The tail keeps a pair only when its deduped rows
+    /// hold a failed run, so a pair with no failed row is never read: it could not pass the tail. Each pair keeps all its rows, the Regular
+    /// ones too, because they are the denominator. The join is NULL-safe (a NULL database or query id joins its own kind), as the tail's GROUP BY
+    /// treats NULL keys as one group. The COALESCE join also matches a NULL database name to '' and a NULL query id to -1. That only adds
+    /// groups with no failed row, which the tail's HAVING drops.</para></summary>
+    private const string RawPrefix = $$"""
+        WITH failing AS MATERIALIZED (
+            SELECT DISTINCT database_name AS failing_database_name, query_id AS failing_query_id
+            FROM query_store_stats
+        {{RawWindowWhere}}
+            AND   execution_type_desc IN ('Aborted', 'Exception')
+        ),
+        deduped AS (
+            SELECT
+                database_name, query_id, query_hash, execution_type_desc, execution_count, avg_duration_us, last_execution_time,
+                ROW_NUMBER() OVER
+                (
+                    PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+                    ORDER BY collection_time DESC, execution_count DESC
+                ) AS rn
+            FROM query_store_stats
+            JOIN failing
+              ON COALESCE(failing_database_name, '') = COALESCE(database_name, '')
+             AND COALESCE(failing_query_id, -1) = COALESCE(query_id, -1)
+        {{RawWindowWhere}}
         ),
         """;
 
@@ -78,14 +101,59 @@ internal static class DarlingQueryStoreAbortsReader
         ),
         """;
 
-    /// <summary><see cref="TablePrefix"/> as the top read's split (#9276, <see cref="DarlingDataReader.QueryStoreTopTableSplitSql"/>): two arms, each
+    /// <summary>The columns <see cref="TableSplitPrefix"/>'s <c>deduped</c> arms project, the ones <see cref="Tail"/> reads.</summary>
+    private const string TableSplitColumns =
+        "database_name, query_id, query_hash, execution_type_desc, execution_count, avg_duration_us, last_execution_time, 1 AS rn";
+
+    /// <summary>The database list ($5), repeated in every arm of <see cref="TableSplitPrefix"/>.</summary>
+    private const string TableSplitDatabases = "            AND   ($5::text[] IS NULL OR database_name = ANY($5))";
+
+    /// <summary>
+    /// <see cref="TablePrefix"/> as the top read's split (#9276, <see cref="DarlingDataReader.QueryStoreTopTableSplitSql"/>): two arms, each
     /// with the <c>first_execution_time</c> floor that holds for its rows, for a store whose
-    /// <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/> is built. The same rows and parameters.</summary>
+    /// <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/> is built. The same rows and parameters.
+    /// <para>#10565: <c>failing</c> first finds the (database, query id) pairs with a non-Regular row in the window, through the same two arms with
+    /// <see cref="QueryStoreRegressionBaseline.NonRegularPredicate"/> added (the predicate of
+    /// <see cref="QueryStoreBackgroundIndexes.WideNonRegularFirstExec"/>, so that index can serve it), and <c>deduped</c> reads the rows of those
+    /// pairs only, the raw read's #10417 shape. The tail keeps a group only when it holds an Aborted or Exception run, and every such run is a
+    /// non-Regular row of its pair inside the window, so a pair <c>failing</c> leaves out could not pass the tail. Each kept pair keeps all its
+    /// rows, the Regular ones too, because they are the denominator. So the read does not fetch every row the server has in the window to keep
+    /// the few pairs with a failed run, which is what a first call pays in cold heap pages on a larger store.</para>
+    /// <para>The pairs filter is an <c>IN</c>, which a NULL database name or query id never passes. The third arm keeps those rows: it reads
+    /// the one-floor window (<see cref="TablePrefix"/>'s) for rows with a NULL key, and its <c>EXISTS</c> is a one-time test, so it reads
+    /// nothing unless <c>failing</c> holds a NULL key. It may add NULL-key groups with no failed run, which the tail's HAVING drops.</para>
+    /// <para>The <c>IN</c> reads one range per pair through <see cref="QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec"/>, which the
+    /// background task builds right after <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/>. While that index is still building,
+    /// <c>deduped</c> reads the server's window through its <c>first_execution_time</c> ranges and drops the other pairs by the <c>IN</c>: the cost
+    /// of the two arms without <c>failing</c>, plus the <c>failing</c> pass, which <see cref="QueryStoreBackgroundIndexes.WideNonRegularFirstExec"/>
+    /// (built before both) keeps small. The read does not wait for that index, because <see cref="TableSql"/>, its only other statement, reads more
+    /// than that.</para>
+    /// </summary>
     private static readonly string TableSplitPrefix = $$"""
-        WITH deduped AS (
+        WITH failing AS MATERIALIZED (
+            SELECT DISTINCT database_name AS failing_database_name, query_id AS failing_query_id
+            FROM (
         {{QueryStoreIntervalWide.IntervalStartSplitSql(
-            "database_name, query_id, query_hash, execution_type_desc, execution_count, avg_duration_us, last_execution_time, 1 AS rn",
-            "            AND   ($5::text[] IS NULL OR database_name = ANY($5))")}}
+            "database_name, query_id",
+            TableSplitDatabases + "\n            AND   " + QueryStoreRegressionBaseline.NonRegularPredicate)}}
+            ) AS f
+        ),
+        deduped AS (
+        {{QueryStoreIntervalWide.IntervalStartSplitSql(
+            TableSplitColumns,
+            TableSplitDatabases + "\n            AND   (database_name, query_id) IN (SELECT failing_database_name, failing_query_id FROM failing)")}}
+            UNION ALL
+            SELECT
+                {{TableSplitColumns}}
+            FROM query_store_interval_wide
+            WHERE EXISTS (SELECT 1 FROM failing WHERE failing_database_name IS NULL OR failing_query_id IS NULL)
+            AND   server_id = $1
+            AND   (database_name IS NULL OR query_id IS NULL)
+            AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} >= $2
+            AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} < $3
+            AND   first_execution_time >= $2 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+            AND   first_execution_time <= $3 + {{QueryStoreIntervalWide.IntervalStartFirstExecMarginSql}}
+        {{TableSplitDatabases}}
         ),
         """;
 
@@ -182,22 +250,26 @@ internal static class DarlingQueryStoreAbortsReader
     /// Reads <paramref name="limit"/> rows. The caller asks for one more than it shows so a cut page is observed, not inferred.
     /// The interval table is tried first under <c>get_query_store_top</c>'s own gate (<see cref="DarlingDataReader.QueryStoreTopMayReadTableFor"/>
     /// and <see cref="QueryStoreIntervalWide.ResolveReadAsync"/> with no literal end and <see cref="DarlingDataReader.QueryStoreTopTableMinWindow"/>),
-    /// so this page and its measured-zero probe (<see cref="DarlingDataReader.QueryStoreWindowHasRowsAsync"/>) read the same tier for one window;
-    /// a gate that says raw, or any fault before the rows are read, reads the raw tier.
+    /// and its measured-zero probe (<see cref="DarlingDataReader.QueryStoreWindowHasRowsOnTierAsync"/>) reads the tier and bounds this read
+    /// used (<see cref="AbortsRead.Table"/>); a gate that says raw, or any fault before the rows are read, reads the raw tier. After a fault
+    /// the read says so (<see cref="AbortsRead.TableFaulted"/>): raw's empty page then says nothing of the rows the table holds.
     /// </summary>
     internal static async Task<AbortsRead> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit, DatabaseFilter databases,
         CancellationToken cancellationToken)
     {
+        var tableFaulted = false;
         if (DarlingDataReader.QueryStoreTopMayReadTableFor(startUtc, endUtc, databases))
         {
-            var table = await TryReadTableAsync(postgres, serverId, startUtc, endUtc, limit, databases, cancellationToken);
+            var (table, faulted) = await TryReadTableAsync(postgres, serverId, startUtc, endUtc, limit, databases, cancellationToken);
             if (table is { } served)
             {
                 ReadScope.NoteSource(ReadScope.SourceIntervalTable);
                 ReadScope.NoteRows(served.Rows.Count);
                 return served;
             }
+
+            tableFaulted = faulted;
         }
 
         List<AbortRow> rows;
@@ -214,10 +286,12 @@ internal static class DarlingQueryStoreAbortsReader
 
         ReadScope.NoteSource(ReadScope.SourceRaw);
         ReadScope.NoteRows(rows.Count);
-        return new AbortsRead(rows, null);
+        return new AbortsRead(rows, null, tableFaulted);
     }
 
-    private static async Task<AbortsRead?> TryReadTableAsync(
+    /// <summary>The table read, or a null read when raw answers instead. <c>Faulted</c> is true when the gate failed or the read
+    /// faulted after it chose the table, false when the gate chose raw.</summary>
+    private static async Task<(AbortsRead? Read, bool Faulted)> TryReadTableAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit, DatabaseFilter databases,
         CancellationToken cancellationToken)
     {
@@ -244,10 +318,15 @@ internal static class DarlingQueryStoreAbortsReader
                     ReadScope.Note(ReadFallback.GateFailed);
                 }
 
-                return null;
+                return (null, plan.DecisionFailed);
             }
 
             gateDecided = true;
+            if (DarlingDataReader.TestOnlyTableReadFault.Value is { } injectFault)
+            {
+                throw injectFault();
+            }
+
             var splitBuilt = await QueryStoreBackgroundIndexes.IsBuiltAsync(
                 connection, transaction, QueryStoreBackgroundIndexes.WideNullStartFirstExec, McpCommandDeadlines.ReadSeconds, cancellationToken);
             var sql = await QueryStoreSelfKeys.WithStoredTextKeyTestWhenReadyAsync(
@@ -267,12 +346,12 @@ internal static class DarlingQueryStoreAbortsReader
                 rows = await ReadRowsAsync(reader, cancellationToken);
             }
 
-            return new AbortsRead(rows, plan);
+            return (new AbortsRead(rows, plan), false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ReadScope.NoteFallback(gateDecided ? ReadFallback.FallbackRaw : ReadFallback.GateFailed, "#6073 Query Store aborts table read", ex);
-            return null;
+            return (null, true);
         }
     }
 

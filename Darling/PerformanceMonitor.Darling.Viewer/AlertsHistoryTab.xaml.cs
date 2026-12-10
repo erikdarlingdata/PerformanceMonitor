@@ -265,7 +265,7 @@ public partial class AlertsHistoryTab : UserControl
             if (_loads.Superseded(nameof(LoadAlertsAsync), gen)) return;
 
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report("Alert History", timer, ex));
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report("Alert History", timer, ex, hasRange: true));
         }
         finally
         {
@@ -478,9 +478,22 @@ public partial class AlertsHistoryTab : UserControl
             return;
         }
 
+        await DismissSelectedAsync(selected);
+    }
+
+    /// <summary>Dismisses <paramref name="selected"/>, reloads, and says so in the status line. A failure shows plain words there (#10088)
+    /// and the driver's text goes to the Viewer log.</summary>
+    internal async Task DismissSelectedAsync(List<ViewerAlertRow> selected)
+    {
+        if (_dataService == null)
+        {
+            return;
+        }
+
         try
         {
             var affected = await _dataService.DismissAlertsAsync(selected);
+            ShowActionFailure(null);
             /* Log the dismiss action when the operator opted in (mirrors Lite's App.LogAlertDismissals gate,
                including the partial-dismiss note when fewer rows updated than were selected). */
             if (LogDismissals)
@@ -494,7 +507,8 @@ public partial class AlertsHistoryTab : UserControl
         }
         catch (Exception ex)
         {
-            StatusChanged?.Invoke($"failed to dismiss selected alerts: {ex.Message}");
+            ReportActionFailure(ViewerRefreshFailure.ActionFailed("AlertsHistory", "Dismiss selected alerts",
+                "Could not dismiss the selected alerts, so they are still listed.", ex));
         }
     }
 
@@ -526,6 +540,17 @@ public partial class AlertsHistoryTab : UserControl
             return;
         }
 
+        await DismissAllAsync(allAlerts, dismissShownRows);
+    }
+
+    /// <summary>The write behind Dismiss All, after its confirmation. A failure shows plain words in the status line (#10088).</summary>
+    internal async Task DismissAllAsync(List<ViewerAlertRow> allAlerts, bool dismissShownRows)
+    {
+        if (_dataService == null)
+        {
+            return;
+        }
+
         try
         {
             var hoursBack = GetSelectedHoursBack();
@@ -535,6 +560,7 @@ public partial class AlertsHistoryTab : UserControl
             var affected = dismissShownRows
                 ? await _dataService.DismissAlertsAsync(allAlerts)
                 : await _dataService.DismissAllVisibleAlertsWindowAsync(sinceUtc, isLive ? null : untilUtc, serverId);
+            ShowActionFailure(null);
             if (LogDismissals)
             {
                 var scope = dismissShownRows ? "the rows shown" : serverId.HasValue ? $"server {serverId.Value}" : "all servers";
@@ -545,7 +571,8 @@ public partial class AlertsHistoryTab : UserControl
         }
         catch (Exception ex)
         {
-            StatusChanged?.Invoke($"failed to dismiss all alerts: {ex.Message}");
+            ReportActionFailure(ViewerRefreshFailure.ActionFailed("AlertsHistory", "Dismiss all alerts",
+                "Could not dismiss the alerts, so they are still listed.", ex));
         }
     }
 
@@ -582,6 +609,18 @@ public partial class AlertsHistoryTab : UserControl
         ShowDetail(item);
     }
 
+    /* #10092: Enter on a row opens its details, as a double-click does. Handled, so the grid does not also move down a row. */
+    private void AlertsDataGrid_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (DataGridRowHit.RowToOpenOnEnter(e.Key, e.OriginalSource) is not { } row || row.DataContext is not ViewerAlertRow item)
+        {
+            return;
+        }
+
+        e.Handled = true;
+        ShowDetail(item);
+    }
+
     private void ViewAlertDetails_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not MenuItem menuItem)
@@ -597,8 +636,17 @@ public partial class AlertsHistoryTab : UserControl
         ShowDetail(item);
     }
 
+    /// <summary>Test seam (#10092): when set, a row's details open through it instead of a modal window, which a test cannot show.</summary>
+    internal Action<ViewerAlertRow>? DetailOpener { get; set; }
+
     private async void ShowDetail(ViewerAlertRow item)
     {
+        if (DetailOpener is { } opener)
+        {
+            opener(item);
+            return;
+        }
+
         /* #7084 part 4: an engine alert's detail lists the findings that attached to it instead of paging, read when it
            opens. A failed read leaves the list off: the rest of the detail is the row's own and is complete without it. */
         IReadOnlyList<string>? attached = null;
@@ -697,26 +745,57 @@ public partial class AlertsHistoryTab : UserControl
             dialog.Rule.ServerId = context.ServerId;
         }
 
+        await SaveMuteRuleAsync(dialog.Rule);
+    }
+
+    /// <summary>Saves <paramref name="rule"/> and reloads. A failure shows plain words in the status line (#10088).</summary>
+    internal async Task SaveMuteRuleAsync(MuteRule rule)
+    {
+        if (_dataService == null)
+        {
+            return;
+        }
+
         try
         {
-            await _dataService.InsertMuteRuleAsync(dialog.Rule);
+            await _dataService.InsertMuteRuleAsync(rule);
+            ShowActionFailure(null);
             /* The "Log alert dismiss and mute actions" opt-in covers mute creation too. */
             if (LogDismissals)
             {
-                var expiry = dialog.Rule.ExpiresAtUtc.HasValue
-                    ? dialog.Rule.ExpiresAtUtc.Value.ToString("u", System.Globalization.CultureInfo.InvariantCulture)
+                var expiry = rule.ExpiresAtUtc.HasValue
+                    ? rule.ExpiresAtUtc.Value.ToString("u", System.Globalization.CultureInfo.InvariantCulture)
                     : "never";
                 ViewerLogger.Info("AlertsHistory",
-                    $"Created mute rule (server={dialog.Rule.ServerName ?? "any"}, metric={dialog.Rule.MetricName ?? "any"}, expires={expiry})");
+                    $"Created mute rule (server={rule.ServerName ?? "any"}, metric={rule.MetricName ?? "any"}, expires={expiry})");
             }
             await LoadAlertsAsync();
             StatusChanged?.Invoke($"mute rule created at {ViewerTimeHelper.RefreshedStamp()}");
         }
         catch (Exception ex)
         {
-            StatusChanged?.Invoke($"mute rule save failed: {ex.Message}");
+            ReportActionFailure(ViewerRefreshFailure.ActionFailed("AlertsHistory", "Mute rule save",
+                "Could not save the mute rule, so it was not applied.", ex));
         }
     }
+
+    /// <summary>#10088: a failed dismiss or mute save goes to the status line and to this tab's one failure line. The status line is
+    /// replaced by the next refresh, which runs about every minute, so the tab line is what stays: only the next good dismiss or mute
+    /// save clears it, never a reload, since the rows the failed action left are still there.</summary>
+    private void ReportActionFailure(string text)
+    {
+        ShowActionFailure(text);
+        StatusChanged?.Invoke(text);
+    }
+
+    private void ShowActionFailure(string? text)
+    {
+        ActionFailureMessage.Text = text ?? "";
+        ActionFailureMessage.Visibility = text == null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>The text the failure line shows now, or null when it is hidden.</summary>
+    internal string? ActionFailureText => ActionFailureMessage.Visibility == Visibility.Visible ? ActionFailureMessage.Text : null;
 
     private void ManageMuteRules_Click(object sender, RoutedEventArgs e)
     {

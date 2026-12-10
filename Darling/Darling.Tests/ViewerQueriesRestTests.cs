@@ -58,17 +58,9 @@ public sealed class ViewerQueryTrendsSqlTests
         Assert.Contains("CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second", sql, StringComparison.Ordinal);
         Assert.Contains("GROUP BY collection_time", sql, StringComparison.Ordinal);
         Assert.Contains("ORDER BY 1", sql, StringComparison.Ordinal);
-
-        /* And the shared reader DROPS a NULL-rate row rather than reading it as 0 — the C# half of the idiom.
-           #3653: one loop (ReadTrendPointsAsync) serves every trend here, including the execution-count one
-           that used to coerce its NULL to 0 in a loop of its own, so the file has no `IsDBNull(n) ? 0` left. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.QueryTrends.cs");
-        var reader = source[source.IndexOf("private async Task<List<QueryTrendPoint>> ReadTrendPointsAsync(", StringComparison.Ordinal)..];
-        reader = reader[..reader.IndexOf("return items;", StringComparison.Ordinal)];
-        Assert.Contains("if (reader.IsDBNull(valueOrdinal))", reader, StringComparison.Ordinal);
-        Assert.Contains("continue;", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("reader.IsDBNull(1) ? 0", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("IsDBNull(valueOrdinal) ? 0", source, StringComparison.Ordinal);
+        /* The shared reader's drop of a NULL-rate row (never read as 0) is run by
+           DeltaFamilyIntervalCompletionLivePostgresTests.ProcedureDurationTrend_DropsTheUnknowableCollection...: its restart
+           collection carries a NULL rate and must be absent from the points. */
     }
 
     /// <summary>
@@ -154,10 +146,10 @@ public sealed class ViewerQueryTrendsSqlTests
 }
 
 /// <summary>
-/// Pins the Query-Heatmap DuckDB→PG rewrite — the wave's load-bearing SQL work. Guards that both
-/// dialect swaps landed for EVERY metric: <c>time_bucket</c> is gone (replaced by <c>date_bin</c> with an
-/// explicit epoch origin) and <c>ARG_MAX</c> is gone (replaced by a <c>ROW_NUMBER … rn = 1</c> top-1
-/// window; the per-cell distinct count is proved by behaviour in the live test).
+/// Pins the Query-Heatmap DuckDB→PG rewrite — the wave's load-bearing SQL work. Guards that the
+/// <c>time_bucket</c> swap landed for EVERY metric (replaced by <c>date_bin</c> with an explicit epoch origin).
+/// What replaced <c>ARG_MAX</c> is proved by behaviour, not text: the cells, the per-cell distinct count and the
+/// top row are held to the row-number form in <see cref="ViewerQueryHeatmapOracleLiveTests"/> (#9993).
 /// </summary>
 public sealed class ViewerQueryHeatmapSqlTests
 {
@@ -179,25 +171,12 @@ public sealed class ViewerQueryHeatmapSqlTests
     }
 
     [Fact]
-    public void HeatmapSql_RewritesArgMaxToTop1Window_ForEveryMetric()
-    {
-        foreach (var metric in AllMetrics)
-        {
-            var sql = ViewerDataService.BuildQueryHeatmapSql(metric);
-            Assert.DoesNotContain("ARG_MAX", sql, StringComparison.Ordinal); /* DuckDB-only */
-            /* Hottest query per cell = the max-delta_execution_count row, taken by a top-1 window. */
-            Assert.Contains("ROW_NUMBER() OVER (PARTITION BY time_bin, bucket_index ORDER BY delta_execution_count DESC) AS rn", sql, StringComparison.Ordinal);
-            Assert.Contains("WHERE rn = 1", sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
     public void HeatmapSql_KeepsLitesMagnitudeBuckets_Filters_And_Preview()
     {
         var sql = ViewerDataService.BuildQueryHeatmapSql(HeatmapMetric.Duration);
         /* #4233: base reads the fact table directly, not v_query_stats (#1767) - no row in the window
            pays for the query_text_dim join or a preview truncation it will never be shown. The preview
-           is resolved only for the rn = 1 row of each cell: inline query_text when the row predates
+           is resolved only for the top row of each cell: inline query_text when the row predates
            #1767, the query_text_dim lookup when it does not (post-#1767 rows leave the inline column
            NULL), truncated last - the same resolution v_query_stats performs, just not for every row. */
         Assert.Contains("FROM query_stats", sql, StringComparison.Ordinal);
@@ -252,9 +231,7 @@ public sealed class ViewerQuerySnapshotsSqlTests
         Assert.Contains("query_plan IS NOT NULL AS has_query_plan", sql, StringComparison.Ordinal);
         Assert.Contains("live_query_plan IS NOT NULL AS has_live_query_plan", sql, StringComparison.Ordinal);
 
-        /* #4239: the Active-Queries grid caps to the newest 1,000 rows of the matched window; the trailing
-           window-function total backs the "showing newest 1,000 of N" note. */
-        Assert.Contains("COUNT(*) OVER () AS total_count", sql, StringComparison.Ordinal);
+        /* #4239: the Active-Queries grid caps to the newest 1,000 rows of the matched window. */
         Assert.Contains("LIMIT 1000", sql, StringComparison.Ordinal);
     }
 

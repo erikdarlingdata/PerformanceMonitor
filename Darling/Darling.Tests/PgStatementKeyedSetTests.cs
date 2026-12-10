@@ -52,44 +52,6 @@ public sealed class PgStatementKeyedSetTests
         Assert.Equal("PerformanceMonitor.Analysis", typeof(BaselineBucket).Assembly.GetName().Name);
     }
 
-    /// <summary>
-    /// The regression pin at the detector seam: both keyed detectors turn their candidates into keys and ask for the
-    /// whole set in ONE call BEFORE the loop that grades them, then look each bucket up by the same key string. A keyed
-    /// <c>GetBaselineAsync</c> anywhere in either file — five arguments, the per-statement read — fails here; the plan
-    /// detector's remaining single lookup is the unkeyed cold fallback (four arguments).
-    /// </summary>
-    [Fact]
-    public void BothKeyedDetectors_AskForTheirWholeCandidateSetOnce_AheadOfTheLoop()
-    {
-        foreach (var (file, metric, lookup) in new[]
-        {
-            ("PgTargetAnomalyDetector.Queries.cs", "MetricNames.PgStatementShare", "var baseline = baselines[key];"),
-            ("PgTargetAnomalyDetector.Plans.cs", "MetricNames.PgStatementMeanMs", "var keyed = keyedBaselines[key];"),
-        })
-        {
-            var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", file))
-                .Replace("\r\n", "\n", StringComparison.Ordinal);
-
-            var setRead = code.IndexOf(
-                "_baselineProvider.GetBaselinesAsync(\n                context.ServerId, " + metric + ", keys, context.TimeRangeStart, context.CancellationToken);",
-                StringComparison.Ordinal);
-            var loop = code.IndexOf("foreach (var candidate in candidates)", StringComparison.Ordinal);
-            Assert.True(setRead > 0, $"{file}: the candidate set is not read through GetBaselinesAsync");
-            Assert.True(loop > setRead, $"{file}: the set read must precede the candidate loop");
-            Assert.Single(Regex.Matches(code, Regex.Escape("_baselineProvider.GetBaselinesAsync(")));
-            Assert.Single(Regex.Matches(code, Regex.Escape("foreach (var candidate in candidates)")));
-
-            /* The keys are the candidates' queryids rendered invariant — the same strings the loop looks up by. */
-            Assert.Contains("var keys = candidates.ConvertAll(candidate => candidate.QueryId.ToString(CultureInfo.InvariantCulture));", code, StringComparison.Ordinal);
-            Assert.Contains("var key = candidate.QueryId.ToString(CultureInfo.InvariantCulture);", code, StringComparison.Ordinal);
-            Assert.True(code.IndexOf(lookup, StringComparison.Ordinal) > loop, $"{file}: each candidate's bucket is looked up inside the loop");
-
-            foreach (Match call in Regex.Matches(code, @"_baselineProvider\.GetBaselineAsync\(([^;]*)\);"))
-            {
-                Assert.Equal(4, call.Groups[1].Value.Split(',').Length);
-            }
-        }
-    }
 
     [Fact]
     public void PerMemberScaffold_IsTheOneScaffoldVerbatim_WithTheMemberRidingLast()

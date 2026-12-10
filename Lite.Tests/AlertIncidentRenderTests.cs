@@ -138,7 +138,9 @@ public class AlertIncidentRenderTests
         foreach (var vehicle in new[] { teams, slack, html, plain })
         {
             Assert.Contains("fresh-fingerprint", vehicle);
-            Assert.DoesNotContain("stale-fingerprint", vehicle);
+            /* The held-back incident's own item stays off the card. Its key rides the footer (#10433). */
+            Assert.DoesNotContain("SalesDb.dbo.Orders", vehicle);
+            Assert.Contains("stale-fingerprint", vehicle);
             Assert.Contains(IncidentDeliveryFilter.OtherIncidentsHeading, vehicle);
             Assert.Contains(IncidentDeliveryFilter.OtherIncidentsLabel, vehicle);
         }
@@ -164,9 +166,10 @@ public class AlertIncidentRenderTests
         Assert.Equal(
             new[]
             {
-                /* #7041: EmailHtmlBody and EmailSubject belong to the Daily Health Report, which carries no incidents, so no delivery filter or split copy touches it.
+                /* #10433: CurrentValueForDelivery is read off the UNFILTERED context to build the render's CurrentValue, so neither copy carries the function.
+                   #7041: EmailHtmlBody and EmailSubject belong to the Daily Health Report, which carries no incidents, so no delivery filter or split copy touches it.
                    The copies deliberately leave them out. */
-                "AgReplicaIdentity", "AttachedTo", "AttachmentFileName", "AttachmentXml", "CollectorName", "Details",
+                "AgReplicaIdentity", "AttachedTo", "AttachmentFileName", "AttachmentXml", "CollectorName", "CurrentValueForDelivery", "Details",
                 "EmailHtmlBody", "EmailSubject", "EscalationBypassesCooldown", "External", "FileGrowthFiles", "Incidents", "NewestSample", "PolicyJobStep", "Route", "RouteSeverity", "Routing", "SeverityOverride", "WaitType"
             },
             census);

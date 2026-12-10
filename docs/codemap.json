@@ -367,7 +367,8 @@
         "Darling/tools/generate-ladder-fixture/generate-ladder-fixture.csproj",
         "tools/CompactionRepro/CompactionRepro.csproj",
         "tools/SliceRepairRepro/SliceRepairRepro.csproj",
-        "tools/ui-smoke-wpf/UiSmokeWpf.csproj"
+        "tools/ui-smoke-wpf/UiSmokeWpf.csproj",
+        "tools/ui-smoke-wpf/walk/UiWalk.csproj"
       ],
       "start_here": [
         {
@@ -442,6 +443,23 @@
       ]
     },
     {
+      "file": ".github/workflows/ci-record.yml",
+      "name": "CI record",
+      "triggers": [
+        "push",
+        "workflow_dispatch",
+        "workflow_run"
+      ]
+    },
+    {
+      "file": ".github/workflows/ci-runner-fault-rerun.yml",
+      "name": "CI runner fault re-run",
+      "triggers": [
+        "workflow_dispatch",
+        "workflow_run"
+      ]
+    },
+    {
       "file": ".github/workflows/claude-review.yml",
       "name": "Claude Auto Review",
       "triggers": [
@@ -463,6 +481,13 @@
         "pull_request",
         "workflow_call",
         "workflow_dispatch"
+      ]
+    },
+    {
+      "file": ".github/workflows/darling-linux-compile.yml",
+      "name": "Darling Linux compile",
+      "triggers": [
+        "pull_request"
       ]
     },
     {
@@ -525,6 +550,15 @@
       ]
     },
     {
+      "file": ".github/workflows/newest-sdk-build.yml",
+      "name": "Newest SDK build",
+      "triggers": [
+        "pull_request",
+        "schedule",
+        "workflow_dispatch"
+      ]
+    },
+    {
       "file": ".github/workflows/nightly.yml",
       "name": "Nightly Build",
       "triggers": [
@@ -575,6 +609,13 @@
       ]
     },
     {
+      "file": ".github/workflows/test-count-check.yml",
+      "name": "Test count check",
+      "triggers": [
+        "pull_request"
+      ]
+    },
+    {
       "file": ".github/workflows/wpf-smoke.yml",
       "name": "WPF smoke",
       "triggers": [
@@ -583,7 +624,7 @@
       ]
     }
   ],
-  "generated_from": "ae7176e58",
+  "generated_from": "09e3e5995",
   "mcp_tools": [
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertSourceTools.cs",
@@ -623,6 +664,11 @@
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpTools.cs",
       "name": "analyze_server",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHotspotTools.cs",
+      "name": "analyze_window",
       "product": "Darling"
     },
     {
@@ -678,6 +724,11 @@
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpTools.cs",
       "name": "compare_analysis",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationTools.Corrections.cs",
+      "name": "correct_investigation_report",
       "product": "Darling"
     },
     {
@@ -801,6 +852,11 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastSavedTools.cs",
+      "name": "dismiss_perfcast_problem",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPlanForceTools.PlanGuide.cs",
       "name": "drop_plan_guide",
       "product": "Darling"
@@ -828,6 +884,11 @@
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpFindDatabaseTools.cs",
       "name": "find_database",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHotspotTools.cs",
+      "name": "find_hotspots",
       "product": "Darling"
     },
     {
@@ -1121,6 +1182,11 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHeadroomTools.cs",
+      "name": "get_headroom_projection",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHealthParserTools.cs",
       "name": "get_health_parser_cpu_tasks",
       "product": "Darling"
@@ -1171,6 +1237,11 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpIdentityCapacityExclusionTools.cs",
+      "name": "get_identity_capacity_exclusions",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpObjectStatsTools.cs",
       "name": "get_index_usage",
       "product": "Darling"
@@ -1213,6 +1284,11 @@
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpLongQueryTools.cs",
       "name": "get_long_query_completions",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastMaintenanceTools.cs",
+      "name": "get_maintenance_jobs",
       "product": "Darling"
     },
     {
@@ -1596,6 +1672,11 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastSavedTools.cs",
+      "name": "get_saved_perfcast_projections",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpSchemaTools.cs",
       "name": "get_schema_changes",
       "product": "Darling"
@@ -1836,6 +1917,11 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastSavedTools.cs",
+      "name": "mark_perfcast_problem_resolved",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpStoreTableMeasureTools.cs",
       "name": "measure_store_table",
       "product": "Darling"
@@ -1891,6 +1977,11 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastAppliedTools.cs",
+      "name": "record_perfcast_applied_change",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationAdminTools.cs",
       "name": "reject_investigation_note",
       "product": "Darling"
@@ -1903,6 +1994,26 @@
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertSourceTools.cs",
       "name": "remove_alert_source",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpIdentityCapacityExclusionTools.cs",
+      "name": "remove_identity_capacity_exclusion",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastMaintenanceTools.cs",
+      "name": "remove_maintenance_job",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastAppliedTools.cs",
+      "name": "remove_perfcast_applied_change",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastSavedTools.cs",
+      "name": "remove_perfcast_problem_mark",
       "product": "Darling"
     },
     {
@@ -1966,6 +2077,11 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastSaveTools.cs",
+      "name": "save_perfcast_projection",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDailyHealthReportTools.cs",
       "name": "send_daily_health_report_now",
       "product": "Darling"
@@ -2013,6 +2129,16 @@
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDatabaseStateTools.cs",
       "name": "set_database_state_expected",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpIdentityCapacityExclusionTools.cs",
+      "name": "set_identity_capacity_exclusion",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastMaintenanceTools.cs",
+      "name": "set_maintenance_job",
       "product": "Darling"
     },
     {
@@ -2216,6 +2342,11 @@
       "product": "Lite"
     },
     {
+      "file": "Lite/Mcp/McpHotspotTools.cs",
+      "name": "analyze_window",
+      "product": "Lite"
+    },
+    {
       "file": "Lite/Mcp/McpQueryTagTools.cs",
       "name": "assign_query_tag",
       "product": "Lite"
@@ -2233,6 +2364,11 @@
     {
       "file": "Lite/Mcp/McpAnalysisTools.cs",
       "name": "compare_analysis",
+      "product": "Lite"
+    },
+    {
+      "file": "Lite/Mcp/McpInvestigationTools.cs",
+      "name": "correct_investigation_report",
       "product": "Lite"
     },
     {
@@ -2283,6 +2419,11 @@
     {
       "file": "Lite/Mcp/McpDiscoveryTools.cs",
       "name": "find_database",
+      "product": "Lite"
+    },
+    {
+      "file": "Lite/Mcp/McpHotspotTools.cs",
+      "name": "find_hotspots",
       "product": "Lite"
     },
     {
@@ -2837,9 +2978,9 @@
     }
   ],
   "migrations": {
-    "count": 318,
+    "count": 351,
     "file": "Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs",
-    "newest_version": 319
+    "newest_version": 352
   },
   "overview": [
     "This repository holds two products you can build and run. Darling is a headless collector service that keeps its data in PostgreSQL with TimescaleDB, and it comes with a WPF viewer and a web dashboard. Lite is a portable WPF app that keeps its data in DuckDB.",
@@ -3054,6 +3195,15 @@
       "target_frameworks": [
         "net10.0-windows"
       ]
+    },
+    {
+      "folder": "tools/ui-smoke-wpf/walk",
+      "kind": "tool",
+      "name": "UiWalk",
+      "path": "tools/ui-smoke-wpf/walk/UiWalk.csproj",
+      "target_frameworks": [
+        "net10.0-windows"
+      ]
     }
   ],
   "schema": 1,
@@ -3066,7 +3216,7 @@
     {
       "name": "Darling.Tests",
       "project": "Darling/Darling.Tests/Darling.Tests.csproj",
-      "test_classes": 3675
+      "test_classes": 3902
     },
     {
       "name": "PerformanceMonitor.Exporter.TestChild",
@@ -3076,12 +3226,12 @@
     {
       "name": "PerformanceMonitor.Exporter.Tests",
       "project": "Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj",
-      "test_classes": 75
+      "test_classes": 83
     },
     {
       "name": "Lite.Tests",
       "project": "Lite.Tests/Lite.Tests.csproj",
-      "test_classes": 1248
+      "test_classes": 1289
     }
   ]
 }

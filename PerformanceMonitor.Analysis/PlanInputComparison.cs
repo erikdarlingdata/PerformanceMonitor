@@ -211,6 +211,36 @@ public static class PlanInputComparison
     public static IReadOnlyList<KeyValuePair<string, string?>>? CompiledValues(string? planXml) =>
         ReadInputs(planXml) is { } inputs ? inputs.InPlanOrder.ToArray() : null;
 
+    /// <summary>
+    /// Whether the stored plan of one side is the plan the compare named (#10260), for both products' input checks. The plan text's own
+    /// <c>QueryPlanHash</c> attribute decides, in the same <c>0x</c> upper-case text the collectors store
+    /// (<c>CONVERT(varchar(64), query_plan_hash, 1)</c>). <paramref name="mapHash"/> is the hash a store's plan map holds for the plan,
+    /// for a store whose map moves its <c>plan_hash</c> and its digest separately so that a matching map hash does not prove the text
+    /// matches; it decides when the text carries none, and a product with no plan map passes null. False only when a hash is known and
+    /// none of the plan's hashes equals the compared one, compared case-insensitively. An unnamed compared hash, an absent plan or a
+    /// plan with no hash anywhere is not a mismatch, so <see cref="JudgePlans"/> keeps its own verdict for it.
+    /// </summary>
+    public static bool IsComparedPlan(string? planXml, string? mapHash, string? comparedHash)
+    {
+        if (string.IsNullOrEmpty(comparedHash))
+            return true;
+
+        IReadOnlyList<string> own = PlanXmlQueryPlanHashReader.Read(planXml);
+        if (own.Count == 0 && !string.IsNullOrEmpty(mapHash))
+            own = new[] { mapHash };
+
+        if (own.Count == 0)
+            return true;
+
+        foreach (var hash in own)
+        {
+            if (string.Equals(hash, comparedHash, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
     /// <summary>True for the three outcomes that drop the candidate.</summary>
     public static bool IsDrop(PlanInputOutcome outcome) =>
         outcome is PlanInputOutcome.DropRecompile or PlanInputOutcome.DropOutputGrew or PlanInputOutcome.DropValuesOnly;

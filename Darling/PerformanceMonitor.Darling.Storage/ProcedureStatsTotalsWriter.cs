@@ -77,7 +77,7 @@ public static class ProcedureStatsTotalsWriter
     /// read-back is limited to them, and a null collection reads the whole collection.
     /// <paramref name="gapStatementTimeoutMilliseconds"/> is the gap fill's server-side bound (default: half of
     /// <paramref name="commandTimeoutSeconds"/>, at least a second); tests shrink it. Returns the totals rows the upsert wrote (one per
-    /// database in the batch), not counting gap rows.
+    /// database in the batch whose stored row differs, so a re-attempt returns 0), not counting gap rows.
     /// </summary>
     public static async Task<int> UpsertBatchAsync(
         NpgsqlConnection connection,

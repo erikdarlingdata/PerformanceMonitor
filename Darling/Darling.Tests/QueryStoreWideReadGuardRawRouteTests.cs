@@ -177,7 +177,7 @@ public sealed class QueryStoreWideReadGuardRawEstimateLiveTests
     private const int ServerB = -5811002;
     private const int ServerNoLog = -5811003;
 
-    private static readonly DateTime S = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-3), DateTimeKind.Unspecified);
+    private static readonly DateTime S = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-3), DateTimeKind.Unspecified);
 
     /// <summary>The estimate is each server's rows for the collector over the day that ends at its newest log row for that collector:
     /// older rows, other collectors and other servers do not count, a server with no log row adds nothing, and the scope narrows it.

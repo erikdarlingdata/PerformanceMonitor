@@ -550,20 +550,28 @@ function importPanel() {
    view's declared default. */
 const viewScopeMemory = new Map();
 
+/* The server names a view is saved with: its one server-dimension variable's default, split on commas and semicolons. Null when the
+   view saves none to look up: no such variable or several, "All", blank, or a "$other" reference. */
+function savedServerNames(variables) {
+  const serverVars = (variables || []).filter((v) => v && v.dimension === "server" && String(v.default || "").trim());
+  if (serverVars.length !== 1) return null;
+  const raw = String(serverVars[0].default).trim();
+  if (raw.charAt(0) === "$" || raw.toLowerCase() === "all") return null;
+  const wanted = raw.split(/[,;]/).map((part) => part.trim()).filter(Boolean);
+  return wanted.length ? wanted : null;
+}
+
 /* The server scope a view is saved with (the morning walk, W4): its server-dimension variable's default, the same
    variable the editor greys measures by. The control opened on "All servers (fleet)" whatever the view saved, and the
    run body's explicit server "All" beat the variable on the service side, so a view saved for one server read the
    whole fleet. Only a concrete name that is in the fleet counts; "All", blank, a "$other" reference, several
    variables, or a name the fleet does not list keep the whole fleet. A comma or semicolon list is several servers. */
 function savedServerScope(variables, fleet) {
-  const serverVars = (variables || []).filter((v) => v && v.dimension === "server" && String(v.default || "").trim());
-  if (serverVars.length !== 1) return "All";
-  const raw = String(serverVars[0].default).trim();
-  if (raw.charAt(0) === "$" || raw.toLowerCase() === "all") return "All";
+  const wanted = savedServerNames(variables);
+  if (!wanted) return "All";
   const names = [];
-  for (const part of raw.split(/[,;]/)) {
-    const want = part.trim();
-    const o = want ? (fleet || []).find((x) => x.value === want || x.label === want) : null;
+  for (const want of wanted) {
+    const o = (fleet || []).find((x) => x.value === want || x.label === want);
     if (o && !names.includes(o.value)) names.push(o.value);
   }
   return names.length ? names : "All";
@@ -586,7 +594,7 @@ function serverEqFilters(p) {
   );
 }
 
-function panelFilterServer(panels, fleet) {
+function panelFilterName(panels) {
   const composed = (panels || []).filter((p) => p && typeof p === "object" && p.source != null);
   if (!composed.length) return null;
   let name = null;
@@ -599,8 +607,24 @@ function panelFilterServer(panels, fleet) {
     if (name !== null && name !== v) return null;
     name = v;
   }
+  return name;
+}
+
+function panelFilterServer(panels, fleet) {
+  const name = panelFilterName(panels);
+  if (name === null) return null;
   const o = (fleet || []).find((x) => String(x.value).toLowerCase() === name || String(x.label).toLowerCase() === name);
   return o ? { value: o.value, label: o.label } : null;
+}
+
+/* #9960: whether the scope a saved view or notebook opens on is worked out from the fleet's server names, so its panels wait for the
+   roll-up. Two shapes read the names: every composed panel filtered to one server (panelFilterName, which also decides how each panel
+   runs under a picked scope and what the note says), and a saved server variable with a concrete name when the reader has no scope
+   remembered for the view (savedServerScope). Any other view opens on the whole fleet or on its remembered scope whatever the roll-up
+   holds, so it starts its panels at once and fills the scope picker when the roll-up lands. */
+function scopeNeedsFleet(id, variables, panels) {
+  if (panelFilterName(panels) !== null) return true;
+  return !viewScopeMemory.has(String(id)) && savedServerNames(variables) !== null;
 }
 
 /* True while the scope is exactly the server the panels are set to, the one case their own filter and the scope agree. */
@@ -669,15 +693,15 @@ export async function renderView(main, id, opts) {
   if (!(opts && opts.poll === true) || opts.manual === true) forgetStoppedCells();
   if (!hold) mount(main, loadingStrip("Loading view…"));
 
-  const [session, catalog, res, fleetRes] = await Promise.all([
-    api.getSession(),
-    api.getCatalog(),
-    api.getView(id),
-    apiGetFleet(),
-  ]);
+  /* #9960: the fleet roll-up is the store's widest read. It starts with the setup reads and this render asks for it once (the one request
+     the shell and a poll share, #3895, #8633), but the panels wait for it only when their scope is worked out from its server names
+     (scopeNeedsFleet). Any other view starts its panels without it, and the scope picker is filled when the roll-up lands. */
+  const fleetRead = apiGetFleet();
+  fleetRead.catch(() => {});
+  const [session, catalog, res] = await Promise.all([api.getSession(), api.getCatalog(), api.getView(id)]);
 
-  /* If the user navigated away while we were loading, ignore this response — a late /api/fleet or view
-     read should not replace the new page's content or start panels under the wrong route (#4204). */
+  /* If the user navigated away while we were loading, ignore this response — a late view read
+     should not replace the new page's content or start panels under the wrong route (#4204). */
   if (location.hash !== ourHash) return;
 
   if (res.kind === "error") {
@@ -693,11 +717,16 @@ export async function renderView(main, id, opts) {
   /* A notebook is the same stored row with a kind:"notebook" definition — render it as a document, not a grid. On a poll it is
      refreshed in place like the grid below (#7924), so it is told whether the page is held and under which key. */
   if (isNotebookDefinition(def)) {
-    renderNotebookDoc(main, { mode: "saved", view, session, catalog, fleetRes, hold, pageKey });
+    await renderNotebookDoc(main, { mode: "saved", view, session, catalog, fleetRead, hold, pageKey });
     return;
   }
 
   const panels = Array.isArray(def.panels) ? def.panels : [];
+  const variables = Array.isArray(def.variables) ? def.variables.filter((v) => v && v.name) : [];
+  /* A scope that is read from the fleet's server names waits for the roll-up before anything is drawn; a view with no panels has no scope. */
+  const needsFleet = panels.length > 0 && scopeNeedsFleet(id, variables, panels.filter((p) => p && p.source != null));
+  const fleetRes = needsFleet ? await fleetRead : null;
+  if (location.hash !== ourHash) return; /* #4204: the wait for the roll-up is a navigation window of its own */
   /* #6214: another person's personal view can be read but not changed, so Edit goes and Delete is disabled. */
   const access = viewAccess(view, session);
   const canEdit = !!session.can_edit && !access.readOnly;
@@ -725,8 +754,7 @@ export async function renderView(main, id, opts) {
   /* View-level scope (Erik's Decision 1): server / time / template-variable controls at the top re-scope EVERY
      panel at once. The scope only affects composed panels (v1 read panels carry their own fixed params); flipping
      it re-runs the whole grid. `state` is the live control state; currentScope() snapshots it for a run. */
-  const fleet = fleetOptions(fleetRes);
-  const variables = Array.isArray(def.variables) ? def.variables.filter((v) => v && v.name) : [];
+  const fleet = pickerFleet(fleetRes, needsFleet, hold);
   const defaultHours = def.range && typeof def.range.hours === "number" ? def.range.hours : 24;
   const hasComposed = panels.some((p) => p && p.source != null);
 
@@ -748,7 +776,7 @@ export async function renderView(main, id, opts) {
   const liveGrid = hold ? Array.from(main.children).find((n) => n.className === "panel-grid") : null;
   const gridBox = liveGrid || el("div", { class: "panel-grid" });
   if (!liveGrid) keepLonePanelsWide(gridBox); /* #7534: a half-width panel with no partner on its row takes the whole row. */
-  /* #7257: the panels of a render start their reads two at a time. A new render ends the one before it. */
+  /* #7257: the panels of a render start their reads three at a time. A new render ends the one before it. */
   let panelRender = null;
   function buildGrid() {
     if (scopeNote) scopeNote.textContent = panelServerNote(state, panelServer);
@@ -771,7 +799,9 @@ export async function renderView(main, id, opts) {
     forgetStoppedCells(); /* #9357: a scope change is the viewer's click, so a cell the store stopped runs again. */
     renderGrid();
   };
-  const controls = hasComposed ? buildViewControls(fleet, variables, state, defaultHours, onChange) : null;
+  const picker = hasComposed ? buildViewControls(fleet, variables, state, defaultHours, onChange) : null;
+  const controls = picker ? picker.node : null;
+  if (picker && !needsFleet) fillScopePickerWhenFleetLands(fleetRead, fleet, picker, ourHash);
 
   if (liveGrid) {
     showAround(main, pageKey, liveGrid, [head, status, controls, scopeNote].filter(Boolean));
@@ -807,7 +837,9 @@ export async function renderView(main, id, opts) {
  */
 /**
  * `opts`:
- *   { mode: "saved", view, session, catalog, fleetRes, hold, pageKey }           — an ordinary saved notebook. `hold` is
+ *   { mode: "saved", view, session, catalog, fleetRead, hold, pageKey }          — an ordinary saved notebook. `fleetRead` is the
+ *     promise of the page's one /api/fleet read: the notebook waits for it only when its scope is worked out from the fleet's server
+ *     names (scopeNeedsFleet) and otherwise draws and starts its panels at once, filling the scope picker when it lands. `hold` is
  *     renderView's holdsPage answer: on a poll over the notebook already on screen (#7924) the document stays where it is and
  *     each cell is refreshed in place once its own new read returns, the way a dashboard's grid is; `pageKey` is the page key
  *     showPage/showAround remember it under.
@@ -837,8 +869,14 @@ export async function renderView(main, id, opts) {
  */
 export async function renderNotebookDoc(main, opts) {
   const isAlert = opts.mode === "alert";
+  const ourHash = location.hash;
   const def = isAlert ? (opts.definition || {}) : (opts.view.definition || {});
   const cells = Array.isArray(def.cells) ? def.cells : [];
+  const variables = Array.isArray(def.variables) ? def.variables.filter((v) => v && v.name) : [];
+  /* #9960: the same wait as a saved dashboard's, for the same views and no others. A notebook with no cells has no scope. */
+  const needsFleet = !isAlert && cells.length > 0 && scopeNeedsFleet(opts.view.id, variables, cells.filter((c) => c && c.type === "panel"));
+  const fleetRes = needsFleet ? await opts.fleetRead : null;
+  if (location.hash !== ourHash) return; /* #4204: the wait for the roll-up is a navigation window of its own */
   /* #6214: another person's personal notebook can be read but not changed, so Edit goes and Delete is disabled. */
   const access = isAlert ? null : viewAccess(opts.view, opts.session);
   const canEdit = isAlert ? !!opts.canEdit : !!opts.session.can_edit && !access.readOnly;
@@ -903,8 +941,7 @@ export async function renderNotebookDoc(main, opts) {
     currentScope = () => ({ server: scopeServer, hours: 24, variables: [], values: {} });
   }
   if (!isAlert) {
-    const fleet = fleetOptions(opts.fleetRes);
-    const variables = Array.isArray(def.variables) ? def.variables.filter((v) => v && v.name) : [];
+    const fleet = pickerFleet(fleetRes, needsFleet, opts.hold);
     const defaultHours = def.range && typeof def.range.hours === "number" ? def.range.hours : 24;
     const hasPanels = cells.some((c) => c && c.type === "panel" && c.source != null);
     const panelServer = panelFilterServer(cells.filter((c) => c && c.type === "panel"), fleet);
@@ -930,7 +967,9 @@ export async function renderNotebookDoc(main, opts) {
       forgetStoppedCells(); /* #9357 */
       renderDoc();
     };
-    controls = hasPanels ? buildViewControls(fleet, variables, state, defaultHours, onChange) : null;
+    const picker = hasPanels ? buildViewControls(fleet, variables, state, defaultHours, onChange) : null;
+    controls = picker ? picker.node : null;
+    if (picker && !needsFleet) fillScopePickerWhenFleetLands(opts.fleetRead, fleet, picker, ourHash);
   }
 
   /* #7924: on a poll the document already on screen stays and is refreshed in place (refreshGridInPlace pairs its cells by index), so
@@ -938,7 +977,6 @@ export async function renderNotebookDoc(main, opts) {
   const liveDoc = !isAlert && opts.hold ? Array.from(main.children).find((n) => n.className === "notebook-doc") : null;
   const docBox = liveDoc || el("div", { class: "notebook-doc" });
   const limiter = isAlert ? new InFlightLimiter(3) : null;
-  const ourHash = location.hash;
   let panelRender = null;
   function buildDoc() {
     if (isAlert) {
@@ -949,7 +987,7 @@ export async function renderNotebookDoc(main, opts) {
       return cells.map((cell, i) => renderAlertCell(cell, i, readSet, sourceSet, scope, opts, limiter));
     }
     refreshScopeNote();
-    /* #7257: a saved notebook starts its panel reads two at a time, and a new render (a scope change) ends the one before it. */
+    /* #7257: a saved notebook starts its panel reads three at a time, and a new render (a scope change) ends the one before it. */
     if (panelRender) panelRender.end();
     const render = (panelRender = newPanelRender(ourHash));
     /* The cell's index is its slot: the identity under which a composed panel cell holds its zoom and drill (#7923), so the
@@ -1196,24 +1234,55 @@ function backToViews() {
 
 /* Fleet server options for the scope picker (value = stored server_name, label = display name). */
 function fleetOptions(fleetRes) {
-  if (fleetRes.kind !== "data" || !fleetRes.data) return [];
+  if (!fleetRes || fleetRes.kind !== "data" || !fleetRes.data) return [];
   return orderServers(fleetRes.data.cards || [])
     .map((c) => ({ value: c.server_name || c.display_name, label: c.display_name }))
     .filter((o) => o.value);
 }
 
+/* The servers the last roll-up listed, kept so a poll over a page that drew its picker without waiting for the roll-up (#9960) keeps the
+   servers the reader sees instead of blanking the list until the roll-up lands again. */
+let lastFleetOptions = [];
+
+/* The server list a page's scope picker is first drawn with: the roll-up's own when the page waited for it, otherwise the list the last
+   roll-up gave for a poll over the page on screen, and none for a page opened fresh (the roll-up fills it when it lands). The array is
+   the picker's own copy, filled in place by fillScopePickerWhenFleetLands. */
+function pickerFleet(fleetRes, waited, onScreen) {
+  if (!waited) return onScreen ? lastFleetOptions.slice() : [];
+  lastFleetOptions = fleetOptions(fleetRes);
+  return lastFleetOptions.slice();
+}
+
+/* #9960: a page that started its panels without the fleet roll-up gets its scope picker's servers when the roll-up lands. Only the
+   picker's list is redrawn: the scope the panels run under does not depend on the roll-up for this page, so nothing re-runs, and a
+   scope change made before or after it lands runs as any other. A roll-up that fails leaves the picker with no servers beyond
+   "All servers (fleet)", as it is for a page that waited for it. `fleet` is the list the picker draws from, filled in place. */
+function fillScopePickerWhenFleetLands(fleetRead, fleet, picker, ourHash) {
+  fleetRead.then(
+    (res) => {
+      if (location.hash !== ourHash) return;
+      lastFleetOptions = fleetOptions(res);
+      fleet.splice(0, fleet.length, ...lastFleetOptions);
+      picker.redrawServers();
+    },
+    () => {}
+  );
+}
+
 /* The view-scope control bar: a server scope picker (single / multi / All), a time-range select, and a value input
-   per declared template variable (a server-typed variable is covered by the scope picker, so it is not repeated). */
+   per declared template variable (a server-typed variable is covered by the scope picker, so it is not repeated).
+   Returns the bar's node and the function that redraws the picker's server list from `fleet`. */
 function buildViewControls(fleet, variables, state, defaultHours, onChange) {
+  const scope = buildServerScopePicker(fleet, state, onChange);
   const fields = [
-    el("div", { class: "vc-field" }, [el("span", { class: "vc-label", text: "Servers" }), buildServerScopePicker(fleet, state, onChange)]),
+    el("div", { class: "vc-field" }, [el("span", { class: "vc-label", text: "Servers" }), scope.node]),
     el("div", { class: "vc-field" }, [el("span", { class: "vc-label", text: "Time range" }), buildRangeSelect(defaultHours, state, onChange)]),
   ];
   for (const v of variables) {
     if (v.dimension === "server") continue;
     fields.push(el("div", { class: "vc-field" }, [el("span", { class: "vc-label", text: "$" + v.name }), varControl(v, state, onChange)]));
   }
-  return el("div", { class: "view-controls" }, fields);
+  return { node: el("div", { class: "view-controls" }, fields), redrawServers: scope.redraw };
 }
 
 /* A template-variable value input. Bound to state.values on `change` (not each keystroke, so the grid re-runs on
@@ -1305,7 +1374,7 @@ function buildServerScopePicker(fleet, state, onChange) {
   }
 
   redraw();
-  return el("details", { class: "scope-picker" }, [summary, list]);
+  return { node: el("details", { class: "scope-picker" }, [summary, list]), redraw };
 }
 
 function checkRow(label, checked, onToggle) {
@@ -1372,9 +1441,9 @@ function panelProblem(p, readSet, sourceSet) {
   return null;
 }
 
-/* #7257: the most long reads one saved view starts at once. The service default for reads.maxHeavyReads is 4 (#7357) and the
-   page cannot read the service's limit. The page stays at 2 so one saved view leaves slots for other readers. */
-const SAVED_VIEW_READS = 2;
+/* #7257, #9960: the most long reads one saved view starts at once. The service default for reads.maxHeavyReads is 4 (#7357) and the
+   page cannot read the service's limit. The page starts 3 at a time, so one open saved view still leaves a slot for other readers. */
+const SAVED_VIEW_READS = 3;
 
 /* One render of a saved dashboard or notebook: its own limiter (the alert notebook's InFlightLimiter) and a way to end it.
    A render ends when a newer one replaces it (a scope change, an in-place refresh that was cancelled) or the route changes.

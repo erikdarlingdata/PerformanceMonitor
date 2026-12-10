@@ -38,7 +38,7 @@ public sealed class LocalUploader : IUploader
                 target.Flush(flushToDisk: true);
             }
 
-            File.Move(partialPath, finalPath, overwrite: true);
+            AtomicFile.MoveOver(partialPath, finalPath);
         }
         catch
         {

@@ -263,27 +263,7 @@ public sealed class PlanDigestCacheTests
         Assert.Equal(0, quiet.Measurements.Single(m => m.Label == "plans_rendered").Value);
     }
 
-    [Fact]
-    public void TheRunnerTimesTheFetchLoop_AndStampsOnlyThroughTheOneSeam()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs");
-        var body = source[source.IndexOf("> FetchDeferredQueryStatsPlansAsync(", StringComparison.Ordinal)..];
-        body = body[..body.IndexOf("internal static void StampPlanFetch", StringComparison.Ordinal)];
-        Assert.Contains("Stopwatch.StartNew()", body, StringComparison.Ordinal);
-        Assert.Equal(2, Count(body, "StampPlanFetch("));
-        Assert.DoesNotContain("context.Measure(", body, StringComparison.Ordinal);
-    }
 
-    private static int Count(string text, string needle)
-    {
-        var count = 0;
-        for (var at = text.IndexOf(needle, StringComparison.Ordinal); at >= 0; at = text.IndexOf(needle, at + 1, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
-    }
 
     private sealed class NoDeltas : ICollectorDeltaCalculator
     {

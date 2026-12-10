@@ -54,6 +54,11 @@ public sealed class DarlingSelfAlertTests
         public bool RunnableQueueEnabled { get; set; }
         public int RunnableQueueWarningPerScheduler { get; set; } = 8;
         public int RunnableQueueCriticalPerScheduler { get; set; } = 16;
+        /* #10153: off, the shipped default; bars and window at their shipped defaults. */
+        public bool WaitPileupEnabled { get; set; }
+        public int WaitPileupWarningRequests { get; set; } = WaitPileupEvaluator.DefaultWarningRequests;
+        public int WaitPileupCriticalRequests { get; set; } = WaitPileupEvaluator.DefaultCriticalRequests;
+        public int WaitPileupWindowMinutes { get; set; } = WaitPileupEvaluator.DefaultWindowMinutes;
         public bool ClientTimeoutsEnabled { get; set; }
         public int ClientTimeoutsWarningPerMinute { get; set; } = 10;
         public int ClientTimeoutsCriticalPerMinute { get; set; } = 60;
@@ -103,6 +108,7 @@ public sealed class DarlingSelfAlertTests
         public int FileGrowthVolumePercent { get; set; } = 60;
         public int FileGrowthLookbackMinutes { get; set; } = 60;
         public int LongRunningJobMultiplier { get; set; } = 3;
+        public int LongRunningJobMaxMinutes { get; set; }
         public int FailedJobLookbackMinutes { get; set; } = 60;
         public int CooldownMinutes { get; set; } = 5;
         public List<string> ExcludedDatabasesList { get; } = new();
@@ -6172,9 +6178,16 @@ public sealed class DarlingSelfAlertTests
             Task.FromResult(new List<TempDbFileInfo>());
         public Task<InstanceEventInfo> GetInstanceEventsAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(new InstanceEventInfo(null, null));
+        public Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new List<SevereErrorEventInfo>());
+        public Task<WaitPileupWindow> GetWaitPileupWindowAsync(string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default) =>
+            Task.FromResult(WaitPileupWindow.Empty);
+        public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
+            string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<WaitPileupRequest>>(Array.Empty<WaitPileupRequest>());
         public Task<List<PvsPressureInfo>> GetPvsPressureAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<PvsPressureInfo>());
-        public Task<AnomalousJobsResult> GetAnomalousJobsAsync(string serverKey, int multiplier, CancellationToken cancellationToken = default) =>
+        public Task<AnomalousJobsResult> GetAnomalousJobsAsync(string serverKey, int multiplier, int maxMinutes = 0, CancellationToken cancellationToken = default) =>
             Task.FromResult(new AnomalousJobsResult(SnapshotIsFresh: true, new List<AnomalousJobInfo>()));
         public Task<List<DatabaseStateInfo>?> GetDatabaseStatesAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult<List<DatabaseStateInfo>?>(new List<DatabaseStateInfo>());
@@ -6676,6 +6689,49 @@ VALUES ($1, $2, $3, $4, $5, 0, $6, NULL, 0, 0, 0)", connection);
             .ToList();
 
         Assert.Contains(warnings, x => x.Message.Contains("[muted]", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// #10047: "Server Restored" is a recovery, fired with no severity. It was logged as
+    /// "ALERT TRIGGERED [Warning]" at Warning level, so a first start whose login began to work wrote a Warning
+    /// (and a Windows event log entry, and a count in the start's warning total) for a clear.
+    /// </summary>
+    [Fact]
+    public async Task ServerRestored_Firing_IsLoggedAsResolvedAtInformation_NotAsAWarning()
+    {
+        var h = new Harness();
+        var e = h.Build();
+
+        await e.ApplyConnectionOutcomeAsync(ServerId, Name, online: true, error: null, Ct);   /* baseline */
+        await e.ApplyConnectionOutcomeAsync(ServerId, Name, online: false, error: "boom", Ct); /* lost */
+        h.Log.Entries.Clear();
+
+        await e.ApplyConnectionOutcomeAsync(ServerId, Name, online: true, error: null, Ct);   /* restored */
+
+        var line = Assert.Single(h.Log.Entries);
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Information, line.Level);
+        Assert.StartsWith("ALERT RESOLVED Server Restored on " + Name, line.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(h.Log.Entries, x => x.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
+
+        /* Delivery is untouched: the recovery still reaches the channels once. */
+        Assert.Equal("Server Restored", h.Deliverer.Outcomes[^1].MetricName);
+    }
+
+    /// <summary>
+    /// #10047: the recovery rule must not soften a real fault. "Server Unreachable" is still a TRIGGERED line at Warning.
+    /// </summary>
+    [Fact]
+    public async Task ServerUnreachable_Firing_IsStillLoggedAsTriggeredAtWarning()
+    {
+        var h = new Harness();
+        var e = h.Build();
+
+        await e.ApplyConnectionOutcomeAsync(ServerId, Name, online: true, error: null, Ct);   /* baseline */
+        await e.ApplyConnectionOutcomeAsync(ServerId, Name, online: false, error: "boom", Ct); /* lost */
+
+        var line = Assert.Single(h.Log.Entries);
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Warning, line.Level);
+        Assert.StartsWith("ALERT TRIGGERED [Critical] Server Unreachable on " + Name, line.Message, StringComparison.Ordinal);
     }
 
     /* ---------------- #2813 Retention Held ---------------- */

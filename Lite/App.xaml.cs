@@ -289,6 +289,13 @@ public partial class App : Application
     public static int AlertTempDbLogSpaceThresholdPercent { get; set; } = 80;
     public static bool AlertInstanceRestartedEnabled { get; set; } = true;
     public static bool AlertMemoryDumpsEnabled { get; set; } = true;
+    public static bool AlertSevereErrorEnabled { get; set; } = false;
+    /* #10153: off by default. The bars are clamped on read by WaitPileupEvaluator.ClampBars (Warning at least 1, Critical never below Warning),
+       the window by WaitPileupEvaluator.ClampWindow. */
+    public static bool AlertWaitPileupEnabled { get; set; } = false;
+    public static int AlertWaitPileupWarningRequests { get; set; } = PerformanceMonitor.Alerting.WaitPileupEvaluator.DefaultWarningRequests;
+    public static int AlertWaitPileupCriticalRequests { get; set; } = PerformanceMonitor.Alerting.WaitPileupEvaluator.DefaultCriticalRequests;
+    public static int AlertWaitPileupWindowMinutes { get; set; } = PerformanceMonitor.Alerting.WaitPileupEvaluator.DefaultWindowMinutes;
     public static bool AlertLowDiskEnabled { get; set; } = true;
     public static int AlertLowDiskThresholdPercent { get; set; } = 10; // Alert when a volume's free space < X% (0 disables this check)
     public static int AlertLowDiskThresholdGb { get; set; } = 5;        // Alert when a volume's free space < X GB (0 disables this check)
@@ -303,6 +310,7 @@ public partial class App : Application
     public static int AlertFileGrowthLookbackMinutes { get; set; } = 60;// the window the rise rate is averaged over
     public static bool AlertLongRunningJobEnabled { get; set; } = true;
     public static int AlertLongRunningJobMultiplier { get; set; } = 3;
+    public static int AlertLongRunningJobMaxMinutes { get; set; } = 0;   // #10165: also fire when a job with a successful run in its history has run this long (0 = off)
     public static bool AlertFailedJobEnabled { get; set; } = true;
     public static int AlertFailedJobLookbackMinutes { get; set; } = 60;  // Look back this many minutes for failed Agent job runs
     /* Database-state alert: fire when a database's current state deviates from its expected
@@ -591,28 +599,16 @@ public partial class App : Application
         }
     }
 
-    private static bool s_keyboardFocusCueInstalled;
-
     /// <summary>
     /// #8222: makes the themed keyboard focus cue (the theme's KeyboardFocusVisualStyle, a 1 px accent outline) the default
-    /// FocusVisualStyle of every control, so charts, combo boxes, buttons and check boxes stop drawing the stock dotted box.
-    /// WPF shows a focus visual only when focus arrived by keyboard, so a mouse click shows nothing and Tab still shows the cue.
-    /// One call per process: a type's metadata can be overridden once. The brush inside the style is a DynamicResource, so
-    /// the one instance follows a theme switch.
+    /// FocusVisualStyle of every control. <see cref="KeyboardFocusCue.Install"/>, shared with the Viewer, says how.
     /// </summary>
-    public static void InstallKeyboardFocusCue()
-    {
-        if (s_keyboardFocusCueInstalled || Current?.TryFindResource("KeyboardFocusVisualStyle") is not Style cue)
-        {
-            return;
-        }
-
-        FrameworkElement.FocusVisualStyleProperty.OverrideMetadata(typeof(System.Windows.Controls.Control), new FrameworkPropertyMetadata(cue));
-        s_keyboardFocusCueInstalled = true;
-    }
+    public static void InstallKeyboardFocusCue() => KeyboardFocusCue.Install(Current);
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        /* #9853: the timeline's first phase is process start to here. The line is written when the store is open (MainWindow). */
+        Helpers.StartupTimeline.Begin("process start to OnStartup");
         SetCurrentProcessExplicitAppUserModelID("DarlingData.PerformanceMonitor.Lite");
 
         _startupPlan = LiteStartupPlan.FromArgs(e.Args);
@@ -791,6 +787,7 @@ public partial class App : Application
         // Initialize logging
         var logDirectory = Path.Combine(appDataRoot, "logs");
         AppLogger.Initialize(logDirectory);
+        Helpers.StartupTimeline.MarkPhase("single-instance check, settings and theme, logger initialize");
 
         /* #5565: the grids' column filters survive a restart, in a file beside settings.json. */
         ColumnFilterStore.Install(Path.Combine(ConfigDirectory, "column-filters.json"), message => AppLogger.Warn("ColumnFilterStore", message));
@@ -817,6 +814,7 @@ public partial class App : Application
            Connection and every collector connection are covered without per-site wiring. The handle
            itself is resolved lazily per prompt, so registering this early is safe. */
         Services.EntraInteractiveAuth.Register(ActiveWindowHandle);
+        Helpers.StartupTimeline.MarkPhase("Entra interactive register");
 
         /* Device code has a human step in the middle of the connection open: the driver calls back
            with a code and a URL and then polls for the token. With no callback installed the driver
@@ -825,11 +823,15 @@ public partial class App : Application
            above - SqlAuthenticationProvider installs against the METHOD, so this covers Test
            Connection and the Manage Servers connectivity check without per-site wiring. */
         Services.EntraDeviceCodeAuth.Register(ShowDeviceCodePrompt);
+        Helpers.StartupTimeline.MarkPhase("Entra device code register");
 
         // Create and show main window (StartupUri removed for Velopack custom Main)
         _mainWindow = new MainWindow();
         if (_startupPlan.ShowsMainWindow)
         {
+            /* #9995: Loaded runs inside Show() and the store open can finish there, which writes the start-up line before Show()
+               returns. The show is named by the Loaded handler's first mark, so the only mark here is the one before the call. */
+            Helpers.StartupTimeline.MarkPhase(Helpers.StartupTimeline.BeforeWindowShowPhase);
             _mainWindow.Show();
         }
         else
@@ -1683,6 +1685,11 @@ public partial class App : Application
             if (read.TryGetProperty("alert_tempdb_growth_fit_enabled", out v)) AlertTempDbGrowthFitEnabled = v.Bool(AlertTempDbGrowthFitEnabled);
             if (read.TryGetProperty("alert_instance_restarted_enabled", out v)) AlertInstanceRestartedEnabled = v.Bool(AlertInstanceRestartedEnabled);
             if (read.TryGetProperty("alert_memory_dumps_enabled", out v)) AlertMemoryDumpsEnabled = v.Bool(AlertMemoryDumpsEnabled);
+            if (read.TryGetProperty("alert_severe_error_enabled", out v)) AlertSevereErrorEnabled = v.Bool(AlertSevereErrorEnabled);
+            if (read.TryGetProperty("alert_wait_pileup_enabled", out v)) AlertWaitPileupEnabled = v.Bool(AlertWaitPileupEnabled);
+            if (read.TryGetProperty("alert_wait_pileup_warning_requests", out v)) AlertWaitPileupWarningRequests = v.WholeNumber(AlertWaitPileupWarningRequests, 1, int.MaxValue);
+            if (read.TryGetProperty("alert_wait_pileup_critical_requests", out v)) AlertWaitPileupCriticalRequests = v.WholeNumber(AlertWaitPileupCriticalRequests, 1, int.MaxValue);
+            if (read.TryGetProperty("alert_wait_pileup_window_minutes", out v)) AlertWaitPileupWindowMinutes = v.WholeNumber(AlertWaitPileupWindowMinutes, PerformanceMonitor.Alerting.WaitPileupEvaluator.MinWindowMinutes, PerformanceMonitor.Alerting.WaitPileupEvaluator.MaxWindowMinutes);
             if (read.TryGetProperty("alert_low_disk_enabled", out v)) AlertLowDiskEnabled = v.Bool(AlertLowDiskEnabled);
             if (read.TryGetProperty("alert_low_disk_threshold_percent", out v)) AlertLowDiskThresholdPercent = v.WholeNumber(AlertLowDiskThresholdPercent, 0, 100);
             if (read.TryGetProperty("alert_low_disk_threshold_gb", out v)) AlertLowDiskThresholdGb = v.WholeNumber(AlertLowDiskThresholdGb, 0, int.MaxValue);
@@ -1698,6 +1705,7 @@ public partial class App : Application
             if (read.TryGetProperty("alert_pvs_floor_gb", out v)) AlertPvsFloorGb = v.WholeNumber(AlertPvsFloorGb, 0, int.MaxValue);
             if (read.TryGetProperty("alert_long_running_job_enabled", out v)) AlertLongRunningJobEnabled = v.Bool(AlertLongRunningJobEnabled);
             if (read.TryGetProperty("alert_long_running_job_multiplier", out v)) AlertLongRunningJobMultiplier = v.WholeNumber(AlertLongRunningJobMultiplier);
+            if (read.TryGetProperty("alert_long_running_job_max_minutes", out v)) AlertLongRunningJobMaxMinutes = v.WholeNumber(AlertLongRunningJobMaxMinutes, 0, 10080);
             if (read.TryGetProperty("alert_failed_job_enabled", out v)) AlertFailedJobEnabled = v.Bool(AlertFailedJobEnabled);
             if (read.TryGetProperty("alert_failed_job_lookback_minutes", out v)) AlertFailedJobLookbackMinutes = v.WholeNumber(AlertFailedJobLookbackMinutes, 1, 1440);
             if (read.TryGetProperty("alert_database_state_enabled", out v)) AlertDatabaseStateEnabled = v.Bool(AlertDatabaseStateEnabled);
@@ -2008,8 +2016,9 @@ public partial class App : Application
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         /* Silently swallow Hardcodet TrayToolTip race condition (issue #422).
-           The crash occurs in Popup.CreateWindow when showing the custom visual tooltip
-           and is harmless — the tooltip simply doesn't show that one time. */
+           The crash occurs in Popup.CreateWindow when the library shows a custom visual popup
+           and is harmless, because the popup simply does not show that one time. SystemTrayService
+           sets no TrayToolTip (#9992), so the guard stays as a net for any other popup the library shows. */
         if (IsTrayToolTipCrash(e.Exception))
         {
             AppLogger.Warn("Dispatcher", "Suppressed Hardcodet TrayToolTip crash (issue #422)");

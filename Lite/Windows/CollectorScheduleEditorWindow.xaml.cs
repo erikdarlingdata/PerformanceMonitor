@@ -55,6 +55,7 @@ public partial class CollectorScheduleEditorWindow : Window
         SetupCopyFromServerCombo();
         LoadServerSchedule();
         SetDeltaBoundHint();
+        SetLookBackHint();
     }
 
     /// <summary>
@@ -81,6 +82,7 @@ public partial class CollectorScheduleEditorWindow : Window
         ScheduleGrid.ItemsSource = _editingSchedules;
         DetectActivePreset();
         SetDeltaBoundHint();
+        SetLookBackHint();
         SetRunAtHint();
         RefreshNextRunText();
     }
@@ -357,6 +359,22 @@ public partial class CollectorScheduleEditorWindow : Window
             $"Delta collectors ({string.Join(", ", deltaNames)}) accept at most {CollectorDeltaCalculator.MaxDeltaFrequencyMinutes} minutes: " +
             $"they store the change in cumulative counters between runs, and past the {CollectorDeltaCalculator.DefaultMaxGapSeconds / 60}-minute " +
             "delta gap policy every reading would be discarded as stale and recorded as zero.";
+    }
+
+    /// <summary>
+    /// #11043: the Look back column was labelled Retention and read as a delete age, but Lite never deletes rows by it.
+    /// Hot rows move to the archive after <see cref="ArchiveService.HotDataDays"/> days and an archive file is deleted at
+    /// <see cref="RetentionService.ArchiveRetentionMonths"/> months, whatever the column says. The value is read by the Query
+    /// Store backfill horizon (<c>RemoteCollectorService.BackfillHorizonFor</c>) and by nothing else: the baselines read the
+    /// hot rows and the archive files over their whole window whatever the column says. Built from the constants so the text
+    /// cannot drift from what the services do.
+    /// </summary>
+    private void SetLookBackHint()
+    {
+        LookBackHintText.Text =
+            "Look back (days) deletes nothing. The query_store collector reads it as how far back its Query Store backfill goes. " +
+            $"Lite keeps rows for {ArchiveService.HotDataDays} days, then moves them to archive files, " +
+            $"and deletes an archive file after about {RetentionService.ArchiveRetentionMonths} months, whatever this column says.";
     }
 
     private static List<CollectorSchedule> CloneScheduleList(IReadOnlyList<CollectorSchedule> source)

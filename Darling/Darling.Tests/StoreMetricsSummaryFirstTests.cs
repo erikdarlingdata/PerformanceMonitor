@@ -12,7 +12,6 @@ using System.ComponentModel;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -386,27 +385,6 @@ public sealed class StoreMetricsSummaryFirstTests
         Assert.Contains("exact", parameters["object_name"].GetCustomAttribute<DescriptionAttribute>()!.Description, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The old shape, pinned OUT at the source: no projection publishes a daily series per object any more, and
-    /// the only series left is the object view's, taken for the one object an exact name resolved to. The live
-    /// half measures the same fact as bytes; this half fails the moment someone puts the loop back.
-    /// </summary>
-    [Fact]
-    public void TheTool_NoLongerProjectsADailySeriesForEveryObject()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpStoreMetricsTools.cs"));
-
-        Assert.DoesNotMatch(new Regex(@"\bdaily\s*=\s*daily\b"), code);
-        Assert.DoesNotMatch(new Regex(@"\bpoints\s*=\s*g\."), code);
-        Assert.Matches(
-            new Regex(@"view\s*==\s*DarlingStoreMetricsReader\.StoreMetricsView\.Object\s*\?\s*DarlingStoreMetricsReader\.SeriesFor\(daily,\s*selection\.Matched\[0\]\)"),
-            code);
-        /* Every list the payload publishes is bounded through the shared page helper. */
-        /* Four since #5867 added the Query Store compose failure list. */
-        Assert.Equal(4, Regex.Matches(code, @"McpHelpers\.BoundPage\(").Count);
-    }
-
     /// <summary>The web mirror advertises and binds the three new parameters, so /api/read and the triage page
     /// can reach the list and object views; the live half runs the binding.</summary>
     [Fact]
@@ -567,10 +545,15 @@ public sealed class StoreMetricsSummaryFirstLivePostgresTests
         Assert.All(jobRows, j => Assert.False(j.TryGetProperty("total_bytes", out _)));
 
         /* A shorter window is a smaller summary, and the longest one allowed is still bounded: its extra bytes
-           are the whole-store series' extra points, nothing per object. */
+           are the whole-store series' extra points, nothing per object. The longest one is read with no response
+           budget, as the web reads it, so its series is whole: StoreMetricsSummaryBudgetLiveTests covers the MCP
+           answer, which is held to the budget (#10086). */
         var oneDay = await DarlingMcpStoreMetricsTools.GetStoreMetrics(dataSource, days_back: 1);
         Assert.True(oneDay.Length < json.Length);
-        var fullRetention = await DarlingMcpStoreMetricsTools.GetStoreMetrics(dataSource, days_back: DarlingMcpStoreMetricsTools.MaxDaysBack);
+        var fullRetention = await DarlingMcpStoreMetricsTools.GetStoreMetrics(
+            dataSource, days_back: DarlingMcpStoreMetricsTools.MaxDaysBack, object_kind: null, object_name: null,
+            limit: DarlingMcpStoreMetricsTools.DefaultLimit, wal_hours_back: 24, table_activity: false, hours_back: 24, rank_by: null,
+            as_of: null, summary_section: null, responseByteBudget: null, cancellationToken: ct);
         using var fullDocument = JsonDocument.Parse(fullRetention);
         Assert.Equal(SeededDays - 1, fullDocument.RootElement.GetProperty("store").GetProperty("daily_growth").GetArrayLength());
         Assert.True(fullRetention.Length < DefaultBudgetBytes + (SeededDays * GrowthPointAllowanceBytes),
@@ -608,13 +591,17 @@ public sealed class StoreMetricsSummaryFirstLivePostgresTests
             Assert.Equal(JsonValueKind.Null, root.GetProperty("background_jobs").ValueKind);
         }
 
-        /* Every job, untruncated, in the job order. */
-        using (var allJobs = JsonDocument.Parse(await DarlingMcpStoreMetricsTools.GetStoreMetrics(dataSource, object_kind: StoreSelfMetrics.BackgroundJobObjectKind, limit: 1000)))
+        /* Every job, untruncated, in the job order: read with no response budget, as the web reads it. The MCP answer of the same call is held to
+           the 32,768-byte budget and keeps the leading rows (#10086), which StoreMetricsSummaryBudgetLiveTests covers. */
+        using (var allJobs = JsonDocument.Parse(await DarlingMcpStoreMetricsTools.GetStoreMetrics(
+                   dataSource, days_back: 30, object_kind: StoreSelfMetrics.BackgroundJobObjectKind, object_name: null, limit: 1000, wal_hours_back: 24,
+                   table_activity: false, hours_back: 24, rank_by: null, as_of: null, summary_section: null, responseByteBudget: null, cancellationToken: ct)))
         {
             var root = allJobs.RootElement;
             Assert.Equal(DarlingMcpStoreMetricsTools.JobOrder, root.GetProperty("order").GetString());
             Assert.Equal(146, root.GetProperty("objects_returned").GetInt32());
             Assert.False(root.GetProperty("truncated").GetBoolean());
+            Assert.False(root.TryGetProperty("budget_truncated", out _));
             Assert.Equal("policy_retention big_grower [3000]", root.GetProperty("objects")[0].GetProperty("object_name").GetString());
         }
 

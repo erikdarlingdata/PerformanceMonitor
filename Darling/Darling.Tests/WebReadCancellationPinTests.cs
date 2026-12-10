@@ -54,7 +54,7 @@ public sealed class WebReadCancellationPinTests
     /// <summary>
     /// An <see cref="HttpContext"/> whose request is already aborted, carrying query values for the few
     /// required text parameters (<c>get_query_trend</c>'s <c>query_hash</c> / <c>database_name</c>, and
-    /// <c>get_wait_trend</c>'s <c>wait_type</c>, <c>get_alert_details</c>'s alert key, <c>get_overview_baselines</c>'s window start, <c>get_plan_force_precheck</c>'s <c>plan_id</c>) so a dispatch entry with a synchronous "is this parameter
+    /// <c>get_wait_trend</c>'s <c>wait_type</c>, <c>get_alert_details</c>'s alert key, <c>get_overview_baselines</c>'s window start, <c>get_plan_force_precheck</c>'s <c>plan_id</c>, <c>find_hotspots</c>'s <c>area</c>, <c>analyze_window</c>'s <c>area</c> / <c>start_utc</c> / <c>end_utc</c>) so a dispatch entry with a synchronous "is this parameter
     /// present" gate still reaches its store call instead of returning a missing-parameter envelope with
     /// nothing cancelled.
     /// </summary>
@@ -63,7 +63,7 @@ public sealed class WebReadCancellationPinTests
         /* #7644 get_overview_baselines refuses a window_start older than 30 days (or in the future) before any read, so
            a fixed calendar date goes stale: the start is a day back from now, a valid request that reaches the store call. */
         var context = new DefaultHttpContext();
-        context.Request.QueryString = new QueryString("?kind=query_hash&query_hash=deadbeef&database_name=probe&counter_name=x&wait_type=CXPACKET&metric=total_waits&query_id=1&plan_id=1&sql_handle=0x01&collection_time=2026-01-01T00:00:00.000000Z&window_start=" + DateTime.UtcNow.AddDays(-1).ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ", System.Globalization.CultureInfo.InvariantCulture) + "&session_id=1&event_time=2026-01-01T00:00:00.000000Z&blocked_spid=1&blocking_spid=2&deadlock_time=2026-01-01T00:00:00.000000Z&server_id=1&metric_name=x&alert_time=2026-01-01T00:00:00Z");
+        context.Request.QueryString = new QueryString("?kind=query_hash&query_hash=deadbeef&database_name=probe&counter_name=x&wait_type=CXPACKET&metric=total_waits&query_id=1&plan_id=1&sql_handle=0x01&collection_time=2026-01-01T00:00:00.000000Z&window_start=" + DateTime.UtcNow.AddDays(-1).ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ", System.Globalization.CultureInfo.InvariantCulture) + "&session_id=1&event_time=2026-01-01T00:00:00.000000Z&blocked_spid=1&blocking_spid=2&deadlock_time=2026-01-01T00:00:00.000000Z&server_id=1&metric_name=x&alert_time=2026-01-01T00:00:00Z&area=tempdb&start_utc=2026-01-01T00:00:00Z&end_utc=2026-01-01T01:00:00Z");
         context.RequestAborted = new CancellationToken(canceled: true);
         return context;
     }

@@ -122,6 +122,20 @@ public interface IAlertEngineSettings
     /// </summary>
     bool MemoryDumpsEnabled => true;
 
+    /// <summary>
+    /// The Severe Error alert (#8890). Default OFF, like the other alerts that can fire on upgrade: it pages on each new <c>error_reported</c> event of
+    /// severity 20 or higher, or error 823 / 824, that the system_health collector stored. A default interface member, so a host that predates the alert
+    /// keeps compiling and gets it off.
+    /// </summary>
+    bool SevereErrorEnabled => false;
+
+    /// <summary>
+    /// The Wait Pile-up alert (#10153). Default OFF, like the other alerts that can fire on upgrade: it pages when many active requests wait on the same
+    /// wait type in every <c>query_snapshots</c> collection over <see cref="WaitPileupWindowMinutes"/>. Required, not a default member (CONTRIBUTING, two-store
+    /// parity): a host that does not implement it fails to build instead of quietly running without the alert.
+    /// </summary>
+    bool WaitPileupEnabled { get; }
+
     /* Thresholds. */
 
     /// <summary>Fire when the selected CPU metric (see <see cref="CpuAlertMode"/>) is at/above this %.</summary>
@@ -190,6 +204,24 @@ public interface IAlertEngineSettings
     int RunnableQueueCriticalPerScheduler { get; }
 
     /// <summary>
+    /// Wait Pile-up Warning bar (#10153): Warning when one wait type held at least this many active requests in every collection of the window.
+    /// Shipped default <see cref="WaitPileupEvaluator.DefaultWarningRequests"/> (10). Both stores apply <see cref="WaitPileupEvaluator.ClampBars"/>
+    /// on read. Required, like <see cref="WaitPileupEnabled"/>.
+    /// </summary>
+    int WaitPileupWarningRequests { get; }
+
+    /// <summary>
+    /// Wait Pile-up Critical bar (#10153). Shipped default <see cref="WaitPileupEvaluator.DefaultCriticalRequests"/> (20). Never below the Warning bar.
+    /// </summary>
+    int WaitPileupCriticalRequests { get; }
+
+    /// <summary>
+    /// Wait Pile-up window (#10153): how many minutes of collections the pile-up has to last. Shipped default
+    /// <see cref="WaitPileupEvaluator.DefaultWindowMinutes"/> (5), clamped by <see cref="WaitPileupEvaluator.ClampWindow"/>.
+    /// </summary>
+    int WaitPileupWindowMinutes { get; }
+
+    /// <summary>
     /// Client Timeouts Warning FLOOR (#5640, #5736): fire Warning when attentions (client cancels and timeouts) per minute, averaged over
     /// the covered span, are at/above max(this floor, <see cref="ClientTimeoutsWarningMultiple"/> x the server's baseline). Shipped default
     /// <see cref="AttentionEvaluator.DefaultWarningPerMinute"/> (10). Both stores apply <see cref="AttentionEvaluator.ClampBars"/> on read: at least 1,
@@ -230,7 +262,7 @@ public interface IAlertEngineSettings
     /// <summary>Exclude WAITFOR / BROKER_RECEIVE_WAITFOR sessions (default true).</summary>
     bool LongRunningQueryExcludeWaitFor { get; }
 
-    /// <summary>Exclude BACKUPTHREAD / BACKUPIO sessions (default true).</summary>
+    /// <summary>Exclude backups (default true): requests whose command or statement is BACKUP or RESTORE, and the BACKUPTHREAD and BACKUPIO waits.</summary>
     bool LongRunningQueryExcludeBackups { get; }
 
     /// <summary>Exclude XE_LIVE_TARGET_TVF sessions (default true).</summary>
@@ -376,6 +408,11 @@ public interface IAlertEngineSettings
 
     /// <summary>Fire when a running job exceeds this multiple of its historical average duration.</summary>
     int LongRunningJobMultiplier { get; }
+
+    /// <summary>#10165: also fire when a running job has run at least this many minutes and has at least one successful run in the last 30 days
+    /// (an average above zero), whatever its multiple of its average. 0 turns the limit off. A job with no successful history, such as a polling
+    /// loop that never ends, is never caught by it.</summary>
+    int LongRunningJobMaxMinutes { get; }
 
     /// <summary>How many minutes back to look for failed Agent job runs.</summary>
     int FailedJobLookbackMinutes { get; }

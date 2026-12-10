@@ -148,12 +148,11 @@ public class AuroraOnlySqlIsGatedTests
     }
 
     /// <summary>
-    /// The two PAIRED files must actually branch. An entry claiming a vanilla alternative while the code
+    /// A PAIRED file must actually branch (PgStatementText.cs is covered by PgStatementTextSourceTests). An entry claiming a vanilla alternative while the code
     /// has none would be worse than no entry: it records a decision that was never implemented.
     /// </summary>
     [Theory]
     [InlineData("PgStatementStatsCollector.cs")]
-    [InlineData("PgStatementText.cs")]
     public void APairedFileReallyReadsTheVanillaViewToo(string fileName)
     {
         var path = FilesNamingAuroraSurfaces().Single(f => string.Equals(Path.GetFileName(f), fileName, StringComparison.OrdinalIgnoreCase));

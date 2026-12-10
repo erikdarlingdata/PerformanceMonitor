@@ -455,4 +455,149 @@ INSERT INTO collect.query_store_hash_daily_built (day, server_id, pair_count, se
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
         }
     }
+
+    private const string DayRowsTable = "collect.query_store_hash_daily";
+
+    private const string DayLedgerTable = "collect.query_store_hash_daily_built";
+
+    private static string DayWhere(DateTime day) => $"day = TIMESTAMP '{At(day)}'";
+
+    private static string DayOf(DateTime day, int server) => DayWhere(day) + $" AND server_id = {server}";
+
+    /// <summary>The row versions (<c>xmin</c>, sorted) of the rows a predicate matches: equal before and after means the build wrote none of them.</summary>
+    private static Task<string> XminsAsync(NpgsqlConnection connection, string table, string where, CancellationToken ct) =>
+        ComposeStampLiveSupport.TextAsync(connection, $"SELECT COALESCE(string_agg(xmin::text, ',' ORDER BY xmin::text::bigint), '') FROM {table} WHERE {where}", ct);
+
+    /// <summary>The rows a statement after <paramref name="boundary"/> wrote: <c>xmin</c> is larger than the transaction id the boundary read.</summary>
+    private static Task<long> RewrittenAsync(NpgsqlConnection connection, string table, string where, long boundary, CancellationToken ct) =>
+        CountAsync(connection, $"SELECT count(*) FROM {table} WHERE {where} AND xmin::text::bigint > {boundary.ToString(CultureInfo.InvariantCulture)}", ct);
+
+    private static Task<long> BoundaryAsync(NpgsqlConnection connection, CancellationToken ct) => CountAsync(connection, "SELECT txid_current() & 4294967295", ct);
+
+    private static async Task<List<(string Table, string Where, string Xmins)>> VersionsAsync(NpgsqlConnection connection, DateTime day, int[] servers, CancellationToken ct)
+    {
+        var versions = new List<(string Table, string Where, string Xmins)>();
+        foreach (var server in servers)
+        {
+            foreach (var table in new[] { DayRowsTable, DayLedgerTable })
+            {
+                versions.Add((table, DayOf(day, server), await XminsAsync(connection, table, DayOf(day, server), ct)));
+            }
+        }
+
+        return versions;
+    }
+
+    private static async Task AssertNotWrittenAsync(NpgsqlConnection connection, List<(string Table, string Where, string Xmins)> versions, CancellationToken ct)
+    {
+        foreach (var (table, where, xmins) in versions)
+        {
+            Assert.NotEqual(string.Empty, xmins);
+            Assert.Equal(xmins, await XminsAsync(connection, table, where, ct));
+        }
+    }
+
+    /// <summary>#10221: a day rebuild writes the day rows and the ledger row of the servers whose ledger fingerprint changed and no other.</summary>
+    [Fact]
+    public async Task ADayRebuild_WritesOnlyTheServersWhoseHourlyRowsChanged_AndTheDayEqualsAFromScratchBuild()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ComposeStampLiveSupport.BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source, hourNow) = await ArrangeAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            var day = FullDay();
+            var servers = new[] { 1, 2, 3 };
+            Assert.Equal(Expect(day, 1, 2, 3), await ValidAsync(connection, servers, day, day.AddDays(1), ct));
+            Assert.Equal(6, await CountAsync(connection, $"SELECT count(*) FROM {DayRowsTable} WHERE {DayOf(day, 2)}", ct));
+
+            /* A rebuild with nothing changed writes nothing and says so. */
+            var everyServer = await VersionsAsync(connection, day, servers, ct);
+            var idle = await QueryStoreHashDaily.BuildDayAsync(connection, day, Clock(hourNow), ct);
+            await AssertNotWrittenAsync(connection, everyServer, ct);
+            Assert.Equal(new QueryStoreHashDaily.DayBuilt(0, 0, 0, 0, 3), idle);
+
+            /* One late row for server 2 in one hour of the day, the hour rebuilt: only server 2's fingerprint moved. */
+            await ComposeStampLiveSupport.InsertRowAsync(connection, 2, day.AddHours(5).AddMinutes(30), 930001, ct);
+            Assert.NotNull(await QueryStoreComposeStamp.BuildHourAsync(connection, day.AddHours(5), Clock(hourNow), ct));
+            Assert.Equal(Expect(day, 1, 3), await ValidAsync(connection, servers, day, day.AddDays(1), ct));
+            var untouched = await VersionsAsync(connection, day, new[] { 1, 3 }, ct);
+            var boundary = await BoundaryAsync(connection, ct);
+            var changed = await QueryStoreHashDaily.BuildDayAsync(connection, day, Clock(hourNow), ct);
+
+            await AssertNotWrittenAsync(connection, untouched, ct);
+            Assert.Equal(7, await CountAsync(connection, $"SELECT count(*) FROM {DayRowsTable} WHERE {DayOf(day, 2)}", ct));
+            Assert.Equal(7, await RewrittenAsync(connection, DayRowsTable, DayOf(day, 2), boundary, ct));
+            Assert.Equal(1, await RewrittenAsync(connection, DayLedgerTable, DayOf(day, 2), boundary, ct));
+            Assert.Equal(new QueryStoreHashDaily.DayBuilt(7, 1, 6, 0, 2), changed);
+            Assert.Equal(Expect(day, 1, 2, 3), await ValidAsync(connection, servers, day, day.AddDays(1), ct));
+            Assert.Equal(0, await MismatchesAsync(connection, day, FromHourly(day), ct));
+            Assert.Equal(0, await MismatchesAsync(connection, day, FromWide(day), ct));
+            Assert.Equal(1, await CountAsync(connection, $"SELECT count(*) FROM {DayRowsTable} WHERE {DayWhere(day)} AND query_hash = 'hashX'", ct));
+
+            /* From scratch: with the day rows and the ledger rows gone, the same statement builds every server and the day is the same day. */
+            var content = $"SELECT md5(COALESCE(string_agg(t::text, '|' ORDER BY t::text), '')) FROM {DayRowsTable} AS t WHERE {DayWhere(day)}";
+            var fingerprints = $"SELECT COALESCE(string_agg(server_id || ':' || pair_count || ':' || seq_sum, '|' ORDER BY server_id), '') FROM {DayLedgerTable} WHERE {DayWhere(day)}";
+            var contentBefore = await ComposeStampLiveSupport.TextAsync(connection, content, ct);
+            var fingerprintsBefore = await ComposeStampLiveSupport.TextAsync(connection, fingerprints, ct);
+            await ExecAsync(connection, $"DELETE FROM {DayRowsTable} WHERE {DayWhere(day)}", ct);
+            await ExecAsync(connection, $"DELETE FROM {DayLedgerTable} WHERE {DayWhere(day)}", ct);
+            var fromScratch = await QueryStoreHashDaily.BuildDayAsync(connection, day, Clock(hourNow), ct);
+            Assert.Equal(contentBefore, await ComposeStampLiveSupport.TextAsync(connection, content, ct));
+            Assert.Equal(fingerprintsBefore, await ComposeStampLiveSupport.TextAsync(connection, fingerprints, ct));
+            Assert.Equal(new QueryStoreHashDaily.DayBuilt(19, 3, 0, 0, 0), fromScratch);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await source.DisposeAsync();
+            await connection.DisposeAsync();
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+            await scratch.DisposeAsync();
+        }
+    }
+
+    /// <summary>#10221: a server with a stale pair in the day loses its day rows and its ledger row and nothing of the other servers is written; its hour and the day rebuild bring it back.</summary>
+    [Fact]
+    public async Task AServerWithAStalePairInTheDay_LosesItsDayRowsAndLedgerRow_WithoutWritingTheOtherServers_UntilItsHourAndTheDayAreRebuilt()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ComposeStampLiveSupport.BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source, hourNow) = await ArrangeAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            var day = FullDay();
+            var servers = new[] { 1, 2, 3 };
+            await ComposeStampLiveSupport.InsertRowAsync(connection, 3, day.AddHours(7).AddMinutes(30), 930002, ct);
+            Assert.Equal(Expect(day, 1, 2), await ValidAsync(connection, servers, day, day.AddDays(1), ct));
+            Assert.Equal(6, await CountAsync(connection, $"SELECT count(*) FROM {DayRowsTable} WHERE {DayOf(day, 3)}", ct));
+            var others = await VersionsAsync(connection, day, new[] { 1, 2 }, ct);
+
+            var gone = await QueryStoreHashDaily.BuildDayAsync(connection, day, Clock(hourNow), ct);
+            await AssertNotWrittenAsync(connection, others, ct);
+            Assert.Equal(0, await CountAsync(connection, $"SELECT count(*) FROM {DayRowsTable} WHERE {DayOf(day, 3)}", ct));
+            Assert.Equal(0, await CountAsync(connection, $"SELECT count(*) FROM {DayLedgerTable} WHERE {DayOf(day, 3)}", ct));
+            Assert.Equal(Expect(day, 1, 2), await ValidAsync(connection, servers, day, day.AddDays(1), ct));
+            Assert.Equal(new QueryStoreHashDaily.DayBuilt(0, 0, 6, 1, 2), gone);
+
+            /* The hour rebuild covers server 3 alone and the day rebuild adds only it back. */
+            Assert.NotNull(await QueryStoreComposeStamp.BuildHourAsync(connection, day.AddHours(7), Clock(hourNow), ct));
+            var back = await QueryStoreHashDaily.BuildDayAsync(connection, day, Clock(hourNow), ct);
+            await AssertNotWrittenAsync(connection, others, ct);
+            Assert.Equal(new QueryStoreHashDaily.DayBuilt(7, 1, 0, 0, 2), back);
+            Assert.Equal(Expect(day, 1, 2, 3), await ValidAsync(connection, servers, day, day.AddDays(1), ct));
+            Assert.Equal(0, await MismatchesAsync(connection, day, FromHourly(day), ct));
+            Assert.Equal(0, await MismatchesAsync(connection, day, FromWide(day), ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await source.DisposeAsync();
+            await connection.DisposeAsync();
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+            await scratch.DisposeAsync();
+        }
+    }
 }

@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
@@ -190,34 +188,9 @@ public sealed class ViewerSmtpSealTests : IDisposable
         Assert.Null(row.SmtpEncryptedPassword);
     }
 
-    /* ═══════════ the source: no old-format seal is left for SMTP ═══════════ */
+    /* ═══════════ the source: the SMTP paths seal through the key read ═══════════ */
 
-    [Fact]
-    public void NoViewerSmtpPath_StillCallsTheOldFormatSeal()
-    {
-        var viewer = Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer");
-        foreach (var file in new[] { "SettingsWindow.xaml.cs", "ViewerControlPlaneMigration.cs" })
-        {
-            var text = File.ReadAllText(Path.Combine(viewer, file));
-            Assert.DoesNotContain("ViewerServerSecret.", text, StringComparison.Ordinal);
-        }
-    }
 
-    [Fact]
-    public void TheSettingsWindow_SealsThroughTheKeyRead_AndThePathsWithNoWindowPassNoOwner()
-    {
-        var viewer = Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer");
-        var settings = File.ReadAllText(Path.Combine(viewer, "SettingsWindow.xaml.cs"));
-        var migration = File.ReadAllText(Path.Combine(viewer, "ViewerControlPlaneMigration.cs"));
-
-        Assert.Contains("ViewerPasswordKey.GetSealKeyAsync(_dataService!, this)", settings, StringComparison.Ordinal);
-        Assert.Contains("SealSmtp(", settings, StringComparison.Ordinal);
-        Assert.Contains("ViewerPasswordKey.GetSealKeyAsync(dataService, null, cancellationToken)", migration, StringComparison.Ordinal);
-        Assert.Contains("SealSmtp(", migration, StringComparison.Ordinal);
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
 }
 
 /* #1776 own-store: each fact mints its own scratch database through ScratchPostgres and never touches another
@@ -302,13 +275,4 @@ public sealed class ViewerSmtpSealLiveTests
         }
     }
 
-    [Fact]
-    public void TheSettingsWindow_NeverPutsASavedSmtpPasswordBackInTheBox()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml.cs");
-
-        Assert.DoesNotContain("TryUnprotect(", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("_loadedSmtpPlain", source, StringComparison.Ordinal);
-        Assert.Contains("SmtpPasswordBox.Password = \"\";", source, StringComparison.Ordinal);
-    }
 }

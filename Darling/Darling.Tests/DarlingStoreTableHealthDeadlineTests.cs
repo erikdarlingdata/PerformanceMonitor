@@ -94,7 +94,11 @@ public sealed class DarlingStoreTableHealthDeadlineTests
         var ct = TestContext.Current.CancellationToken;
 
         await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
-        await using var tripping = TrippingSource(scratch.ConnectionString);
+        /* #10664: a blocked source, not a 1 ms limit. Each store read is several statements, and the size pass holds the ones that finished for 15 seconds
+           (DarlingStoreTableHealthReader.SizePassLifetime), so under a 1 ms limit a statement that happens to finish inside it stays held, and the five reads
+           below each need fewer statements to win. At random the last of them got through and the tool answered with data. A statement blocked on pg_class never finishes. */
+        await using var blocked = new BlockedSource(scratch.ConnectionString);
+        var tripping = blocked.Source;
 
         var tables = await Assert.ThrowsAsync<StoreTableHealthTimeoutException>(() => DarlingStoreTableHealthReader.GetAsync(tripping, ct));
         AssertReadsAsATimeout(tables.Message);

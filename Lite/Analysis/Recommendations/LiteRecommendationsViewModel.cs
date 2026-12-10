@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Services;
@@ -69,35 +70,30 @@ public sealed class LiteRecommendationCardViewModel
     public LiteRecommendationCardViewModel(LiteRecommendationItem item, ServerClock? serverClock = null)
     {
         Item = item ?? throw new ArgumentNullException(nameof(item));
-        _serverClock = serverClock ?? ServerClock.Utc;
+        /* #10486: the card text is the shared core's, the same one the Darling Viewer's card wraps. */
+        Core = new RecommendationCardCore(
+            (RecommendationSeverityBand)item.Severity, RecommendationTitleText.Readable(item.Title), item.Database,
+            item.AdviceText, item.CopyPasteSql, item.NotPagedReason, item.ServerName, item.WindowStartUtc, item.WindowEndUtc,
+            serverClock);
     }
-
-    private readonly ServerClock _serverClock;
 
     /// <summary>The underlying advise-only recommendation row.</summary>
     public LiteRecommendationItem Item { get; }
+
+    /// <summary>The shared card text (#10486).</summary>
+    internal RecommendationCardCore Core { get; }
 
     /// <summary>The three-band severity (drives the badge glyph + colour).</summary>
     public LiteRecommendationSeverity Severity => Item.Severity;
 
     /// <summary>Short uppercase severity label for the badge, e.g. "CRITICAL".</summary>
-    public string SeverityLabel => Item.Severity switch
-    {
-        LiteRecommendationSeverity.Critical => "CRITICAL",
-        LiteRecommendationSeverity.Warning => "WARNING",
-        _ => "INFO"
-    };
+    public string SeverityLabel => Core.SeverityLabel;
 
     /// <summary>A glyph for the badge (Segoe MDL2 Assets code point) per severity.</summary>
-    public string SeverityGlyph => Item.Severity switch
-    {
-        LiteRecommendationSeverity.Critical => "", // error / critical
-        LiteRecommendationSeverity.Warning => "",  // warning triangle
-        _ => ""                                      // info
-    };
+    public string SeverityGlyph => Core.SeverityGlyph;
 
     /// <summary>The card heading: the finding's headline, or its fact token read as words (<see cref="RecommendationTitleText"/>).</summary>
-    public string Title => RecommendationTitleText.Readable(Item.Title);
+    public string Title => Core.Title;
 
     /// <summary>#6159: false when the section's header already carries this card's title, so the title is read once.</summary>
     public bool ShowTitle { get; internal set; } = true;
@@ -106,40 +102,37 @@ public sealed class LiteRecommendationCardViewModel
     /// The affected database wrapped in brackets for display, or empty for a server-scoped
     /// finding (so the database line collapses).
     /// </summary>
-    public string DatabaseBracketed =>
-        string.IsNullOrEmpty(Item.Database) ? string.Empty : $"[{Item.Database}]";
+    public string DatabaseBracketed => Core.DatabaseBracketed;
 
     /// <summary>Whether a database line should be shown at all.</summary>
-    public bool HasDatabase => !string.IsNullOrEmpty(Item.Database);
+    public bool HasDatabase => Core.HasDatabase;
 
     /// <summary>The operator-facing advice prose.</summary>
-    public string? AdviceText => Item.AdviceText;
+    public string? AdviceText => Core.AdviceText;
 
     /// <summary>Whether there is advice prose to render.</summary>
-    public bool HasAdvice => !string.IsNullOrEmpty(Item.AdviceText);
+    public bool HasAdvice => Core.HasAdvice;
 
-    /// <summary>#3712: the "not paged" line — the gate's reason this finding was kept off email, the webhooks
+    /// <summary>#3712: the "Not paged" line, the gate's reason this finding was kept off email, the webhooks
     /// and the tray, prefixed so the line reads as a status rather than as more advice.</summary>
-    public string NotPagedText => string.IsNullOrEmpty(Item.NotPagedReason)
-        ? string.Empty
-        : "Not paged: " + Item.NotPagedReason;
+    public string NotPagedText => Core.NotPagedText;
 
     /// <summary>Whether the not-paged line should be shown (a delivered finding, or one below the notify
     /// floor, has nothing to say here).</summary>
-    public bool ShowNotPaged => !string.IsNullOrEmpty(Item.NotPagedReason);
+    public bool ShowNotPaged => Core.ShowNotPaged;
 
     /// <summary>The copy-paste-ready fix T-SQL, if any.</summary>
-    public string? CopyPasteSql => Item.CopyPasteSql;
+    public string? CopyPasteSql => Core.CopyPasteSql;
 
     // ---- affordance model (advise-only) -----------------------------------
 
     /// <summary>
-    /// Whether the "Copy fix" button is shown — only when a derivable copy-paste statement exists.
+    /// Whether the "Copy fix" button is shown: only when a derivable copy-paste statement exists.
     /// </summary>
-    public bool ShowCopyFix => !string.IsNullOrEmpty(Item.CopyPasteSql);
+    public bool ShowCopyFix => Core.ShowCopyFix;
 
     /// <summary>
-    /// Whether the "Ask AI" (copy MCP prompt) button is shown. Shown for every card — Lite exposes
+    /// Whether the "Ask AI" (copy MCP prompt) button is shown. Shown for every card: Lite exposes
     /// the same MCP investigation tools as the Dashboard, so any finding can be handed to AI.
     /// </summary>
     public bool ShowAskAi => true;
@@ -152,35 +145,14 @@ public sealed class LiteRecommendationCardViewModel
     /// offset the server's clock had at that instant (#4766), so a finding from before a daylight saving change
     /// reads right.
     /// </summary>
-    public string AskAiPrompt
-    {
-        get
-        {
-            var (from, to) = ServerLocalWindow();
-            return LiteRecommendationsViewModel.BuildAskAiPrompt(Item.ServerName, Title, from, to);
-        }
-    }
+    public string AskAiPrompt => Core.AskAiPrompt;
 
     /// <summary>
-    /// The finding window converted to the monitored server's local time, each end on its own instant's offset,
-    /// with a sensible fallback when the producer carried no window (the last two hours, ending now).
-    /// </summary>
-    private (DateTime From, DateTime To) ServerLocalWindow()
-    {
-        if (Item.WindowStartUtc is { } su && Item.WindowEndUtc is { } eu)
-            return (_serverClock.ToServerLocal(su), _serverClock.ToServerLocal(eu));
-
-        return FallbackWindow(_serverClock, DateTime.UtcNow);
-    }
-
-    /// <summary>
-    /// The window of a finding that carries none: the two hours before <paramref name="utcNow"/>, each end shown
-    /// on <paramref name="serverClock"/> (#4766). The two hours are real hours. Taking the server's "now" and
-    /// subtracting two hours from that wall-clock time spans one real hour too few across a spring-forward change
-    /// (and starts at a local time that never happened) and one real hour too many across a fall-back change.
+    /// The window of a finding that carries none, the shared <see cref="RecommendationAskAiPrompt.FallbackWindow"/>: the two hours
+    /// before <paramref name="utcNow"/>, each end shown on <paramref name="serverClock"/> (#4766).
     /// </summary>
     internal static (DateTime From, DateTime To) FallbackWindow(ServerClock serverClock, DateTime utcNow)
-        => (serverClock.ToServerLocal(utcNow.AddHours(-2)), serverClock.ToServerLocal(utcNow));
+        => RecommendationAskAiPrompt.FallbackWindow(serverClock, utcNow);
 }
 
 /// <summary>
@@ -289,10 +261,8 @@ public sealed class LiteRecommendationsViewModel
         WindowEmptyMessage = windowEmptyMessage;
     }
 
-    /// <summary>The default insufficient-data prose when the engine supplied none.</summary>
-    public const string DefaultInsufficientDataMessage =
-        "Collecting data: recommendations appear after the engine has at least 24 hours of history. " +
-        "Keep the collector running and check back later.";
+    /// <summary>The default insufficient-data prose when the engine supplied none, the Viewer's too (#10486).</summary>
+    public const string DefaultInsufficientDataMessage = RecommendationCardCore.DefaultInsufficientDataMessage;
 
     /// <summary>Builds the loading-state view-model (no data yet, read in flight).</summary>
     public static LiteRecommendationsViewModel Loading() =>
@@ -306,19 +276,17 @@ public sealed class LiteRecommendationsViewModel
         new(
             Array.Empty<LiteRecommendationSectionViewModel>(),
             LiteRecommendationsState.InsufficientData,
-            string.IsNullOrWhiteSpace(engineMessage) ? DefaultInsufficientDataMessage : engineMessage!);
+            RecommendationCardCore.InsufficientDataText(engineMessage));
 
-    /// <summary>The default window-empty prose when the engine supplied no message.</summary>
-    public const string DefaultWindowEmptyMessage =
-        "Nothing was collected in this analysis window, so nothing was measured: this is not an all-clear.";
+    /// <summary>The default window-empty prose when the engine supplied no message, the Viewer's too (#10486).</summary>
+    public const string DefaultWindowEmptyMessage = RecommendationCardCore.DefaultWindowEmptyMessage;
 
     /// <summary>
     /// Appended to every window-empty message so the operator lands on the surface that diagnoses a
     /// dead collector — the viewer's rendering of the same pointer the MCP <c>analyze_server</c> tool
     /// appends (<c>get_collection_health</c> there, the in-app tab here).
     /// </summary>
-    public const string WindowEmptyCollectionHealthPointer =
-        "Check the Collection Health tab to see when collectors last succeeded.";
+    public const string WindowEmptyCollectionHealthPointer = RecommendationCardCore.WindowEmptyCollectionHealthPointer;
 
     /// <summary>
     /// Builds the window-empty-state view-model (#3524/#3551) from the engine's
@@ -331,8 +299,7 @@ public sealed class LiteRecommendationsViewModel
             Array.Empty<LiteRecommendationSectionViewModel>(),
             LiteRecommendationsState.WindowEmpty,
             string.Empty,
-            (string.IsNullOrWhiteSpace(engineMessage) ? DefaultWindowEmptyMessage : engineMessage!) +
-            " " + WindowEmptyCollectionHealthPointer);
+            RecommendationCardCore.WindowEmptyText(engineMessage));
 
     /// <summary>
     /// The clock one server's cards convert on (#4766): the server's own clock once one has been collected
@@ -419,15 +386,7 @@ public sealed class LiteRecommendationsViewModel
         foreach (var card in cards)
             card.ShowTitle = card.Title != primary.Title; // the section header already names the primary (#6159)
         var severity = primary.Severity;
-        var label = severity switch
-        {
-            LiteRecommendationSeverity.Critical => "CRITICAL",
-            LiteRecommendationSeverity.Warning => "WARNING",
-            _ => "INFO"
-        };
-        var header = cards.Count > 1
-            ? $"{primary.Title} · {cards.Count} findings · {label}"
-            : $"{primary.Title} · {label}";
+        var header = RecommendationCardCore.IncidentHeader(primary.Title, cards.Count, (RecommendationSeverityBand)severity);
         return new LiteRecommendationSectionViewModel(
             severity, cards, expanded: severity != LiteRecommendationSeverity.Info, header);
     }

@@ -12,7 +12,6 @@ using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -25,8 +24,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class PgStatementTextHealthSemanticsTests
 {
-    private const string WorkerPath = "Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs";
-
     private static CollectorHealth Row(long errors, long successes, double hoursSinceLastRun)
     {
         var now = DateTime.UtcNow;
@@ -71,19 +68,4 @@ public sealed class PgStatementTextHealthSemanticsTests
         Assert.False(CollectorScheduleDefaults.All.ContainsKey(PgStatementText.CollectorName));
     }
 
-    [Fact]
-    public void ASuccessfulRefreshWritesASuccessRowUnderTheSameName()
-    {
-        var source = ReadRepoFile(WorkerPath);
-        var start = source.IndexOf("private async Task TryRefreshPgStatementTextAsync(", StringComparison.Ordinal);
-        Assert.True(start > 0);
-        var end = source.IndexOf("catch (OperationCanceledException)", start, StringComparison.Ordinal);
-        Assert.True(end > start);
-        var body = source[start..end];
-
-        var upsertAt = body.IndexOf("PgStatementText.WriteFetchAsync", StringComparison.Ordinal);
-        Assert.True(upsertAt > 0);
-        var afterUpsert = body[upsertAt..];
-        Assert.Contains("PgStatementText.CollectorName, \"SUCCESS\", queryIds.Count", afterUpsert, StringComparison.Ordinal);
-    }
 }

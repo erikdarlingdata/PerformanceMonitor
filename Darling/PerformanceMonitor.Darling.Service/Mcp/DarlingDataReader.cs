@@ -310,12 +310,13 @@ internal static partial class DarlingDataReader
     /// a miss. <paramref name="VcoreCount"/> is the vCore count the collector parses from an Azure SQL Database's
     /// service objective (null off Azure SQL Database, and for a DTU-model objective or an elastic pool, which name no vCores) — what
     /// the database is given there, where <paramref name="CpuCount"/> is the schedulers it can see (possibly more than its vCores) and
-    /// the memory, socket, cores-per-socket and hyperthread figures beside it describe the HOST.</summary>
+    /// the memory, socket, cores-per-socket and hyperthread figures beside it describe the HOST. <paramref name="SqlServerStartTime"/> is the instance start in the
+    /// server's LOCAL wall clock (#11197), null where the engine did not report it; <c>get_server_properties</c> moves it to UTC with the offset and zone above.</summary>
     public sealed record ServerPropertiesReadRow(
         DateTime CollectionTime, string Edition, string ProductVersion, string ProductLevel, string? ProductUpdateLevel,
         int EngineEdition, int CpuCount, int HyperthreadRatio, long PhysicalMemoryMb, int SocketCount, int CoresPerSocket,
         bool IsHadrEnabled, bool IsClustered, string? EnterpriseFeatures, string? ServiceObjective,
-        int? UtcOffsetMinutes = null, string? TimeZoneId = null, int? VcoreCount = null);
+        int? UtcOffsetMinutes = null, string? TimeZoneId = null, int? VcoreCount = null, DateTime? SqlServerStartTime = null);
 
     /* ─────────────────────────── CPU ─────────────────────────── */
 
@@ -1055,7 +1056,8 @@ internal static partial class DarlingDataReader
             holder_log_bytes_used,
             log_truncation_holdup_reason,
             log_total_mb,
-            log_reuse_wait_desc
+            log_reuse_wait_desc,
+            log_used_percent
         FROM v_tempdb_stats
         WHERE server_id = $1
         AND   collection_time > $2
@@ -1088,7 +1090,112 @@ internal static partial class DarlingDataReader
             reader.IsDBNull(5) ? null : reader.GetInt64(5),
             reader.IsDBNull(6) ? null : reader.GetString(6),
             reader.IsDBNull(7) ? null : Convert.ToDouble(reader.GetValue(7)),
-            reader.IsDBNull(8) ? null : reader.GetString(8));
+            reader.IsDBNull(8) ? null : reader.GetString(8),
+            reader.IsDBNull(9) ? null : Convert.ToDouble(reader.GetValue(9)));
+    }
+
+    /// <summary>
+    /// The worst tempdb log-pressure sample inside the window (#10350, #10369), gated by the #9247 predicate so
+    /// a reusable log with no holder (Log Reuse Wait NOTHING, no captured holder) never invents noise. An unknown
+    /// (NULL) wait is not reusable, the same as <c>AlertEngine.IsTempDbLogReusableWithNoHolder</c> judges it, so a
+    /// no-holder row at the holder floor with a NULL wait still counts. Ranks by <c>log_used_percent DESC</c> FIRST so a
+    /// 97 percent spike with no holder columns is the peak and a 60 percent row with a holder cannot hide it, then a
+    /// captured holder, <c>holder_log_bytes_used DESC, collection_time DESC</c>. $1 server_id, $2/$3 the window (naive UTC).
+    /// </summary>
+    public static readonly string TempDbPeakLogHolderSql = $$"""
+        SELECT
+            collection_time,
+            holder_session_id,
+            holder_login_name,
+            holder_program_name,
+            holder_begin_time,
+            holder_log_bytes_used,
+            log_truncation_holdup_reason,
+            log_total_mb,
+            log_reuse_wait_desc,
+            log_used_percent
+        FROM v_tempdb_stats
+        WHERE server_id = $1
+        AND   collection_time > $2
+        AND   collection_time <= $3
+        AND (
+            holder_session_id IS NOT NULL
+            OR holder_begin_time IS NOT NULL
+            OR holder_log_bytes_used IS NOT NULL
+            OR (log_used_percent >= {{TempDbLogHolderLine.MinLogUsedPercent}} AND UPPER(TRIM(COALESCE(log_reuse_wait_desc, ''))) <> 'NOTHING')
+        )
+        ORDER BY
+            COALESCE(log_used_percent, -1) DESC,
+            CASE WHEN holder_session_id IS NOT NULL OR holder_begin_time IS NOT NULL OR holder_log_bytes_used IS NOT NULL THEN 0 ELSE 1 END,
+            COALESCE(holder_log_bytes_used, -1) DESC,
+            collection_time DESC
+        LIMIT 1
+        """;
+
+    /// <summary>
+    /// The worst row that carries a captured holder inside the window (#10369), the second result beside
+    /// <see cref="TempDbPeakLogHolderSql"/>: when the peak is a spike with no holder columns, this is the row that names who held the log.
+    /// Ranks by <c>log_used_percent DESC, holder_log_bytes_used DESC, collection_time DESC</c>. $1 server_id, $2/$3 the window (naive UTC).
+    /// </summary>
+    public const string TempDbWorstHolderSql = """
+        SELECT
+            collection_time,
+            holder_session_id,
+            holder_login_name,
+            holder_program_name,
+            holder_begin_time,
+            holder_log_bytes_used,
+            log_truncation_holdup_reason,
+            log_total_mb,
+            log_reuse_wait_desc,
+            log_used_percent
+        FROM v_tempdb_stats
+        WHERE server_id = $1
+        AND   collection_time > $2
+        AND   collection_time <= $3
+        AND (holder_session_id IS NOT NULL OR holder_begin_time IS NOT NULL OR holder_log_bytes_used IS NOT NULL)
+        ORDER BY
+            COALESCE(log_used_percent, -1) DESC,
+            COALESCE(holder_log_bytes_used, -1) DESC,
+            collection_time DESC
+        LIMIT 1
+        """;
+
+    /// <summary>Runs <see cref="TempDbPeakLogHolderSql"/>; null when the window saw no log pressure or holder.</summary>
+    public static Task<TempDbLogHolder?> GetPeakTempDbLogHolderAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        ReadTempDbLogRowAsync(postgres, TempDbPeakLogHolderSql, serverId, startUtc, endUtc, cancellationToken);
+
+    /// <summary>Runs <see cref="TempDbWorstHolderSql"/>; null when no collection in the window carried a holder.</summary>
+    public static Task<TempDbLogHolder?> GetWorstTempDbLogHolderAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        ReadTempDbLogRowAsync(postgres, TempDbWorstHolderSql, serverId, startUtc, endUtc, cancellationToken);
+
+    private static async Task<TempDbLogHolder?> ReadTempDbLogRowAsync(
+        NpgsqlDataSource postgres, string sql, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand(sql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        AddInt(command, serverId);
+        AddTimestamp(command, startUtc);
+        AddTimestamp(command, endUtc);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        return new TempDbLogHolder(
+            DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
+            reader.IsDBNull(1) ? null : reader.GetInt32(1),
+            reader.IsDBNull(2) ? null : reader.GetString(2),
+            reader.IsDBNull(3) ? null : reader.GetString(3),
+            reader.IsDBNull(4) ? null : DateTime.SpecifyKind(reader.GetDateTime(4), DateTimeKind.Utc),
+            reader.IsDBNull(5) ? null : reader.GetInt64(5),
+            reader.IsDBNull(6) ? null : reader.GetString(6),
+            reader.IsDBNull(7) ? null : Convert.ToDouble(reader.GetValue(7)),
+            reader.IsDBNull(8) ? null : reader.GetString(8),
+            reader.IsDBNull(9) ? null : Convert.ToDouble(reader.GetValue(9)));
     }
 
     /* ─────────────────────────── perfmon ─────────────────────────── */
@@ -1777,19 +1884,24 @@ internal static partial class DarlingDataReader
     /// <c>$CEIL$</c> becomes <c>AND f.bucket &lt; $8</c> or nothing. <c>$IOSUMS$</c> (#5329) is the three reads/writes
     /// sums on <c>query_stats_io_hourly</c> and typed NULLs on the stitched relation. <c>min_dop</c> and host-object grouping need columns only raw carries, so
     /// a read that sets either never reaches this const (it is forced to raw) and it takes no $6, $7 or $8.
+    /// <para>#10111: every sum in the ranking pass is added as double precision, as <c>ViewerDataService.BuildTopQueriesHourlySql</c>'s are
+    /// (the rollup's sum columns are numeric, and a wide window groups hundreds of thousands of keys, so the numeric states made the
+    /// aggregate's rows wide enough to spill). A double holds every whole number to 2^53 exactly, so a total at or under it equals the numeric
+    /// sum's, and the casts back to bigint keep the page's column types. The reader passes <c>floatSums: true</c> to
+    /// <see cref="TopRankings.Apply"/> and <see cref="TopRankings.HourlyIoFloatSums"/> for the same reason.</para>
     /// </summary>
     public static readonly string TopQueriesHourlySql = $"""
         WITH ranked AS MATERIALIZED (
             SELECT
                 database_name,
                 query_hash,
-                CAST(SUM(execution_count_sum) AS bigint) AS total_executions,
-                CAST(SUM(worker_time_sum) AS bigint) AS total_cpu_us,
-                CAST(SUM(elapsed_time_sum) AS bigint) AS total_elapsed_us,
+                CAST(SUM(CAST(execution_count_sum AS double precision)) AS bigint) AS total_executions,
+                CAST(SUM(CAST(worker_time_sum AS double precision)) AS bigint) AS total_cpu_us,
+                CAST(SUM(CAST(elapsed_time_sum AS double precision)) AS bigint) AS total_elapsed_us,
                 MAX(sql_handle) AS sql_handle,
                 $IOSUMS$,
                 $RANK$ AS rank_metric,
-                SUM(worker_time_sum) AS rank_cpu
+                SUM(CAST(worker_time_sum AS double precision)) AS rank_cpu
             FROM $FROM$
             WHERE server_id = $1
             AND   bucket >= $2
@@ -1798,7 +1910,7 @@ internal static partial class DarlingDataReader
            {DatabaseFilter.ExcludeClause("database_name", 7)}
             /*TAG:hash:query_hash*/
             GROUP BY database_name, query_hash
-            HAVING (SUM(execution_count_sum) > 0 OR SUM(elapsed_time_sum) > 0)
+            HAVING (SUM(CAST(execution_count_sum AS double precision)) > 0 OR SUM(CAST(elapsed_time_sum AS double precision)) > 0)
             ORDER BY rank_metric DESC NULLS LAST, rank_cpu DESC NULLS LAST, database_name, query_hash
             /* #5313: $6 is the candidate limit (top plus five on the first round, larger when the WAITFOR trim left
                the page short) - see TopQueriesSql. The final LIMIT stays $4. */
@@ -1976,6 +2088,20 @@ internal static partial class DarlingDataReader
         => coverage.HourlyEndCeiling(legacy, startUtc);
 
     /// <summary>
+    /// #10226: the hourly relation a ranked top-queries read names, for the splice (<see cref="RollupCoverage.StitchedRelationSql"/>), the ceiling
+    /// (<see cref="RollupCoverage.HourlyEndCeiling"/>) and the first-bucket probe (<see cref="RollupCoverage.GetHourlyFirstBucketAsync"/>) alike: the io hourly
+    /// on the io route; otherwise the io hourly where the interval hourly alone serves the window and the io hourly reaches as far back into it
+    /// (<see cref="RollupCoverage.IoServedHourlyFor"/>); otherwise the legacy hourly, whose stitch is unchanged. The io hourly holds the interval hourly's
+    /// buckets and columns, so the rows and the page are the same whichever is named, and the ceiling and first bucket are the named relation's own.
+    /// </summary>
+    internal static string TopQueriesHourlyRelation(RollupCoverage coverage, bool io, DateTime startUtc) =>
+        io ? TimescaleSupport.QueryStatsIoHourlyView : coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, startUtc);
+
+    /// <summary><see cref="TopQueriesHourlyRelation"/> for the top-procedures read.</summary>
+    internal static string TopProceduresHourlyRelation(RollupCoverage coverage, bool io, DateTime startUtc) =>
+        io ? TimescaleSupport.ProcedureStatsIoHourlyView : coverage.IoServedHourlyFor(TimescaleSupport.ProcedureStatsHourlyView, startUtc);
+
+    /// <summary>
     /// The top-N groups by CPU, ranked over the population that passes every filter. <paramref name="minMaxDop"/>
     /// is the lifetime <c>max_dop</c> floor a group must reach to be ranked at all (#3541 A13): 0 for no
     /// parallelism filter, 2 for <c>parallel_only</c>, the caller's <c>min_dop</c> otherwise — see
@@ -2111,7 +2237,7 @@ internal static partial class DarlingDataReader
         Debug.Assert(!(tier == RetentionTier.Hourly && (minMaxDop > 0 || rollUpByHostObject)));
         if (tier == RetentionTier.Hourly)
         {
-            var ceiling = HourlyEndCeiling(coverage, ioRoute ? TimescaleSupport.QueryStatsIoHourlyView : TimescaleSupport.QueryStatsHourlyView, startUtc);
+            var ceiling = HourlyEndCeiling(coverage, TopQueriesHourlyRelation(coverage, ioRoute, startUtc), startUtc);
             var (hourlyRows, firstBucket) = await GetTopQueriesByCpuHourlyAsync(postgres, coverage, serverId, startUtc, endUtc, top, databases, ceiling, ranking, ioRoute, tags, cancellationToken);
             return new TopQueriesReadResult(hourlyRows, RetentionTier.Hourly, HourlyFirstBucket: firstBucket, HourlyCeiling: ceiling, IoRoute: ioRoute);
         }
@@ -2273,19 +2399,25 @@ internal static partial class DarlingDataReader
         int top, DatabaseFilter databases, DateTime? ceiling, TopRanking ranking, bool io, QueryTagFilter? tags, CancellationToken cancellationToken)
     {
         /* #5329: the io route names collect.query_stats_io_hourly itself — one relation, no successor, no stitch — and
-           selects the three sums; every other read splices the stitched relation as before and projects typed NULLs. */
-        var fromClause = coverage.StitchedRelationSql(
-            io ? TimescaleSupport.QueryStatsIoHourlyView : TimescaleSupport.QueryStatsHourlyView,
-            "f", startUtc, RollupCoverage.StitchTier.Hourly);
-        var sql = TopRankings.Apply(TopQueriesHourlySql, ranking, hourly: true, io: io)
+           selects the three sums; every other read splices the stitched relation as before and projects typed NULLs.
+           #10226: a read that is not on the io route names the io hourly too where the interval hourly alone serves the window and the io
+           hourly reaches as far back into it (TopQueriesHourlyRelation); its columns stay the stitched shape's. */
+        var relation = TopQueriesHourlyRelation(coverage, io, startUtc);
+        /* #10226: the io route can start before the io hourly's floor (it is taken where the io hourly reaches further back than raw), and the
+           stitch below that floor reads the frozen interval hourly, which has no I/O sums. The io route reads the io hourly alone and discloses
+           its first bucket. */
+        var fromClause = io
+            ? $"collect.{relation} AS f"
+            : coverage.StitchedRelationSql(relation, "f", startUtc, RollupCoverage.StitchTier.Hourly);
+        var sql = TopRankings.Apply(TopQueriesHourlySql, ranking, hourly: true, io: io, floatSums: true)
             .Replace(TopQueriesHourlyFromPlaceholder, fromClause, StringComparison.Ordinal)
-            .Replace(TopQueriesHourlyIoSumsPlaceholder, io ? TopRankings.HourlyIoSums : TopRankings.HourlyNoIoSums, StringComparison.Ordinal)
+            .Replace(TopQueriesHourlyIoSumsPlaceholder, io ? TopRankings.HourlyIoFloatSums : TopRankings.HourlyNoIoSums, StringComparison.Ordinal)
             .Replace(CeilingPlaceholder, ceiling is null ? "" : CeilingClause(8), StringComparison.Ordinal);
         sql = QueryTagReadJoin.Apply(sql, serverId, tags);
 
         var firstBucketTask = coverage.GetHourlyFirstBucketAsync(
-            postgres, io ? TimescaleSupport.QueryStatsIoHourlyView : TimescaleSupport.QueryStatsHourlyView,
-            serverId, startUtc, endUtc, ceiling, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            postgres, relation,
+            serverId, startUtc, endUtc, ceiling, McpCommandDeadlines.ReadSeconds, cancellationToken, alone: io);
         List<TopQueryRow> rows;
         try
         {
@@ -2295,7 +2427,11 @@ internal static partial class DarlingDataReader
         {
             var page = new List<TopQueryRow>();
             var candidateCount = 0;
-            await using var command = postgres.CreateCommand(sql);
+            /* #10111: the planner over-counts the rows through the Gather on a wide window and keeps a serial plan, so the read runs in a
+               short transaction at a lower parallel_tuple_cost (never lower than the store's own, and work_mem is left alone). One per
+               round, on the connection the read uses, ended after the reader closes. */
+            await using var parallelScope = await CollectionHealthRollupSupport.OpenParallelTupleCostReadAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            await using var command = parallelScope.CreateCommand(sql);
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             AddWindow(command, serverId, startUtc, endUtc);
             AddInt(command, top);
@@ -2796,7 +2932,7 @@ internal static partial class DarlingDataReader
 
         if (tier == RetentionTier.Hourly)
         {
-            var ceiling = HourlyEndCeiling(coverage, ioRoute ? TimescaleSupport.ProcedureStatsIoHourlyView : TimescaleSupport.ProcedureStatsHourlyView, startUtc);
+            var ceiling = HourlyEndCeiling(coverage, TopProceduresHourlyRelation(coverage, ioRoute, startUtc), startUtc);
             var (hourlyRows, firstBucket) = await GetTopProceduresByCpuHourlyAsync(postgres, coverage, serverId, startUtc, endUtc, top, databases, ceiling, ranking, ioRoute, tags, cancellationToken);
             return new TopProceduresReadResult(hourlyRows, RetentionTier.Hourly, firstBucket, ceiling, IoRoute: ioRoute);
         }
@@ -2810,7 +2946,7 @@ internal static partial class DarlingDataReader
            the rollup sums the same deltas under the same interval filter. A winner that holds two object types (the rollup ranks
            without object_type) reads the raw statement instead, so the page is the raw page. */
         var mid = tier == RetentionTier.Raw ? PlanProceduresHourlyMid(rollups, coverage, ranking, startUtc, endUtc) : null;
-        if (mid is not null && await ProceduresMidHasNoHoleAsync(postgres, mid, cancellationToken))
+        if (mid is not null && await ProceduresMidHasNoHoleAsync(postgres, serverId, mid, cancellationToken))
         {
             var (chosenSql, seekFrom) = await ChooseProceduresMidSqlAsync(postgres, ranking, mid, DateTime.UtcNow, cancellationToken);
             var midSql = QueryTagReadJoin.Apply(chosenSql, serverId, tags);
@@ -2855,20 +2991,36 @@ internal static partial class DarlingDataReader
     /// <summary>
     /// #9147: the rollup mid of a raw top-procedures window, or null to read raw alone. The mid is the whole hours that start after
     /// <paramref name="startUtc"/> (a bucket stamped at the window's start would hold a row the raw bound excludes) and end at or
-    /// before both <paramref name="endUtc"/> and the rollup's materialization ceiling. Only the interval-honest successor serves it:
+    /// before both <paramref name="endUtc"/> and the rollup's materialization ceiling. Only the interval-honest successor serves it,
+    /// or its io hourly sibling where that reaches as far back into the mid (<see cref="RollupCoverage.IoHourlyFor"/>, #10226):
     /// the legacy rollup keeps the first-collection rows raw leaves out, so a stitch that names it, or a successor floor after the
     /// mid's start, reads raw. Reads has no column in that rollup, so a reads ranking reads raw as before.
     /// </summary>
     internal static HourlyMid? PlanProceduresHourlyMid(RollupAvailability rollups, RollupCoverage coverage, TopRanking ranking, DateTime startUtc, DateTime endUtc)
     {
-        const string view = TimescaleSupport.ProcedureStatsIntervalHourlyView;
-        if (ranking == TopRanking.Reads || !rollups.ProcedureGrainIntervalHourly
-            || coverage.FloorOf(view) is not DateTime floor || coverage.CeilingOf(view) is not DateTime ceiling)
+        const string interval = TimescaleSupport.ProcedureStatsIntervalHourlyView;
+        if (ranking == TopRanking.Reads || !rollups.ProcedureGrainIntervalHourly)
         {
             return null;
         }
 
         var midStart = new DateTime(startUtc.Year, startUtc.Month, startUtc.Day, startUtc.Hour, 0, 0, DateTimeKind.Unspecified).AddHours(1);
+
+        /* #10226: the io hourly holds the same buckets and the same columns as the interval view, so the mid reads it where it reaches as far
+           back into the mid as the interval view does. Its floor, its ceiling and its hole scan are its own. */
+        var view = coverage.IoHourlyFor(interval, midStart);
+        if (coverage.FloorOf(view) is not DateTime floor || coverage.CeilingOf(view) is not DateTime ceiling)
+        {
+            return null;
+        }
+
+        /* #10226: a mid on the frozen interval hourly ends at the freeze while its io hourly holds the hours after it, so raw reads the window alone
+           rather than a mid that stops at the freeze. */
+        if (coverage.FrozenBehindIo(view))
+        {
+            return null;
+        }
+
         var limit = endUtc < ceiling ? endUtc : ceiling;
         var midEnd = new DateTime(limit.Year, limit.Month, limit.Day, limit.Hour, 0, 0, DateTimeKind.Unspecified);
         if (floor > midStart || midEnd - midStart < MinHourlyMid)
@@ -2877,15 +3029,16 @@ internal static partial class DarlingDataReader
         }
 
         var relation = coverage.StitchedRelationSql(TimescaleSupport.ProcedureStatsHourlyView, "f", midStart, RollupCoverage.StitchTier.Hourly);
-        return string.Equals(relation, $"collect.{view} AS f", StringComparison.Ordinal)
-            ? new HourlyMid(relation, view, midStart, midEnd)
+        return string.Equals(relation, $"collect.{interval} AS f", StringComparison.Ordinal)
+            ? new HourlyMid($"collect.{view} AS f", view, midStart, midEnd)
             : null;
     }
 
-    /// <summary>#9147: true when every whole hour of the mid that raw holds rows for has a rollup bucket: the repair pass's own hole
-    /// scan, as the fleet summary's daily mid checks its days (#8570). A hole (a refresh that never ran over an hour raw holds)
-    /// would drop that hour's work, so the read takes raw instead.</summary>
-    private static async Task<bool> ProceduresMidHasNoHoleAsync(NpgsqlDataSource postgres, HourlyMid mid, CancellationToken cancellationToken)
+    /// <summary>#9147: true when every whole hour of the mid where raw holds rows of this server has rollup rows of this server. A hole
+    /// (a refresh that never ran over an hour raw holds, or a materialization lost for this server) would drop that hour's work, so
+    /// the read takes raw instead. #10563: the check is bound to the server the read ranks (<see cref="TimescaleSupport.ServerHoleFreeThroughAsync"/>):
+    /// the store-wide scan reads every server's rows of each hour through the (server_id, collection_time) index.</summary>
+    private static async Task<bool> ProceduresMidHasNoHoleAsync(NpgsqlDataSource postgres, int serverId, HourlyMid mid, CancellationToken cancellationToken)
     {
         var targets = TimescaleSupport.RollupCoverageProbeTargets.Where(t => string.Equals(t.View, mid.View, StringComparison.Ordinal)).ToArray();
         if (targets.Length != 1)
@@ -2894,8 +3047,8 @@ internal static partial class DarlingDataReader
         }
 
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
-        return await TimescaleSupport.HoleFreeThroughAsync(
-            connection, targets[0],("collect", mid.View), mid.MidStart, mid.MidEnd, Array.Empty<(DateTime Start, DateTime End)>(), cancellationToken);
+        return await TimescaleSupport.ServerHoleFreeThroughAsync(
+            connection, targets[0], ("collect", mid.View), serverId, mid.MidStart, mid.MidEnd, cancellationToken);
     }
 
     /// <summary>Runs a top-procedures statement (<see cref="TopProceduresSql"/>, or the mid route's) and reads its rows. The mid's
@@ -2975,10 +3128,15 @@ internal static partial class DarlingDataReader
         int top, DatabaseFilter databases, DateTime? ceiling, TopRanking ranking, bool io, QueryTagFilter? tags, CancellationToken cancellationToken)
     {
         /* #5329: the io route names collect.procedure_stats_io_hourly itself (one relation, no successor, no stitch) and
-           selects the three sums; every other read splices the stitched relation as before and projects typed NULLs. */
-        var fromClause = coverage.StitchedRelationSql(
-            io ? TimescaleSupport.ProcedureStatsIoHourlyView : TimescaleSupport.ProcedureStatsHourlyView,
-            "f", startUtc, RollupCoverage.StitchTier.Hourly);
+           selects the three sums; every other read splices the stitched relation as before and projects typed NULLs.
+           #10226: a read that is not on the io route names the io hourly too where the interval hourly alone serves the window and the io
+           hourly reaches as far back into it (TopProceduresHourlyRelation); its columns stay the stitched shape's. */
+        var relation = TopProceduresHourlyRelation(coverage, io, startUtc);
+        /* #10226: the io route reads the io hourly alone, the way the queries arm does: a stitch below its floor reads the frozen interval
+           hourly, which has no I/O sums. */
+        var fromClause = io
+            ? $"collect.{relation} AS f"
+            : coverage.StitchedRelationSql(relation, "f", startUtc, RollupCoverage.StitchTier.Hourly);
         var sql = TopRankings.Apply(TopProceduresHourlySql, ranking, hourly: true, io: io)
             .Replace(TopProceduresHourlyFromPlaceholder, fromClause, StringComparison.Ordinal)
             .Replace(TopProceduresHourlyIoSumsPlaceholder, io ? TopRankings.HourlyIoSums : TopRankings.HourlyNoIoSums, StringComparison.Ordinal)
@@ -2986,8 +3144,8 @@ internal static partial class DarlingDataReader
         sql = QueryTagReadJoin.Apply(sql, serverId, tags);
 
         var firstBucketTask = coverage.GetHourlyFirstBucketAsync(
-            postgres, io ? TimescaleSupport.ProcedureStatsIoHourlyView : TimescaleSupport.ProcedureStatsHourlyView,
-            serverId, startUtc, endUtc, ceiling, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            postgres, relation,
+            serverId, startUtc, endUtc, ceiling, McpCommandDeadlines.ReadSeconds, cancellationToken, alone: io);
         var rows = new List<TopProcedureRow>();
         try
         {
@@ -3192,11 +3350,14 @@ internal static partial class DarlingDataReader
     /// carries the indentation it renders with inside the top read, which interpolates it at its literal's left margin.
     /// $2/$3 window (naive UTC), $5 databases (NULL = all). The window is the half-open range <c>[$2, $3)</c> by the interval's
     /// start: the interval that starts at $3 belongs to the next window, so back-to-back windows share no interval.
+    /// #10959: the collection-time floor is the hour of slack plus the skew <see cref="QueryStoreClockAhead.ApplyAsync"/> set in the read's
+    /// transaction, so a monitored server whose clock runs ahead keeps the rows it collected before their interval started. With no skew set it
+    /// is the hour alone.
     /// </summary>
     private const string QueryStoreTopRawWindowSql = $$"""
             AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} >= $2
             AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} < $3
-            AND   collection_time >= $2 - {{QueryStoreIntervalWide.CollectionFloorSlackSql}}
+            AND   collection_time >= $2 - {{QueryStoreClockAhead.CollectionFloorSql}}
             AND   collection_time <= $3 + {{QueryStoreIntervalWide.CollectionCeilingSql}}
             AND   ($5::text[] IS NULL OR database_name = ANY($5))
         """;
@@ -3234,7 +3395,7 @@ internal static partial class DarlingDataReader
     /// this read walked all of the server's rows. <c>first_execution_time</c> is a key column of that unique key, so
     /// <c>first_execution_time &gt;= $2 - </c><see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> filters its
     /// entries before the heap, and it drops no row: every stored row has
-    /// <c>first_execution_time &gt; collection_time - (IntervalSpanMargin + MaxCatchup)</c>, and
+    /// <c>first_execution_time &gt; collection_time - (IntervalSpanMargin + MaxCatchup + MaxLookBack)</c>, and
     /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> is that bound plus an hour (the argument is in
     /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>'s summary). A static readonly rather than a const
     /// because the interval literal is derived from that TimeSpan; <c>$$"""</c> keeps <c>$1</c> literal.</para>
@@ -3262,8 +3423,13 @@ internal static partial class DarlingDataReader
         ),
         """;
 
-    /// <summary>The select list both arms of <see cref="QueryStoreTopTableSplitPrefix"/> project: every column, and the literal <c>rn</c> of <see cref="QueryStoreTopTablePrefix"/>.</summary>
-    private const string QueryStoreTopTableSplitSelect = "*, 1 AS rn";
+    /// <summary>The select list both arms of <see cref="QueryStoreTopTableSplitPrefix"/> project: the columns <c>ranked</c>
+    /// (<see cref="QueryStoreTopRankedHead"/>, with the self-statement and tag slots) reads from <c>deduped</c>, and the literal <c>rn</c> of
+    /// <see cref="QueryStoreTopTablePrefix"/> (#10417). Naming them keeps the query text and the other wide columns out of the UNION ALL and the
+    /// CTE. The WHERE of each arm reads its own columns whatever this list holds.</summary>
+    private const string QueryStoreTopTableSplitSelect =
+        "database_name, query_id, plan_id, query_hash, execution_type_desc, module_name, replica_role, execution_count, avg_duration_us, "
+        + "avg_cpu_time_us, avg_logical_io_reads, avg_logical_io_writes, avg_physical_io_reads, avg_rowcount, last_execution_time, query_plan_hash, 1 AS rn";
 
     /// <summary>The predicates both arms repeat: the database list ($5) and the execution outcome ($6).</summary>
     private const string QueryStoreTopTableSplitTrailing =
@@ -3350,11 +3516,38 @@ internal static partial class DarlingDataReader
 
         """;
 
-    /// <summary>The outer read from <c>page AS (</c> down: the text lateral, the WAITFOR self-exclusion,
+    /// <summary><see cref="QueryStoreTopTail"/> for the interval-start-hour read (#10929, <see cref="QueryStoreTopStartHours.BuildSql"/>), which shares it.</summary>
+    internal const string QueryStoreTopTailSql = QueryStoreTopTail;
+
+    /// <summary>The outer read from <c>txt AS</c> (#10417) down: the batch text lookup, the WAITFOR self-exclusion,
     /// the final <c>ORDER BY</c> and <c>LIMIT $4</c>. It reads only <c>ranked</c>'s column list, so
     /// <see cref="QueryStoreTopSuffix"/> (the raw and the interval-table reads) and <see cref="QueryStoreTopDailyTableSql"/>
     /// (the daily-summary read) share this one text and cannot drift apart below <c>ranked</c>.</summary>
     private const string QueryStoreTopTail = $$"""
+        /* #10417: the text of every candidate key, resolved once for the whole set, not once for each row the page reaches.
+           txt is the collect.query_store_text row by key (one row per query_id, where the collector lands text once the separate fetch
+           is on), and fb is the newest inline text collected inside the read's own window ($2 through $3) for the keys txt has none for,
+           which is where text lived before the cutover. Both are MATERIALIZED so each runs once. A key with neither stays NULL. */
+        txt AS MATERIALIZED (
+            SELECT k.database_name, k.query_id, x.query_sql_text AS t1
+            FROM (SELECT DISTINCT database_name, query_id FROM ranked) AS k
+            LEFT JOIN query_store_text AS x
+                   ON x.server_id = $1
+                  AND x.database_name = k.database_name
+                  AND x.query_id = k.query_id
+        ),
+        fb AS MATERIALIZED (
+            SELECT DISTINCT ON (s.database_name, s.query_id) s.database_name, s.query_id, s.query_text
+            FROM query_store_stats AS s
+            WHERE s.server_id = $1
+            /* #5420: bounded to the read's own window ($2 through $3, the same bound the fact rows above were read with). A query whose
+               only inline text is older than the window shows none, as a query with no text at all does. Twins the Viewer's tail. */
+            AND   s.collection_time > $2
+            AND   s.collection_time <= $3
+            AND   s.query_text IS NOT NULL
+            AND   (s.database_name, s.query_id) IN (SELECT database_name, query_id FROM txt WHERE t1 IS NULL)
+            ORDER BY s.database_name, s.query_id, s.collection_time DESC, s.collection_id DESC
+        ),
         page AS (
         SELECT
             p.database_name,
@@ -3376,30 +3569,28 @@ internal static partial class DarlingDataReader
             p.replica_role,
             ROW_NUMBER() OVER (ORDER BY p.sort_cost DESC, p.database_name, p.query_id, p.plan_id, p.query_hash, p.execution_type_desc, p.replica_role) AS page_ord
         FROM (
-            /* #5815: the candidates are sorted BEFORE the text lateral and the page keeps that order, so the
-               LIMIT $4 below stops the lateral at the row that fills the page. The old shape filtered every
-               candidate, sorted, then numbered the rows, which looked up the text of all of them; a single run
-               at the fill's final candidate limit (TopFill.FinalCandidates) would have multiplied that. The order
-               is page_ord's own, so the rows, their order and page_ord are what they were for every candidate
-               limit. sort_cost is the page_ord sort expression, projected so the outer ORDER BY matches the
-               inner sort and the planner adds no second sort above the lateral. */
+            /* #5815: the candidates are sorted BEFORE the text join and the page keeps that order, so the LIMIT $4 below stops at the
+               row that fills the page. The order is page_ord's
+               own, so the rows, their order and page_ord are the same for every candidate limit. sort_cost is the page_ord sort
+               expression, projected so the outer ORDER BY matches the inner sort and the planner adds no second sort above the join. */
             SELECT r.*, t.query_text
             FROM (
                 SELECT k.*, k.total_executions * k.avg_duration_ms AS sort_cost
                 FROM ranked AS k
                 ORDER BY k.total_executions * k.avg_duration_ms DESC, k.database_name, k.query_id, k.plan_id, k.query_hash, k.execution_type_desc, k.replica_role
             ) AS r
-            /* #2150: resolve the text inside the lateral so the projection and the WAITFOR and self-statement tests
-               below all read one t.query_text. First arm is collect.query_store_text (one row per
-               query_id, where the collector lands text once the separate fetch is on); second arm is the
-               newest inline query_text, which is where text lived before the cutover and is what keeps
-               existing history readable. OFFSET 0 keeps the lookup a subquery of its own, run once for each
-               candidate the LIMIT reaches. Without it the planner copies the lookup into the projection and into
-               each text test, and runs every copy. */
-            LEFT JOIN LATERAL (
-        {{QueryStoreTopTextLookupSql}}
-            OFFSET 0
-            ) AS t ON TRUE
+            /* #2150, #10417: the text is resolved in one place so the projection and the WAITFOR and self-statement tests below all read
+               one t.query_text: the query_store_text row first, else the newest inline text (txt and fb above). A key with a NULL
+               database or query id matches nothing in either, so its text is NULL. */
+            LEFT JOIN (
+                SELECT txt.database_name, txt.query_id, COALESCE(txt.t1, fb.query_text) AS query_text
+                FROM txt
+                LEFT JOIN fb
+                       ON fb.database_name = txt.database_name
+                      AND fb.query_id = txt.query_id
+            ) AS t
+                   ON t.database_name = r.database_name
+                  AND t.query_id = r.query_id
             /* #6665: the monitor's own statement is left out here too, before the LIMIT, by the shared read-side predicate
                (QueryStoreSelfStatement): on Darling its row is stored, because the collector's drop tests an inline text column
                that the separate text fetch leaves empty, and the marker is only in the text resolved above. */
@@ -3419,11 +3610,12 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary>
-    /// The text lookup inside <see cref="QueryStoreTopTail"/>'s lateral, keyed on <c>r</c> (database, query id): the
-    /// <c>query_store_text</c> row by key, else the newest inline text collected inside <c>$2</c> through <c>$3</c>. Shared
-    /// with <see cref="QueryStoreWindowProbeTextTestSql"/>, so the existence probe resolves each statement's text as the top
-    /// read does. Each line carries the indentation it renders with inside the tail, which interpolates it at its literal's
-    /// left margin.
+    /// The text lookup of one key, keyed on <c>r</c> (database, query id): the <c>query_store_text</c> row by key, else the newest
+    /// inline text collected inside <c>$2</c> through <c>$3</c>. Used by <see cref="QueryStoreWindowProbeTextTestSql"/> alone:
+    /// <see cref="QueryStoreTopTail"/> resolves the same text for its whole candidate set with its <c>txt</c> and <c>fb</c> CTEs,
+    /// and the probe tests a few keys and stops at the first showable one, so it keeps the per-key lookup: a batch would read the text
+    /// of keys its EXISTS never reaches. The batch and this lookup return the same text for a key. Each line carries the indentation
+    /// it renders with inside the probe, which interpolates it at its literal's left margin.
     /// </summary>
     private const string QueryStoreTopTextLookupSql = $$"""
                 SELECT COALESCE(
@@ -3455,7 +3647,7 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary>
-    /// The two text tests over the lateral's <c>t.query_text</c>, shared by <see cref="QueryStoreTopTail"/> and
+    /// The two text tests over the text the tail resolves (its <c>t.query_text</c>), shared by <see cref="QueryStoreTopTail"/> and
     /// <see cref="QueryStoreWindowProbeTextTestSql"/>: a statement with no known text passes, one whose text starts with
     /// WAITFOR or carries the monitor's marker (<see cref="QueryStoreSelfStatement.NotSelfOfLateralText"/>) does not.
     /// Indented as <see cref="QueryStoreTopTextLookupSql"/> is.
@@ -3503,12 +3695,109 @@ internal static partial class DarlingDataReader
     /// <see cref="QueryStoreTopDailyTableSql"/>'s days, <c>[S, E)</c> of <c>query_store_top_daily</c>, as
     /// <see cref="QueryStoreTopDailyLeadingEdgeSql"/> is for the leading edge. $8 <c>S</c>, $9 <c>E</c>.
     /// </summary>
-    private const string QueryStoreTopDailyDaysSql = """
+    private const string QueryStoreTopDailyDaysSql = $"""
             FROM query_store_top_daily
             WHERE server_id = $1
-            AND   day >= $8::date
-            AND   day < $9::date
+            AND   {QueryStoreTopDailyDayRangeSql}
             AND   ($5::text[] IS NULL OR database_name = ANY($5))
+        """;
+
+    /// <summary>The days predicate of <see cref="QueryStoreTopDailyDaysSql"/>: the one range <c>[$8, $9)</c>. It is the form a span past
+    /// <see cref="QueryStoreTopDailyMaxDayArms"/> days keeps, and the text <see cref="WithDayArms"/> replaces.</summary>
+    internal const string QueryStoreTopDailyDayRangeSql = "day >= $8::date AND day < $9::date";
+
+    /// <summary>
+    /// The most whole days <see cref="WithDayArms"/> writes as one arm each: two months of day arms. A longer span keeps the one range,
+    /// because the OR arms are planned together and a span that long is read from the daily table by a plan the single range serves.
+    /// </summary>
+    internal const int QueryStoreTopDailyMaxDayArms = 62;
+
+    /// <summary>
+    /// The days predicate as one half-open range arm per whole day of <c>[$8, $9)</c>, <c>(day &gt;= $8 + i AND day &lt; $8 + i + 1)</c>.
+    /// PostgreSQL 18 folds <c>day = d1 OR day = d2</c> into <c>day = ANY(...)</c> and reads that with one plain index scan in index
+    /// order, which visits the heap pages of a wide unique index in key order and re-reads them. A range arm is not folded, so the planner
+    /// builds a bitmap OR of the arms' index scans and a single bitmap heap scan that reads the heap pages once, in page order. The
+    /// arms select the same rows as the one range for the span <c>[$8, $8 + dayCount)</c>. A <paramref name="dayCount"/> of 0 or past
+    /// <see cref="QueryStoreTopDailyMaxDayArms"/> leaves the statement as it is.
+    /// </summary>
+    internal static string WithDayArms(string sql, int dayCount)
+    {
+        if (dayCount < 1 || dayCount > QueryStoreTopDailyMaxDayArms)
+        {
+            return sql;
+        }
+
+        var arms = string.Join(" OR ", Enumerable.Range(0, dayCount).Select(i =>
+            string.Create(CultureInfo.InvariantCulture, $"day >= $8::date + {i} AND day < $8::date + {i + 1}")));
+        return sql.Replace(QueryStoreTopDailyDayRangeSql, "(" + arms + ")", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The ranking of <see cref="QueryStoreTopDailyTableSql"/>, in two steps over <c>parts</c> (#10102). A long window on a large Query
+    /// Store unions the part rows of far more keys than the answer keeps, which is the candidate limit ($10) of them.
+    /// <c>top_keys</c> groups every part row by the read's keys with the duration sum alone, which is all the rank reads,
+    /// and keeps the limit's keys in the rank's own order (the key columns break ties). <c>ranked</c> then reads <c>parts</c> again and
+    /// computes the answer's columns for the rows of those keys only, so the six other weighted sums, the execution total and the three
+    /// maxima are held for the limit's keys and not for every key of the window. The duration sum is the same exact <c>numeric</c> sum
+    /// in both steps, so the kept keys, their values and their order are those of a single aggregate over every key.
+    /// <para><b>The filters.</b> The module test ($7) is a row test (<c>module_name</c> is not a key), so both steps carry it. The
+    /// monitor's own statements (<see cref="QueryStoreSelfStatement.RankedPartsSlot"/>) and the tag filter test key columns
+    /// (database, query id and query hash), so every row of a key passes or fails together and the slots stand in <c>top_keys</c>
+    /// alone, ahead of its limit.</para>
+    /// <para><b>The key match.</b> A key column can be NULL and two NULLs are one group, so the match is
+    /// <c>IS NOT DISTINCT FROM</c> on every key column. That operator cannot be hashed, so the first test repeats the query id match
+    /// as an equality the planner can hash on. It is implied by the query id's own test and drops no row.</para>
+    /// <para><c>parts</c> is <c>NOT MATERIALIZED</c> because it is read twice: materialized, every part row would be written to a
+    /// work file before the first step. A call with a module is the exception (#10416, <see cref="QueryStoreTopModuleParts"/>): the module's
+    /// rows are few, so it materializes <c>parts</c> filtered to them and reads the arms once. <c>ranked</c> has no ORDER BY or LIMIT of its own: it holds at most the limit's keys, and the
+    /// tail orders them.</para>
+    /// </summary>
+    internal const string QueryStoreTopDailyRankedSql = """
+        top_keys AS (
+            SELECT database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role
+            FROM parts
+            WHERE ($7::text IS NULL OR module_name = $7)
+            /*SELFKEY:parts*/
+            /*TAG:hash:query_hash*/
+            GROUP BY database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role
+            ORDER BY CAST(SUM(duration_wsum) AS double precision) DESC, database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role
+            LIMIT $10
+        ),
+        ranked AS (
+            SELECT
+                database_name,
+                query_id,
+                plan_id,
+                query_hash,
+                execution_type_desc,
+                MAX(module_name) AS module_name,
+                replica_role,
+                CAST(SUM(ec) AS bigint) AS total_executions,
+                CAST(SUM(duration_wsum) AS double precision) / NULLIF(SUM(ec), 0) / 1000.0 AS avg_duration_ms,
+                CAST(SUM(cpu_wsum) AS double precision) / NULLIF(SUM(ec), 0) / 1000.0 AS avg_cpu_time_ms,
+                CAST(SUM(reads_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_logical_reads,
+                CAST(SUM(writes_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_logical_writes,
+                CAST(SUM(physical_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_physical_reads,
+                CAST(SUM(rowcount_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_rowcount,
+                MAX(last_execution_time) AS last_execution_time,
+                MAX(query_plan_hash) AS query_plan_hash
+            FROM parts
+            WHERE ($7::text IS NULL OR module_name = $7)
+            AND   EXISTS
+                  (
+                      SELECT 1
+                      FROM top_keys AS k
+                      WHERE COALESCE(k.query_id, -1) = COALESCE(parts.query_id, -1)
+                      AND   k.query_id IS NOT DISTINCT FROM parts.query_id
+                      AND   k.plan_id IS NOT DISTINCT FROM parts.plan_id
+                      AND   k.database_name IS NOT DISTINCT FROM parts.database_name
+                      AND   k.query_hash IS NOT DISTINCT FROM parts.query_hash
+                      AND   k.execution_type_desc IS NOT DISTINCT FROM parts.execution_type_desc
+                      AND   k.replica_role IS NOT DISTINCT FROM parts.replica_role
+                  )
+            GROUP BY database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role
+        ),
+
         """;
 
     /// <summary>
@@ -3525,11 +3814,12 @@ internal static partial class DarlingDataReader
     /// execution-weighted sum <c>avg * execution_count</c> as <c>numeric</c> (the summary stores the same thing as
     /// <c>&lt;col&gt;_wsum</c>, V240, #7169). <c>ranked</c> then groups the unioned rows by the table read's own
     /// keys and computes <c>SUM(wsum) / NULLIF(SUM(ec), 0)</c>, which is the table read's execution-weighted mean of interval
-    /// averages, and ranks on <c>SUM(duration_wsum)</c>, the plan's total duration. In the clean case it equals the table read bit for
+    /// averages, and ranks on <c>SUM(duration_wsum)</c>, the plan's total duration (in two steps,
+    /// <see cref="QueryStoreTopDailyRankedSql"/>). In the clean case it equals the table read bit for
     /// bit: the weighted sum of the bigint-valued columns is a sum of integer products, exact in a double while it stays below
     /// 2^53; here it is an exact <c>numeric</c> sum that is converted to a double once and divided by the same
     /// execution total, so both are one correctly rounded division of the same two numbers. $7 filters the unioned rows before
-    /// the GROUP BY, where the table read puts it (<c>module_name</c> is part of the summary's key). The text lateral,
+    /// the GROUP BY, where the table read puts it (<c>module_name</c> is part of the summary's key). The text join,
     /// the WAITFOR exclusion and the ordering are <see cref="QueryStoreTopTail"/>, shared with the table read.</para>
     /// <para><b>The window's placement (#7814).</b> The raw read and the interval-table read place a window by the interval's
     /// start (<c>COALESCE(interval_start_time_utc, collection_time)</c>). This read does not: its two edge arms and the days
@@ -3544,7 +3834,7 @@ internal static partial class DarlingDataReader
     /// <see cref="QueryStoreTopTableSql"/>.</para>
     /// </summary>
     public static readonly string QueryStoreTopDailyTableSql = $$"""
-        WITH parts AS (
+        WITH parts AS NOT MATERIALIZED (
             SELECT
                 database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role, module_name,
                 CAST(execution_count AS numeric) AS ec,
@@ -3584,34 +3874,8 @@ internal static partial class DarlingDataReader
         {{QueryStoreTopDailyDaysSql}}
             AND   ($6::text IS NULL OR execution_type_desc = $6)
         ),
-        ranked AS (
-            SELECT
-                database_name,
-                query_id,
-                plan_id,
-                query_hash,
-                execution_type_desc,
-                MAX(module_name) AS module_name,
-                replica_role,
-                CAST(SUM(ec) AS bigint) AS total_executions,
-                CAST(SUM(duration_wsum) AS double precision) / NULLIF(SUM(ec), 0) / 1000.0 AS avg_duration_ms,
-                CAST(SUM(cpu_wsum) AS double precision) / NULLIF(SUM(ec), 0) / 1000.0 AS avg_cpu_time_ms,
-                CAST(SUM(reads_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_logical_reads,
-                CAST(SUM(writes_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_logical_writes,
-                CAST(SUM(physical_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_physical_reads,
-                CAST(SUM(rowcount_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_rowcount,
-                MAX(last_execution_time) AS last_execution_time,
-                MAX(query_plan_hash) AS query_plan_hash
-            FROM parts
-            WHERE ($7::text IS NULL OR module_name = $7)
-            /*SELFKEY:parts*/
-            /*TAG:hash:query_hash*/
-            GROUP BY database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role
-            ORDER BY CAST(SUM(duration_wsum) AS double precision) DESC, database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role
-            LIMIT $10
-        ),
 
-        """ + QueryStoreTopTail;
+        """ + QueryStoreTopDailyRankedSql + QueryStoreTopTail;
 
     /// <summary>
     /// The days of <c>[$2, $3)</c> that have a built summary row for server $1 AND were built by a V240-or-newer builder
@@ -3741,11 +4005,14 @@ internal static partial class DarlingDataReader
     /// (<c>collect.query_store_top_daily</c>); 0 when the whole window was read from the wide table or raw.</param>
     /// <param name="DailySpan">The days <c>[Start, EndExclusive)</c> read from the summary; null when
     /// <see cref="DailyDaysUsed"/> is 0.</param>
+    /// <param name="ClockAhead">#10959: how far the server's clock runs ahead of the store's when that sent the read to the split statement
+    /// instead of the interval-start-hour summary; null otherwise.</param>
     public readonly record struct QueryStoreTopRead(
         List<QueryStoreRow> Rows,
         QueryStoreIntervalWide.WideReadPlan? Table,
         int DailyDaysUsed = 0,
-        (DateOnly Start, DateOnly EndExclusive)? DailySpan = null);
+        (DateOnly Start, DateOnly EndExclusive)? DailySpan = null,
+        TimeSpan? ClockAhead = null);
 
     /// <summary>
     /// #3953: reads <c>query_store_interval_wide</c> when the gate (<see cref="QueryStoreIntervalWide.ResolveReadAsync"/>)
@@ -3796,13 +4063,13 @@ internal static partial class DarlingDataReader
         {
             var table = await TryGetQueryStoreTopFromTableAsync(
                 postgres, serverId, startUtc, endUtc, top, databases, executionType, moduleName, tags, cancellationToken);
-            if (table is var (tableRows, tablePlan, dailyDays, dailySpan, tableSource))
+            if (table is var (tableRows, tablePlan, dailyDays, dailySpan, tableSource, clockAhead))
             {
                 /* #9310: the statement that answered, so a slow read names its SQL (the hourly-edges and the whole-window
                    statements both open WITH parts AS). */
                 ReadScope.NoteSource(tableSource.Source, tableSource.Reason);
                 ReadScope.NoteRows(tableRows.Count);
-                return new QueryStoreTopRead(tableRows, tablePlan, dailyDays, dailySpan);
+                return new QueryStoreTopRead(tableRows, tablePlan, dailyDays, dailySpan, clockAhead);
             }
         }
 
@@ -3811,6 +4078,7 @@ internal static partial class DarlingDataReader
            re-read the window; the tail looks up text only until the page is full, so the answer and the lookups
            are the rounds' own (TopFill.FinalCandidates). */
         List<QueryStoreRow> rows;
+        TimeSpan? rawClockAhead;
         /* #7736: the monitor's own statements leave ranked before its candidate limit once the key backfill has run, so the gate and
            the read are one snapshot: one read-only REPEATABLE READ transaction, as the interval-table read below runs in. */
         await using (var connection = await postgres.OpenConnectionAsync(cancellationToken))
@@ -3820,6 +4088,12 @@ internal static partial class DarlingDataReader
             {
                 await readOnly.ExecuteNonQueryAsync(cancellationToken);
             }
+
+            /* #10959: a server whose clock runs more than an hour ahead of the store's writes rows collected before their interval started,
+               under this read's collection-time floor. The floor moves down by the measured skew, in this transaction, and the answer says so.
+               A server with no skew pays the one probe and reads the statement as it was. */
+            rawClockAhead = await QueryStoreClockAhead.ApplyAsync(
+                connection, transaction, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
             var rawSql = await WithSelfKeysBeforeCandidateLimitAsync(connection, transaction, QueryTagReadJoin.Apply(QueryStoreTopSql, serverId, tags), cancellationToken);
             await using var command = new NpgsqlCommand(rawSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
@@ -3835,7 +4109,7 @@ internal static partial class DarlingDataReader
 
         ReadScope.NoteSource(ReadScope.SourceRaw);
         ReadScope.NoteRows(rows.Count);
-        return new QueryStoreTopRead(rows, null);
+        return new QueryStoreTopRead(rows, null, ClockAhead: rawClockAhead);
     }
 
     /// <summary>#7736: <paramref name="sql"/> with the self-statement test on the key table in <c>ranked</c>, ahead of its candidate limit,
@@ -3854,9 +4128,15 @@ internal static partial class DarlingDataReader
     /// monitored-TARGET command uses, so the census deliberately does not auto-accept it here.</summary>
     internal const string SetTransactionReadOnlySql = "SET TRANSACTION READ ONLY";
 
-    /// <summary>Test-only fault injection: when set, <see cref="TryGetQueryStoreTopFromTableAsync"/> throws the
-    /// returned exception right after the gate chose the interval table. Never set by product code.</summary>
+    /// <summary>Test-only fault injection: when set, <see cref="TryGetQueryStoreTopFromTableAsync"/>, the gated probe's table tier
+    /// (<see cref="TryQueryStoreWindowHasRowsFromTableAsync"/>) and the aborts reader's table read (<c>DarlingQueryStoreAbortsReader</c>) throw
+    /// the returned exception right after the gate chose the interval table. <see cref="QueryStoreWindowHasRowsOnTierAsync"/> runs no gate and
+    /// does not read it. Never set by product code.</summary>
     internal static readonly System.Threading.AsyncLocal<Func<Exception>?> TestOnlyTableReadFault = new();
+
+    /// <summary>Test seam (#10929): the clock the interval-start-hour read compares the current hour against, so a live test can read a window
+    /// that reaches "now" (the open last wide run) over seeded rows in the past. Null reads <see cref="DateTime.UtcNow"/>. Never set by product code.</summary>
+    internal static readonly System.Threading.AsyncLocal<Func<DateTime>?> TestOnlyStartHoursNow = new();
 
     /// <summary>
     /// #3953's gate and table read for the MCP/web top-queries surface, on ONE connection in ONE read-only
@@ -3868,7 +4148,7 @@ internal static partial class DarlingDataReader
     /// returns null (except cancellation, which propagates): the gate already does this for its own statements,
     /// and the table read must fail the same way rather than surface to the caller as an error.
     /// </summary>
-    private static async Task<(List<QueryStoreRow> Rows, QueryStoreIntervalWide.WideReadPlan Plan, int DailyDays, (DateOnly Start, DateOnly EndExclusive)? DailySpan, (string Source, string Reason) Statement)?> TryGetQueryStoreTopFromTableAsync(
+    private static async Task<(List<QueryStoreRow> Rows, QueryStoreIntervalWide.WideReadPlan Plan, int DailyDays, (DateOnly Start, DateOnly EndExclusive)? DailySpan, (string Source, string Reason) Statement, TimeSpan? ClockAhead)?> TryGetQueryStoreTopFromTableAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases,
         string? executionType, string? moduleName, QueryTagFilter? tags, CancellationToken cancellationToken)
     {
@@ -3923,16 +4203,45 @@ internal static partial class DarlingDataReader
                arm is built. The daily read is placed by collection_time and keeps its statement. */
             var splitBuilt = dailySpan is null && await QueryStoreBackgroundIndexes.IsBuiltAsync(
                 connection, transaction, QueryStoreBackgroundIndexes.WideNullStartFirstExec, McpCommandDeadlines.ReadSeconds, cancellationToken);
-            var topSql = hourly is not null ? QueryStoreTopHourlyEdges.BuildSql(hourly) : dailySpan is not null ? QueryStoreTopDailyTableSql : splitBuilt ? QueryStoreTopTableSplitSql : QueryStoreTopTableSql;
 
             /* #5882: the first_execution_time floor of both reads reaches PurgeEdgeMargin (26 hours) before the window,
                because an interval may span a day. When the server's own intervals are shorter, the floor shrinks to what
                they need (three hours at 60-minute intervals), so the day before the window is no longer read whole. The
                planner is left alone: a narrower range may flip it to a plain scan of first_execution_time_idx, and that is
                a separate change if the field shows it (slow, never wrong). The resolve is one extra round trip per
-               table-served read, including the ones it cannot narrow. */
-            var edgeMargin = await QueryStoreIntervalWide.ResolveEdgeMarginAsync(
+               table-served read, including the ones it cannot narrow. #10929: resolved before the statement is chosen, with
+               the longest span from the same statement, because the interval-start-hour read takes its collection hours from
+               the margin and bounds its leading edge by the span. */
+            var (edgeMargin, longestSpan) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(
                 connection, serverId, plan.ReadStart, endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
+
+            /* #10929: a window with no whole built day reads its whole interval-start hours from the hourly summary, for each collection hour the
+               ledger says holds them exactly, and the rest from the wide table. With no such hour the split statement is read as it is. */
+            var startHours = splitBuilt ? await ReadQueryStoreTopStartHoursAsync(connection, transaction, serverId, plan.ReadStart, endUtc, edgeMargin, longestSpan, cancellationToken) : null;
+
+            /* #10959: a server whose clock runs more than an hour ahead of the store's writes rows the summary route's collection hours do not
+               reach, so its part of the window is read by the split statement, which has no collection-hour bound. */
+            TimeSpan? clockAhead = null;
+            if (startHours is not null)
+            {
+                clockAhead = await QueryStoreClockAhead.ReadAsync(connection, transaction, serverId, edgeMargin, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                if (clockAhead is not null)
+                {
+                    startHours = null;
+                }
+            }
+
+            var topSql = hourly is not null ? QueryStoreTopHourlyEdges.BuildSql(hourly)
+                : dailySpan is not null ? QueryStoreTopDailyTableSql
+                : startHours is not null ? QueryStoreTopStartHours.BuildSql(startHours)
+                : splitBuilt ? QueryStoreTopTableSplitSql : QueryStoreTopTableSql;
+
+            /* #10102: the days of the summary as one range arm per whole day, so the daily table is read by a bitmap heap scan in page order. */
+            if (dailySpan is var (armStart, armEnd))
+            {
+                topSql = WithDayArms(topSql, armEnd.DayNumber - armStart.DayNumber);
+            }
+
             if (edgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin)
             {
                 topSql = QueryStoreIntervalWide.WithEdgeMargin(topSql, QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin));
@@ -3943,6 +4252,13 @@ internal static partial class DarlingDataReader
 
             /* #7736: the monitor's own statements leave ranked before its candidate limit, once the key backfill has run. */
             topSql = await WithSelfKeysBeforeCandidateLimitAsync(connection, transaction, topSql, cancellationToken);
+
+            /* #10416: with a module, the arms of the daily and the hourly edge forms are read once, into the module's rows, not once per rank step.
+               Last, so it sees the statement every other edit has finished. A call without a module keeps its statement. */
+            if (moduleName is not null)
+            {
+                topSql = QueryStoreTopModuleParts.Apply(topSql);
+            }
 
             /* #5313: the same candidate limit as the raw read, bound LAST ($8 on the interval table read, $10 on the
                daily read, after its two dates). #5815: one run at TopFill's final limit; each fill round used to
@@ -3962,8 +4278,22 @@ internal static partial class DarlingDataReader
                     command.Parameters.Add(new NpgsqlParameter<DateOnly> { TypedValue = spanStart, NpgsqlDbType = NpgsqlDbType.Date });
                     command.Parameters.Add(new NpgsqlParameter<DateOnly> { TypedValue = spanEnd, NpgsqlDbType = NpgsqlDbType.Date });
                 }
+                else if (startHours is not null)
+                {
+                    AddTimestamp(command, startHours.S);
+                    AddTimestamp(command, startHours.E);
+                }
 
                 AddInt(command, TopFill.FinalCandidates(top));
+                if (startHours is not null)
+                {
+                    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = QueryStoreTopStartHours.HourValues(startHours) });
+                    foreach (var bound in QueryStoreTopStartHours.RangeValues(startHours))
+                    {
+                        AddTimestamp(command, bound);
+                    }
+                }
+
                 if (hourly is not null)
                 {
                     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = QueryStoreTopHourlyEdges.HourValues(hourly) });
@@ -3981,15 +4311,49 @@ internal static partial class DarlingDataReader
             var statement = hourly is not null
                 ? (ReadScope.SourceHourlyEdges, $"{hourly.SummaryHours.Count} summary hours, {spanDays} days")
                 : dailySpan is not null ? (ReadScope.SourceIntervalTable, $"daily table, {spanDays} days")
+                : startHours is not null ? (ReadScope.SourceHourlySummary, QueryStoreTopStartHours.Reason(startHours))
                 : splitBuilt ? (ReadScope.SourceIntervalTable, "split arms")
                 : (ReadScope.SourceIntervalTable, "whole window");
-            return (rows, plan, spanDays, dailySpan, statement);
+            return (rows, plan, spanDays, dailySpan, statement, clockAhead);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ReadScope.NoteFallback(gateDecided ? ReadFallback.FallbackRaw : ReadFallback.GateFailed, "#3953 MCP top-queries table read", ex);
             return null;
         }
+    }
+
+    /// <summary>
+    /// #10929: the interval-start-hour plan for a window with no built whole day, or null when the window holds no whole hour or none of the
+    /// collection hours it needs is valid (<see cref="QueryStoreTopStartHours.ValidHoursSql"/>), so the caller reads the split statement. "Now" is
+    /// the service's clock: it only decides whether the needed hours reach the current one, which leaves the last wide run open, so a skew reads
+    /// more wide hours and never fewer. Read in the caller's snapshot.
+    /// </summary>
+    private static async Task<QueryStoreTopStartHours.Plan?> ReadQueryStoreTopStartHoursAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime readStart, DateTime endUtc, TimeSpan edgeMargin,
+        TimeSpan longestSpan, CancellationToken cancellationToken)
+    {
+        var now = TestOnlyStartHoursNow.Value?.Invoke() ?? DateTime.UtcNow;
+        if (QueryStoreTopStartHours.Needed(readStart, endUtc, now, edgeMargin) is not var (_, _, neededStart, neededEnd, _))
+        {
+            return null;
+        }
+
+        var valid = new List<DateTime>();
+        await using (var command = new NpgsqlCommand(QueryStoreTopStartHours.ValidHoursSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
+        {
+            AddInt(command, serverId);
+            AddTimestamp(command, neededStart);
+            AddTimestamp(command, neededEnd);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                valid.Add(reader.GetDateTime(0));
+            }
+        }
+
+        var startPlan = QueryStoreTopStartHours.Segment(readStart, endUtc, now, edgeMargin, longestSpan, valid);
+        return startPlan is { UsesSummary: true } ? startPlan : null;
     }
 
     /// <summary>The longest run of built whole days inside <c>[readStart, endUtc)</c> (<see cref="QueryStoreTopBuiltDaysSql"/>,
@@ -4192,12 +4556,67 @@ internal static partial class DarlingDataReader
             return fromTable;
         }
 
+        return await QueryStoreWindowHasRowsFromRawAsync(postgres, serverId, startUtc, endUtc, databases, cancellationToken);
+    }
+
+    /// <summary>
+    /// #10565: <see cref="QueryStoreWindowHasRowsAsync"/> over the tier a caller's own read already served, with no gate of its own:
+    /// raw when <paramref name="servedTable"/> is null, else the interval table alone from that plan's <c>ReadStart</c> with the
+    /// window's edge margin (the bounds of a table read that counts interval rows and never the daily summary). A fresh gate can
+    /// choose another tier than the read did (a pending batch cleared by its replay between the two), and then answers for rows the
+    /// read never counted. A fault surfaces to the caller: falling back to raw would be that other tier.
+    /// </summary>
+    public static async Task<bool> QueryStoreWindowHasRowsOnTierAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, DatabaseFilter databases,
+        QueryStoreIntervalWide.WideReadPlan? servedTable, CancellationToken cancellationToken = default)
+    {
+        if (servedTable is not { } plan)
+        {
+            return await QueryStoreWindowHasRowsFromRawAsync(postgres, serverId, startUtc, endUtc, databases, cancellationToken);
+        }
+
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         await using (var readOnly = new NpgsqlCommand(SetTransactionReadOnlySql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
         {
             await readOnly.ExecuteNonQueryAsync(cancellationToken);
         }
+
+        var rowsSql = QueryStoreWindowProbeTableRowsSql;
+        var edgeMargin = await QueryStoreIntervalWide.ResolveEdgeMarginAsync(
+            connection, serverId, plan.ReadStart, endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        if (edgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin)
+        {
+            rowsSql = QueryStoreIntervalWide.WithEdgeMargin(rowsSql, QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin));
+        }
+
+        var selfKeysReady = await QueryStoreSelfKeys.ReadyAsync(connection, transaction, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        var probeSql = QueryStoreWindowProbeSql(rowsSql, selfKeysReady);
+        await using var command = new NpgsqlCommand(probeSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
+        AddInt(command, serverId);
+        AddTimestamp(command, plan.ReadStart);
+        AddTimestamp(command, endUtc);
+        AddInt(command, QueryStoreWindowProbeSampleRows);
+        AddDatabases(command, databases);
+        var any = await command.ExecuteScalarAsync(cancellationToken) is true;
+        ReadScope.NoteSource(ReadScope.SourceIntervalTable);
+        return any;
+    }
+
+    /// <summary>The raw tier of <see cref="QueryStoreWindowHasRowsAsync"/>, in one read-only REPEATABLE READ transaction.</summary>
+    private static async Task<bool> QueryStoreWindowHasRowsFromRawAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, DatabaseFilter databases, CancellationToken cancellationToken)
+    {
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+        await using (var readOnly = new NpgsqlCommand(SetTransactionReadOnlySql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
+        {
+            await readOnly.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        /* #10959: the existence probe reads the rows the raw top read ranks, so it moves the same floor by the same skew. */
+        await QueryStoreClockAhead.ApplyAsync(
+            connection, transaction, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
         var selfKeysReady = await QueryStoreSelfKeys.ReadyAsync(connection, transaction, McpCommandDeadlines.ReadSeconds, cancellationToken);
         var probeSql = QueryStoreWindowProbeSql(QueryStoreWindowProbeRawRowsSql, selfKeysReady);
@@ -4922,7 +5341,10 @@ FROM config.config_collector_schedules";
     /// overrides: every row then keeps the shipped cadence it was judged by before, and the health read still
     /// answers. The warning goes through <see cref="ReadScope"/>: the recorder's logger when a scope is open,
     /// Trace otherwise. A cancellation is not swallowed. <paramref name="throwOnFailure"/> (#8798) lets a caller for whom an empty list would
-    /// be a wrong answer, not a degraded one, see the failure instead.
+    /// be a wrong answer, not a degraded one, see the failure instead. The rows carry the collector run times (#11009),
+    /// read from their own table and layered on by <see cref="StoreConfigProvider.MergeRunTimes"/> as the scheduler's load does:
+    /// a second command, on the same read deadline, in its own try. A run-time read that fails (a timeout, say) warns once and
+    /// returns the schedule rows without run times, and with <paramref name="throwOnFailure"/> it throws as the schedule read does.
     /// </summary>
     internal static async Task<IReadOnlyList<ScheduleOverride>> ReadScheduleOverridesAsync(
         NpgsqlDataSource postgres, int? serverId, CancellationToken cancellationToken, bool throwOnFailure = false)
@@ -4930,23 +5352,25 @@ FROM config.config_collector_schedules";
         var overrides = new List<ScheduleOverride>();
         try
         {
-            await using var command = postgres.CreateCommand(serverId is null ? AllScheduleOverridesSql : ScheduleOverridesSql);
-            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-            if (serverId is int scopedServerId)
+            await using (var command = postgres.CreateCommand(serverId is null ? AllScheduleOverridesSql : ScheduleOverridesSql))
             {
-                AddInt(command, scopedServerId);
-            }
+                command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+                if (serverId is int scopedServerId)
+                {
+                    AddInt(command, scopedServerId);
+                }
 
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                overrides.Add(new ScheduleOverride(
-                    reader.IsDBNull(0) ? null : reader.GetInt32(0),
-                    reader.GetString(1),
-                    reader.IsDBNull(2) ? null : reader.GetInt32(2),
-                    reader.IsDBNull(3) ? null : reader.GetInt32(3),
-                    reader.IsDBNull(4) ? null : reader.GetBoolean(4),
-                    reader.IsDBNull(5) ? null : reader.GetFieldValue<string[]>(5)));
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    overrides.Add(new ScheduleOverride(
+                        reader.IsDBNull(0) ? null : reader.GetInt32(0),
+                        reader.GetString(1),
+                        reader.IsDBNull(2) ? null : reader.GetInt32(2),
+                        reader.IsDBNull(3) ? null : reader.GetInt32(3),
+                        reader.IsDBNull(4) ? null : reader.GetBoolean(4),
+                        reader.IsDBNull(5) ? null : reader.GetFieldValue<string[]>(5)));
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException && !throwOnFailure)
@@ -4955,7 +5379,24 @@ FROM config.config_collector_schedules";
             return Array.Empty<ScheduleOverride>();
         }
 
-        return overrides;
+        /* #11009: a run time lives in its own table, and a schedule row with a run time and no frequency resolves to a daily
+           run (CollectorScheduleDefaults.ResolveScheduledFrequencyMinutes reads RunAtMinute off the rows). The scheduler is
+           handed the run times by StoreConfigProvider.MergeRunTimes, so every read of these rows layers them the same way,
+           or a run-time-only server_config row would read here as hourly and be called late for most of the day. A store
+           below V160 has no table and a role that may not read it gets one warning: both mean no run times, and the reader
+           answers that itself. Any other failure (a timeout, say) is its own try, so it costs the run times and never the
+           schedule rows already read: a collector with a frequency override keeps judging by it. */
+        try
+        {
+            var runTimes = await DarlingCollectorRunTimeReader.ReadRunTimesAsync(
+                postgres, serverId, logger: null, cancellationToken);
+            return StoreConfigProvider.MergeRunTimes(overrides, runTimes);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !throwOnFailure)
+        {
+            ReadScope.Warn($"Collection health could not read the collector run times for server {serverId}, so a collector that runs at a time of day is judged by its schedule row's frequency or its shipped cadence. The cause is logged with this entry.", ex);
+            return overrides;
+        }
     }
 
     /// <summary>
@@ -5306,7 +5747,8 @@ FROM config.config_collector_schedules";
             service_objective,
             utc_offset_minutes,
             time_zone_id,
-            vcore_count
+            vcore_count,
+            sqlserver_start_time
         FROM server_properties
         WHERE server_id = $1
         ORDER BY collection_time DESC
@@ -5345,7 +5787,9 @@ FROM config.config_collector_schedules";
                would claim UTC of a row that never recorded one, and an empty zone would claim a name. */
             reader.IsDBNull(15) ? null : reader.GetInt32(15),
             reader.IsDBNull(16) ? null : reader.GetString(16),
-            reader.IsDBNull(17) ? null : reader.GetInt32(17));
+            reader.IsDBNull(17) ? null : reader.GetInt32(17),
+            /* #11197: the instance start in the server's LOCAL wall clock; null where the engine did not report it. */
+            reader.IsDBNull(18) ? null : reader.GetDateTime(18));
     }
 
     /* ─────────────────────────── parameter helpers ─────────────────────────── */
@@ -5509,6 +5953,45 @@ FROM config.config_collector_schedules";
         NpgsqlDataSource postgres, int serverId, string collectorName, CancellationToken cancellationToken = default)
     {
         await using var command = postgres.CreateCommand(CollectorEverRanSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        AddInt(command, serverId);
+        AddNullableText(command, collectorName);
+        return await command.ExecuteScalarAsync(cancellationToken) is not null;
+    }
+
+    /// <summary>
+    /// #11044: whether one collector has EVER recorded a <c>SUCCESS</c> run for this server, ignoring any window. A read with nothing stored asks
+    /// it after <see cref="CollectorEverRanSql"/> found a run, to tell a collector whose every run failed (a timeout, an error) from one that ran
+    /// and stored nothing. The plan: the inner query holds only the equality on (server_id, collector_name) and the ORDER BY collection_time
+    /// DESC, the leading columns and the order of <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c>, so each
+    /// uncompressed chunk is an index scan of this one collector's rows newest first, and the chunks are appended newest first. OFFSET 0 keeps
+    /// the status test out of the inner query, so no chunk can take <c>idx_collection_log_status_time (server_id, status, collection_time
+    /// DESC)</c>, which walks every SUCCESS row of the server's other collectors. The outer LIMIT 1 stops at the first success, a healthy
+    /// collector's newest row. A compressed chunk is segmented by (server_id, collector_name), so only this collector's segment is decompressed
+    /// and no other collector's rows are read.
+    /// </summary>
+    public const string CollectorEverSucceededSql = """
+        SELECT 1
+        FROM
+        (
+            SELECT
+                cl.status
+            FROM v_collection_log AS cl
+            WHERE cl.server_id = $1
+            AND   cl.collector_name = $2
+            ORDER BY
+                cl.collection_time DESC
+            OFFSET 0
+        ) AS runs
+        WHERE runs.status = 'SUCCESS'
+        LIMIT 1
+        """;
+
+    /// <summary>Runs <see cref="CollectorEverSucceededSql"/>.</summary>
+    public static async Task<bool> CollectorEverSucceededAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, CancellationToken cancellationToken = default)
+    {
+        await using var command = postgres.CreateCommand(CollectorEverSucceededSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         AddInt(command, serverId);
         AddNullableText(command, collectorName);

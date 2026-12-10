@@ -761,6 +761,8 @@ public class StallWaitProbePolicyTests
         var list = sql.Substring(0, sql.IndexOf("SELECT /* PerformanceMonitorDarling", StringComparison.Ordinal));
         var literals = System.Text.RegularExpressions.Regex.Matches(list, "N'([^']*)'")
             .Select(m => m.Groups[1].Value)
+            /* The one LIKE pattern beside the list (#10021) is a match, not a list entry. */
+            .Where(n => !n.Contains('%', StringComparison.Ordinal))
             .ToList();
 
         Assert.Equal(IgnoredWaitDefaults.All.OrderBy(n => n, StringComparer.Ordinal).ToList(), literals);

@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
@@ -199,15 +200,14 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
 
     /// <summary>
     /// The whole-value name markers <see cref="CandidateSql"/> tests against a dotted extension setting's
-    /// NAME (not its value) — mirrors <see cref="PgSettingRedactor"/>'s own whole-value-mask decision for
-    /// extension settings. Kept alongside <see cref="CandidateLikeTerms"/> so the census test can check both
-    /// halves of the coarse filter against the corpus.
+    /// NAME (not its value). Built FROM <see cref="PgSettingRedactor.NameMarkerWords"/>, the list the redactor
+    /// itself decides with, so a marker added there is selected here with no second edit (#3684; the v4 tokens
+    /// <c>jwt</c>/<c>pem</c>/... were once missing from a hand copy). One <c>%word%</c> ILIKE per marker: a
+    /// substring match is a superset of the redactor's whole-token match, which is what a coarse prefilter
+    /// wants, and the C# redactor makes the final call. Also what the census test checks by name.
     /// </summary>
     internal static readonly string[] CandidateNameTerms =
-    [
-        "%password%", "%passwd%", "%passphrase%", "%secret%", "%salt%", "%token%", "%key%",
-        "%credential%", "%pwd%", "%pass%",
-    ];
+        PgSettingRedactor.NameMarkerWords.Select(word => "%" + word + "%").ToArray();
 
     internal static readonly string CandidateSql = BuildCandidateSql();
 

@@ -820,8 +820,9 @@ public class DarlingFirewallCheckTests
                 // A native child started from a UNC working directory (a build served over a share) prints a complaint to stderr.
                 $"Set-Location -LiteralPath '{folder}'\n"
                 + ExtractFunction(ReadRepoFile("Darling", "tools", "install-darling.ps1"), "Invoke-FirewallReconcile") + "\n"
-                + $"$serviceExe = '{passing}'\n'passing-said=' + ((Invoke-FirewallReconcile 6>&1 | Out-String).Trim())\n"
-                + $"$serviceExe = '{failing}'\n$said = (Invoke-FirewallReconcile 6>&1 | Out-String)\n"
+                // Out-String wraps at the host width (120), which splits a long command at a long temp path, so the width is lifted.
+                + $"$serviceExe = '{passing}'\n'passing-said=' + ((Invoke-FirewallReconcile 6>&1 | Out-String -Width 4096).Trim())\n"
+                + $"$serviceExe = '{failing}'\n$said = (Invoke-FirewallReconcile 6>&1 | Out-String -Width 4096)\n"
                 + "'failing-names-exit=' + ($said -match 'exit 3')\n"
                 + $"'failing-gives-command=' + $said.Contains('& \"{failing}\" --configure-firewall')\n");
 

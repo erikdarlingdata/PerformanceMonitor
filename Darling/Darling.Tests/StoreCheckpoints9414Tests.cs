@@ -227,7 +227,8 @@ public sealed class StoreCheckpoints9414LiveTests
     [Fact]
     public Task SweepPairsStartAndCompleteLines_AndTheReadListsThemNewestFirstWithAnHourSummary() => WithStoreAsync(false, async (connection, postgres, ct) =>
     {
-        var now = DateTime.UtcNow.Date.AddHours(DateTime.UtcNow.Hour);
+        var clock = LiveClock.NowNotAfterReal(); /* #10422: the date and the hour come from one instant, never two reads of the clock. */
+        var now = clock.Date.AddHours(clock.Hour);
         string At(int minutes, int seconds) => now.AddMinutes(-minutes).AddSeconds(seconds).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + ".000";
         var log = new StringBuilder();
         log.Append($"{At(40, 0)} UTC [88] LOG:  checkpoint starting: shutdown immediate\n");
@@ -259,7 +260,8 @@ public sealed class StoreCheckpoints9414LiveTests
     [Fact]
     public Task ACheckpointStillRunningIsNotCounted_UntilALaterOneOfTheSameKindStarts() => WithStoreAsync(false, async (connection, postgres, ct) =>
     {
-        var now = DateTime.UtcNow.Date.AddHours(DateTime.UtcNow.Hour);
+        var clock = LiveClock.NowNotAfterReal(); /* #10422: the date and the hour come from one instant, never two reads of the clock. */
+        var now = clock.Date.AddHours(clock.Hour);
         string At(int minutes, int seconds) => now.AddMinutes(-minutes).AddSeconds(seconds).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + ".000";
         var log = new StringBuilder();
         log.Append($"{At(40, 0)} UTC [88] LOG:  checkpoint starting: time\n");
@@ -364,6 +366,16 @@ public sealed class StoreCheckpoints9414ClockLiveTests
     public Task ALogOnANonUtcClock_IsKeptAsUtc_EachCompleteLineOnItsOwnCheckpoint_AndOnlyACheckpointAnotherFollowedIsNotCompleted() => StoreCheckpoints9414LiveTests.WithStoreAsync(false, async (connection, postgres, ct) =>
     {
         const string Zone = "Asia/Kolkata";
+        /* ALTER SYSTEM writes postgresql.auto.conf, which a setting fixed on the server's command line outranks: the compose store and the Linux
+           test container start with log_timezone=UTC there, so the reload never moves the clock. The product reads whatever the server reports,
+           so a store whose clock cannot move has nothing for this test to prove. */
+        await using (var sourceCommand = new NpgsqlCommand("SELECT source FROM pg_settings WHERE name = 'log_timezone'", connection))
+        {
+            var clockSource = (string?)await sourceCommand.ExecuteScalarAsync(ct);
+            Assert.SkipWhen(clockSource is "command line" or "environment variable" or "override",
+                $"The store's log_timezone is fixed by its {clockSource}, which ALTER SYSTEM cannot override, so the log clock cannot be moved off UTC here.");
+        }
+
         try
         {
             try
@@ -383,7 +395,8 @@ public sealed class StoreCheckpoints9414ClockLiveTests
 
             Assert.Equal(Zone, await LogTimezoneAsync(connection, ct));
 
-            var now = DateTime.UtcNow.Date.AddHours(DateTime.UtcNow.Hour);
+            var clock = LiveClock.NowNotAfterReal(); /* #10422: the date and the hour come from one instant, never two reads of the clock. */
+            var now = clock.Date.AddHours(clock.Hour);
             DateTime Utc(int minutes, int seconds) => now.AddMinutes(-minutes).AddSeconds(seconds);
             // The log writes the stamp on the server's clock: UTC plus five and a half hours.
             string Stamp(int minutes, int seconds) => Utc(minutes, seconds).AddHours(5.5).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + ".000";

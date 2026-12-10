@@ -514,8 +514,9 @@ public sealed class DarlingWebEndpointsTests
     }
 
     /// <summary>
-    /// #5644 W22 source pin: the /api/read dispatch loop and /api/fleet both call the check BEFORE any tool or reader
-    /// runs, and every key the dispatch reads through QueryInt/Rows/Hours is in the list.
+    /// #5644 W22 source pin: the /api/read dispatch loop and /api/fleet both call the check, and every key the
+    /// dispatch reads through QueryInt/Rows/Hours is in the list. That the /api/read refusal runs before the
+    /// handler is run by ReadCacheWebEndToEndTests.ANonIntegerWindow_OnAHeavyRouteWithNoFreeSlot_Answers400AtOnce.
     /// </summary>
     [Fact]
     public void NonIntegerParamRefusal_RunsBeforeEveryReadAndCoversEveryIntegerKnob()
@@ -523,8 +524,6 @@ public sealed class DarlingWebEndpointsTests
         var source = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingWebEndpoints.cs");
 
         Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(source, @"NonIntegerParamRefusal\(context\) is \{ \}").Count);
-        Assert.True(source.IndexOf("NonIntegerParamRefusal(context) is { } nonIntegerRefusal", StringComparison.Ordinal)
-            < source.IndexOf("result = await handler(context, postgres, analysis);", StringComparison.Ordinal));
 
         var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(
@@ -544,6 +543,10 @@ public sealed class DarlingWebEndpointsTests
     [InlineData("false", true, false)]
     [InlineData(null, true, true)]
     [InlineData("garbage", false, false)]
+    [InlineData("0", true, false)]
+    [InlineData("1", false, true)]
+    [InlineData("0", false, false)]
+    [InlineData("1", true, true)]
     public void ParseBool_DefaultsOnMissOrGarbage(string? raw, bool def, bool expected) =>
         Assert.Equal(expected, DarlingWebEndpoints.ParseBool(raw, def));
 
@@ -920,5 +923,20 @@ public sealed class DarlingWebEndpointsTests
 
         Assert.False(confirm);
         Assert.Equal(expectedRefusal, refusal);
+    }
+
+    [Theory]
+    [InlineData("session_id", "abc")]
+    [InlineData("pad_minutes", "1.5")]
+    [InlineData("data_pressure_free_pct", "nope")]
+    [InlineData("log_pressure_free_pct", "fifty")]
+    public void HotspotIntegerQueryParams_NonIntegerValuesAreRefused(string key, string badValue)
+    {
+        Assert.Contains(key, DarlingWebEndpoints.IntegerQueryKeys);
+        var refusal = DarlingWebEndpoints.NonIntegerParamRefusal(k => k == key ? badValue : null);
+        Assert.NotNull(refusal);
+        using var doc = System.Text.Json.JsonDocument.Parse(refusal!);
+        Assert.Equal("invalid", doc.RootElement.GetProperty("status").GetString());
+        Assert.Equal(key, doc.RootElement.GetProperty("hints").GetProperty("parameter").GetString());
     }
 }

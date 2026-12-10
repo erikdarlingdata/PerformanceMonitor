@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading.Tasks;
+using Darling.Tests;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Helpers;
 using Xunit;
@@ -121,7 +122,7 @@ public sealed class TabFirstLoadTests
             LandedPanels.DrawAsync(slow.Task, value => drawn.Add($"slow={value}")));
 
         fast.SetResult(1);
-        await Eventually(() => drawn.Count == 1);
+        await TestWait.UntilAsync(() => drawn.Count == 1, "the tab to draw once", TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         Assert.Equal(["fast=1"], drawn);
         Assert.False(all.IsCompleted, "the slow panel's read is still running");
 
@@ -255,16 +256,5 @@ public sealed class TabFirstLoadTests
         await log.RunAsync("tab 4", "CPU", () => Task.FromResult(0));
 
         TabFirstLoad.RowsHanded();
-    }
-
-    private static async Task Eventually(Func<bool> condition)
-    {
-        var deadline = DateTime.UtcNow.AddSeconds(30);
-        while (!condition() && DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(10, TestContext.Current.CancellationToken);
-        }
-
-        Assert.True(condition());
     }
 }

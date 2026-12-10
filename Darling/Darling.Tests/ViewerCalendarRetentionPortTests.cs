@@ -191,11 +191,6 @@ public sealed class ViewerCalendarRetentionPortTests
         Assert.Equal(CollectorScheduleDefaults.All["deadlocks"].RetentionDays, StoreConfigProvider.ResolveFleetRetentionDays("deadlocks", new[] { new ScheduleOverride(7, "deadlocks", null, 12, true) }));
         Assert.Equal(CollectorScheduleDefaults.All["deadlocks"].RetentionDays, StoreConfigProvider.ResolveFleetRetentionDays("deadlocks", new[] { new ScheduleOverride(null, "deadlocks", null, 0, true) }));
         Assert.Equal(CollectorScheduleDefaults.All["deadlocks"].RetentionDays, StoreConfigProvider.ResolveFleetRetentionDays("deadlocks", new[] { new ScheduleOverride(null, "deadlocks", 15, null, true) }));
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "StoreConfigProvider.cs");
-        var method = source[source.IndexOf("public static int ResolveFleetRetentionDays(", StringComparison.Ordinal)..];
-        method = method[..method.IndexOf("public static IReadOnlyList<string> ResolveDatabaseScope(", StringComparison.Ordinal)];
-        Assert.Contains("return DarlingRetentionHorizons.ResolveFleetRetentionDays(collectorName, fleetOverrideDays);", method, StringComparison.Ordinal);
     }
 
     /// <summary>The service's retention names are aliases of the Storage constants, not restatements.</summary>

@@ -67,6 +67,11 @@ public sealed class AlertStoredValueTests
         public bool RunnableQueueEnabled { get; set; }
         public int RunnableQueueWarningPerScheduler { get; set; } = 8;
         public int RunnableQueueCriticalPerScheduler { get; set; } = 16;
+        /* #10153: off, the shipped default; bars and window at their shipped defaults. */
+        public bool WaitPileupEnabled { get; set; }
+        public int WaitPileupWarningRequests { get; set; } = WaitPileupEvaluator.DefaultWarningRequests;
+        public int WaitPileupCriticalRequests { get; set; } = WaitPileupEvaluator.DefaultCriticalRequests;
+        public int WaitPileupWindowMinutes { get; set; } = WaitPileupEvaluator.DefaultWindowMinutes;
         public bool ClientTimeoutsEnabled { get; set; }
         public int ClientTimeoutsWarningPerMinute { get; set; } = 10;
         public int ClientTimeoutsCriticalPerMinute { get; set; } = 60;
@@ -116,6 +121,7 @@ public sealed class AlertStoredValueTests
         public int FileGrowthVolumePercent { get; set; } = 60;
         public int FileGrowthLookbackMinutes { get; set; } = 60;
         public int LongRunningJobMultiplier { get; set; } = 3;
+        public int LongRunningJobMaxMinutes { get; set; }
         public int FailedJobLookbackMinutes { get; set; } = 60;
         public int CooldownMinutes { get; set; } = 5;
         public IReadOnlyList<string> ExcludedDatabases => Array.Empty<string>();

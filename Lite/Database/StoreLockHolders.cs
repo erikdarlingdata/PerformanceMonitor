@@ -58,14 +58,87 @@ internal static class StoreLockHolders
     internal static long Register(string? member, string? file, bool write, long startedTimestamp)
     {
         var id = Interlocked.Increment(ref s_nextId);
-        s_holds[id] = new Entry(Name(member, file), write, startedTimestamp);
+        var name = Name(member, file);
+        s_holds[id] = new Entry(name, write, startedTimestamp);
+        if (!write)
+        {
+            foreach (var watch in Volatile.Read(ref s_watches)) watch.Opened(id, name);
+        }
+
         return id;
+    }
+
+    private static ReadHoldWatch[] s_watches = [];
+    private static readonly object s_watchGate = new();
+
+    /// <summary>
+    /// A test seam: counts the read holds opened from now whose registered name <paramref name="match"/> accepts, how many of them
+    /// are still open, and the most of them open at once. Dispose it to stop counting. A hold that opened before the watch started is
+    /// never counted, so the open count and the peak are the watch's own. With <paramref name="thisFlowOnly"/>, it counts only the holds
+    /// opened on the caller's execution context from the call on (its awaits, and the tasks and timers it starts), so a hold that code
+    /// running on another context opens, such as another test class's, is not counted.
+    /// </summary>
+    internal static ReadHoldWatch WatchReadHoldsForTests(Func<string, bool> match, bool thisFlowOnly = false)
+    {
+        var watch = new ReadHoldWatch(match, Volatile.Read(ref s_nextId), thisFlowOnly);
+        lock (s_watchGate) s_watches = [.. s_watches, watch];
+        return watch;
+    }
+
+    /// <summary>What <see cref="WatchReadHoldsForTests"/> counts.</summary>
+    internal sealed class ReadHoldWatch : IDisposable
+    {
+        private readonly Func<string, bool> _match;
+        private readonly long _after;
+        private readonly AsyncLocal<bool>? _flow;
+        private readonly ConcurrentDictionary<long, byte> _counted = new();
+        private int _open;
+        private int _peak;
+
+        internal ReadHoldWatch(Func<string, bool> match, long after, bool thisFlowOnly)
+        {
+            _match = match;
+            _after = after;
+            /* Set on the caller's execution context, which flows to what it awaits and starts and to nothing else. */
+            if (thisFlowOnly) _flow = new AsyncLocal<bool> { Value = true };
+        }
+
+        /// <summary>The most holds the watch counted open at once.</summary>
+        internal int Peak => Volatile.Read(ref _peak);
+
+        /// <summary>The holds the watch counted that are still open.</summary>
+        internal int Open => Volatile.Read(ref _open);
+
+        internal void Opened(long id, string name)
+        {
+            if (id <= _after || !_match(name) || (_flow is not null && !_flow.Value)) return;
+            _counted[id] = 0;
+            var open = Interlocked.Increment(ref _open);
+            int peak;
+            while (open > (peak = Volatile.Read(ref _peak)) && Interlocked.CompareExchange(ref _peak, open, peak) != peak) { }
+        }
+
+        /// <summary>A release counts only for a hold this watch counted when it opened, wherever the release runs.</summary>
+        internal void Closed(long id)
+        {
+            if (!_counted.TryRemove(id, out _)) return;
+            Interlocked.Decrement(ref _open);
+        }
+
+        public void Dispose()
+        {
+            lock (s_watchGate) s_watches = s_watches.Where(w => !ReferenceEquals(w, this)).ToArray();
+        }
     }
 
     /// <summary>The registered name of hold <paramref name="id"/>, or "unknown caller" once it is gone (#5731 hold watchdog).</summary>
     internal static string HolderName(long id) => s_holds.TryGetValue(id, out var e) ? e.Name : "unknown caller";
 
-    internal static void Unregister(long id) => s_holds.TryRemove(id, out _);
+    internal static void Unregister(long id)
+    {
+        if (!s_holds.TryRemove(id, out var entry) || entry.Write) return;
+        foreach (var watch in Volatile.Read(ref s_watches)) watch.Closed(id);
+    }
 
     /// <summary>
     /// The current holders, longest-held first, except that a hold past <see cref="StaleAfter"/> is marked

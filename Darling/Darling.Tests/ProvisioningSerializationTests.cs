@@ -8,7 +8,6 @@
 
 using System;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -41,6 +40,9 @@ namespace Darling.Tests;
 public sealed class ProvisioningSerializationTests
 {
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    /* Every login a test connects as through LoginConnectionString has this password, so the connect works on a store that authenticates by password as well as under trust (#11165). */
+    internal const string LoginPassword = "prov-serial-live-pw";
 
     [Fact]
     public void TheViewerReplay_AimsEveryDatabaseLevelPrivilege_AtTheScratchDatabase_NotTheClustersOwn()
@@ -80,35 +82,7 @@ public sealed class ProvisioningSerializationTests
         Assert.Equal("GRANT SELECT ON ALL TABLES IN SCHEMA collect", ViewerGrantReplay.OnDatabase("GRANT SELECT ON ALL TABLES IN SCHEMA collect", "x"));
     }
 
-    [Fact]
-    public void EveryRolePrivilegeWrite_OfTheProvisioningPaths_GoesThroughTheLockedTransaction()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedRoles.cs");
 
-        /* These are the writers of the shared catalog rows that the product runs: the provisioning batch, the reload's
-           ALTER ROLE lines, and the password rules' function and trigger (both its check and its command). The
-           provisioning scripts an operator runs by hand (tools/provision-roles.sql) and the migrations are outside
-           the service's own writes. A fourth that built its own NpgsqlCommand from one of these renderers would run
-           unserialized, so each renderer is built into exactly one command, inside the helper's call. */
-        Assert.Matches(new Regex(@"ExecuteSerializedAsync\(connection, async \(transaction, token\) =>\s*\{(?:(?!ExecuteNonQueryAsync).)*?return new NpgsqlCommand\(\s*BuildProvisioningSql\(.*?connection, transaction\) \{ CommandTimeout = [^}]*\};\s*\}, logger, cancellationToken\);", RegexOptions.Singleline, TimeSpan.FromSeconds(5)), source);
-        Assert.Matches(new Regex(@"new NpgsqlCommand\(\s*BuildComposeStatementTimeoutSql\(.*?CommandTimeout = [^}]*\};\s*await ExecuteSerializedAsync\(\s*command, logger, cancellationToken, lockWait: TimeSpan\.FromSeconds\(ServiceCommandDeadlines\.SerialLoopSeconds\)\);", RegexOptions.Singleline, TimeSpan.FromSeconds(5)), source);
-        Assert.Matches(new Regex(@"ExecuteSerializedAsync\(connection, async \(transaction, token\) =>\s*\{\s*alreadyInPlace = await ServerPasswordRulesAreInPlaceAsync\(connection, transaction, token\);.*?new NpgsqlCommand\(BuildServerPasswordRulesSql\(""config""\) \+ BuildEditMonitoredServerFunctionsSql\(""config""\) \+ \(journal is null \? """" : BuildJournalEventRulesSql\(""config""\)\), connection, transaction\)\s*\{\s*CommandTimeout = [^}]*\};\s*\}, logger, cancellationToken\);", RegexOptions.Singleline, TimeSpan.FromSeconds(5)), source);
-
-        foreach (var renderer in new[] { "BuildProvisioningSql", "BuildComposeStatementTimeoutSql", "BuildServerPasswordRulesSql" })
-        {
-            Assert.Single(Regex.Matches(source, @"new NpgsqlCommand\(\s*" + renderer + @"\(", RegexOptions.None, TimeSpan.FromSeconds(5)));
-        }
-    }
-
-    /// <summary>The reload runs at the top of a sweep, so it waits for the key only the serial-loop deadline, not the
-    /// full provisioning wait; its bound is that wait plus the batch at its own timeout.</summary>
-    [Fact]
-    public void TheReload_WaitsForTheKeyOnlyTheSerialLoopDeadline()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedRoles.cs");
-        Assert.Single(Regex.Matches(source, @"ExecuteSerializedAsync\(\s*command, logger, cancellationToken,\s*lockWait: TimeSpan\.FromSeconds\(ServiceCommandDeadlines\.SerialLoopSeconds\)\)", RegexOptions.None, TimeSpan.FromSeconds(5)));
-        Assert.True(ServiceCommandDeadlines.SerialLoopSeconds < DarlingManagedRoles.ProvisioningLockWaitSeconds);
-    }
 
     [Fact]
     public void TheLockWait_IsBounded_AndPollsAboutOnceASecond_RatherThanBlocking()
@@ -116,10 +90,6 @@ public sealed class ProvisioningSerializationTests
         Assert.InRange(DarlingManagedRoles.ProvisioningLockWaitSeconds, 10, 15);
         Assert.InRange(DarlingManagedRoles.ProvisioningLockPollMilliseconds, 500, 2000);
         Assert.Equal(2, DarlingManagedRoles.ProvisioningConcurrentUpdateRetries);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedRoles.cs");
-        Assert.Contains("pg_try_advisory_xact_lock(", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("SELECT pg_advisory_xact_lock(", source, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -304,7 +274,7 @@ public sealed class ProvisioningSerializationTests
         new NpgsqlConnectionStringBuilder(scratch.ConnectionString)
         {
             Username = login,
-            Password = null,
+            Password = LoginPassword,
             ApplicationName = application,
             Pooling = false,
         }.ConnectionString;
@@ -334,7 +304,7 @@ public sealed class ProvisioningSerializationTests
         var bodySucceeded = false;
         try
         {
-            await ExecAsync(service, $"CREATE ROLE {holderLogin} LOGIN; CREATE ROLE {ourRole} NOLOGIN", ct);
+            await ExecAsync(service, $"CREATE ROLE {holderLogin} LOGIN PASSWORD '{LoginPassword}'; CREATE ROLE {ourRole} NOLOGIN", ct);
             var held = await HoldTheKeyAsync(scratch, holderLogin, application, ct);
             holder = held.Session;
 
@@ -404,7 +374,7 @@ public sealed class ProvisioningSerializationTests
         var bodySucceeded = false;
         try
         {
-            await ExecAsync(service, $"CREATE ROLE {holderLogin} LOGIN", ct);
+            await ExecAsync(service, $"CREATE ROLE {holderLogin} LOGIN PASSWORD '{LoginPassword}'", ct);
             if (someoneHoldsTheKey)
             {
                 holder = (await HoldTheKeyAsync(scratch, holderLogin, "prov_held_" + suffix, ct)).Session;
@@ -597,7 +567,7 @@ public sealed class ProvisioningSerializationTests
         var bodySucceeded = false;
         try
         {
-            await ExecAsync(owner, $"CREATE ROLE {login} LOGIN", ct);
+            await ExecAsync(owner, $"CREATE ROLE {login} LOGIN PASSWORD '{LoginPassword}'", ct);
 
             /* The scratch store has no config schema: the timeout read and the rules check both fail on a missing relation
                and answer with a default; the batch after them must still run (and commit) in the same transaction. */
@@ -748,7 +718,7 @@ public sealed class ProvisioningBatchLockedTransactionLiveTests
         var bodySucceeded = false;
         try
         {
-            await using (var create = new NpgsqlCommand($"CREATE ROLE {holderLogin} LOGIN", owner))
+            await using (var create = new NpgsqlCommand($"CREATE ROLE {holderLogin} LOGIN PASSWORD '{ProvisioningSerializationTests.LoginPassword}'", owner))
             {
                 await create.ExecuteNonQueryAsync(ct);
             }

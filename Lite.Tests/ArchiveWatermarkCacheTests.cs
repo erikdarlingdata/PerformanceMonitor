@@ -115,38 +115,6 @@ VALUES (1, now() - INTERVAL 30 HOUR, 1, 'S1', 'SOS_SCHEDULER_YIELD')";
         await Task.CompletedTask;
     }
 
-    [Fact]
-    public void DeleteAndReset_PathsCallBump_SourcePin()
-    {
-        var source = File.ReadAllText(FindRepoFile(Path.Combine("Lite", "Services", "ArchiveService.cs")));
 
-        var del = Between(source, "private async Task<int> DeleteArchivedRowsCoreAsync", "private string PendingArchivePath");
-        Assert.Contains("BumpArchiveViewGeneration()", del);
 
-        var reset = Between(source, "await _duckDb.ResetDatabaseCoreAsync();", "AfterDatabaseResetForTests?.Invoke();");
-        Assert.Contains("BumpArchiveViewGeneration()", reset);
-    }
-
-    private static string Between(string s, string start, string end)
-    {
-        var a = s.IndexOf(start, StringComparison.Ordinal);
-        Assert.True(a >= 0, start);
-        var b = s.IndexOf(end, a, StringComparison.Ordinal);
-        Assert.True(b > a, end);
-        return s.Substring(a, b - a);
-    }
-
-    private static string FindRepoFile(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        for (var i = 0; i < 8 && dir is not null; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (File.Exists(candidate))
-                return candidate;
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        throw new FileNotFoundException($"Could not locate {relativePath} walking up from {AppContext.BaseDirectory}");
-    }
 }

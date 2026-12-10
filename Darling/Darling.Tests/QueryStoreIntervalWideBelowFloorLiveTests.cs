@@ -40,8 +40,8 @@ public sealed class QueryStoreIntervalWideBelowFloorLiveTests
     private const string ServerName = "qsiw-below-floor";
     private const int TestTop = 50;
 
-    /* Relative to the wall clock so the tool tests' hours_back window (168 h back from now) covers the seed. */
-    internal static readonly DateTime S = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-6), DateTimeKind.Unspecified);
+    /* Relative to the clock so the tool tests' hours_back window (168 h back from now) covers the seed. #10422: LiveClock.Now(), a day start with whole-day offsets, so a run across 00:00 UTC does not move the seed day (an override at or after the real clock keeps it inside that window). */
+    internal static readonly DateTime S = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-6), DateTimeKind.Unspecified);
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -122,7 +122,7 @@ WHERE @hole_from IS NULL OR t < @hole_from OR t >= @hole_to",
             RuntimeStatsIntervalId = 600,
             /* #7814: the MCP reads place an interval by its start, so an interval that started at S + 1 h 25 m is outside every window
                from S + 26 h on, however late it was collected. The row stands for one whose start falls between the one-day margin's read
-               start (S + 26 h) and the purge-edge margin's (S + 28 h) while its first execution is before the purge. That shape is
+               start (S + 26 h) and the purge-edge margin's (S + 29 h 10 min) while its first execution is before the purge. That shape is
                synthetic (Query Store never emits a first execution before the interval start), and it is the only way to keep the
                purge-edge margin under test now that the window is placed by the start. */
             IntervalStartTimeUtc = S.AddHours(26).AddMinutes(10),
@@ -289,7 +289,7 @@ AND   hypertable_name = 'query_store_stats';";
         await using var rig = await StartAsync(timescale: true, ct, lateSnapshot: true);
 
         /* Raw's answer over the read start the purge edge will resolve to, taken while raw still holds every chunk. */
-        var expectedStart = S.AddHours(2).AddHours(26);
+        var expectedStart = S.AddHours(2) + QueryStoreIntervalWide.PurgeEdgeMargin;
         await SnapshotAsync(rig, "snap_raw", DarlingDataReader.QueryStoreTopSql, expectedStart, ct);
         await SnapshotAsync(rig, "snap_raw_s", DarlingDataReader.QueryStoreTopSql, S, ct);
         await SnapshotAsync(rig, "snap_raw_short", DarlingDataReader.QueryStoreTopSql, S.AddHours(2) + QueryStoreIntervalWide.IntervalSpanMargin, ct);

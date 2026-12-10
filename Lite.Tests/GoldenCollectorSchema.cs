@@ -1027,7 +1027,8 @@ internal static class GoldenCollectorSchema
     database_name VARCHAR,
     database_id INTEGER,
     state_desc VARCHAR,
-    is_in_standby BOOLEAN
+    is_in_standby BOOLEAN,
+    log_reuse_wait_desc VARCHAR
 )",
         ["attention_events"] = @"CREATE TABLE IF NOT EXISTS attention_events (
     attention_event_id BIGINT PRIMARY KEY,

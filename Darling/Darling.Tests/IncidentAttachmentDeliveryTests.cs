@@ -123,7 +123,8 @@ public sealed class IncidentAttachmentDeliveryTests
 
         var message = Assert.Single(smtp.Messages);
         Assert.Contains(Fresh, message, StringComparison.Ordinal);
-        Assert.DoesNotContain(Stale, message, StringComparison.Ordinal);
+        /* The footer names the held-back key (#10433), so the held-back incident's item is read off its involved object. */
+        Assert.DoesNotContain("SalesDb.dbo.Orders", message, StringComparison.Ordinal);
         Assert.Contains(FreshGraph, message, StringComparison.Ordinal);
         Assert.DoesNotContain(StaleGraph, message, StringComparison.Ordinal);
     }

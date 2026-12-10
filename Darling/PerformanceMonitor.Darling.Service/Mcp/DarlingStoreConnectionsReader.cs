@@ -26,7 +26,8 @@ internal static class DarlingStoreConnectionsReader
     public static readonly IReadOnlyList<string> GroupByChoices = new[] { "none", "role", "application", "state" };
 
     /// <summary>
-    /// The minutes. $1 window start, $2 window end (naive UTC, end inclusive), $3 role (or NULL), $4 application name (or NULL), $5 the fetch
+    /// The minutes. $1 window start (exclusive), $2 window end (inclusive), both naive UTC, so an instant row is read in (start, end] and a
+    /// one-hour window holds at most 60 one-minute samples. $3 role (or NULL), $4 application name (or NULL), $5 the fetch
     /// size (the caller's limit plus one). With a filter, a minute is kept only when it has a group row that matches both filters, so the
     /// filter decides which minutes the limit counts. The slot row is always the whole minute's, never filtered.
     /// </summary>
@@ -42,7 +43,7 @@ SELECT
     s.host_available_memory_bytes,
     s.host_disk_queue
 FROM collect.store_connection_slots AS s
-WHERE s.sample_time >= $1
+WHERE s.sample_time > $1
 AND   s.sample_time <= $2
 AND   ($3::text IS NULL AND $4::text IS NULL
        OR EXISTS (SELECT 1
@@ -54,11 +55,11 @@ ORDER BY s.sample_time DESC
 LIMIT $5";
 
     /// <summary>
-    /// Whether any minute at all lies in the window, with no filter. Tells a window nobody sampled from a filter that matched nothing.
-    /// $1 window start, $2 window end.
+    /// Whether any minute at all lies in the window (start, end], with no filter. Tells a window nobody sampled from a filter that matched nothing.
+    /// $1 window start (exclusive), $2 window end (inclusive).
     /// </summary>
     public const string AnyMinuteSql = @"
-SELECT EXISTS (SELECT 1 FROM collect.store_connection_slots AS s WHERE s.sample_time >= $1 AND s.sample_time <= $2)";
+SELECT EXISTS (SELECT 1 FROM collect.store_connection_slots AS s WHERE s.sample_time > $1 AND s.sample_time <= $2)";
 
     /// <summary>
     /// The group rows. $1 first minute, $2 last minute (both inclusive, taken from the page), $3 role (or NULL), $4 application name (or NULL).

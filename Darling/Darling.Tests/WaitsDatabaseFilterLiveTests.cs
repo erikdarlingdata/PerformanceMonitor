@@ -512,6 +512,10 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         await DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1,$2,$3,'blocked_process_report',$4,10,'SUCCESS',0)",
             CollectionIdGenerator.Next(), ServerId, ServerName, capture);
+        /* #10250: a filtered miss on waiting_tasks is empty only when the collector ran, so one logged run of it is seeded too (no run answers unavailable). */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1,$2,$3,'waiting_tasks',$4,10,'SUCCESS',0)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, capture);
 
         return new Seed(end, m1, m2, m3);
     }

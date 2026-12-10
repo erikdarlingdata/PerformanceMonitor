@@ -36,11 +36,11 @@ INSERT INTO collect.query_store_interval_wide
 VALUES (TIMESTAMP '{At(collectionTime)}', 1, 'dbN', {queryId}, {queryId}, 'Regular', {firstExecution}, TIMESTAMP '{At(collectionTime)}',
         NULL, NULL, {executionCount}, 1000, 500, 2000, 900, NULL, {interval})", ct);
 
-    /* Rows of the hour, grouped as the read groups them, minus the summary's rows: both directions must be empty. */
+    /* Rows of the hour, grouped as the read groups them (#10929: by interval-start hour inside each collection hour), minus the summary's rows: both directions must be empty. */
     private static async Task<long> DifferenceAsync(NpgsqlConnection connection, CancellationToken ct) => await ComposeStampLiveSupport.CountAsync(connection, @"
 WITH expected AS
 (
-    SELECT date_trunc('hour', w.collection_time) AS hour, w.server_id, w.database_name, w.query_id, w.plan_id, w.query_hash, w.execution_type_desc, w.replica_role, w.module_name,
+    SELECT date_trunc('hour', w.collection_time) AS hour, date_trunc('hour', COALESCE(w.interval_start_time_utc, w.collection_time)) AS start_hour, w.server_id, w.database_name, w.query_id, w.plan_id, w.query_hash, w.execution_type_desc, w.replica_role, w.module_name,
            count(*) AS wide_rows, sum(w.execution_count) AS ec,
            sum(w.avg_duration_us::numeric * w.execution_count) AS d, sum(w.avg_cpu_time_us::numeric * w.execution_count) AS c,
            sum(w.avg_logical_io_reads::numeric * w.execution_count) AS r, sum(w.avg_logical_io_writes::numeric * w.execution_count) AS wr,
@@ -48,11 +48,11 @@ WITH expected AS
            max(w.last_execution_time) AS le, max(w.query_plan_hash) AS ph
     FROM collect.query_store_interval_wide AS w
     WHERE date_trunc('hour', w.collection_time) IN (SELECT hour FROM collect.query_store_compose_stamp_hours)
-    GROUP BY 1, w.server_id, w.database_name, w.query_id, w.plan_id, w.query_hash, w.execution_type_desc, w.replica_role, w.module_name
+    GROUP BY 1, 2, w.server_id, w.database_name, w.query_id, w.plan_id, w.query_hash, w.execution_type_desc, w.replica_role, w.module_name
 ),
 actual AS
 (
-    SELECT hour, server_id, database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role, module_name, wide_rows, execution_count_sum,
+    SELECT hour, start_hour, server_id, database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role, module_name, wide_rows, execution_count_sum,
            avg_duration_us_wsum, avg_cpu_time_us_wsum, avg_logical_io_reads_wsum, avg_logical_io_writes_wsum, avg_physical_io_reads_wsum, avg_rowcount_wsum,
            last_execution_time_max, query_plan_hash_max
     FROM collect.query_store_top_hourly
@@ -174,7 +174,9 @@ CREATE TRIGGER trg_fail_9280 BEFORE INSERT ON collect.query_store_top_hourly FOR
             Assert.Equal(0, await ComposeStampLiveSupport.CountAsync(connection, $"SELECT count(*) FROM collect.query_store_compose_stamp_failures WHERE hour = TIMESTAMP '{At(hour)}'", ct));
             Assert.Equal(rows + 1, await ComposeStampLiveSupport.CountAsync(connection, stamp, ct));
             Assert.Equal(0, await ComposeStampLiveSupport.CountAsync(connection, $"SELECT count(*) FROM collect.query_store_compose_stamp_built WHERE hour = TIMESTAMP '{At(hour)}' AND built_seq IS DISTINCT FROM late_seq", ct));
-            Assert.True(await ComposeStampLiveSupport.CountAsync(connection, $"SELECT count(*) FROM collect.query_store_compose_stamp_built WHERE hour = TIMESTAMP '{At(hour)}' AND top_built_seq IS NOT DISTINCT FROM late_seq", ct) == 0);
+            /* Only server 1's pair was stale, so only its top rows were attempted: its top_built_seq is NULL, and the other servers' pairs keep the top rows they have and a valid top_built_seq. */
+            Assert.Equal(1, await ComposeStampLiveSupport.CountAsync(connection, $"SELECT count(*) FROM collect.query_store_compose_stamp_built WHERE hour = TIMESTAMP '{At(hour)}' AND top_built_seq IS DISTINCT FROM late_seq", ct));
+            Assert.Equal(1, await ComposeStampLiveSupport.CountAsync(connection, $"SELECT count(*) FROM collect.query_store_compose_stamp_built WHERE hour = TIMESTAMP '{At(hour)}' AND server_id = 1 AND top_built_seq IS NULL", ct));
             /* The savepoint took the failed delete and insert back: the hour still holds its old top rows, without the late row, and the NULL ledger value says not to trust them. */
             Assert.Equal(0, await ComposeStampLiveSupport.CountAsync(connection, $"SELECT count(*) FROM collect.query_store_top_hourly WHERE hour = TIMESTAMP '{At(hour)}' AND query_hash = 'hashX'", ct));
 

@@ -158,20 +158,60 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
         return list;
     }
 
-    /// <summary>Every column the upsert owns, with last_seen as the kind of move it made (the clocks of two stores differ), in identity order.</summary>
+    /// <summary>
+    /// Every column the upsert owns, with the time last seen as the kind of move it made (the clocks of two stores differ), in identity
+    /// order. Last seen is the later of the sighting row's stamp and its stamp row (#10099). A due move leaves the count out: the
+    /// reference adds the flush's count on that move and the writer, which leaves the sighting row alone, does not.
+    /// </summary>
     private static Task<List<string>> SnapshotAsync(NpgsqlConnection connection, CancellationToken ct) =>
         QueryStringsAsync(
             connection,
             $"""
-SELECT concat_ws('|', server_id, key_kind, key, coalesce(database_name, '<null>'), coalesce(object_name, '<null>'), coalesce(application_name, '<null>'),
-       coalesce(login_name, '<null>'), coalesce(host_name, '<null>'), coalesce(md5(text_sample), '<null>'), seen_count,
-       CASE WHEN last_seen = first_seen THEN 'insert'
-            WHEN last_seen > now() - interval '1 minute' THEN 'now'
-            WHEN last_seen > now() - interval '8 minutes' THEN 'backdated'
-            ELSE 'old' END)
-FROM collect.query_tag_sightings ORDER BY {IdentityOrder}
+SELECT q.line
+FROM (
+    SELECT concat_ws('|', s.server_id, s.key_kind, s.key, coalesce(s.database_name, '<null>'), coalesce(s.object_name, '<null>'), coalesce(s.application_name, '<null>'),
+           coalesce(s.login_name, '<null>'), coalesce(s.host_name, '<null>'), coalesce(md5(s.text_sample), '<null>'),
+           CASE WHEN k.kind = 'backdated' THEN 'any' ELSE s.seen_count::text END, k.kind) AS line,
+           s.key_kind, s.key, s.application_name, s.login_name, s.host_name, s.database_name
+    FROM collect.query_tag_sightings AS s
+    LEFT JOIN collect.query_tag_sighting_stamps AS p
+      ON p.server_id = s.server_id AND p.key_kind = s.key_kind AND p.key = s.key
+     AND coalesce(p.application_name, '') = coalesce(s.application_name, '') AND coalesce(p.login_name, '') = coalesce(s.login_name, '')
+     AND coalesce(p.host_name, '') = coalesce(s.host_name, '') AND coalesce(p.database_name, '') = coalesce(s.database_name, '')
+    CROSS JOIN LATERAL (SELECT GREATEST(s.last_seen, coalesce(p.last_seen, s.last_seen)) AS seen) AS e
+    CROSS JOIN LATERAL (SELECT CASE WHEN e.seen = s.first_seen THEN 'insert'
+                                    WHEN e.seen > now() - interval '1 minute' THEN 'now'
+                                    WHEN e.seen > now() - interval '8 minutes' THEN 'backdated'
+                                    ELSE 'old' END AS kind) AS k
+) AS q
+ORDER BY {IdentityOrder}
 """,
             ct);
+
+    /// <summary>One flush as the writer runs it: the upsert, then the stamp statement of the same rows (#10099). The reference is one statement.</summary>
+    private static async Task FlushAsync(NpgsqlConnection connection, string sql, List<QueryTagSightingWriter.CollapsedSighting> rows, CancellationToken ct)
+    {
+        await RunAsync(connection, sql, rows, ct);
+        if (sql != QueryTagSightingWriter.UpsertSql)
+        {
+            return;
+        }
+
+        static NpgsqlParameter TextArray(IEnumerable<string?> values) =>
+            new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = values.ToArray() };
+
+        await using var stamp = new NpgsqlCommand(QueryTagSightingStamps.StampSql, connection);
+        stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = rows.Select(r => r.ServerId).ToArray() });
+        stamp.Parameters.Add(TextArray(rows.Select(r => (string?)r.Kind)));
+        stamp.Parameters.Add(TextArray(rows.Select(r => (string?)r.Key)));
+        stamp.Parameters.Add(TextArray(rows.Select(r => r.Database)));
+        stamp.Parameters.Add(TextArray(rows.Select(r => r.Application)));
+        stamp.Parameters.Add(TextArray(rows.Select(r => r.Login)));
+        stamp.Parameters.Add(TextArray(rows.Select(r => r.Host)));
+        stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = QueryTagSightingWriter.ReSightingBackdate });
+        stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = QueryTagSightingWriter.ReSightingRefreshWidth });
+        await stamp.ExecuteNonQueryAsync(ct);
+    }
 
     [Fact]
     public async Task TheNewStatement_LeavesTheSameRows_AsTheReference_ForNewUnchangedFillAndDueRows()
@@ -185,17 +225,17 @@ FROM collect.query_tag_sightings ORDER BY {IdentityOrder}
             await using var store = await OpenStoreAsync(scratch, ct);
 
             /* Flush 1 stores 600 keys. */
-            await RunAsync(store, sql, Rows(Flush(600, 0, 1, 300)), ct);
+            await FlushAsync(store, sql, Rows(Flush(600, 0, 1, 300)), ct);
             Assert.Equal(600, await CountAsync(store, "SELECT count(*) FROM collect.query_tag_sightings", ct));
 
             /* Flush 2 re-sights all 600 (fills for some, the keys ending in A are due for the six-hourly move, the rest unchanged) and adds 400 new keys. */
             await ExecAsync(store, "UPDATE collect.query_tag_sightings SET last_seen = now() - interval '10 minutes'", ct);
             await ExecAsync(store, "UPDATE collect.query_tag_sightings SET last_seen = now() - interval '7 hours' WHERE key LIKE '%A'", ct);
-            await RunAsync(store, sql, Rows(Flush(600, 400, 2, 300)), ct);
+            await FlushAsync(store, sql, Rows(Flush(600, 400, 2, 300)), ct);
             var afterSecond = await SnapshotAsync(store, ct);
 
             /* Flush 3 is flush 2 again: nothing is due or filled, so no row changes. */
-            await RunAsync(store, sql, Rows(Flush(600, 400, 2, 300)), ct);
+            await FlushAsync(store, sql, Rows(Flush(600, 400, 2, 300)), ct);
             Assert.Equal(afterSecond, await SnapshotAsync(store, ct));
             snapshots.Add(afterSecond);
         }

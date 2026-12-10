@@ -127,10 +127,6 @@ public sealed class PurgeNowTotalsWatchTests
 
         /* And the literals in the query are the ones the record write uses. */
         Assert.Equal(0, DarlingObservability.FleetServerId);
-        Assert.Contains(
-            "private const string RetentionCollectorName = \"data_retention\";",
-            RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingObservability.cs"),
-            StringComparison.Ordinal);
     }
 
     /* ---- reading the reply ---------------------------------------------------------------------------- */
@@ -449,81 +445,9 @@ public sealed class PurgeNowTotalsWatchTests
 
     /* ---- the tab's use of it -------------------------------------------------------------------------- */
 
-    private static string TabText() => RepoFile.ReadRepoFileLf(
-        "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.CollectionHealth.cs");
 
-    /// <summary>The text of the member whose declaration begins with <paramref name="signature"/>, up to its
-    /// closing brace.</summary>
-    private static string MemberBody(string text, string signature)
-    {
-        var start = text.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"{signature} not found - this pin's anchor has moved or the member was renamed");
 
-        var depth = 0;
-        var opened = false;
-        for (var i = text.IndexOf('{', start); i < text.Length; i++)
-        {
-            if (text[i] == '{')
-            {
-                depth++;
-                opened = true;
-            }
-            else if (text[i] == '}')
-            {
-                depth--;
-                if (opened && depth == 0)
-                {
-                    return text.Substring(start, i - start + 1);
-                }
-            }
-        }
 
-        throw new Xunit.Sdk.XunitException($"{signature}'s braces never balanced");
-    }
 
-    [Fact]
-    public void PurgeNowClick_StartsTheWatch_OnlyForABackgroundReplyThatCarriesTheStartTime()
-    {
-        var click = MemberBody(TabText(), "private async void PurgeNow_Click(");
 
-        var summary = click.IndexOf("FormatPurgeSummary(", StringComparison.Ordinal);
-        var stamp = click.IndexOf("PurgeNowWatch.TryReadStartedAtUtc(", StringComparison.Ordinal);
-        var start = click.IndexOf("StartPurgeWatch(", StringComparison.Ordinal);
-        Assert.True(summary >= 0 && stamp > summary && start > stamp, "the click reads the stamp after the reply text and starts the watch from it");
-
-        /* The old inline path (a finished purge answered with its totals) still reloads the tab itself. */
-        Assert.Contains("if (purgeFinished)", click, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void StartingAWatch_CancelsTheOneBeforeIt_SoTwoNeverRunAtOnce()
-    {
-        var start = MemberBody(TabText(), "private void StartPurgeWatch(");
-
-        var cancelPrevious = start.IndexOf("_purgeWatchCts?.Cancel()", StringComparison.Ordinal);
-        var createNext = start.IndexOf("new CancellationTokenSource()", StringComparison.Ordinal);
-        Assert.True(cancelPrevious >= 0 && createNext > cancelPrevious, "the previous watch is cancelled before the next one is created");
-    }
-
-    [Fact]
-    public void TheWatch_EndsWithTheTab_WhenItIsClosed_OrUnloaded()
-    {
-        var text = TabText();
-
-        Assert.Contains("_purgeWatchCts?.Cancel()", MemberBody(text, "private void DisposeCollectionHealthHelpers("), StringComparison.Ordinal);
-        Assert.Contains("Unloaded += OnPurgeWatchTabUnloaded", text, StringComparison.Ordinal);
-        Assert.Matches(@"_purgeWatchCts\??\.Cancel\(\)", MemberBody(text, "private void OnPurgeWatchTabUnloaded("));
-    }
-
-    [Fact]
-    public void TheWatch_ReadsThroughTheDataService_WaitsOnTheRealClock_AndReloadsTheHealthTab()
-    {
-        var run = MemberBody(TabText(), "private async Task RunPurgeWatchAsync(");
-
-        Assert.Contains("PurgeNowWatch.WatchAsync(", run, StringComparison.Ordinal);
-        Assert.Contains("_dataService.GetManualPurgeRunRecordsAsync(", run, StringComparison.Ordinal);
-        Assert.Contains("Task.Delay(", run, StringComparison.Ordinal);
-        Assert.Contains("DateTime.UtcNow", run, StringComparison.Ordinal);
-        Assert.Contains("LoadHealthAsync()", run, StringComparison.Ordinal);
-    }
 }

@@ -85,7 +85,7 @@ public sealed partial class DarlingWorker
         }
 
         DarlingSelfAlertEvaluator.CollectionGapReport? collectionGapReport = null;
-        await using var postgres = NpgsqlDataSource.Create(
+        await using var postgres = PostgresTlsChainPolicy.CreateDataSource(
             DarlingStoreConnection.PinSessionTimeZoneUtc(
                 DarlingStoreConnection.WithApplicationName(
                     DarlingStoreConnection.EnsureStoreSearchPath(storeConnectionString), DarlingManagedPostgres.ServiceApplicationName)));
@@ -610,8 +610,8 @@ public sealed partial class DarlingWorker
                (55.6 s at start on a large store, and a flat two days when there is no watermark) and used to be
                awaited here, which held every collector back by that much on every restart. No collector reads the
                map, and the map keeps every name it has, so a map a little behind costs nothing. The refresh runs
-               AFTER the collectors start, from the sweep loop's first pass: the hourly store-maintenance tick
-               (RefreshModuleMapRecentAsync) and the daily purge (RefreshAsync) both fire in that first pass and both
+               AFTER the collectors start, from the sweep loop's first pass: the recent refresh's own 15-minute
+               timer (RefreshModuleMapRecentAsync, #9960) and the daily purge (RefreshAsync) both fire in that first pass and both
                are launched fire-and-track, so neither can delay a collector. */
             /* NOT a convergence-list step (#3817): the table ensure is a cheap idempotent DDL, and the map's data
                refresh is not a store object at all. */
@@ -631,6 +631,11 @@ public sealed partial class DarlingWorker
            rather than inside the try blocks so it reports every segment including the ones that threw —
            a segment's catch above is what makes its steps' absence visible in this count. */
         LogStoreObjectConvergence(startupConvergence, startupConvergenceClock.ElapsedMilliseconds, startup: true);
+
+        /* #9858: hand the steps that ran to the first hourly pass, which skips them (ConvergeStoreObjectsAsync takes this). That pass fires within
+           seconds of this line, and until now it ran all 21 steps again and wrote the tuning and group-index lines a second time in the same start. A
+           step that threw is not in the set, so the hourly pass still retries it. */
+        _convergedAtStartup = new HashSet<string>(startupConvergence.Completed, StringComparer.Ordinal);
 
         /* #9698: what a non-superuser store login lacks, said once per start after the convergence pass has built what it can: the aggregates it could not
            build, the pg_wal size and the store's own log, each with the grant that fixes it for this login. Reads the catalog on its own connection and never
@@ -716,6 +721,8 @@ public sealed partial class DarlingWorker
            holds — including on a store-unreachable boot. Re-published on every reload below. */
         _mcpState.Publish(config.Mcp.Enabled, config.Mcp.Port);
         _webState.Publish(config.Web.Enabled, config.Web.Port);
+        /* #10531: the saved projection checks' CPU tolerance, file-only and read at start. */
+        _perfCastToleranceCpuPoints = config.PerfCast.GuardrailToleranceCpuPoints;
         /* The SMTP settings in force (the store's when the view loaded, else darling.json's): a setup that sends its
            login without encryption is named in the log, because no settings window is open for it. */
         DarlingSmtpWarning.Log(config.Smtp, _logger);
@@ -865,7 +872,7 @@ public sealed partial class DarlingWorker
            deliverer and the finding sender below call it), and the sweep loop expires lapsed leases and old requests. Both
            use a data source of their own whose connections carry a 5-second lock_timeout, so a held lock on the
            investigation tables costs an alert pass at most that long and touches no other connection's settings. */
-        await using var investigationPostgres = NpgsqlDataSource.Create(
+        await using var investigationPostgres = PostgresTlsChainPolicy.CreateDataSource(
             InvestigationDispatcher.WithLockTimeout(
                 DarlingStoreConnection.PinSessionTimeZoneUtc(
                     DarlingStoreConnection.WithApplicationName(
@@ -964,7 +971,7 @@ public sealed partial class DarlingWorker
 
         await using var customAlertViewerSource =
             customAlertViewerConnString is not null
-                ? NpgsqlDataSource.Create(DarlingStoreConnection.PinSessionTimeZoneUtc(customAlertViewerConnString))
+                ? PostgresTlsChainPolicy.CreateDataSource(DarlingStoreConnection.PinSessionTimeZoneUtc(customAlertViewerConnString))
                 : null;
         if (customAlertViewerSource is not null)
         {
@@ -988,7 +995,7 @@ public sealed partial class DarlingWorker
         else
         {
             _logger.LogInformation(
-                "Custom alert evaluator not started: this deployment has no web-role login to evaluate custom alerts with — a managed Windows store or the Linux compose store's own provisioned role supply one, and a bring-your-own store supplies it with postgres.webConnectionString once tools/provision-roles.sql has run (#3285, #3970, #9700).");
+                "Custom alert evaluator not started: this deployment has no web-role login to evaluate custom alerts with — a managed Windows store or the Linux compose store's own provisioned role supply one, and a bring-your-own store supplies it with postgres.webConnectionString once provision-roles.sql (in the install folder, see docs/darling/linux.md) has run (#3285, #3970, #9700).");
         }
 
         /* Stage 4: the service self-alerts, over the SAME deliverer + history + mute check the engine uses.
@@ -1778,6 +1785,12 @@ public sealed partial class DarlingWorker
                 TryStartStoreMaintenanceTick(token => RunStoreMaintenanceTickAsync(token), stoppingToken);
             }
 
+            /* #9993: the catch-up of the query_stats hourly builders. An hourly tick whose host rollup or heatmap tick left work behind is
+               followed by further ticks of that builder on a tracked task of its own, started on the first pass after the hourly tick has ended
+               and never while it runs. The run starts no tick later than QueryStatsCatchUpReserve before the hourly tick's next due time, which
+               is the stamp the block above has just advanced. */
+            TryStartQueryStatsCatchUp(_nextCompressionCheckUtc, RunQueryStatsCatchUpAsync, stoppingToken);
+
             /* #7762: the Query Store compose rollup's own timer, every 15 minutes, on a fixed grid from the first pass. A tracked tick, one at a
                time; the due stamp advances at the launch, so a tick that outlasts its slot skips the next one and never doubles up.
                #4732: NextGridStamp writes at most one interval ahead, and s_composeStampInterval is the one it uses. */
@@ -1786,6 +1799,33 @@ public sealed partial class DarlingWorker
                 _nextComposeStampUtc = NextGridStamp(_nextComposeStampUtc, DateTime.UtcNow, s_composeStampInterval);
                 TryStartComposeStampTick(token => BuildQueryStoreComposeStampAsync(token), stoppingToken);
             }
+
+            /* #9960: the recent module-map refresh's own timer, every 15 minutes on a fixed grid from the first pass, same contract as the compose
+               rollup's above: a tracked tick, one at a time, the due stamp advances at the launch, so a refresh that outlasts its slot skips the next
+               and never doubles up. It is its own task, so the daily repair, the hourly tick and a refresh that runs long never wait on one another.
+               #4732: NextGridStamp writes at most one interval ahead, and s_moduleMapRecentInterval is the one it uses. */
+            if (StampIsDue(_nextModuleMapRecentUtc, s_moduleMapRecentInterval, DateTime.UtcNow))
+            {
+                _nextModuleMapRecentUtc = NextGridStamp(_nextModuleMapRecentUtc, DateTime.UtcNow, s_moduleMapRecentInterval);
+                TryStartModuleMapRecentTick(token => RefreshModuleMapRecentAsync(token), stoppingToken);
+            }
+
+            /* #10580: the Query Store corrected daily copy's long-batch step, on a tracked task of its own like the module-map refresh above, and
+               not a tenant of the hourly tick: its batch runs up to 15 minutes, and neither that tick's tenants nor the hourly retention pass's
+               reserved steps may wait on it. The due stamp advances at the launch; the step reads one marker row and returns when no long day is
+               owed, runs a day again on the same UTC day only after a run that copied (a failed run waits for the next UTC day, #10649),
+               and holds the copy's lock, so it never runs beside the hourly pass's copy.
+               #4732: NextGridStamp writes at most one interval ahead, and s_queryStoreLongBatchInterval is the one it uses. */
+            if (StampIsDue(_nextQueryStoreLongBatchUtc, s_queryStoreLongBatchInterval, DateTime.UtcNow))
+            {
+                _nextQueryStoreLongBatchUtc = NextGridStamp(_nextQueryStoreLongBatchUtc, DateTime.UtcNow, s_queryStoreLongBatchInterval);
+                TryStartQueryStoreLongBatchStep(token => RunQueryStoreLongBatchAsync(token), stoppingToken);
+            }
+
+            /* #10442: the procedure plan locator's catch-up, once per start, launched on this loop's first pass, which runs after the collectors
+               start, the #5578 shape. A tracked background run, so no collector and no later pass of this loop waits on its walk of
+               procedure_stats; until it has walked every slice, the plan read walks procedure_stats. */
+            TryStartProcedurePlanLocatorCatchUp(stoppingToken);
 
             /* #2068: the store self-metrics sweep. Capacity forecasting previously required ad-hoc
                archaeology over the TimescaleDB chunk catalog, whose raw window is 4 days — a measured 3x
@@ -1928,6 +1968,28 @@ public sealed partial class DarlingWorker
             inFlightSweeps.Add(_composeStampTick);
         }
 
+        if (_moduleMapRecentTick is { IsCompleted: false })
+        {
+            inFlightSweeps.Add(_moduleMapRecentTick);
+        }
+
+        /* #10580: and the Query Store corrected daily copy's long-batch step, which ends on the same cancellation: its batch rolls back with
+           its transaction, so the drain does not wait out the step's 15-minute budget. */
+        if (_queryStoreLongBatchStep is { IsCompleted: false })
+        {
+            inFlightSweeps.Add(_queryStoreLongBatchStep);
+        }
+
+        /* #10442: and the procedure plan locator's catch-up, which ends on the same cancellation; a slice it cuts commits nothing. Taken under
+           its gate, which also closes it, so an hourly pass still draining cannot launch a run this list does not hold. */
+        CloseProcedurePlanLocatorCatchUpInto(inFlightSweeps);
+
+        /* #9993: and so is the catch-up run of the query_stats hourly builders. */
+        if (_queryStatsCatchUpTick is { IsCompleted: false })
+        {
+            inFlightSweeps.Add(_queryStatsCatchUpTick);
+        }
+
         /* #5479: the self-alert pass is tracked like the ticks above, and ends on the same cancellation. */
         if (_selfAlertPass is { IsCompleted: false })
         {
@@ -1938,6 +2000,20 @@ public sealed partial class DarlingWorker
         if (_fleetSelfAlertStep is { IsCompleted: false })
         {
             inFlightSweeps.Add(_fleetSelfAlertStep);
+        }
+
+        /* #10981: and the fleet sweep and the oversized-plan backlog sweep, the two background tasks that run on the store's data
+           source and were not in this wait. This method's `await using var postgres` disposes that data source at scope exit,
+           so a sweep still running then threw ObjectDisposedException and logged a false Error. The stopping token has
+           already cancelled both, so the wait is short, and the drain budget below bounds it. */
+        if (_fleetSweep is { IsCompleted: false })
+        {
+            inFlightSweeps.Add(_fleetSweep);
+        }
+
+        if (_oversizedPlanSweep is { IsCompleted: false })
+        {
+            inFlightSweeps.Add(_oversizedPlanSweep);
         }
 
         /* #5642: and so is the engine pass. */
@@ -1954,6 +2030,7 @@ public sealed partial class DarlingWorker
         }
 
         /* #4938: the daily runs detached from those bodies join the wait inside DrainInFlightAsync. */
+        ShutdownDrainStartingForTest?.Invoke(inFlightSweeps);
         await DrainInFlightAsync(inFlightSweeps);
 
         /* #5985: the last query-tag sightings flush. The collection bodies have drained, so nothing appends any more; what
@@ -2753,6 +2830,52 @@ public sealed partial class DarlingWorker
         return true;
     }
 
+    /// <summary>The on-load collectors whose rows describe the instance's build and settings, and so go stale across a restart (#10166).</summary>
+    private static readonly string[] s_instanceSnapshotCollectors = { "server_properties", "server_config", "trace_flags" };
+
+    /// <summary>
+    /// #10166: a patch restart that no collector run fails on never drops the connection, so the on-load snapshots of the instance
+    /// (build, CU, cores, memory, settings, trace flags) kept the old values until their daily slot. When a collector run saw the
+    /// instance's identity move (<see cref="ServerEpoch.IdentityChangesMeasurement"/>, which is never set on the first sight of a
+    /// server: connect already runs these), the three are due now, so the next pass reads them again. A collector whose effective
+    /// frequency is above 0 and differs from its shipped default is on an operator's fixed schedule (<c>set_collector_frequency</c>)
+    /// and keeps it, and so does one with a run time of day, or one that is not scheduled. Since #11009 a frequency equal to the
+    /// shipped default (60 for server_config) counts as unset, so an explicit override of 60 is re-armed too, which only brings an
+    /// hourly run earlier. Returns true when the identity moved.
+    /// </summary>
+    internal bool RearmInstanceSnapshotsOnRestart(ServerLoopState server, IReadOnlyList<CollectorMeasurement> measurements)
+    {
+        ArgumentNullException.ThrowIfNull(server);
+        ArgumentNullException.ThrowIfNull(measurements);
+
+        if (server.Runtime is null
+            || !measurements.Any(m => string.Equals(m.Label, ServerEpoch.IdentityChangesMeasurement, StringComparison.Ordinal) && m.Value > 0))
+        {
+            return false;
+        }
+
+        var now = DateTime.UtcNow;
+        foreach (var name in s_instanceSnapshotCollectors)
+        {
+            var effective = StoreConfigProvider.ResolveSchedule(name, server.Runtime.ServerId, _scheduleOverrides);
+            /* #11009: server_config ships hourly, so a collector at 0 or at its shipped frequency is on an unset schedule. */
+            if (!effective.Enabled || (effective.FrequencyMinutes != 0 && effective.FrequencyMinutes != CollectorScheduleDefaults.All[name].FrequencyMinutes))
+            {
+                continue;
+            }
+
+            lock (server.ScheduleLock)
+            {
+                if (!server.RunTimeSlots.ContainsKey(name) && server.NextDue.ContainsKey(name))
+                {
+                    server.NextDue[name] = now;
+                }
+            }
+        }
+
+        return true;
+    }
+
     /// <summary>
     /// The half of <see cref="ReconcileLongQueryTraceAsync(ServerLoopState, DarlingCollectorRunner, CancellationToken)"/> that
     /// runs after the engine gate and the schedule: it decides whether the trace needs reconciling, runs it, and records
@@ -3041,7 +3164,9 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// #4391: whether a materialization-hole repair pass's summary is clean enough to stamp the repair
-    /// epoch — true only when the pass had zero isolated per-aggregate failures. Deferred holes
+    /// epoch — true only when the pass had zero isolated per-aggregate failures. An off-grid aggregate with holes
+    /// whose chunk width could not be set before the repair counts as one (#10663), so the Periodic pass
+    /// relaunches the repair for it instead of leaving its holes to the next start. Deferred holes
     /// (<see cref="TimescaleSupport.MaterializationHoleRepairSummary.HolesDeferred"/>) and holes still
     /// remaining after repair do not disqualify a stamp: those are re-measured fresh by the Periodic raw
     /// purge trigger's own hole scan at drop time, so a deferred-but-otherwise-clean pass may still stamp.
@@ -3095,7 +3220,7 @@ public sealed partial class DarlingWorker
                 postmasterEpoch = (long)(await epochRead.ExecuteScalarAsync(stoppingToken))!;
             }
 
-            var summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, _logger, DateTime.UtcNow, stoppingToken);
+            var summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, _logger, DateTime.UtcNow, stoppingToken, postgres);
 
             /* #3756: not gated on any count — the zero-hole start is the one this line exists for. Every figure
                is the pass's own (TimescaleSupport.MaterializationHoleRepairSummary states the arithmetic:
@@ -3152,13 +3277,34 @@ public sealed partial class DarlingWorker
                _materializationHoleRepairRunning is still true, so no other repair refreshes the same aggregate
                at the same time and collection never waits on it. Isolated in its own method: a heal failure
                never changes the stamp above, the summary line above, or the start. */
-            await RunPartialDailyHealAsync(connection, stoppingToken);
+            var healReleaseClosedSession = await RunPartialDailyHealAsync(connection, postgres, stoppingToken);
 
             /* #6070: then the days a daily-parented daily is missing although its parent daily has them, which
                neither the hole scan (it skips a daily that has materialized nothing) nor the heal (it leaves a
                source-with-rows, daily-without-row day to the scan) reaches. Same connection and flag, same
-               isolation: a failure here changes nothing above. */
-            await RunDailyChildHoleRepairAsync(connection, stoppingToken);
+               isolation: a failure here changes nothing above.
+
+               #10645: a failed copy-lock release in the heal closes the session, and the heal then returns
+               cleanly. The repair's first statement would throw "Connection is not open" and the catch in
+               RunDailyChildHoleRepairAsync would log the #6070 repair as "could not run" with an
+               InvalidOperationException, which names the wrong cause. A closed session skips it with the real
+               cause; the next start runs it. Nothing else in this method touches the connection after this
+               point, and the finally below clears the running flag either way.
+
+               #10807: the heal catches every exception, so a session closed another way (a store failover during its marker
+               read, for one) reaches this guard too. The line says the session is no longer open, and names #10645 only when the
+               heal reports that its own copy-lock release closed it. */
+            if (connection.State != System.Data.ConnectionState.Open)
+            {
+                _logger.LogWarning(
+                    healReleaseClosedSession
+                        ? "Daily-child hole repair (#6070) did not run on this start because the session closed after a failed copy-lock release (#10645) - the next start runs it."
+                        : "Daily-child hole repair (#6070) did not run on this start because the store session is no longer open - the next start runs it.");
+            }
+            else
+            {
+                await RunDailyChildHoleRepairAsync(connection, postgres, stoppingToken);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -3187,16 +3333,19 @@ public sealed partial class DarlingWorker
     /// must not look like a run that never happened (#3756). A failure here is logged at WARNING and stops
     /// nowhere else: the stamp, the repair's summary line and the start are all behind it. A cancelled run says
     /// so and writes no marker for a daily it had not finished, so the next start walks that daily again.
+    /// Returns true when the heal reports that its own copy-lock release closed the session (#10807), false otherwise,
+    /// including a heal that could not run.
     /// </summary>
-    private async Task RunPartialDailyHealAsync(NpgsqlConnection connection, CancellationToken stoppingToken)
+    private async Task<bool> RunPartialDailyHealAsync(NpgsqlConnection connection, NpgsqlDataSource postgres, CancellationToken stoppingToken)
     {
         try
         {
-            var summary = await PartialDailyHeal.RunAsync(connection, _logger, DateTime.UtcNow, stoppingToken);
+            var summary = await PartialDailyHeal.RunAsync(connection, _logger, DateTime.UtcNow, stoppingToken, postgres);
             _logger.LogInformation(
                 "Partial-daily heal (#4716): {Checked} daily rollup(s) checked, {AlreadyDone} already done, {Compared} day(s) compared, {Partial} partial, {Refreshed} refreshed ({Chained} more chained to dependent dailies), {Failures} failure(s), in {Seconds:F1} s.",
                 summary.DailiesChecked, summary.DailiesAlreadyDone, summary.DaysCompared, summary.DaysPartial,
                 summary.DaysRefreshed, summary.DaysChained, summary.Failures, summary.Elapsed.TotalSeconds);
+            return summary.CopyLockReleaseClosedSession;
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -3210,6 +3359,8 @@ public sealed partial class DarlingWorker
                 "Partial-daily heal (#4716) could not run — a daily it had not finished has no marker, so the next start walks it again: {ExceptionType}{SqlState}",
                 ex.GetType().Name, sqlState is null ? "" : $", SQLSTATE {sqlState}");
         }
+
+        return false;
     }
 
     /// <summary>
@@ -3217,11 +3368,11 @@ public sealed partial class DarlingWorker
     /// writes ONE INFORMATION line whatever it found, so "nothing to do" differs from "never ran" (#3756). A
     /// failure is one WARNING and stops nowhere else.
     /// </summary>
-    private async Task RunDailyChildHoleRepairAsync(NpgsqlConnection connection, CancellationToken stoppingToken)
+    private async Task RunDailyChildHoleRepairAsync(NpgsqlConnection connection, NpgsqlDataSource postgres, CancellationToken stoppingToken)
     {
         try
         {
-            var summary = await TimescaleSupport.RepairDailyChildHolesAsync(connection, _logger, DateTime.UtcNow, stoppingToken);
+            var summary = await TimescaleSupport.RepairDailyChildHolesAsync(connection, _logger, DateTime.UtcNow, stoppingToken, postgres);
             _logger.LogInformation(
                 "Daily-child hole repair (#6070): {Scanned} daily-parented rollup(s) scanned, {Found} day(s) missing that the parent holds, {Refreshed} refreshed, {Failures} failure(s){More}, in {Seconds:F1} s",
                 summary.DailiesScanned, summary.DaysFound, summary.DaysRefreshed, summary.Failures,

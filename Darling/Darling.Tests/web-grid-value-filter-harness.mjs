@@ -555,6 +555,46 @@ const scenarios = {
     mod.reapplyGridSort(tbody);
     out.after = valueItems(w).map(itemText);
   },
+  /* #10472: the shipped Identity Capacity columns (pages/server-tabs/sql-config.js) over a column an exclusion covers. Its row keeps its
+     own grade in band (critical here) and its Band cell says Excluded, so the Band sort, the Band value list and Export CSV must read the
+     excluded word as well. A plain critical row sorts before excluded and a plain warning row after it, so a sort on the grade orders the
+     rows differently. The grid has its tools strip, so Export CSV is the shipped one. */
+  async identityBandExcluded() {
+    const { IDENTITY_COLUMNS } = await import(pathToFileURL(root + "/pages/server-tabs/sql-config.js").href);
+    const rows = [
+      { database: "app", schema: "dbo", table: "Lookup", column: "LookupId", data_type: "smallint", percent_used: 91.2, values_remaining: "2884", rate_per_day: 0, days_to_exhaustion: null, band: "critical", excluded: true, exclusion_reason: "IDs assigned by hand" },
+      { database: "app", schema: "dbo", table: "Orders", column: "OrderId", data_type: "int", percent_used: 71.4, values_remaining: "614000000", rate_per_day: 120000, days_to_exhaustion: 5116.7, band: "warning", excluded: false },
+      { database: "app", schema: "dbo", table: "Events", column: "EventId", data_type: "int", percent_used: 93.1, values_remaining: "148000000", rate_per_day: 900000, days_to_exhaustion: 164.4, band: "critical", excluded: false },
+    ];
+    const draw = (list) => VIZ.table({ columns: list }, { rowsKey: "columns", columns: IDENTITY_COLUMNS, read: "get_identity_capacity", title: "Identity Capacity" });
+    const labels = (w) => ths(w).map((th) => th.children[0].textContent);
+    const names = (w, onlyShown) => tbodyOf(w).children.filter((t) => !onlyShown || t.style.display !== "none").map((t) => mod.gridRowOf(t).column);
+    newRoute();
+    const w = draw(rows);
+    out.headers = labels(w);
+    const band = out.headers.indexOf("Band");
+    out.bandCells = tbodyOf(w).children.map((t) => [mod.gridRowOf(t).column, t.children[band].textContent]);
+    ths(w)[band].fire("click");
+    out.sortedAsc = names(w, false);
+    /* The download's URL is revoked 10 s later (grid-tools.js); that timer is unref'd so it does not hold the run open. */
+    const realSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms, ...rest) => { const t = realSetTimeout(fn, ms, ...rest); if (t && typeof t.unref === "function") t.unref(); return t; };
+    try {
+      w.children[0].children.find((c) => c.textContent === "Export CSV").click();
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
+    const csv = (await downloads[downloads.length - 1].blob.text()).replace(/^\uFEFF/, "").split("\r\n").map((line) => line.split(","));
+    out.csvBand = csv.slice(1).map((r) => [r[csv[0].indexOf("Column")], r[csv[0].indexOf("Band")]]);
+    open(w, band);
+    out.bandValues = valueItems(w).map(itemText);
+    const excludedItem = findItem(w, "excluded");
+    if (excludedItem) tick(excludedItem, false);
+    out.shownWithoutExcluded = excludedItem ? names(w, true) : null;
+    /* hideWhenEmpty: with no excluded row the reason column is not drawn. */
+    newRoute();
+    out.headersNoExclusion = labels(draw(rows.slice(1)));
+  },
 };
 await scenarios[process.argv[3]]();
 console.log(JSON.stringify(out));

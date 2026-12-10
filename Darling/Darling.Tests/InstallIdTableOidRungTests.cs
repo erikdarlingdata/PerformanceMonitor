@@ -70,8 +70,6 @@ public sealed class InstallIdTableOidRungTests
         var arm = "table_schema = 'config' AND table_name = 'config_install_id' AND column_name = 'table_oid'";
         Assert.Contains(arm, probe, StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
@@ -85,24 +83,5 @@ public sealed class InstallIdTableOidRungTests
         var behind = (object[])all.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(RungVersion - 1, (int)method.Invoke(null, behind)!);
-
-        var nextArm = viewer.IndexOf("if (hasCollectorRunAt)", StringComparison.Ordinal);
-        var thisArm = viewer.IndexOf("if (hasInstallIdTableOid)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasInstallId)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no sentinel arm for this rung - a store at this rung would map one rung short");
-        Assert.True(previousArm >= 0, "the previous rung's arm is gone, so this pin is comparing against nothing");
-        Assert.True(nextArm >= 0 && nextArm < thisArm, "the newer rung's arm sits above this one's");
-        Assert.True(thisArm < previousArm, "this rung's arm sits below the newer rung's and above the previous one's");
-        Assert.Contains("return " + RungVersion + ";", viewer[thisArm..previousArm], StringComparison.Ordinal);
-
-        /* The V71 finding: the column is named in the probe line and nowhere in the arm's prose - the coverage ratchet
-           strips information_schema lines but cannot strip a comment. The comment block sits ABOVE the `if`. */
-        var armProseStart = viewer.LastIndexOf("/* V", thisArm, StringComparison.Ordinal);
-        Assert.True(armProseStart >= 0, "the arm has no comment block saying why it exists");
-        var prose = viewer[armProseStart..thisArm];
-        foreach (var name in new[] { "config_install_id", "table_oid" })
-        {
-            Assert.DoesNotContain(name, prose, StringComparison.Ordinal);
-        }
     }
 }

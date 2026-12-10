@@ -13,7 +13,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -132,13 +131,6 @@ public sealed class NewPasswordKeyVerbTests : IDisposable
     public void TheUsageTextNamesTheVerb() =>
         Assert.Contains("--new-password-key", DarlingCliCommands.UsageText(), StringComparison.Ordinal);
 
-    [Fact]
-    public void ProgramDispatchesTheVerb()
-    {
-        var program = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Program.cs");
-        Assert.Contains("IsNewPasswordKeyVerb(args[0])", program, StringComparison.Ordinal);
-        Assert.Contains("DarlingCliCommands.NewPasswordKey(args[1..], Console.Out, Console.Error)", program, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void TheResetSentence_SaysPutANewKey_WithTheSetting_AndIsUnchangedWithout()

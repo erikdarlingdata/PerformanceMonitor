@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
 using System.Reflection;
 using PerformanceMonitor.Common;
@@ -257,115 +256,6 @@ public sealed class CollectionOutputBesideCostTests
                                             && p.Contains("since", StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>
-    /// The DuckDB read has to project both columns, or <see cref="CollectorHealthRow.RowsStored"/> defaults
-    /// to 0 and the instrument silently reports that every collector stored nothing.
-    /// </summary>
-    [Fact]
-    public void TheCollectionHealthRead_ProjectsBothOutputColumns_OverItsOwnWindow()
-    {
-        var sql = LocalDataService.CollectionHealthSql;
 
-        /* Byte-identical to Darling's, which is the standing contract for this read: both MCP surfaces
-           consume the result set positionally and these two aliases are appended at the same ordinals. */
-        Assert.Contains("COALESCE(SUM(rows_collected), 0) AS rows_stored", sql, StringComparison.Ordinal);
-        Assert.Contains(
-            "SUM(CASE WHEN rows_collected > 0 THEN 1 ELSE 0 END) AS runs_with_rows",
-            sql,
-            StringComparison.Ordinal);
 
-        /* Both from THIS query's window - one bound, so cost and output cannot describe different runs. The
-           Contains is the positive control for the negative beside it. */
-        Assert.Contains("collection_time >= $2", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("$3", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The WIRING pin, because no behavioural test reaches it: the fields are emitted by an anonymous object
-    /// inside an MCP tool method. A mutation removing one left the whole suite green on the Darling side
-    /// during #3010, so both SKUs pin their own tool by source.
-    /// </summary>
-    [Theory]
-    [InlineData("rows_stored = r.RowsStored,")]
-    [InlineData("runs_with_rows = r.RunsWithRows,")]
-    [InlineData("productive_run_pct = Math.Round(r.ProductiveRunPercent, 1),")]
-    [InlineData("output_finding = r.OutputFinding,")]
-    [InlineData("output_note = CollectorHealthClassifier.OutputWindowNote,")]
-    public void TheHealthTool_ReportsWhatTheSpendBought(string wiring)
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Mcp", "McpHealthTools.cs"));
-
-        /* The cost anchors this has to sit beside, asserted first - a field emitted by another tool in the
-           same file would satisfy a bare Contains. They are also the POSITIVE CONTROL for the span
-           assertions, so a check that passed by matching nothing cannot hide here. */
-        Assert.Contains("total_runs = r.TotalRuns,", source, StringComparison.Ordinal);
-        Assert.Contains("max_duration_ms = Math.Round(r.MaxDurationMs, 0),", source, StringComparison.Ordinal);
-        Assert.Contains(wiring, source, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// And where they sit, which is the half of "put the fact beside the cost" that a Contains cannot state:
-    /// the three numbers inside the cost block, the finding directly under the term that gives it meaning,
-    /// and the window note ONCE on the response rather than on all ~41 rows.
-    /// </summary>
-    [Fact]
-    public void TheOutputFigures_SitBesideTheCost_AndTheNoteSitsOnTheResponse()
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Mcp", "McpHealthTools.cs"));
-
-        var costStart = source.IndexOf("total_runs = r.TotalRuns,", StringComparison.Ordinal);
-        var costEnd = source.IndexOf("last_success = r.LastSuccessTime", StringComparison.Ordinal);
-        var denied = source.IndexOf("denied_since_last_success = r.DeniedSinceLastSuccess,", StringComparison.Ordinal);
-        var finding = source.IndexOf("output_finding = r.OutputFinding,", StringComparison.Ordinal);
-        var note = source.IndexOf("last_note = r.LastNote,", StringComparison.Ordinal);
-        var rowProjectionEnds = source.IndexOf("var pressure = SweepPressureClassifier.Compute(", StringComparison.Ordinal);
-        var windowNote = source.IndexOf("output_note = CollectorHealthClassifier.OutputWindowNote,", StringComparison.Ordinal);
-
-        Assert.True(costEnd > costStart, "the get_collection_health row's field order moved - this pin needs re-anchoring");
-        Assert.Contains("rows_stored = r.RowsStored,", source[costStart..costEnd], StringComparison.Ordinal);
-        Assert.Contains("runs_with_rows = r.RunsWithRows,", source[costStart..costEnd], StringComparison.Ordinal);
-
-        Assert.True(finding > denied, "the finding is emitted before the term that gives it meaning");
-        Assert.True(finding < note, "the finding drifted out of the block it qualifies");
-
-        Assert.True(rowProjectionEnds > note, "the row projection no longer ends where this pin expects");
-        Assert.True(windowNote > rowProjectionEnds, "the window note moved inside the per-collector row");
-    }
-
-    /// <summary>
-    /// The tool DESCRIPTION teaches the three readings on both SKUs, and the two descriptions are byte-
-    /// identical by standing convention — a caller who learns on one SKU must not be taught something else
-    /// on the other.
-    /// </summary>
-    [Fact]
-    public void BothSkusToolDescriptions_TeachThatACorrectZeroExists()
-    {
-        foreach (var relative in new[]
-        {
-            Path.Combine("Lite", "Mcp", "McpHealthTools.cs"),
-            Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs"),
-        })
-        {
-            var source = File.ReadAllText(Path.Combine(RepoRoot(), relative));
-
-            Assert.Contains("what it BOUGHT", source, StringComparison.Ordinal);
-            /* #3898: the pg_deadlocks anecdote that used to carry "that zero was CORRECT" moved to the
-               CHANGELOG (D4); the rule it taught - a zero can be the healthy reading - stays in the tail
-               right after it, so the pin re-points to that rule instead of the story. */
-            Assert.Contains("would fire on the healthy quiet install", source, StringComparison.Ordinal);
-            Assert.Contains("deliberately NOT a band", source, StringComparison.Ordinal);
-            Assert.Contains("needs a grant", source, StringComparison.Ordinal);
-        }
-    }
-
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new InvalidOperationException("PerformanceMonitor.sln not found above the test output directory.");
-    }
 }

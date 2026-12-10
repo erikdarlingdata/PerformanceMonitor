@@ -454,16 +454,6 @@ ANALYZE;";
         return (scratch, listed);
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, System.Threading.CancellationToken ct)
-    {
-        for (var waited = 0; waited < 1200 && !condition(); waited++)
-        {
-            await Task.Delay(50, ct);
-        }
-
-        Assert.True(condition(), "the condition was not met within 60 seconds");
-    }
-
     /// <summary>A cold tables read and a cold indexes read started together on a store of many relations, every size-pass read held
     /// long enough for the others to overlap it. Returns the grants in the order they were handed out, the most held at once and the
     /// number held at the end.</summary>
@@ -582,8 +572,8 @@ ANALYZE;";
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
 
         // The passes are shared work: the cancelled caller's wait ends, the passes run on, and when they end every grant is back.
-        await WaitUntilAsync(() => DarlingStoreTableHealthReader.ExtraRelationsSizedOn(store) == listed, ct);
-        await WaitUntilAsync(() => DarlingStoreTableHealthReader.SizeConnectionsHeldOn(store) == 0, ct);
+        await TestWait.UntilAsync(() => DarlingStoreTableHealthReader.ExtraRelationsSizedOn(store) == listed, "every listed relation to be sized", TimeSpan.FromSeconds(60), ct);
+        await TestWait.UntilAsync(() => DarlingStoreTableHealthReader.SizeConnectionsHeldOn(store) == 0, "the size connections to be released", TimeSpan.FromSeconds(60), ct);
         Assert.InRange(DarlingStoreTableHealthReader.PeakSizeConnectionsHeldOn(store), 1, 4);
 
         // A later read takes the held passes.

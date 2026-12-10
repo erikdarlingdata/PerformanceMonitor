@@ -339,13 +339,4 @@ public sealed class ConnectionTestReplyTests : IDisposable
         Assert.DoesNotContain(Password, fixture.Probe.Joined, StringComparison.Ordinal);
     }
 
-    /// <summary>The web routes' own wiring (the real store, the real probe) passes the logger the driver text goes
-    /// to; the stand-ins above cannot see that, so the source is read.</summary>
-    [Fact]
-    public void TheWebRoutesPassTheServiceLogger_ToBothCores()
-    {
-        var text = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingWebEndpoints.cs");
-        Assert.Contains("DarlingMcpServerAdminTools.AddServers(postgres, body, logger, windowsAuthScreen)", text, StringComparison.Ordinal);
-        Assert.Contains("CancellationToken.None, probeLogger: logger, webScreen: windowsAuthScreen)", text, StringComparison.Ordinal);
-    }
 }

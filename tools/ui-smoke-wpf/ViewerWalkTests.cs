@@ -203,7 +203,9 @@ public sealed class ViewerWalkTests : WalkBase
     }
 
     /// <summary>Scrolls through the element's UI Automation scroll pattern. Percentages are 0 to 100, and -1 leaves that
-    /// direction alone. An element that cannot scroll is logged and left, since the shot then shows all of it.</summary>
+    /// direction alone. UI Automation throws when a scroll is asked on an axis that is not scrollable (a page that fits a
+    /// 1920x1080 screen), so only a scrollable axis is asked and the other gets -1. An element with nothing to scroll is logged
+    /// and left, since the shot then shows all of it (#10490).</summary>
     private static bool ScrollTo(AutomationElement element, double horizontalPercent, double verticalPercent)
     {
         var pattern = element.Patterns.Scroll.PatternOrDefault;
@@ -213,7 +215,15 @@ public sealed class ViewerWalkTests : WalkBase
             return true;
         }
 
-        pattern.SetScrollPercent(horizontalPercent, verticalPercent);
+        var horizontal = pattern.HorizontallyScrollable.ValueOrDefault ? horizontalPercent : -1;
+        var vertical = pattern.VerticallyScrollable.ValueOrDefault ? verticalPercent : -1;
+        if (horizontal < 0 && vertical < 0)
+        {
+            Console.WriteLine("scroll: " + element.AutomationId + " has nothing to scroll, so the shot shows all of it");
+            return true;
+        }
+
+        pattern.SetScrollPercent(horizontal, vertical);
         System.Threading.Thread.Sleep(1000);
         return true;
     }

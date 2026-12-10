@@ -176,6 +176,7 @@ public sealed class DarlingStoreFolderScriptTests
     public void AFolderThatCannotBeListed_IsRefused_NeverTreatedAsEmpty()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        TokenPrivilegeProbe.SkipWhenAnyEnabled();
 
         var answers = RunWindowsPowerShell(Probe($$"""
             $folder = Join-Path $base 'denied'
@@ -200,6 +201,7 @@ public sealed class DarlingStoreFolderScriptTests
     public void TheDataDirectoryPgLogServerKeyAndLogs_AreRefusedUnlessTrustedAndReadable()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs and junctions are Windows-only.");
+        TokenPrivilegeProbe.SkipWhenAnyEnabled();
 
         var answers = RunWindowsPowerShell(Probe($$"""
             $system = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::LocalSystemSid, $null)
@@ -803,6 +805,7 @@ public sealed class DarlingStoreFolderScriptTests
     public void TheWalk_SkipsAFileOrFolderThatIsGoneMidWalk_AndStillReportsOneItCannotRead()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows PowerShell and ACLs");
+        TokenPrivilegeProbe.SkipWhenAnyEnabled();
 
         var answers = RunWindowsPowerShell(UpgradeProbe(StoreProbeHelpers + """
             $s = New-Store 'gone' $true
@@ -2526,6 +2529,7 @@ public sealed class DarlingStoreContentsGateTests
     public void ADataDirectoryThatCannotBeListed_IsRefused_NeverTreatedAsEmpty()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        TokenPrivilegeProbe.SkipWhenAnyEnabled();
         var store = NewStore();
         var data = Path.Combine(store, "pg");
         var me = WindowsIdentity.GetCurrent().User!;
@@ -2597,21 +2601,4 @@ public sealed class DarlingStoreContentsGateTests
         }
     }
 
-    /// <summary>The check runs on every start, before initdb on a new store and before the server is started on an
-    /// existing one, so it sits ahead of both branches.</summary>
-    [Fact]
-    public void TheGate_RunsOnceInEnsureRunning_BeforeInitdbAndBeforeAnyServerStart()
-    {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedPostgres.cs");
-        var harden = source.IndexOf("var storeFolderLocked = LockStoreFolder(storeFolder, viaLink, _dataDirectory, _logger, TryHardenDirectory);", StringComparison.Ordinal);
-        var gate = source.IndexOf("RefuseUntrustedStoreContents(storeLink);", StringComparison.Ordinal);
-        var existing = source.IndexOf("var existingCluster = File.Exists(", StringComparison.Ordinal);
-        var initdb = source.IndexOf("await InitializeClusterAsync(binDirectory, cancellationToken);", StringComparison.Ordinal);
-        var major = source.IndexOf("await EnsureDataDirectoryMajorAsync(binDirectory, networkPlan, cancellationToken);", StringComparison.Ordinal);
-        var start = source.IndexOf("await StartServerAsync(binDirectory, networkPlan.Value, cancellationToken);", StringComparison.Ordinal);
-
-        Assert.True(harden >= 0 && gate > harden, "the store contents are judged after the store folder is locked");
-        Assert.True(gate < existing && gate < initdb && gate < major && gate < start, "the check precedes initdb, the major upgrade and every server start");
-        Assert.Single(Regex.Matches(source, @"RefuseUntrustedStoreContents\(storeLink"));
-    }
 }

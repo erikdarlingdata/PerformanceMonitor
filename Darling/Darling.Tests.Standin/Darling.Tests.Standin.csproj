@@ -13,7 +13,7 @@
     <IsPackable>false</IsPackable>
     <UseAppHost>true</UseAppHost>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
-    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <AnalysisLevel>$(PinnedAnalysisLevel)-recommended</AnalysisLevel>
   </PropertyGroup>
   <!-- #8850: StandinProcess copies Darling.Tests.Standin.exe, so the launcher must be a Windows one. A build on macOS or Linux
        would write a launcher with no .exe, and the tests then fail when that build is run on Windows. Build the Windows launcher

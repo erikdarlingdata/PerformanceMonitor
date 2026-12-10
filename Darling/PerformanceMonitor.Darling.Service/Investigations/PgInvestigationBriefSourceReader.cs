@@ -484,6 +484,27 @@ ORDER BY m.metric_name, f.alert_time DESC";
             }
         }
 
+        /* #10245: the corrections the submitting agent added to each earlier report, carried beside it so the next agent reads the correction and not
+           only the claim it corrects. One read for the list; a report with none keeps a null list. */
+        if (earlier.Count > 0)
+        {
+            var corrections = new Dictionary<Guid, List<InvestigationReportCorrection>>();
+            await using (var command = Command(connection, InvestigationRequestStore.ReportCorrectionsSql, earlier.Select(r => r.RequestId).ToArray()))
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+            {
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    var id = reader.GetGuid(0);
+                    if (!corrections.TryGetValue(id, out var list))
+                        corrections[id] = list = [];
+                    list.Add(new InvestigationReportCorrection(reader.GetFieldValue<DateTime>(1), reader.GetString(2)));
+                }
+            }
+
+            if (corrections.Count > 0)
+                earlier = earlier.Select(r => corrections.TryGetValue(r.RequestId, out var list) ? r with { Corrections = list } : r).ToList();
+        }
+
         var notes = new List<InvestigationBriefNote>();
         await using (var command = Command(connection, NotesSql, request.ServerId, now, (object?)practiceOf ?? DBNull.Value))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))

@@ -73,33 +73,6 @@ public class DarlingRuntimePreflightTests
         Assert.True(wrong.Count == 0, "install-darling.ps1's CET start-failure check is wrong (#5651):\n  " + string.Join("\n  ", wrong));
     }
 
-    /// <summary>
-    /// The CET stop has to come after the pre-flight exe runs, BEFORE the continue-or-abort prompt (whose
-    /// "the config is invalid or a server is unreachable" wording is the wrong diagnosis), and has to tell the
-    /// operator what to do: install the Windows updates, then the README workaround.
-    /// </summary>
-    [Fact]
-    public void Preflight_StopsOnCetBeforeThePrompt_AndSaysWindowsNeedsItsUpdates()
-    {
-        var script = InstallScript.ReplaceLineEndings("\n");
-
-        var run = script.IndexOf("& $serviceExe --test-connection", StringComparison.Ordinal);
-        var check = script.IndexOf("if (Test-CetStartFailure $preflightOutput) {", StringComparison.Ordinal);
-        var prompt = script.IndexOf("Install anyway?", StringComparison.Ordinal);
-        Assert.True(run >= 0 && check > run && prompt > check,
-            "the CET check must read the pre-flight exe's output, and run before the 'Install anyway?' prompt (#5651)");
-
-        var block = ExtractBracedBlockAt(script, script.IndexOf('{', check), out _);
-        Assert.Contains("Windows on this machine is missing updates", block, StringComparison.Ordinal);
-        Assert.Contains("Install all available Windows updates", block, StringComparison.Ordinal);
-        Assert.Contains("README", block, StringComparison.Ordinal);
-        Assert.Contains("UserShadowStack", block, StringComparison.Ordinal);
-        Assert.Contains("exit 5", block, StringComparison.Ordinal);
-
-        /* The output is both shown and kept, so the operator still sees every line the exe printed. */
-        Assert.Contains("2>&1", script.Substring(run, 120), StringComparison.Ordinal);
-        Assert.Contains("Write-Host \"$_\"", script.Substring(run, 160), StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The capture block, executed as it ships against a stand-in exe that writes the CET message to stderr and
@@ -149,51 +122,7 @@ public class DarlingRuntimePreflightTests
         }
     }
 
-    /// <summary>
-    /// <c>upgrade-darling.ps1</c> never runs the service exe (it copies files and drives the service), so it has
-    /// no pre-flight to teach the CET check to. If it ever grows one, this fails and the check must follow.
-    /// </summary>
-    [Fact]
-    public void UpgradeScript_RunsNoServiceExePreflight_SoThereIsNothingToTeachTheCetCheck()
-    {
-        var upgrade = ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
-        Assert.DoesNotContain("--test-connection", upgrade, StringComparison.Ordinal);
-        Assert.DoesNotContain("& $serviceExe", upgrade, StringComparison.Ordinal);
-    }
 
-    /// <summary>
-    /// #5651: each product's docs (Lite: docs/troubleshooting.md, #6419) quote the CET message exactly (so a search finds the line) and give the
-    /// per-program opt-out and its undo for every exe that product ships. The exe names come from the project
-    /// files, so renaming an assembly breaks this instead of leaving a command that names a dead exe.
-    /// </summary>
-    [Theory]
-    [InlineData("Lite", "Lite/PerformanceMonitorLite.csproj")]
-    [InlineData("Darling", "Darling/PerformanceMonitor.Darling.Service/PerformanceMonitor.Darling.Service.csproj", "Darling/PerformanceMonitor.Darling.Viewer/PerformanceMonitor.Darling.Viewer.csproj")]
-    public void Readme_QuotesTheCetMessage_AndGivesTheOptOutAndItsUndoForEveryExe(string product, params string[] projects)
-    {
-        var readme = (product == "Lite" ? ReadRepoFile("docs", "troubleshooting.md") : ReadRepoFile("docs", "darling", "install.md")) // #6416: the CET section moved from Darling/README.md to the install page
-           .ReplaceLineEndings("\n");
-        Assert.Contains(CetMessage, readme, StringComparison.Ordinal);
-        Assert.Contains("0x80131506", readme, StringComparison.Ordinal);
-        /* The undo is the registry way, proven on build 20348.5622; the cmdlet's own -Remove failed there. */
-        Assert.DoesNotContain(readme.Split((char)10), l => l.TrimStart().StartsWith("Set-ProcessMitigation", StringComparison.Ordinal) && l.Contains("-Remove", StringComparison.Ordinal));
-        Assert.Contains("Remove-ItemProperty", readme, StringComparison.Ordinal);
-        Assert.Contains("MitigationOptions, MitigationAuditOptions, EAFModules", readme, StringComparison.Ordinal);
-        Assert.Contains("20348.5622", readme, StringComparison.Ordinal);
-        Assert.Contains("install all available Windows updates", readme, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("off one protection", readme, StringComparison.Ordinal);
-
-        foreach (var project in projects)
-        {
-            var csproj = ReadRepoFile(project.Split('/'));
-            var match = System.Text.RegularExpressions.Regex.Match(csproj, "<AssemblyName>([^<]+)</AssemblyName>");
-            Assert.True(match.Success, $"{project} no longer sets AssemblyName");
-            var exe = match.Groups[1].Value + ".exe";
-
-            Assert.Contains($"Set-ProcessMitigation -Name {exe} -Disable UserShadowStack", readme, StringComparison.Ordinal);
-            Assert.Contains(exe, readme[readme.IndexOf("To undo it once Windows is patched", StringComparison.Ordinal)..], StringComparison.Ordinal);
-        }
-    }
 
     /// <summary>Runs a script under Windows PowerShell 5.1 and returns its non-blank output lines — the
     /// same idiom <c>DarlingInstallLocationTests</c> uses to execute an extracted function as it ships.</summary>

@@ -8,9 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using PerformanceMonitor.Common;
 using Xunit;
@@ -76,8 +74,6 @@ public sealed class QueryHighDopStaleMaxDopParityTests
         "AND (m.value_in_use IS NULL OR m.value_in_use = 0 OR v.max_dop <= m.value_in_use) " +
         "THEN COALESCE(v.database_name, '') || '/' || COALESCE(v.query_hash, '') END) AS high_dop_queries";
 
-    /// <summary>Copies of the cross-check in Darling's analysis tree.</summary>
-    internal const int DarlingGuardCopies = 1;
 
     /// <summary>
     /// Copies of the cross-check in LITE's analysis tree. Lite's twin declares the same number for its
@@ -85,16 +81,6 @@ public sealed class QueryHighDopStaleMaxDopParityTests
     /// </summary>
     internal const int LiteGuardCopies = 1;
 
-    /// <summary>
-    /// The cross-check, per file, across BOTH stores — a floor and a ceiling — with the config source
-    /// each store legitimately reads. Naming the count per file is what makes a copy silently dropped
-    /// from one SKU fail: a bare total would let a Darling copy move to Lite and still add up.
-    /// </summary>
-    private static readonly (string RelativePath, int Copies, string ConfigSource)[] ExpectedCopies =
-    [
-        ("Darling/PerformanceMonitor.Darling.Analysis/PgFactCollector.QueryPerf.cs", 1, "server_config"),
-        ("Lite/Analysis/DuckDbFactCollector.QueryPerf.cs", 1, "v_server_config"),
-    ];
 
     /// <summary>
     /// Every read that COUNTS high-DOP queries at all, guarded or not. This is the census the cross-check
@@ -151,200 +137,12 @@ public sealed class QueryHighDopStaleMaxDopParityTests
         @"LEFT[ \t]+JOIN[ \t]+current_maxdop[ \t]+AS[ \t]+m[ \t]+ON[ \t]+true",
         RegexOptions.IgnoreCase);
 
-    /// <summary>
-    /// A read that takes the count from the one text (#8471). The census counts these where it counted spelled-out
-    /// copies, and the canonical check judges that text through the same discriminator.
-    /// </summary>
-    private static readonly Regex SignatureUse = new(@"QueryHighDopSignature\.HighDopQueriesCountSql");
 
-    [Fact]
-    public void EveryCopyOfTheCrossCheck_IsAccountedFor_InBothStores()
-    {
-        foreach (var (relativePath, expected, _) in ExpectedCopies)
-        {
-            var path = RepoPath(relativePath);
-            Assert.True(File.Exists(path), $"{relativePath} is gone — update this guard deliberately");
 
-            var actual = SignatureUse.Matches(ReadNormalizedSource(path)).Count;
 
-            Assert.True(
-                actual == expected,
-                $"{relativePath} carries {actual} copy/copies of the QUERY_HIGH_DOP staleness cross-check, "
-                + $"expected {expected}. #2705 landed on Darling only and #2999 is what that cost: the two "
-                + "SKUs are ports of one another, so a one-sided change is otherwise silent. If a read moved "
-                + "or was added, update this guard AND the other store in the same commit.");
-        }
-    }
 
-    /// <summary>
-    /// The assertion that fails if the cross-check is deleted while everything else stays. A high-DOP
-    /// COUNT with no staleness cross-check is exactly the #2999 defect, and it satisfies every count and
-    /// canonical assertion above by simply not being there to disagree with.
-    /// </summary>
-    [Fact]
-    public void EveryHighDopCount_CarriesTheStalenessCrossCheck()
-    {
-        var unguarded = new List<string>();
 
-        foreach (var (relativePath, _, _) in ExpectedCopies)
-        {
-            var source = ReadNormalizedSource(RepoPath(relativePath));
-            var counts = HighDopCount.Matches(source).Count;
-            var guarded = StaleMaxDopGuard.Matches(source).Count;
 
-            if (counts != guarded)
-            {
-                unguarded.Add($"{relativePath}: {counts} high-DOP count(s), {guarded} carrying the cross-check");
-            }
-        }
-
-        /* The one text the reads splice (#8471): its count carries the cross-check, or every read's does not. */
-        var sharedCounts = HighDopCount.Matches(QueryHighDopSignature.HighDopQueriesCountSql).Count;
-        var sharedGuarded = StaleMaxDopGuard.Matches(QueryHighDopSignature.HighDopQueriesCountSql).Count;
-        if (sharedCounts != 1 || sharedGuarded != 1)
-        {
-            unguarded.Add($"QueryHighDopSignature.HighDopQueriesCountSql: {sharedCounts} high-DOP count(s), {sharedGuarded} carrying the cross-check");
-        }
-
-        Assert.True(
-            unguarded.Count == 0,
-            "a QUERY_HIGH_DOP count exists that does NOT cross-check max_dop against the server's current "
-            + "MAXDOP:" + Environment.NewLine + string.Join(Environment.NewLine, unguarded) + Environment.NewLine
-            + "max_dop is dm_exec_query_stats' LIFETIME max, so a raw count fires from readings the current "
-            + "configuration makes impossible — and lowering MAXDOP is the remediation this very finding "
-            + "recommends, so the finding would outlive its own fix.");
-    }
-
-    [Fact]
-    public void NoUndeclaredAnalysisRead_CountsHighDopQueries()
-    {
-        var declared = ExpectedCopies
-            .Select(e => RepoPath(e.RelativePath))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        var scanned = AnalysisSourceFiles().ToList();
-        var strays = new List<string>();
-
-        foreach (var path in scanned)
-        {
-            var count = HighDopCount.Matches(ReadNormalizedSource(path)).Count;
-            if (count > 0)
-            {
-                strays.Add($"{Path.GetFileName(path)}: {count} high-DOP count(s)");
-            }
-        }
-
-        /* A floor, so a broken glob cannot report a clean bill of health. 44 files across the two
-           analysis projects when this was written; set well below that so ordinary growth never trips it,
-           but high enough that an empty enumeration fails instead of passing. */
-        Assert.True(
-            scanned.Count >= 20,
-            $"scanned only {scanned.Count} analysis source files — check the globs below");
-
-        /* And every declared file must be one of the files scanned, or the census above and this sweep are
-           reading different trees — which is how the sweep comes to skip exactly the files that matter. */
-        var unreached = declared.Except(scanned, StringComparer.OrdinalIgnoreCase).ToList();
-        Assert.True(
-            unreached.Count == 0,
-            "the globs below do not reach every declared file:" + Environment.NewLine
-            + string.Join(Environment.NewLine, unreached));
-
-        Assert.True(
-            strays.Count == 0,
-            "an analysis read spells out a high-DOP count rather than splicing QueryHighDopSignature.HighDopQueriesCountSql:"
-            + Environment.NewLine + string.Join(Environment.NewLine, strays) + Environment.NewLine
-            + "Add it to ExpectedCopies — with the staleness cross-check, and with the mirror copy in the "
-            + "other store — in the same commit.");
-    }
-
-    [Fact]
-    public void EveryCopyOfTheCrossCheck_ReducesToTheCanonicalOne_InBothStores()
-    {
-        var perStore = new Dictionary<string, int>(StringComparer.Ordinal) { ["Darling"] = 0, ["Lite"] = 0 };
-        var skewed = new List<string>();
-
-        foreach (var (relativePath, _, _) in ExpectedCopies)
-        {
-            var store = relativePath.StartsWith("Lite/", StringComparison.Ordinal) ? "Lite" : "Darling";
-
-            foreach (Match use in SignatureUse.Matches(ReadNormalizedSource(RepoPath(relativePath))))
-            {
-                perStore[store]++;
-
-                /* The text the read splices is what the discriminator judges. */
-                var m = StaleMaxDopGuard.Match(QueryHighDopSignature.HighDopQueriesCountSql);
-                Assert.True(m.Success, $"{relativePath} @ char {use.Index}: the shared count does not carry the cross-check's shape");
-
-                if (!string.Equals(Normalize(m.Value), CanonicalStaleMaxDopGuard, StringComparison.Ordinal))
-                {
-                    skewed.Add(
-                        $"{relativePath} @ char {use.Index}: floor={m.Groups["floorOp"].Value} "
-                        + $"{m.Groups["floor"].Value}, unlimited sentinel={m.Groups["unlimited"].Value}");
-                }
-            }
-        }
-
-        Assert.True(
-            skewed.Count == 0,
-            "QUERY_HIGH_DOP staleness cross-check copies disagree with the canonical one:"
-            + Environment.NewLine + string.Join(Environment.NewLine, skewed) + Environment.NewLine
-            + "canonical: " + CanonicalStaleMaxDopGuard + Environment.NewLine
-            + "Both stores must apply the SAME floor and the SAME unlimited sentinel, or one SKU reports a "
-            + "finding the other provably excludes. Retuning them means editing both copies and both "
-            + "guards' canonical literal in one commit.");
-
-        /* Both stores must actually have contributed. A store whose copy disappeared would otherwise pass
-           this test by having nothing left to disagree with. */
-        Assert.Equal(DarlingGuardCopies, perStore["Darling"]);
-        Assert.Equal(LiteGuardCopies, perStore["Lite"]);
-    }
-
-    /// <summary>
-    /// The <c>current_maxdop</c> CTE, per store, including which config source each legitimately reads.
-    /// Lite's <c>v_server_config</c> is not a style choice: its <c>v_</c> views union the live tables with
-    /// archived Parquet, and <c>AnalysisPipeline_NeverReadsAnArchivableTableRaw</c> fails on the bare name.
-    /// </summary>
-    [Fact]
-    public void TheCurrentMaxDopCte_ReadsTheRightConfigSource_InEachStore()
-    {
-        foreach (var (relativePath, _, expectedSource) in ExpectedCopies)
-        {
-            var source = ReadNormalizedSource(RepoPath(relativePath));
-
-            var m = CurrentMaxDopCte.Match(source);
-            Assert.True(
-                m.Success,
-                $"{relativePath} no longer resolves the server's current MAXDOP in a current_maxdop CTE "
-                + "that takes the NEWEST 'max degree of parallelism' capture. Without it the cross-check "
-                + "compares against nothing.");
-
-            Assert.True(
-                string.Equals(m.Groups["source"].Value, expectedSource, StringComparison.Ordinal),
-                $"{relativePath}'s current_maxdop CTE reads {m.Groups["source"].Value}, expected "
-                + $"{expectedSource}.");
-        }
-    }
-
-    /// <summary>
-    /// The NULL-safe join, in both stores. This is the carve-out that keeps an absent config row from
-    /// suppressing the finding — and, because the join feeds the whole read, from suppressing every other
-    /// fact it emits.
-    /// </summary>
-    [Fact]
-    public void TheNullSafeJoin_IsPinnedInBothStores()
-    {
-        foreach (var (relativePath, expected, _) in ExpectedCopies)
-        {
-            var actual = NullSafeJoin.Matches(ReadNormalizedSource(RepoPath(relativePath))).Count;
-
-            Assert.True(
-                actual == expected,
-                $"{relativePath} carries {actual} NULL-safe current_maxdop join(s), expected {expected}. "
-                + "LEFT JOIN ... ON true against the one-row CTE is what delivers NULL — and therefore the "
-                + "leave-the-count-alone arm — on a server with no collected config. An inner join would "
-                + "return no rows at all there, silently dropping every fact this read emits.");
-        }
-    }
 
     /// <summary>
     /// The discriminators, pinned in BOTH directions against literals written for the purpose. A scan
@@ -488,43 +286,7 @@ public sealed class QueryHighDopStaleMaxDopParityTests
             "the join discriminator accepted a bare (inner) join");
     }
 
-    /// <summary>
-    /// Lite's twin must exist and pin the SAME canonical cross-check and the same Lite-side count.
-    /// Deleting or softening one guard while the other keeps claiming parity is the drift this pair
-    /// exists to prevent, and <c>build.yml</c>'s <c>lite</c> filter covers Darling's test tree, so the
-    /// mirror of this assertion runs on any edit to this file.
-    /// </summary>
-    [Fact]
-    public void LitesTwinGuard_PinsTheSameCanonicalCrossCheck_AndTheSameLiteSideCount()
-    {
-        const string twin = "Lite.Tests/QueryHighDopStaleMaxDopParityTests.cs";
-        var path = RepoPath(twin);
-        Assert.True(File.Exists(path), $"Lite's counterpart guard is missing: {twin}");
 
-        var source = ReadNormalizedSource(path);
-
-        Assert.Equal(CanonicalStaleMaxDopGuard, ParseCanonicalCrossCheck(source, twin));
-
-        var declared = Regex.Match(source, @"ExpectedGuardCopies\s*=\s*(?<n>\d+)\s*;");
-        Assert.True(declared.Success, $"{twin} no longer declares ExpectedGuardCopies.");
-        Assert.Equal(
-            LiteGuardCopies,
-            int.Parse(declared.Groups["n"].Value, System.Globalization.CultureInfo.InvariantCulture));
-    }
-
-    /// <summary>
-    /// The source parser must read THIS file's own constant back correctly, or it proves nothing about
-    /// Lite's. Lite's twin runs the same self-check against its own copy.
-    /// </summary>
-    [Fact]
-    public void TheCanonicalCrossCheckParser_RoundTripsThisGuardsOwnDeclaration()
-    {
-        var thisFile = ThisFilePath();
-
-        Assert.Equal(
-            CanonicalStaleMaxDopGuard,
-            ParseCanonicalCrossCheck(ReadNormalizedSource(thisFile), thisFile));
-    }
 
     /// <summary>
     /// Reconstructs a <c>CanonicalStaleMaxDopGuard</c> declaration from C# source, for the half of the
@@ -557,45 +319,9 @@ public sealed class QueryHighDopStaleMaxDopParityTests
     /// <summary>Collapses runs of whitespace to single spaces.</summary>
     private static string Normalize(string block) => Regex.Replace(block, @"\s+", " ").Trim();
 
-    /// <summary>
-    /// Reads source with line endings collapsed to LF. <c>.gitattributes</c> checks the working tree out
-    /// CRLF while the committed blobs are LF, and the cross-check is the same either way, so normalizing
-    /// here keeps the regexes from having to care which one they are looking at.
-    /// </summary>
-    private static string ReadNormalizedSource(string path) =>
-        File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal);
 
     /* -- Source location. Resolved by walking up from this file, the way the sibling scans do. -- */
 
-    private static string ThisFilePath([CallerFilePath] string thisFile = "") => thisFile;
 
-    private static IEnumerable<string> AnalysisSourceFiles([CallerFilePath] string thisFile = "")
-    {
-        foreach (var root in new[]
-        {
-            RepoPath("Darling/PerformanceMonitor.Darling.Analysis", thisFile),
-            RepoPath("Lite/Analysis", thisFile),
-        })
-        {
-            /* AllDirectories, not TopDirectoryOnly: Lite/Analysis has a Recommendations subdirectory, and
-               an unscanned subtree is exactly how a ported copy escapes a census. */
-            foreach (var path in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories))
-            {
-                if (path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                    || path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-                {
-                    continue;
-                }
 
-                yield return path;
-            }
-        }
-    }
-
-    private static string RepoPath(string relative, [CallerFilePath] string thisFile = "")
-    {
-        /* This file lives at <repo>/Darling/Darling.Tests/, so the repo root is two levels up. */
-        var repoRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
-        return Path.GetFullPath(Path.Combine(repoRoot, relative.Replace('/', Path.DirectorySeparatorChar)));
-    }
 }

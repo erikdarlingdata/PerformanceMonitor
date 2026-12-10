@@ -131,6 +131,21 @@ public partial class DuckDbFactCollector : IFactCollector
 
     public async Task<List<Fact>> CollectFactsAsync(AnalysisContext context)
     {
+        /* #9994: set when this pass is one window of a compare whose steps overlap (CollectFactsForBothAsync). */
+        _compareOverlaps.TryGetValue(context, out var overlap);
+        try
+        {
+            return await RunFactPassAsync(context, overlap);
+        }
+        finally
+        {
+            /* A first window that ends before its plan check ran (cancelled, or a collector threw) still lets the second go on. */
+            overlap?.PlanCheckEnded(context);
+        }
+    }
+
+    private async Task<List<Fact>> RunFactPassAsync(AnalysisContext context, CompareOverlap? overlap)
+    {
         var facts = new List<Fact>();
 
         /* #3691: the denominator for the collection caveat, stamped before any family runs so a pass that
@@ -151,6 +166,28 @@ public partial class DuckDbFactCollector : IFactCollector
         {
             context.CancellationToken.ThrowIfCancellationRequested();
             await timer.RunAsync(collectorName, () => collect(context, facts));
+            CollectorFinishedForTests?.Invoke(context, collectorName);
+        }
+
+        /* The collectors that follow the plan regression collector, in the pass's order. */
+        async Task RunCollectorsAfterPlanRegressionAsync()
+        {
+            await RunCollectorAsync(CollectBadActorFactsAsync);
+            await RunCollectorAsync(CollectPerfmonFactsAsync);
+            await RunCollectorAsync(CollectMemoryClerkFactsAsync);
+            await RunCollectorAsync(CollectPlanCacheFactsAsync);
+            await RunCollectorAsync(CollectMemoryPressureEventFactsAsync);
+            await RunCollectorAsync(CollectDatabaseConfigFactsAsync);
+            await RunCollectorAsync(CollectFileAutogrowthFactsAsync);
+            await RunCollectorAsync(CollectTempDbFileSetupFactsAsync);
+            await RunCollectorAsync(CollectProcedureStatsFactsAsync);
+            await RunCollectorAsync(CollectActiveQueryFactsAsync);
+            await RunCollectorAsync(CollectRunningJobFactsAsync);
+            await RunCollectorAsync(CollectSessionFactsAsync);
+            await RunCollectorAsync(CollectTraceFlagFactsAsync);
+            await RunCollectorAsync(CollectServerPropertiesFactsAsync);
+            await RunCollectorAsync(CollectDiskSpaceFactsAsync);
+            await RunCollectorAsync(CollectPlanAdvisoryFactsAsync);
         }
 
         /* #3538 A2: the coverage stamp comes FIRST, because every rate and fraction fact below divides by
@@ -180,23 +217,29 @@ public partial class DuckDbFactCollector : IFactCollector
         await RunCollectorAsync(CollectMemoryGrantFactsAsync);
         await RunCollectorAsync(CollectQueryStatsFactsAsync);
         await RunCollectorAsync(CollectParameterSensitivityFactsAsync);
-        await RunCollectorAsync(CollectPlanRegressionFactsAsync);
-        await RunCollectorAsync(CollectBadActorFactsAsync);
-        await RunCollectorAsync(CollectPerfmonFactsAsync);
-        await RunCollectorAsync(CollectMemoryClerkFactsAsync);
-        await RunCollectorAsync(CollectPlanCacheFactsAsync);
-        await RunCollectorAsync(CollectMemoryPressureEventFactsAsync);
-        await RunCollectorAsync(CollectDatabaseConfigFactsAsync);
-        await RunCollectorAsync(CollectFileAutogrowthFactsAsync);
-        await RunCollectorAsync(CollectTempDbFileSetupFactsAsync);
-        await RunCollectorAsync(CollectProcedureStatsFactsAsync);
-        await RunCollectorAsync(CollectActiveQueryFactsAsync);
-        await RunCollectorAsync(CollectRunningJobFactsAsync);
-        await RunCollectorAsync(CollectSessionFactsAsync);
-        await RunCollectorAsync(CollectTraceFlagFactsAsync);
-        await RunCollectorAsync(CollectServerPropertiesFactsAsync);
-        await RunCollectorAsync(CollectDiskSpaceFactsAsync);
-        await RunCollectorAsync(CollectPlanAdvisoryFactsAsync);
+        if (overlap is null)
+        {
+            await RunCollectorAsync(CollectPlanRegressionFactsAsync);
+            await RunCollectorsAfterPlanRegressionAsync();
+        }
+        else
+        {
+            /* #9994: the plan regression collector waits for the compare's two-window cost read, so it runs beside the collectors
+               that follow it, on a thread of its own, and they do not wait with it. It writes its own fact list and its own
+               failure list, and both go in where the serial pass puts them: after the collectors that ran before it. No other
+               collector reads what it stamps on the context. */
+            context.CancellationToken.ThrowIfCancellationRequested();
+            var planRegressionAt = facts.Count;
+            var planRegressionFailuresAt = context.CollectionFailures.Count;
+            var planRegression = Task.Run(() => RunPlanRegressionBesideAsync(context, timer));
+            var rest = RunCollectorsAfterPlanRegressionAsync();
+            await SettleAsync(planRegression, rest);
+            /* Awaited in the pass's order, so a pass that ends in an exception ends in the one the serial pass threw. */
+            var beside = await planRegression;
+            await rest;
+            facts.InsertRange(planRegressionAt, beside.Facts);
+            context.CollectionFailures.InsertRange(planRegressionFailuresAt, beside.Failures);
+        }
 
         timer.Finish();
         return facts;

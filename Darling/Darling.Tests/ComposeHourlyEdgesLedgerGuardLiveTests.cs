@@ -71,6 +71,12 @@ public sealed class ComposeHourlyEdgesLedgerGuardLiveTests
 
                 Assert.NotNull(verdict);
                 Assert.Equal("query_stats", verdict!.SourceTable);
+
+                /* The verdict carries the candidate's whole window and the relation the guard proved: a panel that reads the hourly for [start, end) reads
+                   exactly the hours the count guard covered. */
+                Assert.Equal(H1, verdict.HourStartUtc);
+                Assert.Equal(H2, verdict.HourEndUtc);
+                Assert.Equal(TimescaleSupport.QueryStatsIntervalHourlyView, verdict.RollupView);
                 Assert.Null(scope.Fallback);
                 await covered.RollbackAsync(ct);
             }
@@ -94,6 +100,113 @@ public sealed class ComposeHourlyEdgesLedgerGuardLiveTests
                 Assert.Equal(0L, await ScalarAsync(connection, "SELECT count(*) FROM collect.query_stats", ct));
                 await uncovered.RollbackAsync(ct);
             }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await CleanupAsync(scratch, bodySucceeded);
+        }
+    }
+
+    [Fact]
+    public async Task ALedgerHourTheRollupDoesNotHold_GivesNoVerdict_NotesLedgerMismatch_LogsNothing_AndAMatchingHourPasses()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await CreateScratchAsync(ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PrepareStoreAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            /* #9883: the ledger covers the window and counts rows in one hour that the rollup does not hold, the shape of an hour whose
+               rollup has not caught up. The guard counts one differing pair, so the read stays on raw, and the note says why. */
+            await QueryStatsLedgerSeed.SetCountedSinceAsync(connection, QueryStatsLedgerSeed.Low, ct);
+            await ExecuteAsync(connection, $"INSERT INTO {QueryStatsHourLedger.LedgerTable} (server_id, server_name, bucket, n) VALUES (1, 'lab', '{H1.AddHours(1):yyyy-MM-dd HH:mm:ss}', 7)", ct);
+            await using (var mismatched = await BeginSnapshotAsync(connection, ct))
+            {
+                var logger = new CapturingTestLogger();
+                using var scope = ReadScope.Open(logger);
+                var verdict = await ComposePanelRunner.ResolveHourlyEdgesVerdictAsync(connection, Candidate, null, 30, ct);
+
+                Assert.Null(verdict);
+                Assert.Equal(ReadFallback.LedgerMismatch, scope.Fallback);
+                Assert.Equal(ReadOutcome.FallbackRaw, ReadScope.Resolve(ReadOutcome.Ok, scope.Fallback));
+                Assert.True(logger.Lines.Count == 0, "a count mismatch is an expected state and logs nothing: " + logger.Joined);
+                Assert.Equal(1L, await ScalarAsync(connection, "SELECT 1", ct));
+                await mismatched.RollbackAsync(ct);
+            }
+
+            /* With the differing ledger row gone both sides hold nothing and agree: the verdict is given and nothing is noted. */
+            await ExecuteAsync(connection, $"DELETE FROM {QueryStatsHourLedger.LedgerTable}", ct);
+            await using (var matched = await BeginSnapshotAsync(connection, ct))
+            {
+                using var scope = ReadScope.Open(new CapturingTestLogger());
+                var verdict = await ComposePanelRunner.ResolveHourlyEdgesVerdictAsync(connection, Candidate, null, 30, ct);
+
+                Assert.NotNull(verdict);
+                Assert.Null(scope.Fallback);
+                await matched.RollbackAsync(ct);
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await CleanupAsync(scratch, bodySucceeded);
+        }
+    }
+
+    /// <summary>
+    /// #10279: a run that resolved its scoped names hands the guard the registry ids (<see cref="IntervalRollupCountGuard.SqlFor(string, bool, bool, bool)"/>),
+    /// and the guard scopes both of its sides by exactly those ids, the same ids the panel statement it vouches for reads with. The ledger holds
+    /// an hour for server id 1 that the rollup does not. On the ids that carry 1 the guard counts it and the read stays on raw. On another
+    /// server's id it does not, although the name still matches the ledger row, so a guard fed ids other than the read's proves other rows
+    /// than the read takes. An empty id array scopes no registered row (it never reads as the fleet), and the unregistered-name arm and the
+    /// fleet scope see the hour as they did.
+    /// </summary>
+    [Fact]
+    public async Task TheGuardCountsExactlyTheIdsItIsGiven_NotTheNames_AndAnEmptySetIsNotTheFleet()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await CreateScratchAsync(ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PrepareStoreAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await QueryStatsLedgerSeed.SetCountedSinceAsync(connection, QueryStatsLedgerSeed.Low, ct);
+            await ExecuteAsync(connection, $"INSERT INTO {QueryStatsHourLedger.LedgerTable} (server_id, server_name, bucket, n) VALUES (1, 'lab', '{H1.AddHours(1):yyyy-MM-dd HH:mm:ss}', 7)", ct);
+
+            async Task<bool> GuardSeesTheHourAsync(string[]? names, int[]? ids, string[]? unregistered)
+            {
+                await using var snapshot = await BeginSnapshotAsync(connection, ct);
+                using var scope = ReadScope.Open(new CapturingTestLogger());
+                var verdict = await ComposePanelRunner.ResolveHourlyEdgesVerdictAsync(connection, Candidate, names, 30, ct, unregistered, ids);
+                var seen = verdict is null;
+                if (seen)
+                {
+                    Assert.Equal(ReadFallback.LedgerMismatch, scope.Fallback);
+                }
+                else
+                {
+                    Assert.Null(scope.Fallback);
+                }
+
+                await snapshot.RollbackAsync(ct);
+                return seen;
+            }
+
+            Assert.True(await GuardSeesTheHourAsync(["lab"], [1], null), "the ids that carry server 1 count its hour");
+            Assert.True(await GuardSeesTheHourAsync(["lab"], [1, 2], null), "an id set that holds server 1 counts its hour");
+            Assert.False(await GuardSeesTheHourAsync(["lab"], [2], null), "another server's id does not count server 1's hour, though the name matches its ledger row");
+            Assert.False(await GuardSeesTheHourAsync(["lab"], [], null), "an empty id set scopes no registered row");
+            Assert.True(await GuardSeesTheHourAsync(["lab"], [], ["lab"]), "the unregistered-name arm still matches the stored name");
+            Assert.True(await GuardSeesTheHourAsync(null, null, null), "a fleet scope counts every server's hours");
 
             bodySucceeded = true;
         }
@@ -216,6 +329,9 @@ public sealed class ComposeHourlyEdgesLedgerGuardLiveTests
                 var verdict = await ComposePanelRunner.ResolveHourlyEdgesVerdictAsync(connection, procedure, null, 30, ct);
                 Assert.NotNull(verdict);
                 Assert.Equal("procedure_stats", verdict!.SourceTable);
+                Assert.Equal(H1, verdict.HourStartUtc);
+                Assert.Equal(H2, verdict.HourEndUtc);
+                Assert.Equal(TimescaleSupport.ProcedureStatsIntervalHourlyView, verdict.RollupView);
                 Assert.Null(scope.Fallback);
                 await covered.RollbackAsync(ct);
             }

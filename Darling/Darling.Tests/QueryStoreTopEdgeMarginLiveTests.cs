@@ -22,7 +22,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #5882: the per-server first_execution_time floor of the 24-hour Query Store top read. The floor reaches
-/// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> (26 hours) before the window because an interval may span a day;
+/// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> (27 hours 10 minutes) before the window because an interval may span a day;
 /// <see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/> shrinks it to the server's own longest interval. Pins that
 /// the narrower floor returns exactly the rows, in the order, the 26-hour floor returns on a server of 60-minute intervals
 /// and on a server of 2-hour intervals one of which straddles the window start; that the floor falls back to 26 hours
@@ -66,11 +66,12 @@ public sealed class QueryStoreTopEdgeMarginLiveTests
 
         var wide = DarlingDataReader.QueryStoreTopTableSql;
 
-        /* The resolved floors: three hours at 60-minute intervals, four at 120, the full 26 wherever the length is unknown. */
+        /* The resolved floors: 4 hours 10 minutes at 60-minute intervals (the interval, the catch-up cap, the replica look-back and the
+           slack, #11207), 5 hours 10 minutes at 120, the full 27 hours 10 minutes wherever the length is unknown. */
         var hourlyMargin = await QueryStoreIntervalWide.ResolveEdgeMarginAsync(connection, Hourly, WindowStart, WindowEnd, 60, ct);
         var twoHourMargin = await QueryStoreIntervalWide.ResolveEdgeMarginAsync(connection, TwoHour, WindowStart, WindowEnd, 60, ct);
-        Assert.Equal(TimeSpan.FromHours(3), hourlyMargin);
-        Assert.Equal(TimeSpan.FromHours(4), twoHourMargin);
+        Assert.Equal(TimeSpan.FromMinutes(250), hourlyMargin);
+        Assert.Equal(TimeSpan.FromMinutes(310), twoHourMargin);
         foreach (var unknown in new[] { NoHealth, MixedHealth, YoungHealth, UnreportedDatabase })
         {
             Assert.Equal(
@@ -99,13 +100,13 @@ public sealed class QueryStoreTopEdgeMarginLiveTests
         Assert.DoesNotContain(tightRows, r => r.StartsWith($"a|{StraddlerPlan}|", StringComparison.Ordinal));
 
         /* A database with wide rows in range and no health row: server 6 has a 60-minute database "a" with health rows and a
-           2-hour database "c" with none. Without the guard the longest reported length is 60 minutes, a 3-hour floor, which loses
-           c's straddling plan (first execution 08:30, collected 12:02); with it the floor is the full 26 hours and the read returns
-           the plan. */
+           2-hour database "c" with none. Without the guard the longest reported length is 60 minutes, a floor of 4 hours 10 minutes, which
+           loses c's straddling plan (first execution 07:00, collected 12:02); with it the floor is the full 27 hours 10 minutes and the
+           read returns the plan. */
         var unreportedMargin = await QueryStoreIntervalWide.ResolveEdgeMarginAsync(connection, UnreportedDatabase, WindowStart, WindowEnd, 60, ct);
         Assert.Equal(QueryStoreIntervalWide.PurgeEdgeMargin, unreportedMargin);
         var unguardedMargin = QueryStoreIntervalWide.EdgeMarginFor(TimeSpan.FromMinutes(60));
-        Assert.Equal(TimeSpan.FromHours(3), unguardedMargin);
+        Assert.Equal(TimeSpan.FromMinutes(250), unguardedMargin);
         var unguardedRows = await RunAsync(connection, QueryStoreIntervalWide.WithEdgeMargin(wide, QueryStoreIntervalWide.EdgeMarginSqlFor(unguardedMargin)), UnreportedDatabase, ct);
         Assert.DoesNotContain(unguardedRows, r => r.StartsWith($"c|{UnreportedStraddlerPlan}|", StringComparison.Ordinal));
         var guardedRows = await RunAsync(connection, QueryStoreIntervalWide.WithEdgeMargin(wide, QueryStoreIntervalWide.EdgeMarginSqlFor(unreportedMargin)), UnreportedDatabase, ct);
@@ -113,9 +114,9 @@ public sealed class QueryStoreTopEdgeMarginLiveTests
         Assert.Equal(await RunAsync(connection, wide, UnreportedDatabase, ct), guardedRows);
 
         /* A non-positive length counts only for a database that has wide rows. Server 7: hourly database "a" with a 60-minute
-           health row, plus a tempdb-style health row of length 0 with no wide rows: the 3-hour margin, not 26. Server 8: the
-           same, but the zero-length database "b" owns wide rows, so its length is unknown and the read keeps the full 26 hours. */
-        Assert.Equal(TimeSpan.FromHours(3),
+           health row, plus a tempdb-style health row of length 0 with no wide rows: the 4-hour-10-minute margin, not the full one. Server 8:
+           the same, but the zero-length database "b" owns wide rows, so its length is unknown and the read keeps the full margin. */
+        Assert.Equal(TimeSpan.FromMinutes(250),
             await QueryStoreIntervalWide.ResolveEdgeMarginAsync(connection, ZeroLengthWithoutWideRows, WindowStart, WindowEnd, 60, ct));
         Assert.Equal(QueryStoreIntervalWide.PurgeEdgeMargin,
             await QueryStoreIntervalWide.ResolveEdgeMarginAsync(connection, ZeroLengthWithWideRows, WindowStart, WindowEnd, 60, ct));
@@ -126,7 +127,7 @@ public sealed class QueryStoreTopEdgeMarginLiveTests
     /// <c>GetQueryStoreTopQueriesWithReachAsync</c>) resolves the margin with <c>literalEndUtc ?? DateTime.UtcNow</c>. For an
     /// open-ended preset and for a custom range, the narrowed read returns the rows, in the order, the 26-hour floor returns
     /// (the same store once its health rows are gone), and it really ran the narrowed statement: a row the 26-hour floor admits
-    /// and the 4-hour floor drops is missing from the narrowed read.
+    /// and the narrowed floor drops is missing from the narrowed read.
     /// </summary>
     [Fact]
     public async Task TheViewerGrid_WithANarrowedMargin_ReturnsTheWideFloorsRows_ForAnOpenEndedPresetAndACustomRange()
@@ -149,7 +150,7 @@ public sealed class QueryStoreTopEdgeMarginLiveTests
                    ({TwoHour}, TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2026-01-01 00:00:00')
             """, ct);
 
-        Assert.Equal(TimeSpan.FromHours(4), await QueryStoreIntervalWide.ResolveEdgeMarginAsync(connection, TwoHour, WindowStart, WindowEnd, 60, ct));
+        Assert.Equal(TimeSpan.FromMinutes(310), await QueryStoreIntervalWide.ResolveEdgeMarginAsync(connection, TwoHour, WindowStart, WindowEnd, 60, ct));
 
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
         async Task<List<string>> GridAsync(DateTime? literalEnd)
@@ -250,7 +251,7 @@ public sealed class QueryStoreTopEdgeMarginLiveTests
             """, ct);
 
         /* Server 6: hourly database "a" (health row, 60 minutes) and 2-hour database "c" (no health row at all), same shape as
-           servers 1 and 2. c's plan 9998 exists only in an interval collected at 12:02 whose first execution was 08:30 (synthetic, see above). */
+           servers 1 and 2. c's plan 9998 exists only in an interval collected at 12:02 whose first execution was 07:00 (synthetic, see above). */
         await ExecAsync(connection, $"""
             INSERT INTO collect.query_store_interval_wide {columns}
             SELECT t.h + interval '62 minutes', {UnreportedDatabase}, 'a', p.p, p.p, 'Regular', t.h + (p.p % 50) * interval '1 minute',
@@ -270,7 +271,7 @@ public sealed class QueryStoreTopEdgeMarginLiveTests
         await ExecAsync(connection, $"""
             INSERT INTO collect.query_store_interval_wide {columns}
             VALUES (timestamp '{WindowStart:yyyy-MM-dd} 12:02', {UnreportedDatabase}, 'c', {UnreportedStraddlerPlan}, {UnreportedStraddlerPlan}, 'Regular',
-                    timestamp '{WindowStart:yyyy-MM-dd} 08:30', timestamp '{WindowStart:yyyy-MM-dd} 11:55', 'qhu', 'phu', 1000, 90000000, 1, 1, 0, 0, 1, 1,
+                    timestamp '{WindowStart:yyyy-MM-dd} 07:00', timestamp '{WindowStart:yyyy-MM-dd} 11:55', 'qhu', 'phu', 1000, 90000000, 1, 1, 0, 0, 1, 1,
                     timestamp '{WindowStart:yyyy-MM-dd} 12:00')
             """, ct);
 

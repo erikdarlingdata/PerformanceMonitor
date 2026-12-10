@@ -92,10 +92,10 @@ public sealed class ViewerQueryStoreRollupSourceTests
     [Theory]
     [InlineData(3, 1, true, "edge margin 3 h, span 1 h, split arms")]
     [InlineData(2.5, 0.5, false, "edge margin 2.5 h, span 0.5 h, one arm, index not built")]
-    [InlineData(26, 1, true, "edge margin fell back to 26 h, span 1 h, split arms")]
-    [InlineData(26, 1, false, "edge margin fell back to 26 h, span 1 h, one arm, index not built")]
+    [InlineData(27.1666666667, 1, true, "edge margin fell back to 27.2 h, span 1 h, split arms")]
+    [InlineData(27.1666666667, 1, false, "edge margin fell back to 27.2 h, span 1 h, one arm, index not built")]
     [InlineData(3, 24, true, "edge margin 3 h, span fell back to 24 h, split arms")]
-    [InlineData(26, 24, false, "edge margin fell back to 26 h, span fell back to 24 h, one arm, index not built")]
+    [InlineData(27.1666666667, 24, false, "edge margin fell back to 27.2 h, span fell back to 24 h, one arm, index not built")]
     public void ASlowLoad_NamesTheEdgeMarginTheSpanAndTheArmsOfTheGridRead(double marginHours, double spanHours, bool splitBuilt, string expected)
     {
         var timer = new ViewerLoadTimer(0);
@@ -118,7 +118,7 @@ public sealed class ViewerQueryStoreRollupSourceTests
         source.IntervalNotes!.Single(n => n.Day == D(day)).Label;
 
     /* #9363: a read with a closed day outside the built run. Retention is 10 days, the window starts at the retention edge, and five closed days are built.
-       The oldest whole day was never built and the purge may have thinned it, day 21 is closed with no rollup, and day 22 is not closed yet. */
+       The oldest whole day was never built and the purge may have thinned it, day 21 is closed with no rollup, and day 22 ended 15 hours ago and is not built yet (#10111: a day before today is never called open). */
     [Fact]
     public void WholeDaysReadFromTheIntervalTable_EachNameWhy()
     {
@@ -132,12 +132,27 @@ public sealed class ViewerQueryStoreRollupSourceTests
         Assert.Equal("never built at the retention edge", LabelOf(source, 14));
         Assert.Equal("no rollup for this day", LabelOf(source, 20));
         Assert.Equal("no rollup for this day", LabelOf(source, 21));
-        Assert.Equal("not closed yet", LabelOf(source, 22));
+        Assert.Equal("not built yet", LabelOf(source, 22));
         Assert.Equal("open day", LabelOf(source, 23));
         Assert.Equal(
             "5 days from rollups (2026-11-15 to 2026-11-19), 6 days from the interval table (2026-11-13 partial first day, 2026-11-14 never built at the retention edge, "
-            + "2026-11-20 to 2026-11-21 no rollup for this day, 2026-11-22 not closed yet, 2026-11-23 open day)",
+            + "2026-11-20 to 2026-11-21 no rollup for this day, 2026-11-22 not built yet, 2026-11-23 open day)",
             source.Describe());
+    }
+
+    /* #10111: only today is "not closed yet". Yesterday, built or not, is past its close time on a trusted server, so a read never calls it open. */
+    [Fact]
+    public void OnlyTodayIsNotClosedYet_YesterdayIsNotBuiltYetOrBuiltOutsideTheRun()
+    {
+        var end = D(24).ToDateTime(TimeOnly.MinValue);
+        var unbuilt = QueryStoreClosedDayRollup.DescribeSource(
+            Now.AddDays(-3), end, Run(20, 21), QueryStoreClosedDayRollup.SourceReason.Served, false, Now, 10, new[] { D(20) });
+        Assert.Equal("not built yet", LabelOf(unbuilt, 22));
+        Assert.Equal("not closed yet", LabelOf(unbuilt, 23));
+
+        var builtApart = QueryStoreClosedDayRollup.DescribeSource(
+            Now.AddDays(-3), end, Run(20, 21), QueryStoreClosedDayRollup.SourceReason.Served, false, Now, 10, new[] { D(20), D(22) });
+        Assert.Equal("built but outside the longest run", LabelOf(builtApart, 22));
     }
 
     [Fact]

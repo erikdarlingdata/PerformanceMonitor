@@ -65,6 +65,8 @@ public sealed class McpToolGuideHeadsSpinlockTests
         {
             "Gets top spinlock contention.",
             "Shows collisions, spins, backoffs, and per-second rates.",
+            /* #10489: the same words as Lite's tail. */
+            "High spinlock contention is CPU-bound internal contention that does not appear in wait stats.",
             "total_delta_* SUM every collection in the window",
             "collisions_per_second and spins_per_second are derived from the LATEST interval only",
             "the window totals beside them still stand.",

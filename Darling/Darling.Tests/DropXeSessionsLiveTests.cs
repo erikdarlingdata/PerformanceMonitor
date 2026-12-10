@@ -30,6 +30,7 @@ namespace Darling.Tests;
 /// pin how the target treats the names it is given, and that a target given Darling's names sends the plan's own find and
 /// DROP text, so a green live run stands for the text the product sends.
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class DropXeSessionsLiveTests
 {
     private const string TestOnlyPrefix = "PerformanceMonitor_TestOnly_";

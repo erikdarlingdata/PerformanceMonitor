@@ -96,7 +96,8 @@ public sealed class DarlingMcpStoreMetricsToolsTests
            filters and the list bound; each is optional, so a caller sending only days_back — every caller before
            #3903 — gets the summary, whose lists say what bounded them. */
         /* #9413: table_activity switches to the per-table activity answer, which reads hours_back and rank_by beside object_name and limit. */
-        Assert.Equal(new[] { "days_back", "object_kind", "object_name", "limit", "wal_hours_back", "table_activity", "hours_back", "rank_by", "as_of" }, mcpParams.Select(p => p.Name).ToArray());
+        /* #10086: view returns one row section of the summary alone, the narrower call budget_note names for a section the response budget cut. */
+        Assert.Equal(new[] { "days_back", "object_kind", "object_name", "limit", "wal_hours_back", "table_activity", "hours_back", "rank_by", "as_of", "view" }, mcpParams.Select(p => p.Name).ToArray());
         Assert.All(mcpParams, p => Assert.True(p.HasDefaultValue, $"{p.Name} must stay optional"));
         Assert.Equal(30, mcpParams[0].DefaultValue);
         Assert.Null(mcpParams[1].DefaultValue);
@@ -107,6 +108,7 @@ public sealed class DarlingMcpStoreMetricsToolsTests
         Assert.Equal(24, mcpParams[6].DefaultValue);
         Assert.Null(mcpParams[7].DefaultValue);
         Assert.Null(mcpParams[8].DefaultValue);
+        Assert.Null(mcpParams[9].DefaultValue);
 
         /* The window ceiling is the series' own retention — past it there is nothing to read, and the two
            numbers drifting apart would let a caller ask for days the sweep deliberately deleted. */

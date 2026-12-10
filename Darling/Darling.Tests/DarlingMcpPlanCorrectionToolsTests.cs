@@ -64,7 +64,7 @@ public sealed class DarlingMcpPlanCorrectionToolsTests
             .Select(p => (p.Name, p.HasDefaultValue))
             .ToArray();
 
-        Assert.Equal(new[] { "server_name", "hours_back", "limit", "as_of", "full_text", "database_name" }, mcpParams.Select(p => p.Name).ToArray());
+        Assert.Equal(new[] { "server_name", "hours_back", "limit", "as_of", "full_text", "query_id", "database_name" }, mcpParams.Select(p => p.Name).ToArray());
         Assert.True(mcpParams.Single(p => p.Name == "server_name").HasDefaultValue, "server_name must be optional");
     }
 

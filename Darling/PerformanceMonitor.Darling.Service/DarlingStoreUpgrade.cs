@@ -2214,7 +2214,7 @@ internal sealed class DarlingStoreUpgrade
             SearchPath = null,
         }.ConnectionString;
 
-        var sourceBuilder = new NpgsqlDataSourceBuilder(
+        var sourceBuilder = PostgresTlsChainPolicy.CreateDataSourceBuilder(
             DarlingStoreConnection.PinSessionTimeZoneUtc(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.UpgradeApplicationName)));
         sourceBuilder.ConfigureTypeLoading(typeLoading => typeLoading.EnableTypeLoading(false));
@@ -2279,7 +2279,7 @@ internal sealed class DarlingStoreUpgrade
         => WithTransportRetryAsync(
             async () =>
             {
-                var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
+                var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
                 try
                 {
                     await connection.OpenAsync(cancellationToken);
@@ -5185,7 +5185,7 @@ internal sealed class DarlingStoreUpgrade
     internal static async Task<ClusterIdentity> ReadClusterIdentityAsync(string ownerConnectionString, CancellationToken cancellationToken)
     {
         var builder = new NpgsqlConnectionStringBuilder(ownerConnectionString) { Database = "postgres", Pooling = false };
-        await using var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString));
+        await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString));
         await connection.OpenAsync(cancellationToken);
 
         await using var command = new NpgsqlCommand(
@@ -5240,7 +5240,7 @@ internal sealed class DarlingStoreUpgrade
         var databases = new List<string>();
 
         var listBuilder = new NpgsqlConnectionStringBuilder(ownerConnection) { Database = "postgres", Pooling = false };
-        await using (var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(listBuilder.ConnectionString)))
+        await using (var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(listBuilder.ConnectionString)))
         {
             await connection.OpenAsync(cancellationToken);
             await using var command = new NpgsqlCommand(
@@ -5436,7 +5436,7 @@ internal sealed class DarlingStoreUpgrade
         try
         {
             var builder = new NpgsqlConnectionStringBuilder(ownerConnectionString) { Pooling = false };
-            await using var connection = new NpgsqlConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString));
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString));
             await connection.OpenAsync(cancellationToken);
 
             await using (var version = new NpgsqlCommand("SHOW server_version_num", connection) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds })

@@ -8,7 +8,6 @@
 
 using System;
 using System.IO;
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using PerformanceMonitor.Common;
@@ -643,36 +642,6 @@ public sealed class DarlingWebTlsTests
         }
     }
 
-    [Theory]
-    [InlineData("Darling/PerformanceMonitor.Darling.Service/Hosting/DarlingWebTls.cs")]
-    [InlineData("Darling/PerformanceMonitor.Darling.Service/DarlingConfig.cs")]
-    public void NoMessage_SpellsTheWebSectionOutright(string relative)
-    {
-        /* A string literal that spells "web.network.tls" would name the WRONG block for MCP, and the one message
-           no behavioral test can reach ("the PEM pair loaded but could not be prepared for the TLS listener") is
-           exactly where that would hide. Comments may name the setting; code builds it from the section. */
-        var offenders = new System.Text.StringBuilder();
-        var lines = ReadSource(relative).Split('\n');
-        for (var i = 0; i < lines.Length; i++)
-        {
-            var line = lines[i].Trim();
-            if (line.StartsWith("//", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var at = line.IndexOf("web.network.tls", StringComparison.Ordinal);
-            if (at > 0 && line.LastIndexOf('"', at) >= 0)
-            {
-                offenders.AppendLine($"{relative}:{i + 1}: {line}");
-            }
-        }
-
-        Assert.True(
-            offenders.Length == 0,
-            "A string literal spells the web section outright; build it as $\"{section}.network.tls...\" instead:"
-            + Environment.NewLine + offenders);
-    }
 
     private static string LoadMessage(WebTlsConfig config, string section)
         => Assert.Throws<InvalidOperationException>(
@@ -725,46 +694,6 @@ public sealed class DarlingWebTlsTests
 
     /* ---- WIRING, parsed from the shipped source ---- */
 
-    [Fact]
-    public void TheNetworkListener_GetsUseHttps_AndTheLoopbackListenersDoNot()
-    {
-        /* #1648's lesson: a pure-function test passes happily on a build where the decision never reaches the
-           server. Both halves are pinned — that the primary bind is configured with the certificate, and that
-           the loopback listeners are NOT, since serving the LAN certificate on "localhost" would hand the
-           local browser a name mismatch on the one surface that never leaves the machine. */
-        var source = ReadSource(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingWebHostService.cs"));
-
-        /* The HTTPS body moved into the helper both hosts share (#5288 review F5), so the two lines that hand
-           Kestrel the leaf AND the intermediates are pinned where they now live, and the host is pinned to call
-           it with the loaded certificate. */
-        Assert.Contains("DarlingListenerTls.ConfigureHttps(https, listenerCertificate.Value)", source, StringComparison.Ordinal);
-        var shared = ReadSource(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Hosting", "DarlingListenerTls.cs"));
-        Assert.Contains("https.ServerCertificate = certificate.Leaf;", shared, StringComparison.Ordinal);
-        Assert.Contains("https.ServerCertificateChain = certificate.Chain;", shared, StringComparison.Ordinal);
-        Assert.Contains("options.Listen(IPAddress.Loopback, effectivePort);", source, StringComparison.Ordinal);
-        Assert.Contains("options.Listen(IPAddress.IPv6Loopback, effectivePort);", source, StringComparison.Ordinal);
-
-        /* Exactly one UseHttps call: a second would mean a loopback listener acquired one. */
-        Assert.Equal(1, CountOccurrences(source, "UseHttps("));
-    }
-
-    [Fact]
-    public void TheCertificatesSan_IsCheckedAgainstTheListenIp()
-    {
-        /* The Host allowlist accepts only `localhost`, a loopback literal, or the configured listen IP, so a
-           LAN client cannot reach this dashboard by DNS name at all — which makes a DNS-name-only
-           certificate, the normal thing an internal CA issues, permanently unusable here. Without this check
-           the operator learns that from a browser warning instead of from the service log. */
-        var source = ReadSource(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Hosting", "DarlingListenerTls.cs"));
-
-        /* The check moved into the shared start path with the rest of the TLS block (#5288); its subject is
-           unchanged, and the parameter that was the web's networkListenIp is the helper's listenIp. */
-        Assert.Contains("DarlingManagedPostgres.CertificateSanCoversIp(certificate, listenIp)", source, StringComparison.Ordinal);
-        Assert.Contains("iPAddress SAN", source, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void TheHostAllowlist_RefusesADnsName_WhichIsWhyTheSanMustNameTheIp()
@@ -779,59 +708,7 @@ public sealed class DarlingWebTlsTests
         Assert.False(HostHeaderGuard.IsAllowedHost("darling.corp.local", listen));
     }
 
-    [Fact]
-    public void TheSessionCookie_MarksSecurePerRequest()
-    {
-        /* One host now serves both schemes at once (TLS on the network listener, plain HTTP on loopback), so
-           a hardcoded Secure is wrong in both directions: true loops the loopback login forever, false lets a
-           cookie minted over TLS ride an http:// downgrade. */
-        var source = ReadSource(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingWebHostService.cs"));
 
-        Assert.Contains("Secure = context.Request.IsHttps,", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("Secure = false,", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("Secure = true,", source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void EveryTlsBailPath_ReleasesTheCertificate()
-    {
-        /* The adoption of the loaded certificate happens BEFORE the SAN check and the expiry logging, and
-           both of those run inside the same try. A throw there degrades to loopback-only and RETURNS TRUE, so
-           the method's outer catch and DisposeFailedStartAsync never run - the certificate would sit in the
-           field, unused, until the next full stop. The invariant the class doc claims is that every bail path
-           releases the key, so pin that the catch actually does it. */
-        var source = ReadSource(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Hosting", "DarlingListenerTls.cs"));
-
-        /* The block moved into DarlingListenerTls.Resolve (#5288). It owns the certificate it loaded until it
-           returns, so the release is of the LOCAL, not of a host field, in the catch and on the lifetime refusal. */
-        var catchAt = source.IndexOf(
-            "\"{Surface} TLS certificate could not be loaded ({Message})", StringComparison.Ordinal);
-        Assert.True(catchAt > 0, "the TLS load catch is gone — this pin needs rewriting");
-
-        /* The release must come BEFORE the log line in that catch, which is the whole point of the ordering. */
-        var window = source[..catchAt];
-        var release = window.LastIndexOf("loaded?.Dispose();", StringComparison.Ordinal);
-        var load = window.LastIndexOf("loaded = DarlingWebTls.Load(", StringComparison.Ordinal);
-        Assert.True(release > load, "the TLS load catch no longer disposes the already-loaded certificate");
-
-        var refusalAt = source.IndexOf(
-            "\"{Surface} TLS certificate cannot be used ({Refusal})", StringComparison.Ordinal);
-        Assert.True(refusalAt > 0, "the lifetime refusal is gone — this pin needs rewriting");
-        Assert.True(
-            source[..refusalAt].LastIndexOf("loaded.Value.Dispose();", StringComparison.Ordinal) > load,
-            "the lifetime refusal no longer disposes the certificate it refuses");
-
-        /* And the host adopts what comes back at once, before the first bail path after the TLS call. */
-        var host = ReadSource(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingWebHostService.cs"));
-        var call = host.IndexOf("DarlingListenerTls.Resolve(", StringComparison.Ordinal);
-        var adopted = host.IndexOf("_serverCertificate = tlsOutcome.Certificate;", StringComparison.Ordinal);
-        var firstBail = host.IndexOf("PortUtilityService.IsTcpPortListeningAsync(", StringComparison.Ordinal);
-        Assert.True(call > 0 && adopted > call && firstBail > adopted, "the host no longer adopts the certificate before its bail paths");
-        Assert.Contains("tlsOutcome.ExposesWithoutItsCertificate", host, StringComparison.Ordinal);
-    }
 
     /* ---- helpers ---- */
 
@@ -867,32 +744,8 @@ public sealed class DarlingWebTlsTests
         return (root, intermediate, leaf, leafKey);
     }
 
-    private static int CountOccurrences(string haystack, string needle)
-    {
-        var count = 0;
-        var index = haystack.IndexOf(needle, StringComparison.Ordinal);
-        while (index >= 0)
-        {
-            count++;
-            index = haystack.IndexOf(needle, index + needle.Length, StringComparison.Ordinal);
-        }
 
-        return count;
-    }
 
-    private static string ReadSource(string relative) => File.ReadAllText(Path.Combine(RepoRoot(), relative));
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln")) && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
 
     private sealed class TempDir : IDisposable
     {

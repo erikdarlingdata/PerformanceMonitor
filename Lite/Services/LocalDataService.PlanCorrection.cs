@@ -33,15 +33,20 @@ public partial class LocalDataService
     /// recommendation on every cycle: a handful of recommendations on a five-minute cadence fills 200 rows in
     /// roughly sixteen hours, so a week-long request was answered from its newest sixteen and nothing said
     /// so. The MCP tool passes <c>limit + 1</c> and publishes the page's reach; the grids pass nothing.</para>
+    ///
+    /// <para><paramref name="queryId"/> (#10845) narrows the rows to that Query Store query id before the cap; null, the default, keeps
+    /// every query.</para>
     /// </summary>
-    public async Task<List<PlanCorrectionRow>> GetPlanCorrectionsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, int limit = PlanCorrectionGridCap)
+    public async Task<List<PlanCorrectionRow>> GetPlanCorrectionsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, int limit = PlanCorrectionGridCap, long? queryId = null)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
-        /* $4 is the row cap, so the optional database list starts at $5. */
-        var dbClause = BuildDbInClause(databaseNames, "database_name", 5, out var dbValues);
+        /* $4 is the row cap. The query id, when given, is $5, and the optional database list follows it. */
+        var queryIdClause = queryId.HasValue ? @"
+AND   query_id = $5" : "";
+        var dbClause = BuildDbInClause(databaseNames, "database_name", queryId.HasValue ? 6 : 5, out var dbValues);
 
         command.CommandText = @"
 SELECT
@@ -76,7 +81,7 @@ FROM v_plan_correction
 WHERE server_id = $1
 AND   collection_time > $2
 AND   collection_time <= $3
-AND   recommendation_name IS NOT NULL" + dbClause + @"
+AND   recommendation_name IS NOT NULL" + queryIdClause + dbClause + @"
 ORDER BY collection_time DESC, score DESC, recommendation_name
 LIMIT $4";
 
@@ -84,6 +89,8 @@ LIMIT $4";
         command.Parameters.Add(new DuckDBParameter { Value = startTime });
         command.Parameters.Add(new DuckDBParameter { Value = endTime });
         command.Parameters.Add(new DuckDBParameter { Value = limit });
+        if (queryId is { } id)
+            command.Parameters.Add(new DuckDBParameter { Value = id });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
 

@@ -1,0 +1,48 @@
+# #10003: a pull request that changes Darling code or its tests builds the Darling test project the way the Linux suite
+# does (-p:DarlingTestsWithoutViewer=true), compile only, no tests. darling-linux-tests.yml runs on a pull request only
+# when its own files change, so a test file naming a Windows-only library that the LeaveOutViewerTestFiles target of
+# Darling.Tests.csproj does not recognise passed its pull request and first failed in the nightly (#9996's
+# TrayIconTipProbe.cs). This fails that pull request instead.
+# Never add `pull_request_target`: the job builds the checked-out code and must not get a write token or secrets.
+name: Darling Linux compile
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'Darling/**'
+      - 'PerformanceMonitor.Common/**'
+      - 'PerformanceMonitor.Analysis/**'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'global.json'
+      - '.github/workflows/darling-linux-compile.yml'
+      # #10384: setup-pinned-dotnet pins the SDK this job builds with, so an edit of only the action runs the compile too.
+      - '.github/actions/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: darling-linux-compile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    name: Darling tests compile on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Setup .NET 10.0
+        uses: ./.github/actions/setup-pinned-dotnet
+
+      # The same build line as the Linux suite. No --locked-mode: the lock file beside the project describes the Windows
+      # package graph (see the project file).
+      - name: Build the suite without the Viewer
+        timeout-minutes: 25
+        run: dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release -p:DarlingTestsWithoutViewer=true -v m -nologo

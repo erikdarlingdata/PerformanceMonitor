@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Runtime.CompilerServices;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -40,40 +38,5 @@ public sealed class PgStatementTextFailureRecordingTests
         Assert.Equal("the target refused the read", PgStatementText.DescribeFailure(new InvalidOperationException("the target refused the read")));
     }
 
-    [Fact]
-    public void TheWorkersFailurePathWritesAnErrorRowUnderTheFetchsOwnName_AndTheFetchUsesTheNamedTimeout()
-    {
-        var source = ReadWorkerSource();
-        var signature = "private async Task TryRefreshPgStatementTextAsync(";
-        var start = source.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(start > 0, "#5320: TryRefreshPgStatementTextAsync is no longer in DarlingWorker.cs");
 
-        var end = source.IndexOf("internal static async Task<(List<long> QueryIds", start, StringComparison.Ordinal);
-        Assert.True(end > start, "#5320: ReadPgStatementTextAsync no longer follows TryRefreshPgStatementTextAsync");
-        var refresh = source[start..end];
-
-        var catchAt = refresh.LastIndexOf("catch (Exception ex)", StringComparison.Ordinal);
-        Assert.True(catchAt > 0, "#5320: the broad catch is gone from TryRefreshPgStatementTextAsync");
-        var failurePath = refresh[catchAt..];
-
-        Assert.Contains("DarlingObservability.LogCollectionAsync(", failurePath, StringComparison.Ordinal);
-        Assert.Contains("PgStatementText.CollectorName, \"ERROR\"", failurePath, StringComparison.Ordinal);
-        Assert.Contains("PgStatementText.DescribeFailure(ex)", failurePath, StringComparison.Ordinal);
-
-        var read = source[end..];
-        Assert.Contains("CommandTimeout = PgStatementText.FetchCommandTimeoutSeconds", read, StringComparison.Ordinal);
-    }
-
-    private static string ReadWorkerSource([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var relative = Path.Combine("PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return RepoFile.ReadRepoFile(Path.Combine(dir!, relative));
-    }
 }

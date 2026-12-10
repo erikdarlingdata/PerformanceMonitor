@@ -56,6 +56,10 @@ public static class DarlingThresholdKeys
         new("deadlocks.count_threshold", AlertThresholdKey.DeadlockCountThreshold, AlertThresholdScope.Server, PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue, "deadlock_count_threshold", int.MaxValue),
         new("runnable_queue.warning_per_scheduler", AlertThresholdKey.RunnableQueueWarningPerScheduler, AlertThresholdScope.Server, 1, int.MaxValue, "runnable_queue_warning_per_scheduler", int.MaxValue),
         new("runnable_queue.critical_per_scheduler", AlertThresholdKey.RunnableQueueCriticalPerScheduler, AlertThresholdScope.Server, 1, int.MaxValue, "runnable_queue_critical_per_scheduler", int.MaxValue),
+        /* #10153: the window only says how long a pile-up must last, so no value of it turns the alert off. */
+        new("wait_pileup.warning_requests", AlertThresholdKey.WaitPileupWarningRequests, AlertThresholdScope.Server, 1, int.MaxValue, "wait_pileup_warning_requests", int.MaxValue),
+        new("wait_pileup.critical_requests", AlertThresholdKey.WaitPileupCriticalRequests, AlertThresholdScope.Server, 1, int.MaxValue, "wait_pileup_critical_requests", int.MaxValue),
+        new("wait_pileup.window_minutes", AlertThresholdKey.WaitPileupWindowMinutes, AlertThresholdScope.Server, WaitPileupEvaluator.MinWindowMinutes, WaitPileupEvaluator.MaxWindowMinutes, "wait_pileup_window_minutes", null),
         new("client_timeouts.warning_per_minute", AlertThresholdKey.ClientTimeoutsWarningPerMinute, AlertThresholdScope.Server, 1, int.MaxValue, "client_timeouts_warning_per_minute", int.MaxValue),
         new("client_timeouts.critical_per_minute", AlertThresholdKey.ClientTimeoutsCriticalPerMinute, AlertThresholdScope.Server, 1, int.MaxValue, "client_timeouts_critical_per_minute", int.MaxValue),
         new("long_running_query.threshold_minutes", AlertThresholdKey.LongRunningQueryThresholdMinutes, AlertThresholdScope.Server, 1, int.MaxValue, "long_running_query_threshold_minutes", int.MaxValue),
@@ -71,6 +75,7 @@ public static class DarlingThresholdKeys
         new("file_growth.volume_percent", AlertThresholdKey.FileGrowthVolumePercent, AlertThresholdScope.ServerAndDatabase, 0, 100, "file_growth_volume_percent", 100),
         new("file_growth.lookback_minutes", AlertThresholdKey.FileGrowthLookbackMinutes, AlertThresholdScope.Server, 5, 1440, "file_growth_lookback_minutes", null),
         new("long_running_job.multiplier", AlertThresholdKey.LongRunningJobMultiplier, AlertThresholdScope.Server, 2, 20, "long_running_job_multiplier", 20),
+        new("long_running_job.max_minutes", AlertThresholdKey.LongRunningJobMaxMinutes, AlertThresholdScope.Server, 0, 10080, "long_running_job_max_minutes", null),
         new("failed_job.lookback_minutes", AlertThresholdKey.FailedJobLookbackMinutes, AlertThresholdScope.Server, 1, 1440, "failed_job_lookback_minutes", 1),
         new(PgBlockingCount, null, AlertThresholdScope.Server, PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue, "pg_blocking_count_threshold", int.MaxValue),
         new(PgDeadlockCount, null, AlertThresholdScope.Server, PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue, "pg_deadlock_count_threshold", int.MaxValue),

@@ -1,24 +1,26 @@
 name: PR CI
 
-# #6656: the pull request and dev-push CI. One plan job decides the work from the changed files, one build job builds
-# both test projects once, N test legs run weighted slices of the classes from that build, and one verdict job turns the
+# #6656: the pull request and dev-push CI. One plan job decides the work from the changed files, two build jobs build
+# the two test projects side by side (#10053), N test legs run weighted slices of the classes from those builds, and one verdict job turns the
 # result into the commit status `CI result`. `CI result` is a commit status and not a job: a skipped required job counts
 # as passing, so a skipped run could leave a green on a SHA nobody tested. The status stays pending until the
 # verdict sets it, so a run that is cancelled or dies early never passes. A fork pull request's run has a read-only
 # token, so fork-ci-result.yml writes its `CI result` from the verdict job's conclusion once the run completes (#8188).
 #
 # Every pull request runs, draft or ready for review (#7717; PR 2 of the rollout removed the `ci-next` label gate). Agent
-# pull requests open as drafts and need their first build and test run on CI, not on the laptop. The draft flag does not
-# gate the run, it narrows the scope (#7727): a draft that changes product files runs the build, the test classes of the test
-# files it changed and the Stage=Guard classes of each suite in its scope (#8355; the Lite Guard classes join only a selection
-# that is already narrow and never narrow a draft on their own), not the full suite. The full suite runs when the pull request
-# is marked ready for review (`ready_for_review` starts a run), so every merge has a full green run behind it.
+# pull requests open as drafts and need their first build and test run on CI, not on the laptop. The draft flag gates nothing
+# and narrows nothing (#10387): a draft plans as a ready pull request does (ci-plan.py rules 7 and 8: the classes the nightly test
+# map selects, or the full suite where rule 5 says). Drafts used to be narrowed (#7717, #7727) because agents iterated on CI.
+# Agents now run the pre-push gate before they push, and marking a pull request ready starts no run (`ready_for_review` is not a
+# trigger below), so the run on the head commit is the one a merge relies on and it is merge-grade from the first push.
 # Only a pull request carrying the `merge-train` label does not run; the verdict job fails its `CI result`.
 # No `labeled` trigger: an unrelated label would cancel and restart the run.
 #
-# #7819: a push to dev runs the classes the nightly test map picks for the pushed commit's files, as a ready pull request does
-# (ci-plan.py rule 10), and sets `CI result` on the dev commit. The full suite runs on dev once an hour instead of on
-# every merge: the schedule below re-dispatches this workflow onto the dev ref (the nightly's pattern, see the redispatch job),
+# #7819, #10785: a push to dev builds (the jobs that save the build caches), runs the jobs that need no test leg and plans no test
+# legs, and sets `CI result` on the dev commit when those jobs pass. The pull request's own run already ran its classes on its
+# merge commit, and a push that ran legs filled runner slots in the busiest hours. The full suite runs on dev once an hour instead
+# of on every merge, and it is the only run that sets `CI full suite`, so a pushed workflow or plan script meets the whole suite
+# in the next hourly run (#10543): the schedule below re-dispatches this workflow onto the dev ref (the nightly's pattern, see the redispatch job),
 # and the dispatched run plans every area, sets `CI result` and a second status, `CI full suite`, on dev's tip, and skips when
 # that tip already carries a finished `CI full suite`. Branch protection on dev has `strict: false`, so two pull requests that
 # each pass alone can fail together; the hourly run is what catches that, within the hour and with a short commit range.
@@ -29,7 +31,7 @@ on:
   push:
     branches: [dev]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened]
     branches: [dev, main]
   schedule:
     # Hourly, off the hour (GitHub's :00 queue is the crowded one). The scheduled run executes the default branch's copy of this
@@ -48,7 +50,7 @@ permissions:
   statuses: write
   issues: write
   pull-requests: read
-  actions: read # the verdict job asks whether a newer run of this workflow exists for the pull request (#6656)
+  actions: read # the verdict job asks whether a newer run of this workflow exists for the pull request (#6656), and a test leg reads its run's jobs and artifacts to fetch the Darling build (#10889)
 
 # A new push to a pull request cancels that pull request's earlier run. Dev pushes never cancel a running run: at most one
 # runs and one newest waits. The hourly full suite has its own group, so a merge's run is not queued behind it and a manual
@@ -84,13 +86,15 @@ jobs:
     name: CI plan
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # #11284: on a pull request into main (about 3000 changed files) ci-plan.py runs 8 to 10 minutes, and 10 minutes cancelled the release pull request's plan twice.
+    timeout-minutes: 20
     outputs:
       run: ${{ steps.plan.outputs.run }}
       outcome: ${{ steps.plan.outputs.outcome }}
       areas: ${{ steps.plan.outputs.areas }}
       darling_scope: ${{ steps.plan.outputs.darling_scope }}
       class_lists: ${{ steps.plan.outputs.class_lists }}
+      script_tests: ${{ steps.plan.outputs.script_tests }}
       build: ${{ steps.plan.outputs.build }}
       pg_old_targets: ${{ steps.plan.outputs.pg_old_targets }}
       pinned: ${{ steps.pinned.outputs.pinned }}
@@ -101,6 +105,10 @@ jobs:
       exporter: ${{ steps.exporter.outputs.exporter }}
       compaction_repro: ${{ steps.compaction_repro.outputs.compaction_repro }}
       harness_restore: ${{ steps.harness_restore.outputs.harness_restore }}
+      # #10400: the CI quarantine decision of this run (JSON, empty when no entry is honored), decided once here for every leg.
+      quarantine: ${{ steps.plan.outputs.quarantine }}
+      # #10859: true when the plan job cut every leg's slices once (ci-class-lists/leg-plan.json), so each leg reads its own part.
+      leg_plan: ${{ steps.legplan.outputs.leg_plan }}
     steps:
       # Depth 2: a pull request run checks out the merge commit, and the plan reads the pull request's own change as
       # HEAD^1..HEAD (the map selection below, #7728). A dev push checks out the pushed commit and reads the same range (#7819).
@@ -118,47 +126,20 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -uo pipefail
-          done_count=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/statuses?per_page=100" \
-            --jq '[.[] | select(.context == "CI full suite" and (.state == "success" or .state == "failure"))] | length' 2>/dev/null) || done_count=""
-          if [[ "${done_count}" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::notice title=Full suite already ran::${GITHUB_SHA} already carries a finished CI full suite status, and dev has not moved since. Nothing to run."
-            echo "skip=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "skip=false" >> "${GITHUB_OUTPUT}"
-          fi
+        run: bash .github/scripts/ci-skip-check.sh
 
-      # #7728: a pull request that is ready for review picks its test classes from the newest nightly test map, and so does a dev
+      # #7728: a pull request picks its test classes from the newest nightly test map, and so does a dev
       # push (#7819). This step only fetches the map. It never fails the job: a download that fails leaves the file out and says
-      # why in map_error, and the plan then runs every class its areas select. A draft does not use the map, and the hourly
-      # workflow_dispatch run runs everything.
+      # why in map_error, and the plan then runs every class its areas select. A draft uses the map as a ready pull request does (#10387), and the
+      # hourly workflow_dispatch run runs everything.
       - name: Fetch the newest nightly test map
         id: map
-        if: steps.skip.outputs.skip != 'true' && ((github.event_name == 'pull_request' && github.event.pull_request.draft != true) || github.event_name == 'push')
+        if: steps.skip.outputs.skip != 'true' && (github.event_name == 'pull_request' || github.event_name == 'push')
         continue-on-error: true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set +e
-          mkdir -p test-map-download
-          error="no successful nightly run on dev has a test-map artifact"
-          ids=$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow nightly.yml --branch dev --status success --limit 5 --json databaseId --jq '.[].databaseId' 2>test-map-download/list.err)
-          if [ -z "${ids}" ]; then
-            error="the nightly run list could not be read: $(head -c 200 test-map-download/list.err | tr '\n' ' ')"
-          fi
-          for id in ${ids}; do
-            if gh run download "${id}" --repo "${GITHUB_REPOSITORY}" --name test-map --dir test-map-download 2>test-map-download/get.err && [ -s test-map-download/test-map.json.gz ]; then
-              echo "map_file=test-map-download/test-map.json.gz" >> "${GITHUB_OUTPUT}"
-              echo "Fetched the test map of nightly run ${id}."
-              exit 0
-            fi
-            error="the test-map artifact of nightly run ${id} could not be downloaded: $(head -c 200 test-map-download/get.err | tr '\n' ' ')"
-          done
-          echo "::warning title=No nightly test map::${error}. The run uses every class its areas select."
-          echo "map_error=${error}" >> "${GITHUB_OUTPUT}"
-          exit 0
+        run: bash .github/scripts/ci-fetch-map.sh
 
       - name: Plan the run from the changed files
         id: plan
@@ -169,75 +150,44 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref || github.ref_name }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          IS_DRAFT: ${{ github.event.pull_request.draft || 'false' }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_FORCED: ${{ github.event.forced || 'false' }}
           MAP_FILE: ${{ steps.map.outputs.map_file }}
           MAP_ERROR: ${{ steps.map.outputs.map_error || 'the nightly test map was not fetched' }}
+        run: bash .github/scripts/ci-plan-run.sh
+
+      # #10859: every test leg used to read the test sources, pack and split the same classes again (about 20 s of each leg's setup, with
+      # the same answer on every leg). This step cuts every leg's slices and parts once, here, beside the build, from the class lists and
+      # the weights tables, and writes leg-plan.json into the folder the legs already download. The legs `needs:` the plan and the Lite build,
+      # so this work is off their critical path. A step that fails leaves no file and says so, and each leg then cuts its own slices as before.
+      - name: Cut every leg's slices and parts once
+        id: legplan
+        if: steps.plan.outputs.run == 'true' && steps.plan.outputs.legs != '0'
+        shell: bash
+        env:
+          LEGS: ${{ steps.plan.outputs.legs }}
+          AREAS: ${{ steps.plan.outputs.areas }}
         run: |
-          set -euo pipefail
-
-          # The payload's draft flag is as old as the event. A push to a draft and `gh pr ready` seconds apart start the push run
-          # last: it cancels the ready run and its payload still says draft, so it would run the narrow draft scope and the ready
-          # head would get a `CI result` without the full suite. Read the live state instead; if the call fails, keep the payload's value.
-          if [ "${EVENT_NAME}" = "pull_request" ]; then
-            if live_draft=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.draft' 2>/dev/null) && [[ "${live_draft}" =~ ^(true|false)$ ]]; then
-              if [ "${live_draft}" != "${IS_DRAFT}" ]; then
-                echo "::notice title=Draft state read live::The pull request is draft=${live_draft} now, but the event payload said draft=${IS_DRAFT}. Using the live state."
-              fi
-              IS_DRAFT="${live_draft}"
-            else
-              echo "::notice title=Draft state read from the payload::The pull request API call failed, so the event payload's draft=${IS_DRAFT} is used."
-            fi
+          set -uo pipefail
+          args=(-Areas "${AREAS}" -LegCount "${LEGS}")
+          if [ -f ci-class-lists/darling-classes.txt ]; then args+=(-OnlyDarlingClassesFile ci-class-lists/darling-classes.txt); fi
+          if [ -f ci-class-lists/lite-classes.txt ]; then args+=(-OnlyLiteClassesFile ci-class-lists/lite-classes.txt); fi
+          if pwsh -NoProfile -File ./.github/scripts/run-ci-leg.ps1 -DryRun -AllLegs -WriteLegPlan ci-class-lists/leg-plan.json "${args[@]}"; then
+            echo "leg_plan=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "::warning title=Leg plan (#10859)::The plan job could not cut the legs once, so each leg cuts its own slices as before."
           fi
-
-          # A pull request lists its files through the API. A dev push (#7819) lists the pushed commit's files, HEAD^1..HEAD, when it is
-          # one commit on top of the ref's previous tip (`before`) and not forced; any other push gets one path no area knows, so
-          # the plan runs every area. A workflow_dispatch run has no list and runs every area.
-          : > changed.txt
-          if [ "${EVENT_NAME}" = "push" ]; then
-            parent=$(git rev-parse -q --verify HEAD^1 2>/dev/null || true)
-            if [ "${PUSH_FORCED}" = "true" ]; then
-              echo "::warning title=Forced push::The push was forced, so its change cannot be read as one commit. Running every area."
-              echo "unknown/push-was-forced" > changed.txt
-            elif [ -z "${parent}" ] || [ "${parent}" != "${PUSH_BEFORE}" ]; then
-              echo "::warning title=Push of more than one commit::The pushed commit's parent is not the ref's previous tip (${PUSH_BEFORE:0:9}), so the change cannot be read as one commit. Running every area."
-              echo "unknown/push-of-more-than-one-commit" > changed.txt
-            elif ! git diff --name-only HEAD^1 HEAD > changed.part; then
-              echo "::warning title=Changed-file list unavailable::git diff failed, so the pushed commit's files are unknown. Running every area."
-              echo "unknown/push-diff-unavailable" > changed.txt
-            else
-              mv changed.part changed.txt
-            fi
-          fi
-          if [ "${EVENT_NAME}" = "pull_request" ]; then
-            # The files API can fail (a 5xx, a rate limit) and caps its list at 3000 files. Either way the list cannot be
-            # trusted, so give the plan one path no area knows: it then runs every area, and the PR is slower, not red.
-            if gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[].filename' > changed.part; then
-              mv changed.part changed.txt
-              if [ "$(wc -l < changed.txt)" -ge 3000 ]; then
-                echo "::warning title=Changed-file list may be cut::The files API returned 3000 or more files, its limit, so the list may be cut short. Running every area."
-                echo "unknown/changed-files-cut-off" > changed.txt
-              fi
-            else
-              echo "::warning title=Changed-file list unavailable::The pull request files API call failed, so the changed files are unknown. Running every area."
-              echo "unknown/changed-files-unavailable" > changed.txt
-            fi
-          fi
-          echo "$(wc -l < changed.txt) changed file(s)"
-
-          # --map turns the map rule on for a pull request that is ready for review (#7728). Any failure of the map, its download,
-          # its parse or its age, makes the plan run every class its areas select, and `why` says so.
-          python -I .github/scripts/ci-plan.py --event "${EVENT_NAME}" --base "${BASE_REF}" --head-ref "${HEAD_REF}" \
-            --draft "${IS_DRAFT}" --labels "${LABELS}" --files-file changed.txt --github-output "${GITHUB_OUTPUT}" \
-            --map "${MAP_FILE}" --map-error "${MAP_ERROR}" --class-lists-dir ci-class-lists
 
       # #7734: the selected class lists go to the test legs as files, not as environment variables (a Windows variable holds
       # 32,767 characters, which stopped a selection at about 980 Darling classes). Written by the plan step; three days of retention.
+      # The folder also holds script-tests.txt, which a plan of every area has (no class list), so it goes up on script_tests too.
+      # script_tests is true for a changed file under .github/scripts/ or .github/workflows/ and for a dev push or the hourly run
+      # that plans every area, not for a pull request that plans every area for a product file (#10424). The script-tests job
+      # downloads this folder for script-tests.txt, the test legs for the class lists (#10698).
       - name: Upload the class lists
-        if: steps.plan.outputs.class_lists == 'true'
+        if: steps.plan.outputs.class_lists == 'true' || steps.plan.outputs.script_tests == 'true' || steps.legplan.outputs.leg_plan == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: ci-class-lists
@@ -261,7 +211,8 @@ jobs:
       # so there is one copy of the patterns. A run that plans every area (the hourly dispatch, a push the map answered FULL for),
       # a pull request that is not against dev, an empty file list and a file list that cannot be trusted all run it; a dev push
       # with a file list follows the pull request's rule (#7819). Root files (the solution, Directory.*.props, global.json,
-      # nuget.config) are in the `root` filter.
+      # nuget.config) are in the `root` filter. A change to this workflow runs it too (ci-select.py's exporter_run, #10543): the plan
+      # narrows that change to the classes that read the file, and the jobs it defines still run to test their own edit.
       - name: Decide whether the exporter job runs
         id: exporter
         if: steps.skip.outputs.skip != 'true'
@@ -280,17 +231,7 @@ jobs:
           sys.modules["ci_select"] = mod
           spec.loader.exec_module(mod)
           files = [ln.strip() for ln in open("changed.txt", encoding="utf-8") if ln.strip()]
-          areas = mod.Rules().areas(files)
-          run = (
-              os.environ["EVENT_NAME"] not in ("pull_request", "push")
-              or os.environ["PLAN_AREAS"] == "all"
-              or os.environ["BASE_REF"] != "dev"
-              or not files
-              or any(f.startswith("unknown/") for f in files)
-              or areas["exporter"]
-              or areas["root"]
-              or "Directory.Packages.props" in files
-          )
+          run = mod.exporter_run(os.environ["EVENT_NAME"], os.environ["BASE_REF"], os.environ["PLAN_AREAS"], files)
           print("exporter=" + ("true" if run else "false"))
           PY
 
@@ -337,9 +278,9 @@ jobs:
       # locked mode, when this step answers true: a restore input changed (a csproj, props, targets or solution file,
       # global.json, nuget.config or any packages.lock.json) or a file of the harness itself, or the run is one the exporter
       # rule above treats as untrusted or whole-tree. The rule is ci-select.py's harness_restore, which reads the same
-      # build-input names and suffixes as the slow-class skip, and ci-plan-test.py holds its rows. CI runs those rows only
-      # on a "CI scripts only" plan (script_tests, #7743): a change to the rule that also touches a file outside
-      # .github/scripts/ plans every area, which runs no Python check, so such a change needs the rows run by hand.
+      # build-input names and suffixes as the slow-class skip, and ci-plan-test.py holds its rows. CI runs those rows on every
+      # plan with a changed file under .github/scripts/ or .github/workflows/ (script_tests, #7743, #10424), with or without other
+      # files, and on a dev push or the hourly run that plans every area.
       - name: Decide whether the build job restores the WPF smoke harness
         id: harness_restore
         if: steps.skip.outputs.skip != 'true'
@@ -348,19 +289,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref || github.ref_name }}
           PLAN_AREAS: ${{ steps.plan.outputs.areas }}
-        run: |
-          set -euo pipefail
-
-          python -I - <<'PY' >> "${GITHUB_OUTPUT}"
-          import importlib.util, os, sys
-          spec = importlib.util.spec_from_file_location("ci_select", ".github/scripts/ci-select.py")
-          mod = importlib.util.module_from_spec(spec)
-          sys.modules["ci_select"] = mod
-          spec.loader.exec_module(mod)
-          files = [ln.strip() for ln in open("changed.txt", encoding="utf-8") if ln.strip()]
-          run = mod.harness_restore(os.environ["EVENT_NAME"], os.environ["BASE_REF"], os.environ["PLAN_AREAS"], files)
-          print("harness_restore=" + ("true" if run else "false"))
-          PY
+        run: bash .github/scripts/ci-harness-restore.sh
 
       # Pending from the moment the plan says the run goes. A fork's read-only token cannot write it: for a fork pull request,
       # fork-ci-result.yml writes the final state from this run's `CI verdict` job conclusion once the run completes (#8188).
@@ -403,12 +332,13 @@ jobs:
         shell: bash
         run: bash .github/scripts/check-web-js.sh
 
-  build:
-    name: Build the test projects
-    needs: plan
-    if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.build == 'true' }}
+  build-darling:
+    name: Build Darling.Tests
+    if: github.event_name != 'schedule'
     runs-on: windows-latest
     timeout-minutes: 25
+    outputs:
+      built: ${{ steps.go.outputs.go }}
     steps:
       # #6497: a runner whose processes cannot start (0xC0000142 STATUS_DLL_INIT_FAILED) would otherwise fail one
       # step at a time and pay each job's own timeout. This is the first step, so such a runner fails here in seconds.
@@ -418,31 +348,118 @@ jobs:
         run: dotnet --version
 
       - uses: actions/checkout@v7
+        # Depth 2, as the plan job's checkout: the steps below that plan the run read the change as HEAD^1..HEAD.
+        with:
+          fetch-depth: 2
 
-      # The exact SDK version from global.json, not its feature band. Given a band, setup-dotnet resolves the newest
-      # patch through aka.ms links, and on 2026-10-25 those links sent every run to a download that failed with HTTP 409.
-      # With an exact version the install script downloads from the release feed and never asks aka.ms.
-      - name: Read the SDK version from global.json
-        id: globaljson_sdk
-        shell: pwsh
+      # #10053: this job starts with the plan job and does not wait for it. These steps run the plan job's own script on the
+      # same inputs (the same event, base, labels and changed files), in its decide-only mode: ci-plan.py answers
+      # run and build from the gate and the docs-only rule, with no test catalog and no map. A run the plan answers run=false
+      # or build=false (a docs-only change, a merge-train pull request, an hourly run that already ran) ends here with a success
+      # and builds nothing. Documentation plus a file no area knows is the one change this mode builds and the plan may not
+      # (a build with no test legs, harmless). The verdict job compares this job's `built` output with the plan's build output,
+      # and a leg that needs a build that was not made fails on its origin-file check, so a disagreement is loud.
+      - name: Skip when the full suite already ran on this commit
+        id: skip
+        if: github.event_name == 'workflow_dispatch' && inputs.from_schedule == true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/ci-skip-check.sh
+
+      - name: Decide whether this run builds
+        id: plan
+        if: steps.skip.outputs.skip != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref || github.ref_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_FORCED: ${{ github.event.forced || 'false' }}
+          DECIDE_ONLY: 'true'
+        run: bash .github/scripts/ci-plan-run.sh
+
+      - name: Build only when the plan builds
+        id: go
+        shell: bash
+        env:
+          PLAN_RUN: ${{ steps.plan.outputs.run }}
+          PLAN_BUILD: ${{ steps.plan.outputs.build }}
         run: |
-          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
-          if (-not $version) { throw 'global.json names no sdk.version' }
-          "version=$version" >> $env:GITHUB_OUTPUT
+          set -euo pipefail
+
+          if [ "${PLAN_RUN}" = "true" ] && [ "${PLAN_BUILD}" = "true" ]; then
+            echo "go=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "go=false" >> "${GITHUB_OUTPUT}"
+            echo "::notice title=Nothing to build::The plan for this run says run=${PLAN_RUN:-none} and build=${PLAN_BUILD:-none}, so this job builds nothing."
+          fi
+
+      # #10625: the collection scan (which test classes sit in a serial collection, read from the test sources alone) gives the same
+      # answer on every leg, so it runs once here, in the background, while `dotnet build` compiles, and rides in the artifact.
+      # The wait step after the build fails this job when the scan did not finish, found nothing or exited non-zero.
+      - name: Start the darling test collection scan
+        if: steps.go.outputs.go == 'true'
+        shell: bash
+        run: python -I .github/scripts/ci-collections-scan.py start darling Darling/Darling.Tests
+
+      # #10844: the global packages folder goes on the runner's work disk (D:), not the user profile folder on C: it defaults to,
+      # and the job takes no NuGet cache at all. A cold restore of Darling.Tests into a folder on D: took 12 s (runs 47826111581
+      # and 47834960682). A cache of those packages was slower: the cache restore took 18 s and the restore after it 7 s, 25 s in
+      # all (run 47837860640). The same cold restore into the default folder on C: took 42 s (run 47831573997), and setup-dotnet's
+      # shared cache, which holds the packages of every project in the repo (695 MB), took 33 s in Setup .NET plus 12 s of
+      # restore on dev. So the fastest path is the work disk and no cache.
+      # runner.temp is not available in a job-level env, so a step sets the variable for the steps after it.
+      - name: Put the NuGet packages on the work disk
+        if: steps.go.outputs.go == 'true'
+        shell: bash
+        run: echo "NUGET_PACKAGES=${RUNNER_TEMP}/nuget-packages" >> "${GITHUB_ENV}"
 
       - name: Setup .NET 10.0
-        uses: actions/setup-dotnet@v6
+        if: steps.go.outputs.go == 'true'
+        uses: ./.github/actions/setup-pinned-dotnet
         with:
-          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
-          cache: true
-          cache-dependency-path: '**/packages.lock.json'
+          cache: 'false'
+          reuse-image-sdk: true
+
+      # #10710: the obj folders of the last dev push build, so a pull request recompiles only the projects its change reaches.
+      # A fresh checkout gives every file a new time, and MSBuild compiles a project whose inputs are newer than its outputs, so
+      # the stamp step below sets each tracked file the cached build also had, with the same blob, to an old time. A project
+      # whose inputs are all old skips its compile, and one whose reference assembly did not change leaves its dependents alone.
+      # The key holds the runner, the pinned SDK, the lock files and the build props, and ends in the commit so every dev push
+      # saves its own. restore-keys drops the commit, so a pull request takes the newest save of the same inputs, and a pull
+      # request with other inputs misses and builds everything, as before. This step runs before `dotnet restore`: a restore that
+      # finds the cached project.assets.json current changes nothing, and one that finds a project file edited rewrites it
+      # newer than the outputs, which forces the rebuild that edit needs. Only a dev push saves (below), never a pull request.
+      - name: Restore the cached Darling build outputs
+        id: build-cache
+        if: steps.go.outputs.go == 'true' && github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            Darling/*/obj
+            PerformanceMonitor.*/obj
+          key: darling-build-v2-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-${{ github.sha }}
+          restore-keys: |
+            darling-build-v2-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-
+
+      - name: Set the files unchanged since the cached build to an old time
+        id: build-stamp
+        if: steps.build-cache.outputs.cache-matched-key != ''
+        shell: bash
+        run: python -I .github/scripts/ci-build-cache.py stamp Darling/Darling.Tests/obj/ci-build-cache.manifest --github-output "${GITHUB_OUTPUT}"
 
       # Locked mode and `set -euo pipefail`: a multi-line run block under the default shell reports only its last
       # command's exit code, so the first restore could fail unseen (LockedModeRestoreCoverageTests enforces both).
       # This is the step a pull request fails when a lock file inside the solution is behind, so its ERR trap carries
       # the message build.yml's restore step carries: a title that says only that a restore failed, and both
       # regeneration commands, offered for NU1004 alone.
-      - name: Restore the test projects
+      - name: Restore Darling.Tests
+        if: steps.go.outputs.go == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -450,34 +467,61 @@ jobs:
           trap 'echo "::error title=A locked-mode restore failed::If the errors above are NU1004, a lock file is out of step with its package graph: regenerate with '"'"'dotnet restore PerformanceMonitor.sln --force-evaluate'"'"' and, on Windows, '"'"'dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --force-evaluate'"'"' (the WPF smoke harness is outside the solution, so the first command does not rewrite its lock file), and commit every packages.lock.json they rewrite. Do not remove --locked-mode: the lock files are the only pin on the transitive closure, and the props diff does not show it moving. Any other error is not a lock file mismatch, and regenerating does not clear it."' ERR
 
           dotnet restore Darling/Darling.Tests/Darling.Tests.csproj --locked-mode
-          dotnet restore Lite.Tests/Lite.Tests.csproj --locked-mode
 
-      # The WPF smoke harness is outside the solution and referenced by no test project, so the step above never reaches its
-      # lock file (the plan job's harness_restore output says when a restore input changed, #8529). The same shell and errexit
-      # line as the step above, so the restore is able to fail this job. The message rides an ERR trap, as build.yml's does.
-      # The trap fires on any failed restore, so its title says only that the restore failed, and the remedy is offered for
-      # NU1004 alone. The remedy names the harness's own project: a solution restore does not rewrite a lock file outside
-      # the solution.
-      - name: Restore the WPF smoke harness (locked)
-        if: needs.plan.outputs.harness_restore == 'true'
+      # #10053: Darling.Tests builds in its own job, beside the Lite.Tests job, so the two builds no longer run one after the
+      # other in one MSBuild process. Each job is its own runner, so a library the two share is built in both and no file is
+      # written twice. Every output is where a build of this test project alone puts it.
+      # #10542: every test leg waits for this build, so it runs no analyzers (RunAnalyzers=false skips the analyzers and still
+      # runs the source generators). Warnings stay errors here. The analyzer job below builds the same project with the
+      # analyzers on, beside the legs, and the verdict job fails `CI result` when it fails.
+      # #10599: -graph (MSBuild static graph) measured about 24 s faster for this build on these runners (trial runs 47653147809 and 47656325321).
+      # #10710: Directory.Build.props stamps the commit a build was made from into every assembly (#9591), so a build of a new
+      # commit would write a new AssemblyInfo into every project and compile all of them. A build over cached outputs names the
+      # commit of the cached build instead: its generated files stay byte-identical, and only the projects the change reaches
+      # compile. The assemblies of a cached pull request build therefore carry the cached dev commit as SourceCommit. Only the
+      # test legs read them.
+      - name: Build Darling.Tests
+        if: steps.go.outputs.go == 'true'
         shell: bash
+        env:
+          CACHED_COMMIT: ${{ steps.build-stamp.outputs.base_commit }}
+          SAVES_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
         run: |
           set -euo pipefail
 
-          trap 'echo "::error title=The WPF smoke harness failed its locked-mode restore::If the errors above are NU1004, the harness lock file is out of step with its package graph: regenerate it on Windows with '"'"'dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --force-evaluate'"'"' and commit tools/ui-smoke-wpf/packages.lock.json. The harness is outside PerformanceMonitor.sln, so a solution restore does not rewrite it. Do not remove --locked-mode. Any other error is not a lock file mismatch, and regenerating does not clear it."' ERR
+          # The cache holds builds made without SourceLink: obj/<project>.sourcelink.json names the commit, so a new commit
+          # rewrites it, it is newer than the project's pdb, and the project compiles (measured on the trial runs of #10710).
+          # A build that saves the cache and a build over the cache pass the same two properties, so the saved outputs and the
+          # build over them agree. A build that missed the cache and saves nothing keeps SourceLink as before.
+          args=()
+          if [ -n "${CACHED_COMMIT}" ]; then
+            args+=("-p:EnableSourceLink=false" "-p:SourceRevisionId=${CACHED_COMMIT}")
+          elif [ "${SAVES_CACHE}" = "true" ]; then
+            args+=("-p:EnableSourceLink=false" "-p:SourceRevisionId=${GITHUB_SHA}")
+          fi
+          dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release --no-restore -graph -p:RunAnalyzers=false "${args[@]}"
 
-          dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --locked-mode
-
-      # #9261: both test projects in ONE MSBuild process, so the Lite chain builds beside the Darling chain and a library the two
-      # share is built once. Two dotnet build processes at the same time would each build the shared libraries and could write
-      # the same files at once (MSB3026, MSB3027). The project file passes no property and sets no output path, so every
-      # output is where a build of each test project alone puts it, and the Release build keeps warnings as errors and analyzers.
-      - name: Build the test projects
+      # Dev pushes save the obj folders and a manifest of the commit they were built from. A dev build restores nothing, so its
+      # outputs are a full build of that commit and a cached pull request build is one hop from a clean one. A pull request never
+      # saves.
+      - name: Write the manifest of this build
+        if: steps.go.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
         shell: bash
-        run: |
-          set -euo pipefail
+        run: python -I .github/scripts/ci-build-cache.py manifest Darling/Darling.Tests/obj/ci-build-cache.manifest
 
-          dotnet build .github/ci-test-build.proj -c Release --no-restore
+      - name: Save the Darling build outputs
+        if: steps.go.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            Darling/*/obj
+            PerformanceMonitor.*/obj
+          key: darling-build-v2-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-${{ github.sha }}
+
+      - name: Wait for the darling test collection scan
+        if: steps.go.outputs.go == 'true'
+        shell: bash
+        run: python -I .github/scripts/ci-collections-scan.py wait darling
 
       # #5320, #8756: the statement filter release gate, before the tag. StatementCensus_PendingEntries_BlockARelease fails
       # while any statement-column census entry or watched writer is pending, in every normal Darling test run, so a pull
@@ -488,6 +532,7 @@ jobs:
       # uploaded. A failure here fails this job, and the verdict job folds that into `CI result`. A pull request to dev
       # never sets the variable. ReleaseStatementGateWorkflowTests pins this step.
       - name: Statement filter release gate
+        # Needs no `go` condition: a pull request to main is planned as every area, so it always builds (#10053).
         if: github.event_name == 'pull_request' && github.base_ref == 'main'
         env:
           DARLING_RELEASE_CUT: '1'
@@ -502,26 +547,28 @@ jobs:
             throw "The statement filter release gate did not run exactly one passing test; the summary above is not 'Total: 1, Errors: 0, Failed: 0, Skipped: 0, Not Run: 0'."
           }
 
-      # Where this build was made and from what, for the legs' check. No dot-prefix (upload-artifact skips hidden files).
-      - name: Record where this build was made
+      # Where this darling build was made and from what, for the legs' check (each build job writes its own file, so a fetch that lacks one fails). No dot-prefix (upload-artifact skips hidden files).
+      - name: Record where the darling build was made
+        if: steps.go.outputs.go == 'true'
         shell: pwsh
         env:
           PRODUCER_WORKSPACE: ${{ github.workspace }}
           PRODUCER_SHA: ${{ github.sha }}
         run: |
           $ErrorActionPreference = 'Stop'
-          Set-Content -Path guard-build-origin.txt -Value @("workspace=$env:PRODUCER_WORKSPACE", "sha=$env:PRODUCER_SHA") -Encoding utf8NoBOM
+          Set-Content -Path guard-build-origin-darling.txt -Value @("workspace=$env:PRODUCER_WORKSPACE", "sha=$env:PRODUCER_SHA") -Encoding utf8NoBOM
 
       # The legs run on windows-latest (win-x64), which loads only runtimes/win, runtimes/unix and runtimes/win-x64. The
       # other platforms' native libraries (osx, linux, arm, x86: DuckDB, Skia, MSAL, HarfBuzz) were 822 of the 1,054 MB
       # of the first artifact and what 16 legs spent minutes downloading at once (#6656). Nothing reads them: the tests
       # that name runtimes/ plant their own tree. PDBs stay, for stack traces with line numbers.
       - name: Leave other platforms' native libraries out of the artifact
+        if: steps.go.outputs.go == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $keep = @('win', 'win-x64', 'unix')
-          $roots = @('Darling/Darling.Tests/bin/Release', 'Darling/PerformanceMonitor.Darling.Service/bin/Release', 'Lite.Tests/bin/Release')
+          $roots = @('Darling/Darling.Tests/bin/Release', 'Darling/PerformanceMonitor.Darling.Service/bin/Release')
           $removed = 0
           foreach ($root in $roots) {
             foreach ($runtimes in @(Get-ChildItem -Path $root -Directory -Recurse -Filter runtimes)) {
@@ -535,13 +582,15 @@ jobs:
           }
           Write-Host "Removed $removed runtime folder(s) for other platforms."
 
-      # The same file lists the Guard build uploaded for the two projects. One day of retention: only this run's legs read it.
+      # The same file lists the Guard build uploaded for this project. One day of retention: only this run's legs and jobs read it.
       - name: Upload the built test projects
+        if: steps.go.outputs.go == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: ci-test-build
+          name: ci-test-build-darling
           path: |
-            guard-build-origin.txt
+            guard-build-origin-darling.txt
+            ci-collections-darling.txt
             Darling/Darling.Tests/bin/Release
             Darling/PerformanceMonitor.Darling.Service/bin/Release
             Darling/Darling.Tests/obj/project.assets.json
@@ -549,6 +598,224 @@ jobs:
             Darling/Darling.Tests/obj/*.nuget.g.props
             Darling/Darling.Tests/obj/*.nuget.g.targets
             Darling/Darling.Tests/obj/*.nuget.dgspec.json
+          retention-days: 1
+          compression-level: 1
+          overwrite: true
+          if-no-files-found: error
+
+  build-lite:
+    name: Build Lite.Tests
+    if: github.event_name != 'schedule'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    outputs:
+      built: ${{ steps.go.outputs.go }}
+    steps:
+      # #6497: a runner whose processes cannot start (0xC0000142 STATUS_DLL_INIT_FAILED) would otherwise fail one
+      # step at a time and pay each job's own timeout. This is the first step, so such a runner fails here in seconds.
+      - name: Check the runner can start a process
+        timeout-minutes: 2
+        shell: bash
+        run: dotnet --version
+
+      - uses: actions/checkout@v7
+        # Depth 2, as the plan job's checkout: the steps below that plan the run read the change as HEAD^1..HEAD.
+        with:
+          fetch-depth: 2
+
+      # #10053: this job starts with the plan job and does not wait for it. These steps run the plan job's own script on the
+      # same inputs (the same event, base, labels and changed files), in its decide-only mode: ci-plan.py answers
+      # run and build from the gate and the docs-only rule, with no test catalog and no map. A run the plan answers run=false
+      # or build=false (a docs-only change, a merge-train pull request, an hourly run that already ran) ends here with a success
+      # and builds nothing. Documentation plus a file no area knows is the one change this mode builds and the plan may not
+      # (a build with no test legs, harmless). The verdict job compares this job's `built` output with the plan's build output,
+      # and a leg that needs a build that was not made fails on its origin-file check, so a disagreement is loud.
+      - name: Skip when the full suite already ran on this commit
+        id: skip
+        if: github.event_name == 'workflow_dispatch' && inputs.from_schedule == true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/ci-skip-check.sh
+
+      - name: Decide whether this run builds
+        id: plan
+        if: steps.skip.outputs.skip != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref || github.ref_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_FORCED: ${{ github.event.forced || 'false' }}
+          DECIDE_ONLY: 'true'
+        run: bash .github/scripts/ci-plan-run.sh
+
+      - name: Build only when the plan builds
+        id: go
+        shell: bash
+        env:
+          PLAN_RUN: ${{ steps.plan.outputs.run }}
+          PLAN_BUILD: ${{ steps.plan.outputs.build }}
+        run: |
+          set -euo pipefail
+
+          if [ "${PLAN_RUN}" = "true" ] && [ "${PLAN_BUILD}" = "true" ]; then
+            echo "go=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "go=false" >> "${GITHUB_OUTPUT}"
+            echo "::notice title=Nothing to build::The plan for this run says run=${PLAN_RUN:-none} and build=${PLAN_BUILD:-none}, so this job builds nothing."
+          fi
+
+      # #10625: the collection scan (which test classes sit in a serial collection, read from the test sources alone) gives the same
+      # answer on every leg, so it runs once here, in the background, while `dotnet build` compiles, and rides in the artifact.
+      # The wait step after the build fails this job when the scan did not finish, found nothing or exited non-zero.
+      - name: Start the lite test collection scan
+        if: steps.go.outputs.go == 'true'
+        shell: bash
+        run: python -I .github/scripts/ci-collections-scan.py start lite Lite.Tests
+
+      # #10844: packages on the runner's work disk (D:) and no NuGet cache, as in the Darling build job (see its notes: that
+      # was the faster path on every measurement). runner.temp is not available in a job-level env, so a step sets it.
+      - name: Put the NuGet packages on the work disk
+        if: steps.go.outputs.go == 'true'
+        shell: bash
+        run: echo "NUGET_PACKAGES=${RUNNER_TEMP}/nuget-packages" >> "${GITHUB_ENV}"
+
+      - name: Setup .NET 10.0
+        if: steps.go.outputs.go == 'true'
+        uses: ./.github/actions/setup-pinned-dotnet
+        with:
+          cache: 'false'
+          reuse-image-sdk: true
+
+      # #10710: the same build cache as the Darling build job, for the Lite projects (see the notes on its restore step). It holds
+      # the obj folders of Lite, Lite.Tests and the shared PerformanceMonitor.* projects Lite builds, under a key prefix of its own, so
+      # the two caches neither share an entry nor evict one another's restore-keys. The manifest sits in Lite.Tests/obj, inside the cache.
+      - name: Restore the cached Lite build outputs
+        id: build-cache
+        if: steps.go.outputs.go == 'true' && github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            Lite/obj
+            Lite.Tests/obj
+            PerformanceMonitor.*/obj
+          key: lite-build-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-${{ github.sha }}
+          restore-keys: |
+            lite-build-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-
+
+      - name: Set the files unchanged since the cached build to an old time
+        id: build-stamp
+        if: steps.build-cache.outputs.cache-matched-key != ''
+        shell: bash
+        run: python -I .github/scripts/ci-build-cache.py stamp Lite.Tests/obj/ci-build-cache.manifest --github-output "${GITHUB_OUTPUT}"
+
+      # Locked mode and `set -euo pipefail`: a multi-line run block under the default shell reports only its last
+      # command's exit code, so the first restore could fail unseen (LockedModeRestoreCoverageTests enforces both).
+      # This is the step a pull request fails when a lock file inside the solution is behind, so its ERR trap carries
+      # the message build.yml's restore step carries: a title that says only that a restore failed, and both
+      # regeneration commands, offered for NU1004 alone.
+      - name: Restore Lite.Tests
+        if: steps.go.outputs.go == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          trap 'echo "::error title=A locked-mode restore failed::If the errors above are NU1004, a lock file is out of step with its package graph: regenerate with '"'"'dotnet restore PerformanceMonitor.sln --force-evaluate'"'"' and, on Windows, '"'"'dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --force-evaluate'"'"' (the WPF smoke harness is outside the solution, so the first command does not rewrite its lock file), and commit every packages.lock.json they rewrite. Do not remove --locked-mode: the lock files are the only pin on the transitive closure, and the props diff does not show it moving. Any other error is not a lock file mismatch, and regenerating does not clear it."' ERR
+
+          dotnet restore Lite.Tests/Lite.Tests.csproj --locked-mode
+
+      # #10053: Lite.Tests builds in its own job, beside the Darling.Tests job (see that job's build step). #10542: no
+      # analyzers here either, as in that step, and the analyzer job checks this project too.
+      # #10710: the build of the Darling job's cache step, with the same two properties. SourceLink and the per-commit
+      # SourceRevisionId (Directory.Build.props) both change a project's generated files for every new commit, so a build that
+      # saves the cache and a build over it pass the same values, and a build that misses and saves nothing is unchanged.
+      - name: Build Lite.Tests
+        if: steps.go.outputs.go == 'true'
+        shell: bash
+        env:
+          CACHED_COMMIT: ${{ steps.build-stamp.outputs.base_commit }}
+          SAVES_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        run: |
+          set -euo pipefail
+
+          args=()
+          if [ -n "${CACHED_COMMIT}" ]; then
+            args+=("-p:EnableSourceLink=false" "-p:SourceRevisionId=${CACHED_COMMIT}")
+          elif [ "${SAVES_CACHE}" = "true" ]; then
+            args+=("-p:EnableSourceLink=false" "-p:SourceRevisionId=${GITHUB_SHA}")
+          fi
+          dotnet build Lite.Tests/Lite.Tests.csproj -c Release --no-restore -graph -p:RunAnalyzers=false "${args[@]}"
+
+      # Dev pushes save the obj folders and the manifest of the commit they were built from, as the Darling job does. A pull request never saves.
+      - name: Write the manifest of this build
+        if: steps.go.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        shell: bash
+        run: python -I .github/scripts/ci-build-cache.py manifest Lite.Tests/obj/ci-build-cache.manifest
+
+      - name: Save the Lite build outputs
+        if: steps.go.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            Lite/obj
+            Lite.Tests/obj
+            PerformanceMonitor.*/obj
+          key: lite-build-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-${{ github.sha }}
+
+      - name: Wait for the lite test collection scan
+        if: steps.go.outputs.go == 'true'
+        shell: bash
+        run: python -I .github/scripts/ci-collections-scan.py wait lite
+
+      # Where this lite build was made and from what, for the legs' check (each build job writes its own file, so a fetch that lacks one fails). No dot-prefix (upload-artifact skips hidden files).
+      - name: Record where the lite build was made
+        if: steps.go.outputs.go == 'true'
+        shell: pwsh
+        env:
+          PRODUCER_WORKSPACE: ${{ github.workspace }}
+          PRODUCER_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Content -Path guard-build-origin-lite.txt -Value @("workspace=$env:PRODUCER_WORKSPACE", "sha=$env:PRODUCER_SHA") -Encoding utf8NoBOM
+
+      # The legs run on windows-latest (win-x64), which loads only runtimes/win, runtimes/unix and runtimes/win-x64. The
+      # other platforms' native libraries (osx, linux, arm, x86: DuckDB, Skia, MSAL, HarfBuzz) were 822 of the 1,054 MB
+      # of the first artifact and what 16 legs spent minutes downloading at once (#6656). Nothing reads them: the tests
+      # that name runtimes/ plant their own tree. PDBs stay, for stack traces with line numbers.
+      - name: Leave other platforms' native libraries out of the artifact
+        if: steps.go.outputs.go == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $keep = @('win', 'win-x64', 'unix')
+          $roots = @('Lite.Tests/bin/Release')
+          $removed = 0
+          foreach ($root in $roots) {
+            foreach ($runtimes in @(Get-ChildItem -Path $root -Directory -Recurse -Filter runtimes)) {
+              foreach ($rid in @(Get-ChildItem -Path $runtimes.FullName -Directory)) {
+                if ($keep -notcontains $rid.Name) {
+                  Remove-Item -Recurse -Force $rid.FullName
+                  $removed++
+                }
+              }
+            }
+          }
+          Write-Host "Removed $removed runtime folder(s) for other platforms."
+
+      # The same file lists the Guard build uploaded for this project. One day of retention: only this run's legs and jobs read it.
+      - name: Upload the built test projects
+        if: steps.go.outputs.go == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: ci-test-build-lite
+          path: |
+            guard-build-origin-lite.txt
+            ci-collections-lite.txt
             Lite.Tests/bin/Release
             Lite/bin/**/PerformanceMonitorLite.runtimeconfig.json
             Lite.Tests/obj/project.assets.json
@@ -561,13 +828,193 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
+  # #10542: the analyzers and the zero-warning bar, off the path to the first test leg. The two build jobs above skip the
+  # analyzers, so this job builds each test project exactly as it built before: Release, analyzers on, warnings as errors.
+  # Nothing waits for it but the verdict job, which fails `CI result` when it fails. It starts when the plan job ends, beside
+  # the build jobs, and no test leg waits for it. One matrix entry per test project, as the build jobs are split.
+  # #10591: the job needs the plan and takes restore-harness's `if:`, so the plan decides for both matrix entries. It used to run
+  # its own skip and plan steps and write one job output from both entries, and a matrix job's output is the last entry to finish,
+  # so the verdict job could pass with one test project never analyzed. A skipped job here is the plan saying nothing builds.
+  # #10783: this job keeps its own cache of the Release obj folders it builds with the analyzers on. The build jobs' caches hold
+  # outputs built with the analyzers off (-p:RunAnalyzers=false), so a build over them recompiled every project (closed #10788). A dev push run builds
+  # everything, as it always has, so every warning that reaches dev is still caught, then writes a manifest and saves the obj
+  # folders under this job's own key. A pull request restores the newest save, stamps the files unchanged since that build old
+  # (the same stamp step the build jobs run, which build-darling's restore step comment explains), and builds as before: a project the change reaches compiles
+  # with the analyzers on and a warning it raises still fails this job, and the rest skip their compile. A pull request never saves.
+  # The root .editorconfig is in the key because the stamp rebuilds a project for a removed non-.cs file only under a .csproj folder and
+  # the repo root has none, so a pull request that deletes or moves it would otherwise restore a warm cache and skip the rules (#10783).
+  analyzers:
+    name: Analyzers and warnings ${{ matrix.project }}
+    needs: plan
+    if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.build == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # #10783: cache_paths are the obj folders the project's -graph build writes, and manifest sits in one of them, so it
+          # is saved and restored with them. These are the build jobs' paths for the same project.
+          - project: Darling.Tests
+            path: Darling/Darling.Tests/Darling.Tests.csproj
+            cache_paths: |
+              Darling/*/obj
+              PerformanceMonitor.*/obj
+            manifest: Darling/Darling.Tests/obj/ci-build-cache.manifest
+          - project: Lite.Tests
+            path: Lite.Tests/Lite.Tests.csproj
+            cache_paths: |
+              Lite/obj
+              Lite.Tests/obj
+              PerformanceMonitor.*/obj
+            manifest: Lite.Tests/obj/ci-build-cache.manifest
+    steps:
+      # #6497: as in the build jobs, a runner that cannot start a process fails here in seconds.
+      - name: Check the runner can start a process
+        timeout-minutes: 2
+        shell: bash
+        run: dotnet --version
+
+      - uses: actions/checkout@v7
+
+      # #10844: packages on the runner's work disk (D:) and no NuGet cache, as in the Darling build job (see its notes: that
+      # was the faster path on every measurement). runner.temp is not available in a job-level env, so a step sets it.
+      - name: Put the NuGet packages on the work disk
+        shell: bash
+        run: echo "NUGET_PACKAGES=${RUNNER_TEMP}/nuget-packages" >> "${GITHUB_ENV}"
+
+      - name: Setup .NET 10.0
+        uses: ./.github/actions/setup-pinned-dotnet
+        with:
+          cache: 'false'
+          reuse-image-sdk: true
+
+      # #10783: this job's own cache, restored before `dotnet restore` as in the build jobs (a restore that finds the cached
+      # project.assets.json current changes nothing, and one that finds a project file edited forces the rebuild that edit needs).
+      # The key holds the build jobs' inputs plus the root .editorconfig (the note above this job says why, so keep it) and ends in the
+      # commit, so every dev push saves its own and a pull request takes the newest save of the same inputs. A pull request with other inputs misses and builds everything.
+      - name: Restore the cached ${{ matrix.project }} analyzer build outputs
+        id: build-cache
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ matrix.cache_paths }}
+          key: analyzers-${{ matrix.project }}-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.editorconfig', '.github/workflows/pr.yml') }}-${{ github.sha }}
+          restore-keys: |
+            analyzers-${{ matrix.project }}-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.editorconfig', '.github/workflows/pr.yml') }}-
+
+      - name: Set the files unchanged since the cached build to an old time
+        id: build-stamp
+        if: steps.build-cache.outputs.cache-matched-key != ''
+        shell: bash
+        env:
+          MANIFEST: ${{ matrix.manifest }}
+        run: python -I .github/scripts/ci-build-cache.py stamp "${MANIFEST}" --github-output "${GITHUB_OUTPUT}"
+
+      # Locked mode and `set -euo pipefail`, as the build jobs' restore (LockedModeRestoreCoverageTests). The build jobs'
+      # restore of the same project carries the lock file message, so a mismatch is explained there.
+      - name: Restore ${{ matrix.project }}
+        shell: bash
+        env:
+          PROJECT: ${{ matrix.path }}
+        run: |
+          set -euo pipefail
+
+          dotnet restore "${PROJECT}" --locked-mode
+
+      # The build the build jobs ran before #10542: Release, with the analyzers, and Directory.Build.props turns every
+      # warning into an error, so an analyzer warning fails this step.
+      # #10783: the two properties are the build jobs' (the notes on build-darling's build step say why). A build over the cache
+      # names the cached commit and a build that saves the cache names its own, so the saved outputs and a build over them agree
+      # and only the projects the change reaches compile. A build that misses and saves nothing keeps SourceLink as before.
+      - name: Build ${{ matrix.project }} with analyzers
+        shell: bash
+        env:
+          PROJECT: ${{ matrix.path }}
+          CACHED_COMMIT: ${{ steps.build-stamp.outputs.base_commit }}
+          SAVES_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        run: |
+          set -euo pipefail
+
+          args=()
+          if [ -n "${CACHED_COMMIT}" ]; then
+            args+=("-p:EnableSourceLink=false" "-p:SourceRevisionId=${CACHED_COMMIT}")
+          elif [ "${SAVES_CACHE}" = "true" ]; then
+            args+=("-p:EnableSourceLink=false" "-p:SourceRevisionId=${GITHUB_SHA}")
+          fi
+          dotnet build "${PROJECT}" -c Release --no-restore -graph "${args[@]}"
+
+      # Dev pushes save the obj folders and a manifest of the commit they were built from. A dev build restores nothing, so its
+      # outputs are a full build of that commit with the analyzers on. A pull request never saves.
+      - name: Write the manifest of this build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        shell: bash
+        env:
+          MANIFEST: ${{ matrix.manifest }}
+        run: python -I .github/scripts/ci-build-cache.py manifest "${MANIFEST}"
+
+      - name: Save the ${{ matrix.project }} analyzer build outputs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ matrix.cache_paths }}
+          key: analyzers-${{ matrix.project }}-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.editorconfig', '.github/workflows/pr.yml') }}-${{ github.sha }}
+
+  # #10053: the WPF smoke harness restore used to ride in the Lite.Tests build job, behind the plan job's harness_restore answer.
+  # The build jobs now start with the plan job and decide without the plan's areas, which that answer reads, so the restore is
+  # its own job: it needs the plan, runs only when the plan says harness_restore on a run that builds, and is off the path to
+  # the first test leg. The verdict job folds its result in.
+  restore-harness:
+    name: Restore the WPF smoke harness
+    needs: plan
+    if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.build == 'true' && needs.plan.outputs.harness_restore == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      # #10844: packages on the runner's work disk (D:) and no NuGet cache, as in the Darling build job (see its notes: that
+      # was the faster path on every measurement). runner.temp is not available in a job-level env, so a step sets it.
+      - name: Put the NuGet packages on the work disk
+        shell: bash
+        run: echo "NUGET_PACKAGES=${RUNNER_TEMP}/nuget-packages" >> "${GITHUB_ENV}"
+
+      - name: Setup .NET 10.0
+        uses: ./.github/actions/setup-pinned-dotnet
+        with:
+          cache: 'false'
+
+      # The WPF smoke harness is outside the solution and referenced by no test project, so no test project's restore reaches its
+      # lock file (the plan job's harness_restore output says when a restore input changed, #8529). The same shell and errexit
+      # line as the Lite.Tests restore, so the restore is able to fail this job. The message rides an ERR trap, as build.yml's does.
+      # The trap fires on any failed restore, so its title says only that the restore failed, and the remedy is offered for
+      # NU1004 alone. The remedy names the harness's own project: a solution restore does not rewrite a lock file outside
+      # the solution.
+      - name: Restore the WPF smoke harness (locked)
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          trap 'echo "::error title=The WPF smoke harness failed its locked-mode restore::If the errors above are NU1004, the harness lock file is out of step with its package graph: regenerate it on Windows with '"'"'dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --force-evaluate'"'"' and commit tools/ui-smoke-wpf/packages.lock.json. The harness is outside PerformanceMonitor.sln, so a solution restore does not rewrite it. Do not remove --locked-mode. Any other error is not a lock file mismatch, and regenerating does not clear it."' ERR
+
+          dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --locked-mode
+          dotnet restore tools/ui-smoke-wpf/walk/UiWalk.csproj --locked-mode
+
   test:
     name: Test leg ${{ matrix.leg }}/${{ needs.plan.outputs.legs }}
-    needs: [plan, build]
+    # #10889: a leg starts when the plan and the Lite build are done, not the Darling build. It starts its Lite test processes at once and
+    # waits for the Darling build job and its artifact inside run-ci-leg.ps1 (wait-darling-build.ps1), so the leg's setup (checkout, the
+    # Lite fetch, PostgreSQL, listing and cutting) runs under the Darling build. A failed Darling build fails the leg after its Lite
+    # processes ended. The verdict job still names build-darling.
+    needs: [plan, build-lite]
     if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.legs != '0' }}
     runs-on: windows-latest
-    # The test step has 25 minutes; the rest is setup, the artifact fetch and the uploads.
-    timeout-minutes: 40
+    # The test step has 37 minutes (#10889, it had 32 from #10394): the 12 legs of a full run (they were a dev push's, and are now the hourly dispatch's, #10785) ran the step for 13.0 to 21.9 minutes
+    # on run 47231139726 and 12.5 to 21.6 on run 47236376945, up to 88% of the old 25. 21.9 is 68% of 32, under the 70%
+    # bar. The rest of the job (setup, the artifact fetch and the uploads) took 0.8 to 6.1 minutes on run 47236376945.
+    # The step now also holds the wait for the Darling build, which has its own 25 minutes: 37 is the old 32 plus 5 for a Darling build that
+    # runs long, and 52 keeps the 15 minutes beside the step, so a step timeout still reaches the uploads.
+    timeout-minutes: 52
     strategy:
       fail-fast: false
       matrix:
@@ -582,29 +1029,36 @@ jobs:
 
       - uses: actions/checkout@v7
 
+      # #10053: the two build jobs each upload their own artifact. #10889: the leg fetches only the Lite one here. run-ci-leg.ps1 fetches
+      # the Darling one (ci-test-build-darling) itself when that build is done, into the same workspace root, where the two trees
+      # (Darling/ and Lite.Tests/) do not overlap.
       - name: Fetch the build
         uses: actions/download-artifact@v8
         with:
-          name: ci-test-build
+          name: ci-test-build-lite
           path: .
 
       # A fetched build that is not for THIS workspace and commit is an error: the tests find the repo root through
-      # [CallerFilePath], so a binary built at another path would read another tree.
+      # [CallerFilePath], so a binary built at another path would read another tree. The Lite build wrote its origin file, and
+      # this step checks it. The Darling build's is checked by wait-darling-build.ps1 after it unpacks that build.
       - name: Check the fetched build is for this workspace and commit
         shell: pwsh
         env:
           THIS_WORKSPACE: ${{ github.workspace }}
           THIS_SHA: ${{ github.sha }}
-          REQUIRED_FILES: Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.dll;Darling/Darling.Tests/obj/project.assets.json;Lite.Tests/bin/Release/net10.0-windows/Lite.Tests.dll;Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.exe;Lite.Tests/bin/Release/net10.0-windows/Lite.Tests.exe;Lite.Tests/obj/project.assets.json
+          REQUIRED_FILES: Lite.Tests/bin/Release/net10.0-windows/Lite.Tests.dll;Lite.Tests/bin/Release/net10.0-windows/Lite.Tests.exe;Lite.Tests/obj/project.assets.json;ci-collections-lite.txt
         run: |
           $ErrorActionPreference = 'Stop'
-          $origin = @{}
-          if (Test-Path guard-build-origin.txt) {
-            foreach ($line in Get-Content guard-build-origin.txt) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
-          }
-          if ($origin['workspace'] -ne $env:THIS_WORKSPACE -or $origin['sha'] -ne $env:THIS_SHA) {
-            Write-Host "::error title=Build is for another workspace or commit::The fetched build says workspace '$($origin['workspace'])' at '$($origin['sha'])'; this leg is at '$env:THIS_WORKSPACE' at '$env:THIS_SHA'."
-            exit 1
+          foreach ($kind in @('lite')) {
+            $origin = @{}
+            $originFile = "guard-build-origin-$kind.txt"
+            if (Test-Path $originFile) {
+              foreach ($line in Get-Content $originFile) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
+            }
+            if ($origin['workspace'] -ne $env:THIS_WORKSPACE -or $origin['sha'] -ne $env:THIS_SHA) {
+              Write-Host "::error title=Build is for another workspace or commit::The fetched $kind build says workspace '$($origin['workspace'])' at '$($origin['sha'])'; this leg is at '$env:THIS_WORKSPACE' at '$env:THIS_SHA'."
+              exit 1
+            }
           }
           foreach ($file in ($env:REQUIRED_FILES -split ';')) {
             if (-not (Test-Path $file)) {
@@ -648,40 +1102,63 @@ jobs:
           [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $dest)
           if (-not (Test-Path "$dest\pgsql\bin\pg_ctl.exe")) { throw "pg-runtime missing pgsql\bin\pg_ctl.exe" }
 
-      - name: Start PostgreSQL
-        if: (needs.plan.outputs.darling_scope != 'none' || needs.plan.outputs.areas == 'lite')
-        shell: pwsh
-        run: ./.github/scripts/start-test-pg.ps1 -Mode Start
+      # #10625: no Start PostgreSQL step here. run-ci-leg.ps1 -StartPostgres starts the clusters in a process of their own while the
+      # leg lists and cuts its classes, and waits for them before the first test process. The Stop step below still stops them.
 
       # -NoTreeGuards: leg 1's whole-tree guards piece is the whole Darling suite once more with no store. Measured on
       # run 39996992603 it took 12.7 minutes (36,832 tests), not the half minute the design assumed, and it timed leg 1
       # out. The legs already run every Darling class (and for a Lite-only change the Guard and Lite-reads classes), with
       # the store. The step has its own timeout, so a hang still reaches the upload steps below.
       - name: Fetch the class lists
-        if: needs.plan.outputs.class_lists == 'true'
+        if: needs.plan.outputs.class_lists == 'true' || needs.plan.outputs.leg_plan == 'true'
         uses: actions/download-artifact@v8
         with:
           name: ci-class-lists
           path: ci-class-lists
 
       - name: Run test leg ${{ matrix.leg }}
-        timeout-minutes: 25
+        timeout-minutes: 37
         shell: pwsh
         env:
+          # #10889: wait-darling-build.ps1 reads the run's jobs and artifacts (workflow-level `actions: read`) and downloads the Darling build.
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           LEG: ${{ matrix.leg }}
           LEG_COUNT: ${{ needs.plan.outputs.legs }}
           AREAS: ${{ needs.plan.outputs.areas }}
           CLASS_LISTS: ${{ needs.plan.outputs.class_lists }}
+          LEG_PLAN: ${{ needs.plan.outputs.leg_plan }}
+          QUARANTINE: ${{ needs.plan.outputs.quarantine }}
+          START_PG: ${{ (needs.plan.outputs.darling_scope != 'none' || needs.plan.outputs.areas == 'lite') && 'true' || '' }}
+          # #10674: Darling.Tests starts its collections longest first by this table, so a long class does not start late and run alone.
+          DARLING_TEST_COLLECTION_WEIGHTS: ${{ github.workspace }}/.github/scripts/darling-shard-weights.json
         run: |
+          # #10674: which runner CPU the leg got, to read a slow leg against.
+          # #10693: best effort. A failed CIM read prints "unknown" and the leg goes on to the tests.
+          $cpuName = 'unknown'
+          try {
+            $read = (Get-CimInstance Win32_Processor -ErrorAction Stop |Select-Object -First 1 -ExpandProperty Name).Trim()
+            if ($read) { $cpuName = $read } else { $cpuName = 'unknown (empty name)' }
+          } catch {
+            $cpuName = "unknown ($($_.Exception.GetType().Name))"
+          }
+          Write-Host "runner CPU: $cpuName, ProcessorCount $([Environment]::ProcessorCount)"
           $listArgs = @{}
+          if ($env:START_PG -eq 'true') { $listArgs.StartPostgres = $true }
+          if ($env:QUARANTINE) { $listArgs.QuarantineJson = $env:QUARANTINE }
           if ($env:CLASS_LISTS -eq 'true') {
             if (Test-Path -LiteralPath ci-class-lists/darling-classes.txt) { $listArgs.OnlyDarlingClassesFile = 'ci-class-lists/darling-classes.txt' }
             if (Test-Path -LiteralPath ci-class-lists/lite-classes.txt) { $listArgs.OnlyLiteClassesFile = 'ci-class-lists/lite-classes.txt' }
           }
-          ./.github/scripts/run-ci-leg.ps1 -Leg $env:LEG -LegCount $env:LEG_COUNT -Areas $env:AREAS @listArgs -NoTreeGuards
+          # #10859: this leg's slices and parts were cut once by the plan job. A leg with no such file cuts its own.
+          if ($env:LEG_PLAN -eq 'true') { $listArgs.LegPlanFile = 'ci-class-lists/leg-plan.json' }
+          ./.github/scripts/run-ci-leg.ps1 -Leg $env:LEG -LegCount $env:LEG_COUNT -Areas $env:AREAS @listArgs -CollectionScanDir . -NoTreeGuards
 
       - name: Stop PostgreSQL
         if: always() && (needs.plan.outputs.darling_scope != 'none' || needs.plan.outputs.areas == 'lite')
+        # #10970: the leg's result is decided before this cleanup runs, on a throwaway runner that can fail to start pwsh.
+        continue-on-error: true
         shell: pwsh
         run: ./.github/scripts/start-test-pg.ps1 -Mode Stop
 
@@ -703,8 +1180,11 @@ jobs:
       # #8190: a test host that died with a native fault (exit -1073741819 is an access violation) wrote a minidump under
       # TestResults/crash-dumps, and the shard scripts recorded its exit code there (.github/scripts/crash-dumps.ps1). The folder
       # is its own artifact: only a crashed leg has one, and a dump is tens of MB, so it is kept out of the results above.
+      # #10970: no `hashFiles` guard. It starts a process, and on a runner that can no longer start one the `if:` fails to
+      # evaluate and the step fails, which `continue-on-error` does not cover. An empty folder uploads nothing (`ignore`).
+      # The verdict job names this step in its list of cleanup steps whose failure it forgives: keep the name in step.
       - name: Upload the leg's crash dumps
-        if: always() && hashFiles('TestResults/crash-dumps/**') != ''
+        if: always()
         continue-on-error: true
         timeout-minutes: 10
         uses: actions/upload-artifact@v6
@@ -713,6 +1193,42 @@ jobs:
           path: TestResults/crash-dumps/
           retention-days: 7
           overwrite: true
+          if-no-files-found: ignore
+
+  # #10698: the Python script tests of a CI scripts change (script_tests, #7743, #10424). They ran on test leg 1 before its own test
+  # processes (197 s on one run), so leg 1 set the run's wall time by their length. This job needs only the plan, so they run
+  # beside the build and the legs, and the verdict job folds the result into `CI result` like the exporter's. They read the
+  # checkout and the plan's script-tests.txt only: none reads a build artifact, and the ones that drive run-ci-leg.ps1 use pwsh,
+  # which the Windows image has, as the legs do.
+  #
+  # #10908: one after the other they took 588 s and ended 4.5 minutes after the last test leg, so the job is a fixed matrix of 3
+  # shards. Each shard cuts the same list by script-test-weights.json (run-script-tests.ps1 -Shard), so every listed test runs on
+  # exactly one shard. The verdict reads needs.script-tests.result, which a matrix reports as failure when any shard fails and as
+  # skipped when the job's `if` is false, so it judges the shards as one result with no change. fail-fast is off so a failing
+  # shard does not cancel the others and every failed test shows in one run.
+  script-tests:
+    name: Script tests ${{ matrix.shard }}/3
+    needs: plan
+    if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.script_tests == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch the script tests list
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-class-lists
+          path: ci-class-lists
+
+      # Every test runs in its own log group and a failure does not stop the rest. The job fails naming the failed tests.
+      - name: Run the script tests
+        shell: pwsh
+        run: ./.github/scripts/run-script-tests.ps1 -ScriptTestsFile ci-class-lists/script-tests.txt -Shard ${{ matrix.shard }} -ShardCount 3
 
   # The Darling export tool (Exporter/): restore in locked mode, build, and run its tests. It is a plain net10.0 console app,
   # so it runs on Linux, where Docker is available for the tests that start a real PostgreSQL (they skip themselves without
@@ -726,22 +1242,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # The exact SDK version from global.json, for the reason the build job gives.
-      - name: Read the SDK version from global.json
-        id: globaljson_sdk
+      # #10844: packages in the runner's work folder and no NuGet cache, as in the Darling build job (see its notes).
+      # runner.temp is not available in a job-level env, so a step sets it.
+      - name: Put the NuGet packages on the work disk
         shell: bash
-        run: |
-          set -euo pipefail
-
-          version=$(python3 -c "import json; print(json.load(open('global.json'))['sdk']['version'])")
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+        run: echo "NUGET_PACKAGES=${RUNNER_TEMP}/nuget-packages" >> "${GITHUB_ENV}"
 
       - name: Setup .NET 10.0
-        uses: actions/setup-dotnet@v6
+        uses: ./.github/actions/setup-pinned-dotnet
         with:
-          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
-          cache: true
-          cache-dependency-path: '**/packages.lock.json'
+          cache: 'false'
 
       - name: Restore the exporter projects
         shell: bash
@@ -800,20 +1310,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # The exact SDK version from global.json, for the reason the build job gives.
-      - name: Read the SDK version from global.json
-        id: globaljson_sdk
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          version=$(python3 -c "import json; print(json.load(open('global.json'))['sdk']['version'])")
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
-
       - name: Setup .NET 10.0
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
+        uses: ./.github/actions/setup-pinned-dotnet
 
       - name: Restore the compaction repro
         shell: bash
@@ -835,7 +1333,7 @@ jobs:
   # changed (ci-plan.py's PG_OLD_TARGET_PATHS); the nightly runs it every night. Reuses the build job's artifact.
   pg-old-targets:
     name: PostgreSQL collectors on old targets
-    needs: [plan, build]
+    needs: [plan, build-darling]
     if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.build == 'true' && needs.plan.outputs.pg_old_targets == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 35
@@ -850,7 +1348,7 @@ jobs:
       - name: Fetch the build
         uses: actions/download-artifact@v8
         with:
-          name: ci-test-build
+          name: ci-test-build-darling
           path: .
 
       # The tests find the repo root through [CallerFilePath], so a binary built at another path would read another tree.
@@ -862,8 +1360,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $origin = @{}
-          if (Test-Path guard-build-origin.txt) {
-            foreach ($line in Get-Content guard-build-origin.txt) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
+          if (Test-Path guard-build-origin-darling.txt) {
+            foreach ($line in Get-Content guard-build-origin-darling.txt) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
           }
           if ($origin['workspace'] -ne $env:THIS_WORKSPACE -or $origin['sha'] -ne $env:THIS_SHA) {
             Write-Host "::error title=Build is for another workspace or commit::The fetched build says workspace '$($origin['workspace'])' at '$($origin['sha'])'; this job is at '$env:THIS_WORKSPACE' at '$env:THIS_SHA'."
@@ -873,18 +1371,8 @@ jobs:
             if (-not (Test-Path $file)) { Write-Host "::error title=Build is incomplete::The fetched build has no $file."; exit 1 }
           }
 
-      - name: Read the SDK version from global.json
-        id: globaljson_sdk
-        shell: pwsh
-        run: |
-          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
-          if (-not $version) { throw 'global.json names no sdk.version' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-
       - name: Setup .NET 10.0
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
+        uses: ./.github/actions/setup-pinned-dotnet
 
       # The same key as every other job (the fetch script's own content hash): a warm cache means no ~340MB download.
       - name: Cache Darling pg-runtime.zip
@@ -949,6 +1437,8 @@ jobs:
 
       - name: Stop PostgreSQL
         if: always()
+        # #10970: the leg's result is decided before this cleanup runs, on a throwaway runner that can fail to start pwsh.
+        continue-on-error: true
         shell: pwsh
         run: ./.github/scripts/start-test-pg.ps1 -Mode Stop
 
@@ -976,7 +1466,7 @@ jobs:
   # a test leg's, so a failure here fails the pull request; its log and error annotation name the pinned time.
   pinned-hours:
     name: Live classes at 23:30 and 00:30 UTC
-    needs: [plan, build]
+    needs: [plan, build-darling]
     if: ${{ github.event_name == 'pull_request' && needs.plan.outputs.run == 'true' && needs.plan.outputs.build == 'true' && needs.plan.outputs.pinned == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 45
@@ -991,7 +1481,7 @@ jobs:
       - name: Fetch the build
         uses: actions/download-artifact@v8
         with:
-          name: ci-test-build
+          name: ci-test-build-darling
           path: .
 
       # The tests find the repo root through [CallerFilePath], so a binary built at another path would read another tree.
@@ -1003,8 +1493,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $origin = @{}
-          if (Test-Path guard-build-origin.txt) {
-            foreach ($line in Get-Content guard-build-origin.txt) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
+          if (Test-Path guard-build-origin-darling.txt) {
+            foreach ($line in Get-Content guard-build-origin-darling.txt) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
           }
           if ($origin['workspace'] -ne $env:THIS_WORKSPACE -or $origin['sha'] -ne $env:THIS_SHA) {
             Write-Host "::error title=Build is for another workspace or commit::The fetched build says workspace '$($origin['workspace'])' at '$($origin['sha'])'; this job is at '$env:THIS_WORKSPACE' at '$env:THIS_SHA'."
@@ -1081,6 +1571,8 @@ jobs:
 
       - name: Stop PostgreSQL
         if: always()
+        # #10970: the leg's result is decided before this cleanup runs, on a throwaway runner that can fail to start pwsh.
+        continue-on-error: true
         shell: pwsh
         run: ./.github/scripts/start-test-pg.ps1 -Mode Stop
 
@@ -1102,7 +1594,7 @@ jobs:
   # Named "CI verdict", never "CI result": `CI result` is the commit status this job sets.
   verdict:
     name: CI verdict
-    needs: [plan, build, test, pg-old-targets, pinned-hours, exporter, compaction-repro]
+    needs: [plan, build-darling, build-lite, analyzers, restore-harness, test, script-tests, pg-old-targets, pinned-hours, exporter, compaction-repro]
     # A run that does not go and is not train-blocked has nothing to say, so skip the runner; a failed plan job still reports.
     # The scheduled re-dispatch and an hourly run that found its commit already covered plan nothing and say nothing (#7819).
     if: ${{ always() && github.event_name != 'schedule' && (needs.plan.result != 'success' || needs.plan.outputs.run == 'true' || needs.plan.outputs.outcome == 'train-blocked') }}
@@ -1130,8 +1622,16 @@ jobs:
           PLAN_OUTCOME: ${{ needs.plan.outputs.outcome }}
           PLAN_BUILD: ${{ needs.plan.outputs.build }}
           PLAN_LEGS: ${{ needs.plan.outputs.legs }}
-          BUILD_RESULT: ${{ needs.build.result }}
+          BUILD_DARLING_RESULT: ${{ needs.build-darling.result }}
+          BUILD_LITE_RESULT: ${{ needs.build-lite.result }}
+          PLAN_HARNESS: ${{ needs.plan.outputs.harness_restore }}
+          HARNESS_RESULT: ${{ needs.restore-harness.result }}
+          BUILD_DARLING_BUILT: ${{ needs.build-darling.outputs.built }}
+          BUILD_LITE_BUILT: ${{ needs.build-lite.outputs.built }}
+          ANALYZERS_RESULT: ${{ needs.analyzers.result }}
           TEST_RESULT: ${{ needs.test.result }}
+          PLAN_SCRIPT_TESTS: ${{ needs.plan.outputs.script_tests }}
+          SCRIPT_TESTS_RESULT: ${{ needs.script-tests.result }}
           PLAN_PG_OLD: ${{ needs.plan.outputs.pg_old_targets }}
           PG_OLD_RESULT: ${{ needs.pg-old-targets.result }}
           PLAN_PINNED: ${{ needs.plan.outputs.pinned }}
@@ -1159,10 +1659,43 @@ jobs:
             desc="This pull request carries the merge-train label; only an admin override merges it."
             echo "::error title=CI result failed::This pull request carries the merge-train label, so its train run covers it. It can be merged only by an admin override after a merge train covered it."
           else
-            want_build=skipped; [ "${PLAN_BUILD}" = "true" ] && want_build=success
+            want_harness=skipped; [ "${PLAN_BUILD}" = "true" ] && [ "${PLAN_HARNESS}" = "true" ] && want_harness=success
+            [ "${HARNESS_RESULT}" = "${want_harness}" ] || { state=failure; failed="${failed} restore-harness (${HARNESS_RESULT})"; }
             want_test=skipped;  [ "${PLAN_LEGS}" != "0" ] && want_test=success
-            [ "${BUILD_RESULT}" = "${want_build}" ] || { state=failure; failed="${failed} build (${BUILD_RESULT})"; }
-            [ "${TEST_RESULT}" = "${want_test}" ]   || { state=failure; failed="${failed} test (${TEST_RESULT})"; }
+            # #10053: the two build jobs run beside the plan, so they are never skipped on a run that goes: a build job that ended
+            # early on a run the plan does not build (a docs-only change) is a success whose `built` output is false. A run the plan
+            # builds needs both jobs to be a success that built, so a build job that skipped, failed, or decided on its own
+            # that there was nothing to build (the plan and the job disagree) fails the run here.
+            [ "${BUILD_DARLING_RESULT}" = "success" ] || { state=failure; failed="${failed} build-darling (${BUILD_DARLING_RESULT})"; }
+            [ "${BUILD_LITE_RESULT}" = "success" ] || { state=failure; failed="${failed} build-lite (${BUILD_LITE_RESULT})"; }
+            # #10542, #10591: the analyzer job runs after the plan, on the plan's own answer, as restore-harness does. A run the plan
+            # builds needs it to be a success, and a matrix job's result is a failure when either test project's entry failed, so an
+            # analyzer warning (an error there) fails `CI result`. A run the plan does not build skips it. Only the result decides,
+            # because a matrix job's output is the last entry to finish and could hide an entry that built nothing.
+            want_analyzers=skipped; [ "${PLAN_BUILD}" = "true" ] && want_analyzers=success
+            [ "${ANALYZERS_RESULT}" = "${want_analyzers}" ] || { state=failure; failed="${failed} analyzers (${ANALYZERS_RESULT})"; }
+            if [ "${PLAN_BUILD}" = "true" ]; then
+              [ "${BUILD_DARLING_RESULT}" != "success" ] || [ "${BUILD_DARLING_BUILT}" = "true" ] || { state=failure; failed="${failed} build-darling (built nothing, the plan builds)"; }
+              [ "${BUILD_LITE_RESULT}" != "success" ] || [ "${BUILD_LITE_BUILT}" = "true" ] || { state=failure; failed="${failed} build-lite (built nothing, the plan builds)"; }
+            elif [ "${BUILD_DARLING_BUILT}" = "true" ] || [ "${BUILD_LITE_BUILT}" = "true" ]; then
+              echo "::warning title=A build job built on a run the plan does not build::The plan says build=${PLAN_BUILD}, but a build job planned its own run as one that builds. No test leg runs, so the result stands."
+            fi
+            # #10970: a leg whose tests passed can still end red when its runner can no longer start a process: `Stop PostgreSQL`,
+            # the crash-dump upload and `Post Run actions/checkout` fail with nothing to say about the tests. When the matrix is a
+            # failure, read the legs' steps: ci-forgive-cleanup-legs.sh exits 0 only when every failed leg has its test step
+            # succeeded and only those cleanup steps failed. Any other failed step, a test step that did not succeed, or an API
+            # error leaves the matrix a failure.
+            if [ "${TEST_RESULT}" != "${want_test}" ]; then
+              if [ "${TEST_RESULT}" = "failure" ] && [ "${want_test}" = "success" ] && bash .github/scripts/ci-forgive-cleanup-legs.sh; then
+                echo "::notice title=#10970 test legs counted as passed::Every failed test leg passed its tests and failed only in cleanup steps."
+              else
+                state=failure; failed="${failed} test (${TEST_RESULT})"
+              fi
+            fi
+            # #10698: the script tests run in a job of their own after the plan, so a run whose plan says script_tests needs it to be
+            # a success, and any other run skips it.
+            want_script_tests=skipped; [ "${PLAN_RUN}" = "true" ] && [ "${PLAN_SCRIPT_TESTS}" = "true" ] && want_script_tests=success
+            [ "${SCRIPT_TESTS_RESULT}" = "${want_script_tests}" ] || { state=failure; failed="${failed} script-tests (${SCRIPT_TESTS_RESULT})"; }
             want_pg=skipped;    [ "${PLAN_PG_OLD}" = "true" ] && [ "${PLAN_BUILD}" = "true" ] && want_pg=success
             [ "${PG_OLD_RESULT}" = "${want_pg}" ]   || { state=failure; failed="${failed} pg-old-targets (${PG_OLD_RESULT})"; }
             want_pinned=skipped; [ "${EVENT_NAME}" = "pull_request" ] && [ "${PLAN_PINNED}" = "true" ] && [ "${PLAN_BUILD}" = "true" ] && want_pinned=success
@@ -1172,7 +1705,7 @@ jobs:
             want_repro=skipped; [ "${PLAN_RUN}" = "true" ] && [ "${PLAN_COMPACTION_REPRO}" = "true" ] && want_repro=success
             [ "${COMPACTION_REPRO_RESULT}" = "${want_repro}" ] || { state=failure; failed="${failed} compaction-repro (${COMPACTION_REPRO_RESULT})"; }
           fi
-          # #6656: a run that a newer push or ready-for-review replaced is cancelled, but cancelled() inside this job reports the
+          # #6656: a run that a newer push replaced is cancelled, but cancelled() inside this job reports the
           # job's own state, so the step cannot tell. Ask the API instead: when a newer run of this workflow exists for this pull
           # request, it sets CI result and this one posts no failure. A newer run is this pull request's when it comes from this
           # head repository (a fork's runs list no pull requests, so the repository is what tells two forks that both use
@@ -1187,6 +1720,23 @@ jobs:
                                    or any((.pull_requests // [])[]; (.number | tostring) == env.PR_NUMBER)))] | length' 2>/dev/null) || newer=""
             if [[ "${newer}" =~ ^[1-9][0-9]*$ ]]; then
               echo "::notice title=CI result left to a newer run::A newer run of this workflow exists on this pull request, so it sets CI result and this run (${failed# }) posts no failure."
+              echo "state=" >> "${GITHUB_OUTPUT}"
+              echo "failed=" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+          fi
+          # #10785: a dev push runs no test legs, so its success says nothing about the tests a run of the same commit ran. The
+          # hourly dispatch on dev's tip can fail a test, and a push run of that commit (a rerun of a push run, or one that sat
+          # queued) can finish later with a success. Writing it would replace the failure, and the "dev is red" commit range
+          # stops at the last green `CI result`, so the range would come out short. The combined status endpoint returns the
+          # newest status per context. A failure whose target is another run stands. A failure whose target is this run (a rerun
+          # attempt of this same run, which has the same run id) is this run's own to clear. A push that fails still writes
+          # its failure, and if the read fails, write as before.
+          if [ "${state}" = "success" ] && [ "${EVENT_NAME}" = "push" ]; then
+            current=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${CI_RESULT_SHA}/status" \
+              --jq '.statuses[] | select(.context == "CI result") | "\(.state) \(.target_url)"' 2>/dev/null) || current=""
+            if [ "${current%% *}" = "failure" ] && [ "${current#* }" != "${TARGET_URL}" ]; then
+              echo "::notice title=CI result failure from another run stands::CI result on this commit is a failure from ${current#* }. This push run ran no test legs, so it posts no success over it."
               echo "state=" >> "${GITHUB_OUTPUT}"
               echo "failed=" >> "${GITHUB_OUTPUT}"
               exit 0
@@ -1270,7 +1820,7 @@ jobs:
             if [ -n "${issue}" ] && [ "${FULL_SUITE}" = "true" ]; then
               gh issue close "${issue}" --repo "${GITHUB_REPOSITORY}" --comment "dev is green again at ${GITHUB_SHA} (the full suite passed): ${RUN_URL}"
             elif [ -n "${issue}" ]; then
-              echo "A green push run ran only the classes the map selected, so the dev is red issue waits for a green full run."
+              echo "A green push run ran no test legs, so the dev is red issue waits for a green full run."
             fi
             exit 0
           fi

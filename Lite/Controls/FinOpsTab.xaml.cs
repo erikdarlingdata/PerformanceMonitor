@@ -1429,6 +1429,7 @@ public partial class FinOpsTab : UserControl
 
         if (_populatingServers) return; // same-server list repopulation, not a switch — see RefreshServerList
 
+        _chartHelper.ForgetUserViews(); // #10090: another server's data is not the view the user zoomed
         ResetStorageDrill(); // a new server invalidates any open object/index drill
 
         /* #2306: column filters belong to the previous server too — same mechanism as Darling's FinOps

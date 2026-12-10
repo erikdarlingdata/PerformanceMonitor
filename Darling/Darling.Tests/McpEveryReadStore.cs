@@ -291,7 +291,31 @@ CROSS JOIN (SELECT DISTINCT at FROM seed_rows) t");
                 if (IsWhole(column.Type) && IsIdName(column.Name)) _idColumns.Add(column.Name);
             }
         }
+
+        await SeedHealthParserEventsAsync(connection, ct);
     }
+
+    /// <summary>The event types the nine health parser reads ask for, one or more per read.</summary>
+    private static readonly string[] s_healthParserEventTypes =
+    [
+        SystemHealthParser.SpServerDiagnosticsEvent, SystemHealthParser.SchedulerMonitorEvent, SystemHealthParser.MemoryBrokerEvent,
+        SystemHealthParser.MemoryNodeOomEvent, SystemHealthParser.ErrorReportedEvent, SystemHealthParser.WaitInfoEvent,
+    ];
+
+    /// <summary>
+    /// The system_health collector's rows of the types the health parser reads ask for. A health parser read counts the rows of its own
+    /// event types in a window and no others. The generic fill gives every row an event type made of seeded text, which no read asks
+    /// for, so a row in a window changes a health parser read's answer only by when the session was last read. Every SQL Server server
+    /// holds, at each of its instants, one row of every type the reads ask for. Its event_xml holds no event to shred, so a read counts
+    /// the row as captured and its significance gate drops it. The other engines collect no system_health session and their reads answer
+    /// not_collected, so they get no such rows.
+    /// </summary>
+    private static Task SeedHealthParserEventsAsync(NpgsqlConnection connection, CancellationToken ct) => ExecAsync(connection, ct, @"
+INSERT INTO collect.system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
+SELECT -919000000 - row_number() OVER (), r.at, r.server_id, r.server_name, r.at, t.event_type, '<seed />'
+FROM seed_rows r
+CROSS JOIN unnest($1::text[]) AS t(event_type)
+WHERE r.engine = '" + SqlServer + "' AND r.v = 0", (object)s_healthParserEventTypes);
 
     private sealed record SeedColumn(string Name, string Type, int? MaxLength, bool NotNull, bool HasDefault, bool Generated);
 

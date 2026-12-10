@@ -612,7 +612,7 @@ public sealed class DarlingAlertReadAdapterTests
             Assert.Equal(55, tempDb.TopConsumerSessionId);
 
             /* --- anomalous jobs: threshold + the 60-second average noise floor --- */
-            var jobs = await adapter.GetAnomalousJobsAsync(TestServerKey, multiplier: 3, ct);
+            var jobs = await adapter.GetAnomalousJobsAsync(TestServerKey, multiplier: 3, cancellationToken: ct);
             Assert.True(jobs.SnapshotIsFresh);
             var job = Assert.Single(jobs.Jobs);
             Assert.Equal("Nightly ETL", job.JobName);
@@ -656,14 +656,14 @@ public sealed class DarlingAlertReadAdapterTests
                 "INSERT INTO running_jobs (collection_time, server_id, server_name, job_name, job_id, start_time, current_duration_seconds, avg_duration_seconds, p95_duration_seconds, percent_of_average) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
                 agedTime, TestServerId, TestServerName, "Fast Job", "job-guid-2",
                 utcNow.AddMinutes(-2), 90L, 30L, 40L, 999.0m);
-            var stale = await adapter.GetAnomalousJobsAsync(TestServerKey, multiplier: 3, ct);
+            var stale = await adapter.GetAnomalousJobsAsync(TestServerKey, multiplier: 3, cancellationToken: ct);
             Assert.False(stale.SnapshotIsFresh);
             Assert.Empty(stale.Jobs);
 
             /* And the cadence hook genuinely widens the bound: a relaxed profile's 60-minute cadence
                makes the same 2-hour-old snapshot CURRENT (bound 180 minutes). */
             var relaxed = new DarlingAlertReadAdapter(postgres, _ => 60);
-            var slowProfile = await relaxed.GetAnomalousJobsAsync(TestServerKey, multiplier: 3, ct);
+            var slowProfile = await relaxed.GetAnomalousJobsAsync(TestServerKey, multiplier: 3, cancellationToken: ct);
             Assert.True(slowProfile.SnapshotIsFresh);
             Assert.Single(slowProfile.Jobs);
 
@@ -747,6 +747,127 @@ public sealed class DarlingAlertReadAdapterTests
                 await DeleteTestRowsAsync(cleanup, cleanupCt));
         }
     }
+
+    /// <summary>
+    /// #10169: the backups switch drops a BACKUP or RESTORE statement whatever wait it is in at capture time, as well as the two
+    /// backup waits, and is off when the switch is off. A SELECT that only mentions a backup column, a statement with no text and a
+    /// statement in no wait stay in the read.
+    /// </summary>
+    [Fact]
+    public async Task LongRunningRead_BackupsSwitch_DropsBackupAndRestoreStatementsInAnyWait()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live alert-read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteTestRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+        var adapter = new DarlingAlertReadAdapter(postgres);
+
+        var bodySucceeded = false;
+        try
+        {
+            var collectionTime = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified).AddMinutes(-1);
+            await InsertLongRunningRowAsync(connection, collectionTime, 101, "ASYNC_IO_COMPLETION", queryText: "BACKUP DATABASE StackOverflow TO DISK = 'NUL'");
+            await InsertLongRunningRowAsync(connection, collectionTime, 102, "ASYNC_IO_COMPLETION", queryText: "\r\n\t restore database StackOverflow from disk = 'x'");
+            await InsertLongRunningRowAsync(connection, collectionTime, 103, "CXPACKET", queryText: "SELECT backup_finish_date FROM msdb.dbo.backupset");
+            await InsertLongRunningRowAsync(connection, collectionTime, 104, "BACKUPIO");
+            await InsertLongRunningRowAsync(connection, collectionTime, 105, "BACKUPTHREAD");
+            await InsertLongRunningRowAsync(connection, collectionTime, 106, waitType: null, queryText: "BACKUP LOG StackOverflow TO DISK = 'NUL'");
+            await InsertLongRunningRowAsync(connection, collectionTime, 107, "CXPACKET", queryText: null);
+
+            async Task<int[]> ReadAsync(bool backups)
+            {
+                var read = await adapter.GetLongRunningQueriesAsync(
+                    TestServerKey, thresholdMinutes: 5, maxResults: 10,
+                    excludeSpServerDiagnostics: false, excludeWaitFor: false, excludeBackups: backups,
+                    excludeMiscWaits: false, excludeCdc: true,
+                    excludedDatabases: new List<string>(), LongRunningQueryExclusions.None, cancellationToken: ct);
+                return read.Sessions.Select(q => q.SessionId).OrderBy(id => id).ToArray();
+            }
+
+            Assert.Equal(new[] { 103, 107 }, await ReadAsync(backups: true));
+            Assert.Equal(new[] { 101, 102, 103, 104, 105, 106, 107 }, await ReadAsync(backups: false));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteTestRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #10165: the backups switch drops a request by its command (sys.dm_exec_requests.command), not only by its wait or its statement
+    /// text. A BACKUP DATABASE request sampled in ASYNC_IO_COMPLETION with no statement text is dropped with the switch on and kept with it
+    /// off, and a RESTORE VERIFYONLY request in BACKUPTHREAD is dropped too. A SELECT, and a row from before the column (NULL command, no text
+    /// naming a backup, a non-backup wait), stay in the read.
+    /// </summary>
+    [Fact]
+    public async Task LongRunningRead_BackupsSwitch_DropsABackupRequestByItsCommand_WhateverItsWaitOrText()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live alert-read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteTestRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+        var adapter = new DarlingAlertReadAdapter(postgres);
+
+        var bodySucceeded = false;
+        try
+        {
+            var collectionTime = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified).AddMinutes(-1);
+            /* The text of each backup row names no backup, so only the command can identify it. */
+            await InsertLongRunningRowAsync(connection, collectionTime, 201, "ASYNC_IO_COMPLETION", queryText: "EXEC dbo.NightlyJob");
+            await InsertLongRunningRowAsync(connection, collectionTime, 202, "BACKUPTHREAD", queryText: null);
+            await InsertLongRunningRowAsync(connection, collectionTime, 203, "ASYNC_IO_COMPLETION", queryText: "EXEC dbo.NightlyJob");
+            await InsertLongRunningRowAsync(connection, collectionTime, 204, "ASYNC_IO_COMPLETION", queryText: "EXEC dbo.NightlyJob");
+            await InsertLongRunningRowAsync(connection, collectionTime, 205, "ASYNC_IO_COMPLETION", queryText: "EXEC dbo.NightlyJob");
+            await SetCommandAsync(connection, 201, "BACKUP DATABASE");
+            await SetCommandAsync(connection, 202, "RESTORE VERIFYONLY");
+            await SetCommandAsync(connection, 203, "SELECT");
+            await SetCommandAsync(connection, 204, "BACKUP LOG");
+            /* 205 keeps a NULL command: a row stored before the column. */
+
+            async Task<int[]> ReadAsync(bool backups)
+            {
+                var read = await adapter.GetLongRunningQueriesAsync(
+                    TestServerKey, thresholdMinutes: 5, maxResults: 10,
+                    excludeSpServerDiagnostics: false, excludeWaitFor: false, excludeBackups: backups,
+                    excludeMiscWaits: false, excludeCdc: true,
+                    excludedDatabases: new List<string>(), LongRunningQueryExclusions.None, cancellationToken: ct);
+                return read.Sessions.Select(q => q.SessionId).OrderBy(id => id).ToArray();
+            }
+
+            Assert.Equal(new[] { 203, 205 }, await ReadAsync(backups: true));
+            Assert.Equal(new[] { 201, 202, 203, 204, 205 }, await ReadAsync(backups: false));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteTestRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>Stores the request's command on a row <see cref="InsertLongRunningRowAsync"/> wrote (#10165).</summary>
+    private static Task SetCommandAsync(NpgsqlConnection connection, int sessionId, string command) =>
+        InsertAsync(connection, $"UPDATE query_snapshots SET command = $1 WHERE server_id = {TestServerId} AND session_id = {sessionId}", command);
 
     /// <summary>
     /// The program-prefix, login and database exclusions, the CDC opt-out, the monitor-session filter and the statement-text

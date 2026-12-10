@@ -142,18 +142,8 @@ public sealed class DarlingMcpTrendToolsSurfaceAndSqlTests
         Assert.Contains("executions/sec", line, StringComparison.Ordinal);
         Assert.Contains("not percentiles", line, StringComparison.Ordinal);
 
-        /* The payload side: the shared serializer's point projection, and no percentile of anything in it. */
-        var source = Lf(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpTrendTools.cs"));
-        var at = source.IndexOf("private static string SerializeTrend(", StringComparison.Ordinal);
-        Assert.True(at > 0, "SerializeTrend moved — re-anchor this pin");
-        var end = source.IndexOf("\n    }\n", at, StringComparison.Ordinal);
-        var body = source[at..end];
-        /* #8572: each rate is rounded on its way out, so the pin names the members and not the expression. */
-        Assert.Contains("elapsed_ms_per_second = ", body, StringComparison.Ordinal);
-        Assert.Contains("executions_per_second = ", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("percentile", body, StringComparison.OrdinalIgnoreCase);
-
-        /* And the whole catalogue: "percentile" only ever as a negation. */
+        /* The payload side (the two rate members, no percentile) is the live raw-route test's, which reads both
+           members off the real payload. The whole catalogue: "percentile" only ever as a negation. */
         var claims = DarlingWebEndpoints.CatalogDescriptors
             .Where(kv => System.Text.RegularExpressions.Regex.IsMatch(kv.Value.Description, @"(?<!not )percentiles?", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
             .Select(kv => kv.Key)
@@ -394,19 +384,9 @@ public sealed class DarlingMcpTrendToolsSurfaceAndSqlTests
             Assert.Equal(viewer, mcp);
         }
 
-        /* And the shared readers KEEP a NULL-rate row as an unrated point rather than reading it as 0 or
-           dropping it — the C# half of the idiom (#3541 A12): the bucketed one the duration pair has read
-           through since #3897 (a bucket whose every collection was unrated), and the per-collection one the
-           Query Store trend still reads through. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingTrendReader.cs");
-        foreach (var mapper in new[] { "ReadBucketedDurationPointsAsync(", "ReadDurationPointsAsync(" })
-        {
-            var reader = source[source.IndexOf("private static async Task<List<QueryDurationTrendPoint>> " + mapper, StringComparison.Ordinal)..];
-            reader = reader[..reader.IndexOf("return items;", StringComparison.Ordinal)];
-            Assert.Contains("reader.IsDBNull(1) ? null", reader, StringComparison.Ordinal);
-            Assert.DoesNotContain("continue;", reader, StringComparison.Ordinal);
-            Assert.DoesNotContain("reader.IsDBNull(1) ? 0", reader, StringComparison.Ordinal);
-        }
+        /* The shared readers KEEP a NULL-rate row as an unrated point rather than reading it as 0 or dropping it
+           (#3541 A12): the live raw-route test asserts the unrated points are kept, null on the wire and counted
+           in unrated_points, never 0. The point's value is a nullable double. */
         Assert.Equal(typeof(double?), typeof(DarlingTrendReader.QueryDurationTrendPoint).GetProperty("Value")!.PropertyType);
     }
 
@@ -627,35 +607,9 @@ public sealed class DarlingMcpTrendToolsSurfaceAndSqlTests
         Assert.Contains("CAST($5 AS integer) * INTERVAL '1 minute'", DarlingTrendReader.QueryDurationTrendFilteredSql, StringComparison.Ordinal);
         Assert.Contains("$4::text[]", ViewerDataService.ProcedureDurationTrendSql, StringComparison.Ordinal);
 
-        /* Identity, read off the declarations (the #3684 idiom: ViewerTrendRoutingPortTests pins the hourly and
-           ladder aliases the same way). Each anchor spans the declaration's line break, so the source is
-           LF-normalised first — the positive half would fail loudly on CRLF, which is why it is asserted on
-           the normalised text rather than left to a DoesNotContain that could never fire. */
         var reader = Lf(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingTrendReader.cs"));
-        /* #5244 review L1: the MCP reader's unfiltered raw constants ran nowhere and are gone, so the pins above
-           and below check the text the tools run. */
-        Assert.DoesNotContain("public static readonly string QueryDurationTrendSql =", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("public static readonly string ProcedureDurationTrendSql =", reader, StringComparison.Ordinal);
-        var viewer = Lf(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.QueryTrends.cs"));
-        Assert.Contains("public static readonly string ProcedureDurationTrendSql =\n        DurationTrendRouting.BuildBucketedRawTrendSql(\"procedure_stats\", withDatabaseFilter: true);", viewer, StringComparison.Ordinal);
-        Assert.Contains("public static readonly string QueryDurationTrendSql =\n        DurationTrendRouting.BuildBucketedRawTrendSql(\"query_stats\", withDatabaseFilter: true);", viewer, StringComparison.Ordinal);
 
-        /* None of the retired definitions survive as text. The MCP reader's file held two raw trend bodies
-           (query LAG-only, procedure three-state) and now holds neither: no summed-elapsed projection, no
-           LAG over collection_time (the Query Store read LAGs over point_time), no NULLIF on a stored interval
-           (the file-IO trend reads the interval, but never through NULLIF(MAX(...))). The viewer's file keeps
-           its own ExecutionCountTrendSql body over query_stats — a different projection, not a copy — and no
-           body over procedure_stats at all. Single-line anchors, so they fire on raw or normalised text. */
-        Assert.DoesNotContain("SUM(delta_elapsed_time) / 1000.0", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("AS total_elapsed_ms", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("LAG(collection_time) OVER", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("NULLIF(MAX(sample_interval_seconds), 0)", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("FROM procedure_stats\n", viewer, StringComparison.Ordinal);
-        Assert.DoesNotContain("public const string ProcedureDurationTrendSql", viewer, StringComparison.Ordinal);
-        Assert.DoesNotContain("public const string QueryDurationTrendSql", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("public const string ProcedureDurationTrendSql", reader, StringComparison.Ordinal);
-
-        /* And the tool still reaches the read under the name it always used: the alias is public, the reader
+        /* The tool still reaches the read under the name it always used: the alias is public, the reader
            passes it as command text, and the viewer's procedure query keeps its $4 (DatabaseFilterTests).
            Since #3653 (Q12) only the RAW alias is passed: the hourly text is built inside the routed read from
            the route's resolved relation (the interval-honest successor where it reaches as far as the legacy),
@@ -665,8 +619,6 @@ public sealed class DarlingMcpTrendToolsSurfaceAndSqlTests
            statement never changes with the selection; the unfiltered alias stays as the pinned legacy text. */
         Assert.Contains("QueryDurationTrendFilteredSql, postgres, serverId, startUtc, endUtc, route, bucketMinutes, databases, cancellationToken", reader, StringComparison.Ordinal);
         Assert.Contains("ProcedureDurationTrendFilteredSql, postgres, serverId, startUtc, endUtc, route, bucketMinutes, databases, cancellationToken", reader, StringComparison.Ordinal);
-        Assert.Contains("public static readonly string QueryDurationTrendFilteredSql =\n        DurationTrendRouting.BuildBucketedRawTrendSql(\"query_stats\", withDatabaseFilter: true);", reader, StringComparison.Ordinal);
-        Assert.Contains("public static readonly string ProcedureDurationTrendFilteredSql =\n        DurationTrendRouting.BuildBucketedRawTrendSql(\"procedure_stats\", withDatabaseFilter: true);", reader, StringComparison.Ordinal);
         // LA-4a routed the builder call off the stitched from-clause instead of the bare view name, so the pin
         // follows the builder call site, not the old constant. #5244 adds the filter to that call.
         /* #5449: the procedure rollups hold no row for an hour in which no procedure worked, so that grain's call also fills the quiet hours in. */

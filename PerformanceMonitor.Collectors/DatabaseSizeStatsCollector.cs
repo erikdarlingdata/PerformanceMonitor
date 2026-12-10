@@ -57,6 +57,13 @@ public sealed class DatabaseSizeStatsCollector : CollectorDefinitionBase<Databas
     /// <para><c>IsAutogrowAllFiles</c> (#8882) is tempdb's DATA-file rows only: whether the file's filegroup grows all
     /// its files together (<c>sys.filegroups.is_autogrow_all_files</c>). NULL on the log file, on every other
     /// database, and where the column does not exist (before SQL Server 2016).</para>
+    ///
+    /// <para><c>ServiceObjective</c> and <c>MaxSizeBytes</c> (#10597) are the Azure SQL Database arm's
+    /// <c>DATABASEPROPERTYEX(DB_NAME(), 'ServiceObjective')</c> and <c>'MaxSizeInBytes'</c>, read in the same statement as the file rows so
+    /// the objective, the max size and the files are one snapshot. Every other engine, and a result set from an older query shape, leaves
+    /// both NULL. Neither is a payload column: <see cref="PayloadColumns"/> is shared with Lite's DuckDB schema and its positional
+    /// appender, which have neither, so <see cref="WritePayload"/> leaves them out and Darling stamps them onto the stored rows after its
+    /// COPY (<c>DatabaseSizeStatsObjective</c>, the way #10573 stamps <c>server_properties</c>).</para>
     /// </summary>
     public readonly record struct Row(
         string DatabaseName,
@@ -78,7 +85,13 @@ public sealed class DatabaseSizeStatsCollector : CollectorDefinitionBase<Databas
         bool? IsPercentGrowth,
         int? GrowthPct,
         int? VlfCount,
-        bool? IsAutogrowAllFiles = null);
+        bool? IsAutogrowAllFiles = null,
+        string? ServiceObjective = null,
+        long? MaxSizeBytes = null,
+        /* #10935: the Azure SQL Database arm's sys.dm_user_db_resource_governance.logical_database_guid, the same for the database's life
+           (a rename or a service objective change keeps it). NULL on every other engine and where the read was refused. Not a payload
+           column, for the reason above: Darling stamps it after its COPY (DatabaseGuidFacts). */
+        Guid? DatabaseGuid = null);
 
     private const string OnPremQueryText = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
@@ -310,8 +323,27 @@ DECLARE
     is_percent_growth bit NULL,
     growth_pct integer NULL,
     vlf_count integer NULL,
-    is_autogrow_all_files bit NULL
+    is_autogrow_all_files bit NULL,
+    service_objective nvarchar(128) NULL,
+    max_size_bytes bigint NULL,
+    database_guid uniqueidentifier NULL
 );
+
+/* #10935: this database's logical_database_guid, which Microsoft documents as unchanged for the life of a user database, a rename and a
+   service objective change included. Filtered to the current database because the view can hold an elastic pool's other databases. The
+   view needs VIEW DATABASE STATE (on Basic, S0, S1 and elastic pool databases the server admin or ##MS_ServerStateReader##), so it is
+   read into a variable in its own sp_executesql batch inside its own TRY/CATCH before the file rows: a refused read leaves NULL, which
+   the limits read as unknown, and the file rows are still collected. Read inline in the INSERT, a refusal would fail the statement. */
+DECLARE @database_guid uniqueidentifier = NULL;
+
+BEGIN TRY
+    EXEC sys.sp_executesql
+        N'SELECT TOP (1) /* PerformanceMonitorLite */ @g = rg.logical_database_guid FROM sys.dm_user_db_resource_governance AS rg WHERE rg.database_id = DB_ID();',
+        N'@g uniqueidentifier OUTPUT', @g = @database_guid OUTPUT;
+END TRY
+BEGIN CATCH
+    SET @database_guid = NULL;
+END CATCH;
 
 INSERT
     @database_sizes
@@ -376,7 +408,17 @@ SELECT /* PerformanceMonitorLite */
     vlf_count =
         CASE WHEN df.type = 1 /*LOG*/ THEN (SELECT CONVERT(integer, COUNT_BIG(*)) FROM sys.dm_db_log_info(DB_ID()) AS li WHERE li.file_id = df.file_id) ELSE NULL END,
     is_autogrow_all_files =
-        CONVERT(bit, NULL)
+        CONVERT(bit, NULL),
+    /* #10597: this database's own service objective and max size, in the SAME statement as its file rows, so the objective, the max
+       size and the files are one snapshot (a resize between two statements could pair the old objective with the new files).
+       DATABASEPROPERTYEX needs only the current database, so no permission is added. Both are sql_variant, hence the CONVERTs. A
+       value the engine does not return reads NULL, which the limits read as unknown, never as no limit. */
+    service_objective =
+        CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), N'ServiceObjective')),
+    max_size_bytes =
+        CONVERT(bigint, DATABASEPROPERTYEX(DB_NAME(), N'MaxSizeInBytes')),
+    database_guid =
+        @database_guid
 FROM sys.database_files AS df
 CROSS APPLY
 (
@@ -419,7 +461,10 @@ SELECT /* PerformanceMonitorLite */
     ds.is_percent_growth,
     ds.growth_pct,
     ds.vlf_count,
-    ds.is_autogrow_all_files
+    ds.is_autogrow_all_files,
+    ds.service_objective,
+    ds.max_size_bytes,
+    ds.database_guid
 FROM @database_sizes AS ds
 ORDER BY
     ds.database_name,
@@ -544,7 +589,12 @@ OPTION(RECOMPILE);";
                 reader.IsDBNull(16) ? null : (bool?)(Convert.ToInt32(reader.GetValue(16), CultureInfo.InvariantCulture) == 1),
                 reader.IsDBNull(17) ? null : Convert.ToInt32(reader.GetValue(17), CultureInfo.InvariantCulture),
                 reader.IsDBNull(18) ? null : Convert.ToInt32(reader.GetValue(18), CultureInfo.InvariantCulture),
-                reader.IsDBNull(19) ? null : (bool?)(Convert.ToInt32(reader.GetValue(19), CultureInfo.InvariantCulture) == 1)));
+                reader.IsDBNull(19) ? null : (bool?)(Convert.ToInt32(reader.GetValue(19), CultureInfo.InvariantCulture) == 1),
+                /* Ordinals 20 and 21 exist only in the Azure SQL Database query (#10597): the on-premises result has 20 columns. */
+                reader.FieldCount > 20 && !reader.IsDBNull(20) ? reader.GetString(20) : null,
+                reader.FieldCount > 21 && !reader.IsDBNull(21) ? Convert.ToInt64(reader.GetValue(21), CultureInfo.InvariantCulture) : null,
+                /* Ordinal 22, the Azure SQL Database query's database guid (#10935), NULL where the read was refused. */
+                reader.FieldCount > 22 && !reader.IsDBNull(22) ? reader.GetGuid(22) : null));
         }
 
         return rows;

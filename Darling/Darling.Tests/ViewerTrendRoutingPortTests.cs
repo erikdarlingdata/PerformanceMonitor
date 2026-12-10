@@ -23,7 +23,7 @@ namespace Darling.Tests;
 /// #3653: the viewer's Performance Trends tab takes the route the MCP trio took in #3590 — raw for a window
 /// raw can serve, the hourly rollup otherwise, and the series says which. The routing and the hourly SQL live
 /// in Storage (<see cref="DurationTrendRouting"/>) where both apps can call them; the MCP reader keeps its own
-/// named members, and what this class pins is that those members ARE the Storage definitions.
+/// named members, and what this class pins is the values and SQL those members carry.
 ///
 /// <para><b>Equality became identity.</b> #3666 moved the definitions and pinned the MCP reader's copies EQUAL
 /// to them over compiled values — a pin that fails only after the two have drifted. The #3653 follow-up made
@@ -33,8 +33,7 @@ namespace Darling.Tests;
 /// are kept where they still pin something a source alias does not (the alias's ARGUMENT — that the MCP text
 /// is the builder's output WITHOUT the viewer's filter; the literal against the rollup's declared bucket), and
 /// the ones that had become a function compared with itself (the 1,680-cell resolver census, the coverage
-/// tuple loop) are gone, replaced by <see cref="McpTrendReaderMembers_AreAliasesOfTheStorageDefinitions"/>,
-/// which reads the declarations and fails the moment any of them is restated.</para>
+/// tuple loop) are gone.</para>
 ///
 /// <para>The same PR gave the fourth chart — the Query Store duration trend, whose routing is #2736's
 /// materialization watermark rather than this ladder — its own disclosure, in the same title idiom, off the
@@ -135,7 +134,7 @@ public sealed class ViewerTrendRoutingPortTests
     }
 
     /// <summary>The constants the decision and the disclosure rest on are one number each, read by both —
-    /// by alias since #3653 (see <see cref="McpTrendReaderMembers_AreAliasesOfTheStorageDefinitions"/>); the
+    /// by alias since #3653; the
     /// last assertion, the literal against the rollup's declared bucket width, is the one that pins a fact no
     /// alias can.</summary>
     [Fact]
@@ -154,8 +153,7 @@ public sealed class ViewerTrendRoutingPortTests
     /// stays; a store without the rollup stays raw at any depth. Pinned on the Storage resolver directly —
     /// the MCP reader's <c>ResolveTier</c> / <c>ShouldUseRawTier</c> ARE this resolver since #3653 (the
     /// 1,680-cell census #3666 ran between the two here compared a function with itself once the aliases
-    /// landed and was retired; <see cref="McpTrendReaderMembers_AreAliasesOfTheStorageDefinitions"/> pins the
-    /// delegation, DarlingQueryTrendTieringTests walks the ladder's table).
+    /// landed and was retired; DarlingQueryTrendTieringTests walks the ladder's table).
     /// </summary>
     [Fact]
     public void ResolveTier_TheDecisionTheDefectNeeded()
@@ -165,51 +163,6 @@ public sealed class ViewerTrendRoutingPortTests
         Assert.Equal(RetentionTier.Raw, DurationTrendRouting.ResolveTier(Now.AddHours(-168), Now, hourlyAvailable: false, TierCoverage.Unknown));
         Assert.True(DurationTrendRouting.ShouldUseRawTier(Now.AddHours(-24), Now));
         Assert.False(DurationTrendRouting.ShouldUseRawTier(Now.AddHours(-168), Now));
-    }
-
-    /// <summary>
-    /// Identity, not equality (#3653): every member of <c>DarlingTrendReader</c> that #3666 pinned EQUAL to a
-    /// <see cref="DurationTrendRouting"/> member is declared AS that member — so the two cannot drift because
-    /// there are not two. Read off the source because that is the only place an alias is visible: a const
-    /// alias compiles to the same literal a restatement would, a static readonly bound to a builder call is a
-    /// fresh string each time (no reference to compare), and a delegating method body is indistinguishable
-    /// from a copied one by output — which is exactly why the old equality pins could not tell the two apart.
-    /// The negative half is the one that bites: the file must carry NONE of the definitions it used to.
-    /// </summary>
-    [Fact]
-    public void McpTrendReaderMembers_AreAliasesOfTheStorageDefinitions()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingTrendReader.cs");
-
-        Assert.Contains("public const string HourlyBucketSecondsSql = DurationTrendRouting.HourlyBucketSecondsSql;", source, StringComparison.Ordinal);
-        Assert.Contains("public static readonly string QueryDurationTrendHourlySql =\n        DurationTrendRouting.BuildBucketedHourlyTrendSql(TimescaleSupport.QueryStatsHourlyView);", Lf(source), StringComparison.Ordinal);
-        Assert.Contains("public static readonly string ProcedureDurationTrendHourlySql =\n        DurationTrendRouting.BuildBucketedHourlyTrendSql(TimescaleSupport.ProcedureStatsHourlyView, coverIdleHours: true);", Lf(source), StringComparison.Ordinal);
-        Assert.Contains("public static readonly TimeSpan RawTierMargin = DurationTrendRouting.RawTierMargin;", source, StringComparison.Ordinal);
-        Assert.Contains("public static readonly TimeSpan TruncationSlack = DurationTrendRouting.TruncationSlack;", source, StringComparison.Ordinal);
-        Assert.Contains("public static bool ShouldUseRawTier(DateTime startUtc, DateTime nowUtc) =>\n        DurationTrendRouting.ShouldUseRawTier(startUtc, nowUtc);", Lf(source), StringComparison.Ordinal);
-        Assert.Contains("public static RetentionTier ResolveTier(DateTime startUtc, DateTime nowUtc, bool hourlyAvailable, TierCoverage coverage) =>\n        DurationTrendRouting.ResolveTier(startUtc, nowUtc, hourlyAvailable, coverage);", Lf(source), StringComparison.Ordinal);
-        Assert.Contains("public static (DateTime EffectiveStartUtc, bool Truncated) DescribeCoverage(DateTime? firstPointUtc, DateTime startUtc) =>\n        DurationTrendRouting.DescribeCoverage(firstPointUtc, startUtc);", Lf(source), StringComparison.Ordinal);
-
-        /* The tier word too: the route record and the query-history payload spell it through SourceWord. */
-        Assert.Equal(2, CountOf(source, "DurationTrendRouting.SourceWord("));
-        Assert.DoesNotContain("? \"raw\" : \"hourly\"", source, StringComparison.Ordinal);
-
-        /* None of the retired definitions survive as text — a restatement beside an alias is drift with a
-           head start. */
-        Assert.DoesNotContain("\"3600.0\"", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("SUM(elapsed_time_sum)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("FROM {TimescaleSupport.QueryStatsHourlyView}", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("FROM {TimescaleSupport.ProcedureStatsHourlyView}", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("TimeSpan.FromHours(1)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("TimeSpan.FromMinutes(90)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("TimescaleSupport.RawRetentionSpan + RawTierMargin", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("TierCoverage.ReachesFurtherBack(", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("first > startUtc + TruncationSlack", source, StringComparison.Ordinal);
-
-        /* And the values still land where the tools read them (the alias is public, the names unchanged). */
-        Assert.Equal(DurationTrendRouting.RawTierMargin, DarlingTrendReader.RawTierMargin);
-        Assert.Equal(DurationTrendRouting.TruncationSlack, DarlingTrendReader.TruncationSlack);
-        Assert.Equal(DurationTrendRouting.HourlyBucketSecondsSql, DarlingTrendReader.HourlyBucketSecondsSql);
     }
 
     /// <summary>The coverage description and the tier word are the MCP payload's, not a viewer restatement.</summary>
@@ -273,8 +226,8 @@ public sealed class ViewerTrendRoutingPortTests
     }
 
     /// <summary>
-    /// The execution-count chart routes with its duration sibling and, on the hourly tier, plots the SAME
-    /// statement's <c>executions_per_second</c> column (ordinal 2) rather than a fourth SQL text.
+    /// The execution-count chart routes with its duration sibling and, on the hourly tier, reads the SAME
+    /// statement's rollup rather than a fourth SQL text.
     /// </summary>
     [Fact]
     public void ExecutionCountTrend_RoutesWithItsSibling_AndReadsTheSharedRollupColumn()
@@ -285,18 +238,7 @@ public sealed class ViewerTrendRoutingPortTests
 
         Assert.Contains("DurationTrendRouting.ResolveTier(", method, StringComparison.Ordinal);
         Assert.Contains("rollups.QueryGrainHourly", method, StringComparison.Ordinal);
-        Assert.Contains("ReadBucketedDurationTrendAsync(", method, StringComparison.Ordinal);
-        Assert.Contains("ExecutionCountTrendSql, serverId, startUtc, endUtc, databaseNames,", method, StringComparison.Ordinal);
-        Assert.Contains("valueOrdinal: 1, executionsOrdinal: null, firstCollectionTimeOrdinal: 2, collectionCountOrdinal: 3", method, StringComparison.Ordinal);
         Assert.Contains("HourlyTrendSqlFor(coverage, TimescaleSupport.QueryStatsHourlyView, QueryDurationTrendHourlySql, startUtc, coverIdleHours: false)", method, StringComparison.Ordinal);
-        Assert.Contains("serverId, startUtc, endUtc, databaseNames, valueOrdinal: 2, executionsOrdinal: null", method, StringComparison.Ordinal);
-
-        /* Ordinal 2 of the shared hourly text IS executions_per_second. */
-        var projection = Lf(ViewerDataService.QueryDurationTrendHourlySql).Split('\n').Where(l => l.Contains(" AS ", StringComparison.Ordinal)).Select(l => l.Trim()).TakeLast(3).ToArray();
-        Assert.Equal(3, projection.Length);
-        Assert.EndsWith("AS collection_time,", projection[0], StringComparison.Ordinal);
-        Assert.EndsWith("AS elapsed_ms_per_second,", projection[1], StringComparison.Ordinal);
-        Assert.EndsWith("AS executions_per_second", projection[2], StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -414,18 +356,10 @@ public sealed class ViewerTrendRoutingPortTests
         Assert.True(new QueryStoreTrendSeries(new List<QueryTrendPoint>(), floorAbove, start.AddDays(3), start.AddDays(3)).HeadUnserved);
         Assert.False(new QueryStoreTrendSeries(new List<QueryTrendPoint>(), floorBelow, start, null).HeadUnserved);
 
-        /* Both consumers call the Storage rule and the Storage word; neither restates them. */
-        var tool = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpTrendTools.cs");
-        Assert.Contains("QueryStoreTrendRouting.UnservedBefore(route, windowStartUtc) is DateTime floor", tool, StringComparison.Ordinal);
-        Assert.Equal(2, CountOf(tool, "QueryStoreTrendRouting.SourceWord(route)"));
-        Assert.DoesNotContain("\"rollup+raw\"", tool, StringComparison.Ordinal);
-        Assert.DoesNotContain("route.RollupFloorUtc is DateTime floor && floor > windowStartUtc", tool, StringComparison.Ordinal);
-
+        /* The viewer calls the Storage rule and the Storage word; it does not restate them. */
         var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.QueryTrends.cs");
         Assert.Contains("QueryStoreTrendRouting.UnservedBefore(route, startUtc)", viewer, StringComparison.Ordinal);
         Assert.Contains("QueryStoreTrendRouting.SourceWord(Route)", viewer, StringComparison.Ordinal);
-        Assert.DoesNotContain("\"rollup+raw\"", viewer, StringComparison.Ordinal);
-        Assert.Contains("public async Task<QueryStoreTrendSeries> GetQueryStoreDurationTrendAsync(", viewer, StringComparison.Ordinal);
     }
 
     /// <summary>

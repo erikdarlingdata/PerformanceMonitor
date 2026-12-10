@@ -36,6 +36,13 @@ internal static class DataGridRowHit
         return node as DataGridRow;
     }
 
+    /// <summary>
+    /// #10092: the row an Enter key press should open, as a double-click opens it. Null for any other key, and for a press whose
+    /// target is not inside a row (a column header or its filter button, the scrollbar), where Enter keeps its own meaning.
+    /// </summary>
+    public static DataGridRow? RowToOpenOnEnter(System.Windows.Input.Key key, object? originalSource) =>
+        key == System.Windows.Input.Key.Enter ? RowOf(originalSource) : null;
+
     /// <summary>True when the click landed on a row (not on a header, scrollbar or the empty area).</summary>
     public static bool IsOnRow(object? originalSource) => RowOf(originalSource) is not null;
 }

@@ -46,7 +46,7 @@ internal static class DarlingPlanCorrectionReader
     /// <c>recommendation_name IS NOT NULL</c> drops the enablement-only rows. The four lifecycle times are
     /// projected as stored, because the DMV reports them in UTC (see the class remarks). $1 server_id,
     /// $2 window start, $3 window end (naive UTC), $4 row cap, $5 the chosen databases (#5244: one text[], NULL for every
-    /// database).
+    /// database), $6 the Query Store query id (#10845: one bigint, NULL for every query), applied before the cap.
     ///
     /// <para>The cap is a PARAMETER, not a literal (#3541 A3). It was <c>LIMIT 200</c> mirroring the Viewer's
     /// grid, with the tool taking <c>limit</c> of those on top — and this table is the one where a fixed row
@@ -87,6 +87,7 @@ AND   collection_time > $2
 AND   collection_time <= $3
 AND   recommendation_name IS NOT NULL
 AND   ($5::text[] IS NULL OR database_name = ANY($5))
+AND   ($6::bigint IS NULL OR query_id = $6)
 ORDER BY collection_time DESC, score DESC
 LIMIT $4";
 
@@ -97,7 +98,7 @@ LIMIT $4";
     /// read above fills a 50-row page with three recommendations seen seventeen times each. This read returns each
     /// recommendation's NEWEST capture (so <c>collection_time</c> is its last-seen time and the state is its latest), with
     /// <c>first_seen</c> (its oldest capture in the window) and <c>capture_count</c> (captures in the window) as the two
-    /// trailing columns. The cap bounds DISTINCT recommendations, newest last-seen first. The same $1-$5 parameters.
+    /// trailing columns. The cap bounds DISTINCT recommendations, newest last-seen first. The same $1-$6 parameters.
     /// Used by the web read only; the MCP tool keeps the per-capture rows its contract documents.
     /// </summary>
     public const string PlanCorrectionsCollapsedSql = @"
@@ -124,6 +125,7 @@ WITH ranked AS (
     AND   collection_time <= $3
     AND   recommendation_name IS NOT NULL
     AND   ($5::text[] IS NULL OR database_name = ANY($5))
+    AND   ($6::bigint IS NULL OR query_id = $6)
 ),
 page AS (
     SELECT
@@ -278,19 +280,23 @@ ORDER BY lower(database_name), database_name";
 
     /// <summary>The newest <paramref name="cap"/> recommendation rows over the window. Callers detecting
     /// truncation pass <c>limit + 1</c> and read the extra row as the signal. <paramref name="databases"/> (#5244) narrows
-    /// to the chosen databases before the cap (<see cref="DatabaseFilter.All"/>, the default: every database).</summary>
+    /// to the chosen databases before the cap (<see cref="DatabaseFilter.All"/>, the default: every database), and <paramref name="queryId"/>
+    /// (#10845) to that Query Store query id before the cap (null, the default: every query).</summary>
     public static Task<List<PlanCorrectionRow>> GetPlanCorrectionsAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int cap, DatabaseFilter databases = default, CancellationToken cancellationToken = default)
-        => ReadPlanCorrectionsAsync(postgres, serverId, startUtc, endUtc, cap, databases, collapse: false, cancellationToken);
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int cap, DatabaseFilter databases = default, long? queryId = null,
+        CancellationToken cancellationToken = default)
+        => ReadPlanCorrectionsAsync(postgres, serverId, startUtc, endUtc, cap, databases, queryId, collapse: false, cancellationToken);
 
     /// <summary><see cref="GetPlanCorrectionsAsync"/> collapsed to one row per recommendation (#5644 W21, <see cref="PlanCorrectionsCollapsedSql"/>):
     /// each row is the recommendation's newest capture with <c>FirstSeen</c> and <c>CaptureCount</c> set, and the cap counts recommendations.</summary>
     public static Task<List<PlanCorrectionRow>> GetCollapsedPlanCorrectionsAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int cap, DatabaseFilter databases = default, CancellationToken cancellationToken = default)
-        => ReadPlanCorrectionsAsync(postgres, serverId, startUtc, endUtc, cap, databases, collapse: true, cancellationToken);
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int cap, DatabaseFilter databases = default, long? queryId = null,
+        CancellationToken cancellationToken = default)
+        => ReadPlanCorrectionsAsync(postgres, serverId, startUtc, endUtc, cap, databases, queryId, collapse: true, cancellationToken);
 
     private static async Task<List<PlanCorrectionRow>> ReadPlanCorrectionsAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int cap, DatabaseFilter databases, bool collapse, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int cap, DatabaseFilter databases, long? queryId, bool collapse,
+        CancellationToken cancellationToken)
     {
         var rows = new List<PlanCorrectionRow>();
         await using var command = postgres.CreateCommand(collapse ? PlanCorrectionsCollapsedSql : PlanCorrectionsSql);
@@ -300,6 +306,7 @@ ORDER BY lower(database_name), database_name";
         command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(cap);
         command.Parameters.Add(databases.Parameter());
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = (object?)queryId ?? DBNull.Value });
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

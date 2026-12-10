@@ -13,6 +13,7 @@ using System.Data.Common;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Targets;
 
@@ -63,7 +64,7 @@ public sealed class PostgresTargetProvider : ITargetProvider
 
     private static NpgsqlDataSource BuildDataSource(string connectionString)
     {
-        var builder = new NpgsqlDataSourceBuilder(connectionString);
+        var builder = PostgresTlsChainPolicy.CreateDataSourceBuilder(connectionString);
         /* #6143: Npgsql reads pg_type once per data source, on its first physical connection and before the
            initializer below. Turning that off makes the first statement on a target connection the caller's own, so a
            server's own search_path setting can't change how a connection reads. Npgsql then knows only built-in
@@ -83,7 +84,10 @@ public sealed class PostgresTargetProvider : ITargetProvider
                 async connection =>
                 {
                     await using var command = new NpgsqlCommand(PgOwnStatement.Mark(SearchPathSql), connection);
-                    DarlingServerConnector.EnsureSearchPathPinned(await command.ExecuteScalarAsync() as string, label);
+                    /* The initializer runs inside the open and has no token of its own: it runs under the token of the open that is running it, so
+                       the connect budget of PostgresConnectionOpen ends it (CancellationToken.None for an open made any other way). */
+                    DarlingServerConnector.EnsureSearchPathPinned(
+                        await command.ExecuteScalarAsync(PostgresConnectionOpen.CurrentOpenToken) as string, label);
                 });
         }
 

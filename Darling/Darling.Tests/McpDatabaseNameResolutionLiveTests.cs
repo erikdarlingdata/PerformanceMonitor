@@ -45,6 +45,15 @@ public sealed class McpDatabaseNameResolutionLiveTests
     private const string Clash = "dbn-clash";
     private const string ClashOther = "dbn-clash-other";
 
+    /// <summary>
+    /// The <c>database_name</c> lookup deadline here (#10556), for the host and for the tests that call the candidates read directly. These tests
+    /// check which spelling a call resolves to, so each lookup has to answer. The host's own three seconds is waited out by a lookup whose first
+    /// connection or statement is slowed by other jobs on the box: the host's call then runs as given with no resolved name, and a direct read's
+    /// statement times out. Two minutes is far above any slow box and still well inside the class's run.
+    /// The expiry itself is McpDatabaseNameResolverTests' to check.
+    /// </summary>
+    private static readonly TimeSpan LookupDeadline = TimeSpan.FromMinutes(2);
+
     /// <summary>When the only lists of <see cref="Old"/> and <see cref="PgOld"/> were taken: days ago, inside the look-back, on a whole second.</summary>
     private static readonly DateTime OldListTaken = DateTime.UtcNow.Date.AddDays(-3).AddHours(4).AddMinutes(5).AddSeconds(6);
 
@@ -224,7 +233,8 @@ public sealed class McpDatabaseNameResolutionLiveTests
         }
 
         await using var postgres = NpgsqlDataSource.Create(storeString);
-        using var host = await StatementFilterCensus.BuildLiveHostAsync(storeString, McpDataDetail.Full, allowWrites: allowWrites);
+        using var host = await StatementFilterCensus.BuildLiveHostAsync(
+            storeString, McpDataDetail.Full, allowWrites: allowWrites, databaseNameLookupDeadline: LookupDeadline);
         try
         {
             await body(host, postgres, ct);
@@ -348,14 +358,14 @@ public sealed class McpDatabaseNameResolutionLiveTests
                 var serverId = ServerIdHelper.GetDeterministicHashCode(server);
                 var dropped = char.ToUpperInvariant(recreated[0]) + recreated[1..];
 
-                Assert.Equal(new[] { newest, earlier }, Sorted((await DarlingMcpDatabaseNames.CandidatesAsync(postgres, serverId, earlier, now, ct))?.Names));
-                Assert.Equal(new[] { dropped, recreated }, Sorted((await DarlingMcpDatabaseNames.CandidatesAsync(postgres, serverId, dropped, now, ct))?.Names));
-                Assert.Equal(new[] { newest }, (await DarlingMcpDatabaseNames.CandidatesAsync(postgres, serverId, newest, now, ct))?.Names);
-                Assert.Equal(new[] { newest }, (await DarlingMcpDatabaseNames.CandidatesAsync(postgres, serverId, newest.ToUpperInvariant(), now, ct))?.Names);
+                Assert.Equal(new[] { newest, earlier }, Sorted((await DarlingMcpDatabaseNames.CandidatesAsync(postgres, serverId, earlier, now, ct, lookupDeadline: LookupDeadline))?.Names));
+                Assert.Equal(new[] { dropped, recreated }, Sorted((await DarlingMcpDatabaseNames.CandidatesAsync(postgres, serverId, dropped, now, ct, lookupDeadline: LookupDeadline))?.Names));
+                Assert.Equal(new[] { newest }, (await DarlingMcpDatabaseNames.CandidatesAsync(postgres, serverId, newest, now, ct, lookupDeadline: LookupDeadline))?.Names);
+                Assert.Equal(new[] { newest }, (await DarlingMcpDatabaseNames.CandidatesAsync(postgres, serverId, newest.ToUpperInvariant(), now, ct, lookupDeadline: LookupDeadline))?.Names);
 
                 /* With only the newest list inside the look-back, the earlier spelling is on no list. */
                 var onlyTheNewestList = now + DarlingMcpFindDatabaseTools.LookBack - TimeSpan.FromMinutes(30);
-                Assert.Equal(new[] { newest }, (await DarlingMcpDatabaseNames.CandidatesAsync(postgres, serverId, earlier, onlyTheNewestList, ct))?.Names);
+                Assert.Equal(new[] { newest }, (await DarlingMcpDatabaseNames.CandidatesAsync(postgres, serverId, earlier, onlyTheNewestList, ct, lookupDeadline: LookupDeadline))?.Names);
             }
         });
 
@@ -656,24 +666,24 @@ public sealed class McpDatabaseNameResolutionLiveTests
             var listedId = ServerIdHelper.GetDeterministicHashCode(Listed);
             var now = DateTime.UtcNow;
 
-            Assert.Equal(new[] { "SalesDB" }, (await DarlingMcpDatabaseNames.CandidatesAsync(postgres, listedId, "SALESDB", now, ct))?.Names);
+            Assert.Equal(new[] { "SalesDB" }, (await DarlingMcpDatabaseNames.CandidatesAsync(postgres, listedId, "SALESDB", now, ct, lookupDeadline: LookupDeadline))?.Names);
             Assert.Equal(
                 new[] { "REPORTS", "Reports" },
-                ((await DarlingMcpDatabaseNames.CandidatesAsync(postgres, listedId, "reports", now, ct))?.Names)!.OrderBy(n => n, StringComparer.Ordinal).ToArray());
-            Assert.Empty(((await DarlingMcpDatabaseNames.CandidatesAsync(postgres, listedId, "salesdb_old", now, ct))?.Names)!);
-            Assert.Null((await DarlingMcpDatabaseNames.CandidatesAsync(postgres, ServerIdHelper.GetDeterministicHashCode(Unlisted), "SalesDB", now, ct))?.Names);
+                ((await DarlingMcpDatabaseNames.CandidatesAsync(postgres, listedId, "reports", now, ct, lookupDeadline: LookupDeadline))?.Names)!.OrderBy(n => n, StringComparer.Ordinal).ToArray());
+            Assert.Empty(((await DarlingMcpDatabaseNames.CandidatesAsync(postgres, listedId, "salesdb_old", now, ct, lookupDeadline: LookupDeadline))?.Names)!);
+            Assert.Null((await DarlingMcpDatabaseNames.CandidatesAsync(postgres, ServerIdHelper.GetDeterministicHashCode(Unlisted), "SalesDB", now, ct, lookupDeadline: LookupDeadline))?.Names);
 
             /* A PostgreSQL target's list is read when the server has no SQL Server one. */
             var pgId = ServerIdHelper.GetDeterministicHashCode(PgTarget);
-            Assert.Equal(new[] { "AppDb" }, (await DarlingMcpDatabaseNames.CandidatesAsync(postgres, pgId, "appdb", now, ct))?.Names);
+            Assert.Equal(new[] { "AppDb" }, (await DarlingMcpDatabaseNames.CandidatesAsync(postgres, pgId, "appdb", now, ct, lookupDeadline: LookupDeadline))?.Names);
             Assert.Equal(
                 new[] { "Orders", "orders" },
-                ((await DarlingMcpDatabaseNames.CandidatesAsync(postgres, pgId, "ORDERS", now, ct))?.Names)!.OrderBy(n => n, StringComparer.Ordinal).ToArray());
-            Assert.Empty(((await DarlingMcpDatabaseNames.CandidatesAsync(postgres, pgId, "appdb_old", now, ct))?.Names)!);
+                ((await DarlingMcpDatabaseNames.CandidatesAsync(postgres, pgId, "ORDERS", now, ct, lookupDeadline: LookupDeadline))?.Names)!.OrderBy(n => n, StringComparer.Ordinal).ToArray());
+            Assert.Empty(((await DarlingMcpDatabaseNames.CandidatesAsync(postgres, pgId, "appdb_old", now, ct, lookupDeadline: LookupDeadline))?.Names)!);
 
             /* A list older than the look-back is no list. */
             Assert.Null((await DarlingMcpDatabaseNames.CandidatesAsync(
-                postgres, listedId, "SalesDB", now + DarlingMcpFindDatabaseTools.LookBack + TimeSpan.FromHours(1), ct))?.Names);
+                postgres, listedId, "SalesDB", now + DarlingMcpFindDatabaseTools.LookBack + TimeSpan.FromHours(1), ct, lookupDeadline: LookupDeadline))?.Names);
         });
 
     /// <summary>

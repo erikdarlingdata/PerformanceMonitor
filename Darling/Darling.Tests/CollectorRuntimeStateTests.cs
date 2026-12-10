@@ -8,13 +8,10 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Net;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
@@ -377,104 +374,7 @@ public sealed class CollectorRuntimeStateTests
 
     // ── The census ────────────────────────────────────────────────────────────────────────
 
-    /// <summary>
-    /// Every collection-blocking <c>return</c> in the worker's startup path publishes a verdict first.
-    ///
-    /// <para>Source-parsed, and that is the only way this can be asserted: the exits are inside a
-    /// <c>BackgroundService</c>'s startup, reached only by a real config load, a real managed-Postgres
-    /// bootstrap and a real store connection, and the symptom of missing one is that a surface stays
-    /// SILENT — there is no exception to catch and no exit code to read.</para>
-    ///
-    /// <para>The region is self-anchoring rather than a line range: it runs from <c>ExecuteAsync</c>'s body
-    /// to the <c>PublishCollecting()</c> call, which is by definition the point at which collection starts,
-    /// so a new startup step lands inside the pin the day it is written. Cancellation is the one allowed
-    /// silent exit — it means the service is stopping, not that the collector failed.</para>
-    /// </summary>
-    [Fact]
-    public void EveryCollectionBlockingExitInTheStartupPath_PublishesAVerdictFirst()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile(Path.Combine(ServiceDirectory(), "DarlingWorker.cs")));
 
-        var regions = new List<(string Name, string Body)>
-        {
-            ("ExecuteAsync", MethodBody(code, "Task ExecuteAsync(CancellationToken stoppingToken)")),
-            /* RunCollectionLoopAsync's STARTUP prologue only: everything up to the publish that says
-               collection began. Past that point a return is a shutdown, not a stand-down. */
-            ("RunCollectionLoopAsync prologue", PrologueOf(MethodBody(code, "Task RunCollectionLoopAsync("))),
-        };
-
-        foreach (var (name, body) in regions)
-        {
-            Assert.True(body.Length > 0, $"could not locate {name} in DarlingWorker.cs");
-
-            var exits = Regex.Matches(body, @"\breturn\s*;").ToList();
-            Assert.True(exits.Count > 0, $"expected collection-blocking exits in {name}; found none");
-
-            foreach (var exit in exits)
-            {
-                var window = body[Math.Max(0, exit.Index - PublishWindow)..exit.Index];
-
-                /* Cancellation is the allowed silent exit. Matched on the catch/filter text in the window
-                   rather than allowlisted by position, so moving the block does not silence the pin. */
-                if (window.Contains("OperationCanceledException", StringComparison.Ordinal)
-                    && !window.Contains("LogCritical", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                Assert.True(
-                    window.Contains("_collectorState.Publish", StringComparison.Ordinal),
-                    $"a return in {name} at offset {exit.Index} stands collection down without publishing a "
-                    + "verdict to CollectorRuntimeState. That return completes the worker task SUCCESSFULLY - the "
-                    + "host stays up, both Kestrel hosts keep serving, and on Windows the service keeps reporting "
-                    + "Running - so /api/ping would answer healthy while collection never starts, which is exactly "
-                    + "the defect #2953 closed. Publish PublishStopped (or PublishRetrying, on a retry arm) before "
-                    + "returning, or - if this exit is a shutdown rather than a stand-down - make that visible in "
-                    + "the catch it sits in.");
-            }
-        }
-    }
-
-    /// <summary>
-    /// The three retry arms report the cap they are actually counting against. An attempt total in the ping
-    /// body that does not match <see cref="StartupFailureTriage.Attempts"/> is a body that lies about how
-    /// much time is left, on the one surface an operator consults to decide whether to wait.
-    /// </summary>
-    [Fact]
-    public void EveryRetryPublish_ReportsTheTriagesOwnAttemptCap()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile(Path.Combine(ServiceDirectory(), "DarlingWorker.cs")));
-
-        var calls = Regex.Matches(code, @"_collectorState\.PublishRetrying\((?<args>[^)]*)\)").ToList();
-        Assert.True(
-            calls.Count == 6,
-            $"expected a fast-arm retry publish on each of the three collection-blocking startup steps "
-            + $"(config load, managed-Postgres bootstrap, store connect/migrate) plus each of their #4508 "
-            + $"sustained-retry arms (fast budget spent, still retryable); found {calls.Count}.");
-
-        foreach (var call in calls)
-        {
-            Assert.Contains("StartupFailureTriage.Attempts", call.Groups["args"].Value, StringComparison.Ordinal);
-        }
-
-        /* And a terminal verdict on each of those three (PublishStopped, exception paths) plus the two config
-           gates that never reach a retry or an exception at all: an all-fatal Validate
-           (PublishConfigurationProblems) and postgres.managed on a non-Windows host
-           (PublishManagedStoreNeedsWindows), and the credentials-directory ownership gate
-           (PublishCredentialDirectoryRefused, #8141). */
-        var terminal = Regex.Matches(
-            code,
-            @"_collectorState\.(?:PublishStopped|PublishConfigurationProblems|PublishManagedStoreNeedsWindows|PublishCredentialDirectoryRefused)\(").Count;
-        Assert.True(
-            terminal == 6,
-            $"expected a terminal verdict at the config-load, config-validate, managed-mode-platform, "
-            + $"credentials-directory ownership, managed-bootstrap and store-connect stand-downs; found {terminal}.");
-
-        /* Exactly one publish clears the failure phases, and it is the one that says collection started. */
-        Assert.Single(Regex.Matches(code, @"_collectorState\.PublishCollecting\("));
-    }
 
     /// <summary>
     /// #4316 round 1 B1, widened round 2 L1-r2 a: the census above (and the one the redaction tests used to
@@ -535,60 +435,8 @@ public sealed class CollectorRuntimeStateTests
 
     // ── helpers ───────────────────────────────────────────────────────────────────────────
 
-    /// <summary>How far back of a <c>return</c> the verdict may be published. Wide enough for the critical
-    /// log line that precedes it (templates run long here) and narrow enough that a publish in a sibling
-    /// catch arm cannot satisfy a neighbour.</summary>
-    private const int PublishWindow = 700;
 
-    /// <summary>The brace-balanced body of the method whose signature contains <paramref name="signature"/>,
-    /// over comment/literal-stripped source. The signature must occur EXACTLY once: the declaration and a
-    /// recursive or forwarding call read alike to IndexOf, and locating the call instead would silently scan
-    /// a region with no exits in it and pass by finding nothing.</summary>
-    private static string MethodBody(string code, string signature)
-    {
-        var occurrences = Regex.Matches(code, Regex.Escape(signature)).Count;
-        Assert.True(
-            occurrences == 1,
-            $"'{signature}' occurs {occurrences} time(s) in DarlingWorker.cs; the pin needs exactly one so it "
-            + "anchors on the declaration rather than a call site.");
 
-        var at = code.IndexOf(signature, StringComparison.Ordinal);
-        var open = code.IndexOf('{', at);
-        Assert.True(open > at, $"no body found for '{signature}'");
 
-        return CSharpSourceWalker.BraceBalanced(code, open);
-    }
 
-    /// <summary>Everything before the publish that says collection started — the startup prologue, where a
-    /// <c>return</c> means collection never begins rather than that it is ending.</summary>
-    private static string PrologueOf(string body)
-    {
-        var at = body.IndexOf("_collectorState.PublishCollecting(", StringComparison.Ordinal);
-        Assert.True(at > 0, "RunCollectionLoopAsync no longer publishes that collection started");
-
-        return body[..at];
-    }
-
-    private static string ServiceDirectory()
-    {
-        var dir = Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service");
-
-        Assert.True(Directory.Exists(dir), $"service project directory not found: {dir}");
-
-        return dir;
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null
-               && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln"))
-               && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
 }

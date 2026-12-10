@@ -74,7 +74,8 @@ public sealed class QueryStatsDeferredTextFetchTests
         }
 
         await using var reader = table.CreateDataReader();
-        return await QueryStatsCollector.ReadTextFetchAsync(reader, new SensitiveStatements.Session(), CancellationToken.None, unjudged);
+        // The held judge (#10306): the rows read here are plain and the tests assert they are kept.
+        return await QueryStatsCollector.ReadTextFetchAsync(reader, StatementScrubHeldJudge.NewSession(), CancellationToken.None, unjudged);
     }
 
     /// <summary>

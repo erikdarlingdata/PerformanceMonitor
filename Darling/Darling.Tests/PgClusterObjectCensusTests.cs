@@ -53,8 +53,8 @@ public sealed class PgClusterObjectCensusTests
     /// <summary>Classes that reach the shared cluster, match a rule, and are safe. Every entry says why.</summary>
     internal static readonly IReadOnlyDictionary<string, string> AllowList = new Dictionary<string, string>(StringComparer.Ordinal)
     {
-        ["PostgresKillLiveTests"] =
-            "its ALTER SYSTEM, ALTER DATABASE postgres and CONNECT grants run on the class's own cluster (ScramTlsCluster, booted from DARLING_TEST_PGRUNTIME on its own port); on DARLING_TEST_PG it only creates a scratch store database",
+        ["ScramTlsCluster"] =
+            "its ALTER SYSTEM runs on the fixture's own cluster (booted from DARLING_TEST_PGRUNTIME on its own port), never on DARLING_TEST_PG",
         ["PgStatementTextScrubLiveTests"] =
             "the ALTER ROLE text is a sample statement fed to the scrubber as data; the class runs no role DDL",
         ["StatementAnalysisReadCutLiveTests"] =
@@ -87,6 +87,10 @@ public sealed class PgClusterObjectCensusTests
             "its ALTER ROLE and ALTER DATABASE text is T-SQL run against the local test SQL Server, on a per-run database and login; the store side is a per-run scratch database",
         ["ComposeTempFileLimitLiveTests"] =
             "renders the shipped compose-store role statements and retargets them at a per-run role; the fixed roles are not written",
+        ["PerfCastSaveProjectionLiveTests"] =
+            "lifts the shipped mcp INSERT grants on the four PerfCast projection tables out of the provisioning text and runs them retargeted at a per-run role; the batch itself is never executed",
+        ["PerfCastAppliedChangesLiveTests"] =
+            "lifts the shipped mcp grants on config.perfcast_applied_changes out of the provisioning text and runs them retargeted at a per-run role; the batch itself is never executed",
     };
 
     /// <summary>

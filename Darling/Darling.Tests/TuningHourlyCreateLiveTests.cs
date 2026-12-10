@@ -34,10 +34,11 @@ public sealed class TuningHourlyCreateLiveTests
         "idx_query_store_stats_server_db_query_plan_time",
         PgTableTuning.ForcePlanFailuresIndexName,
         PgTableTuning.LegacyRowIndexName,
-        PgTableTuning.QueryStatsRestartRowIndexName,
-        PgTableTuning.ProcedureStatsRestartRowIndexName,
+        PgTableTuning.QueryStatsServerRestartRowIndexName,
+        PgTableTuning.ProcedureStatsServerRestartRowIndexName,
         ProcedureStatsNameIndex.IndexName,
         "idx_store_metrics_kind_name_time",
+        PgTableTuning.StoreMetricsNotEstimatedIndexName,
     };
 
     /// <summary>
@@ -112,10 +113,10 @@ public sealed class TuningHourlyCreateLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the hourly tuning live test.");
 
         var ct = TestContext.Current.CancellationToken;
-        PgTableTuning.ResetHourlyMissingWarnings();
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var body = new NpgsqlConnection(scratch.ConnectionString);
         await body.OpenAsync(ct);
+        PgTableTuning.ResetHourlyMissingWarnings(body.Database);
         await PgMigrations.MigrateAsync(body, ct);
         await TuningStartPasses.ConvergeAsync(body, ct);
 

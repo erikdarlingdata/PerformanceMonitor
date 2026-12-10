@@ -67,7 +67,7 @@ public sealed class DailySummaryAndComposeStitchedLiveTests
            hour so the daily summary's DISTINCT-pair counts and the Compose sum are both easy to check by hand.
            Each hour also gets a restart row (interval 0) so the legacy/successor sample-count difference the
            not-carried probe's source filter depends on is present throughout, not just at the seam. */
-        var d0 = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-10), DateTimeKind.Unspecified);
+        var d0 = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-10), DateTimeKind.Unspecified);
         const string db = "StitchedDb";
         var collectionId = 1L;
 
@@ -288,7 +288,7 @@ VALUES ($1, $2, $3, $4, $5, 'RESTART', 'RESTARTHANDLE', 0, 0, 0, 0)", connection
         var legacy = TimescaleSupport.QueryStatsHourlyView;
         var successor = TimescaleSupport.QueryStatsIntervalHourlyView;
 
-        var d0 = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-10), DateTimeKind.Unspecified);
+        var d0 = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-10), DateTimeKind.Unspecified);
         const string db = "MidDayFloorDb";
         var collectionId = 1L;
 

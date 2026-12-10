@@ -43,20 +43,54 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     /// <para>The two ages are kept separate rather than pre-maxed: which counter is worse decides which
     /// remedy the alert names, and MultiXact exhaustion is a different (and less familiar) problem than XID
     /// exhaustion.</para>
+    /// <para><b>#10136: when the current run over the line began.</b> <c>xid_over_line_since</c> and
+    /// <c>multixact_over_line_since</c> are, per counter, the earliest sample after the latest sample under that
+    /// counter's own setting times <c>$3</c> (<see cref="PostgresAlertEvaluator.WraparoundWarningFractionOfFreezeMaxAge"/>),
+    /// inside the window. When no sample in the window is under the line, it is the window's first sample. NULL
+    /// means the counter is not in a run now. The evaluator measures the run from this instant to the newest
+    /// sample, so the first sample over the line (the routine forced vacuum starting) is a run of zero.</para>
     /// </summary>
     internal const string WraparoundSql = """
+        WITH samples AS (
+            SELECT
+                database_name,
+                collection_time,
+                frozen_xid_age,
+                min_multixid_age,
+                autovacuum_freeze_max_age,
+                autovacuum_multixact_freeze_max_age,
+                frozen_xid_age   >= autovacuum_freeze_max_age * $3           AS xid_over,
+                min_multixid_age >= autovacuum_multixact_freeze_max_age * $3 AS multixact_over
+            FROM pg_wraparound_stats
+            WHERE server_id = $1
+            AND   collection_time >= $2
+        ),
+        marked AS (
+            SELECT
+                s.*,
+                MAX(collection_time) FILTER (WHERE NOT xid_over)       OVER (PARTITION BY database_name) AS last_xid_under_at,
+                MAX(collection_time) FILTER (WHERE NOT multixact_over) OVER (PARTITION BY database_name) AS last_multixact_under_at
+            FROM samples AS s
+        )
         SELECT DISTINCT ON (database_name)
             database_name,
             frozen_xid_age,
             min_multixid_age,
             autovacuum_freeze_max_age,
             autovacuum_multixact_freeze_max_age,
-            MAX(frozen_xid_age) OVER (PARTITION BY database_name) AS window_peak_xid_age,
-            MAX(min_multixid_age) OVER (PARTITION BY database_name) AS window_peak_multixact_age,
+            MAX(frozen_xid_age) OVER w AS window_peak_xid_age,
+            MAX(min_multixid_age) OVER w AS window_peak_multixact_age,
+            MIN(collection_time) FILTER (
+                WHERE xid_over
+                AND   (last_xid_under_at IS NULL OR collection_time > last_xid_under_at)
+            ) OVER w AS xid_over_line_since,
+            MIN(collection_time) FILTER (
+                WHERE multixact_over
+                AND   (last_multixact_under_at IS NULL OR collection_time > last_multixact_under_at)
+            ) OVER w AS multixact_over_line_since,
             collection_time AS newest_sample_utc
-        FROM pg_wraparound_stats
-        WHERE server_id = $1
-        AND   collection_time >= $2
+        FROM marked
+        WINDOW w AS (PARTITION BY database_name)
         ORDER BY database_name, collection_time DESC
         """;
 
@@ -451,6 +485,9 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         command.CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(NaiveUtcNow() - Freshness);
+        /* The evaluator's own relative Warning line, not a local copy: the SQL finds the run over the line and
+           the evaluator grades the same line, so the two cannot drift apart. */
+        command.Parameters.AddWithValue(PostgresAlertEvaluator.WraparoundWarningFractionOfFreezeMaxAge);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -470,8 +507,12 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                    false, the conservative default. */
                 reader.IsDBNull(5) ? 0 : reader.GetInt64(5),
                 reader.IsDBNull(6) ? 0 : reader.GetInt64(6),
-                /* ordinal 7: the row's collection_time, the instant the alert's age line is counted from (#5642). */
-                AsUtc(reader, 7)));
+                /* ordinal 9: the row's collection_time, the instant the alert's age line is counted from (#5642). */
+                AsUtc(reader, 9),
+                /* ordinals 7/8: when each counter's current run over its setting began (#10136). NULL reads as
+                   "not in a run", which never counts as sustained. */
+                OverLineSinceUtc(reader, 7),
+                OverLineSinceUtc(reader, 8)));
         }
 
         return rows;
@@ -540,6 +581,10 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     /// Kind is stamped, never converted.</summary>
     private static DateTime? AsUtc(NpgsqlDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : DateTime.SpecifyKind(reader.GetDateTime(ordinal), DateTimeKind.Utc);
+
+    /// <summary>The instant a counter's current run over its setting began (#10136), or null when it is not in one.
+    /// Named apart from <see cref="AsUtc"/> because the newest-sample column is the one the shape pin counts.</summary>
+    private static DateTime? OverLineSinceUtc(NpgsqlDataReader reader, int ordinal) => AsUtc(reader, ordinal);
 
     /// <summary>Naive-UTC now, Kind-Unspecified - the product's PG timestamp discipline (the same
     /// helper DarlingAlertReadAdapter carries). Kind=Utc binds infer timestamptz and shift the freshness

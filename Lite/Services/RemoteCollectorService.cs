@@ -459,6 +459,8 @@ public partial class RemoteCollectorService
                 _collectorHealth.Remove(key);
             _refusedBackoffs.TryRemove(serverId, out _);
         }
+
+        _skipNotice.Forget(serverId);
     }
 
     /// <summary>
@@ -477,6 +479,8 @@ public partial class RemoteCollectorService
             foreach (var backedOffServer in _refusedBackoffs.Keys.Where(k => !activeServerIds.Contains(k)).ToList())
                 _refusedBackoffs.TryRemove(backedOffServer, out _);
         }
+
+        _skipNotice.ForgetExcept(activeServerIds);
     }
 
     /// <summary>
@@ -556,6 +560,11 @@ public partial class RemoteCollectorService
     /* #6186: per server, the collectors the server keeps refusing with the same answer, or whose statement keeps timing out
        (#8891), and when each is tried next. In memory: a restart tries every collector once at its normal interval. */
     private readonly ConcurrentDictionary<int, RefusedCollectorBackoff> _refusedBackoffs = new();
+
+    /* #9938: the target facts behind each gated collector's last skip line, so the line is written at INFO once and not every cycle. */
+    private readonly CollectorSkipNotice _skipNotice = new();
+
+    internal CollectorSkipNotice SkipNotice => _skipNotice;
 
     internal RefusedCollectorBackoff GetRefusedBackoff(int serverId) =>
         _refusedBackoffs.GetOrAdd(serverId, static _ => new RefusedCollectorBackoff());
@@ -890,7 +899,19 @@ public partial class RemoteCollectorService
 
             if (!CollectorCatalog.AppliesTo(collectorName, target))
             {
-                AppLogger.Info("Collector", $"  [{server.DisplayName}] {collectorName} SKIPPED (edition {engineEdition}, version {serverStatus.SqlMajorVersion})");
+                /* #9938: the line describes the target (the gate's own condition stays in the definition); it is written at INFO
+                   once per server and collector, and again when the target's facts change, and at DEBUG on every other cycle. */
+                var skipLine = CollectorSkipNotice.Describe(collectorName, target, engineEdition);
+                var serverId = GetServerId(server);
+                if (_skipNotice.ShouldLogAtInfo(serverId, collectorName, skipLine))
+                {
+                    AppLogger.Info("Collector", $"  [{server.DisplayName}] {skipLine}");
+                }
+                else
+                {
+                    AppLogger.Debug("Collector", $"  [{server.DisplayName}] {skipLine}");
+                }
+
                 return;
             }
 
@@ -1012,6 +1033,13 @@ public partial class RemoteCollectorService
                 await RefreshRunTimeClockAsync(server, cancellationToken);
             }
 
+            /* #10166: the identity moved (a restart or a failover), so the instance's on-load snapshots are read again on the next sweep. */
+            if (telemetry.Measurements.Any(m => string.Equals(m.Label, ServerEpoch.IdentityChangesMeasurement, StringComparison.Ordinal) && m.Value > 0)
+                && _scheduleManager.ScheduleInstanceSnapshotsAfterRestartForServer(server.Id, DateTime.UtcNow) > 0)
+            {
+                AppLogger.Info("Collector", $"  [{server.DisplayName}] The instance's identity moved (a restart or a failover): its build, settings and trace flags are read again on the next sweep (#10166)");
+            }
+
             /* #3653 A5: the identity-epoch account, if this run's definition saw one — the twin of the drain
                in DarlingWorker.RunOneAsync, for the same reason: the definition composed the sentence (old
                and new start time, old and new @@SERVERNAME, what was forgotten) and has no logger; this is
@@ -1097,6 +1125,15 @@ public partial class RemoteCollectorService
             {
                 AppLogger.Error("Collector", ensureFailure);
             }
+        }
+        catch (AzureDatabaseGrantMissingException ex)
+        {
+            /* #10202: every Azure database this per-database collector read answered empty because the monitoring user lacks VIEW DEFINITION
+               there. The grant is the monitored server's to give and the next run uses it, so PERMISSIONS, with the sentence that names it.
+               Darling's twin. */
+            status = "PERMISSIONS";
+            errorMessage = ex.Message;
+            LogRunWarning(telemetry, $"Collector '{collectorName}' permission denied for server '{server.DisplayName}': {errorMessage}");
         }
         catch (SqlException ex) when (ex.Number == 1222 && CollectorCatalog.YieldsOnLockTimeout(collectorName))
         {

@@ -924,6 +924,12 @@ public sealed class FleetRollup
             parts.Add(databaseStateReason);
         }
 
+        if (s.AgReplicaReason is { Length: > 0 } agReplicaReason)
+        {
+            /* #10161: in the service's words (FleetAgReplicaProblems.Reason). */
+            parts.Add(agReplicaReason);
+        }
+
         if (s.AgentAlertGaps.Count > 0)
         {
             parts.Add($"Agent alerts {s.AgentAlertGaps.Count} gap{(s.AgentAlertGaps.Count == 1 ? "" : "s")}");

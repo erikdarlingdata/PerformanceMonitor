@@ -56,6 +56,9 @@ public class ArchiveService
     /* Test seams. Production leaves each one null or at its default. */
     internal Action<IReadOnlyList<string>>? OnCompactionTempsReadyForTests { get; set; }
     internal Action<string>? BeforeTableExportForTests { get; set; }
+    /// <summary>Tests only (#9994): handed to the derived-file reconcile this instance runs, so only this instance's passes see it. Called
+    /// with a build's temp path before it moves to its final name.</summary>
+    internal Action<string>? BeforeDerivedFileMoveForTests { get; set; }
     internal Action? BeforeDatabaseResetForTests { get; set; }
 
     /* Fires after the reset has cleared the tables and before the preserved config rows are put back (#4824): the
@@ -247,12 +250,12 @@ public class ArchiveService
                                           and rebuilt, so they are not kept.
          notification_routes            : user choice (#5750), PK route_id; the destinations are in Credential Manager,
                                           keyed by route id, so restoring the rows verbatim keeps them wired.
-         investigation_requests / _request_alerts / _reports / _journal / investigation_notes /
+         investigation_requests / _request_alerts / _reports / _report_corrections / _journal / investigation_notes /
          agent_environment_profiles : Level 1 investigations (#5820). The requests are what the route limits count
                                           and the journal holds the once keys, so an empty pair would reopen and
                                           re-journal; the reports, the approved notes and the profiles are answers and
-                                          a person's choices. They reference each other by request_id only, and all
-                                          six are kept together, so the verbatim restore keeps them consistent; their
+                                          a person's choices. They reference each other by request_id only (a correction by its report_id), and all
+                                          seven are kept together, so the verbatim restore keeps them consistent; their
                                           max + 1 ids continue from the restored rows.
        The restore is BY NAME: ALTER-added columns (watermark_time, v31) sit last on old stores while the fresh
        schema may order them differently, and a positional restore would swap values or fail. */
@@ -275,6 +278,7 @@ public class ArchiveService
         "investigation_requests",
         "investigation_request_alerts",
         "investigation_reports",
+        "investigation_report_corrections",
         "investigation_journal",
         "investigation_notes",
         "agent_environment_profiles"
@@ -337,6 +341,7 @@ public class ArchiveService
         var archivedFiles = 0;
         string? passNote = null;
         var passFailed = false;
+        var reconcileDerivedFiles = false;
         var usedMbAtStart = History is null ? null : _duckDb.GetUsedDataSizeMb();
 
         IsArchiving = true;
@@ -564,19 +569,29 @@ public class ArchiveService
             }
         }
 
+        /* #9994: the derived newest-row files follow the archive's files, after compaction has settled them. Run below, once
+           s_archiveLock and IsArchiving are released: the first pass after an upgrade reads every Query Store archive file. */
+        reconcileDerivedFiles = true;
+
         History?.Record(new StoreHousekeepingEvent(
             DateTime.UtcNow, StoreHousekeepingHistory.KindArchive,
             passFailed ? StoreHousekeepingHistory.OutcomeFailed
                 : complete ? StoreHousekeepingHistory.OutcomeOk : StoreHousekeepingHistory.OutcomeIncomplete,
             Rows: archivedRows, Files: archivedFiles, UsedMb: usedMbAtStart,
             Message: passNote ?? (complete ? null : "Some tables were skipped and are retried soon.")));
-        return complete;
         }
         finally
         {
             IsArchiving = false;
             s_archiveLock.Release();
         }
+
+        if (reconcileDerivedFiles)
+        {
+            await ReconcileQueryStoreDerivedFilesAsync(cancellationToken);
+        }
+
+        return complete;
     }
 
     /* The archive's membership as the views see it (#5377): every file their *_table.parquet globs match, with its
@@ -634,6 +649,21 @@ public class ArchiveService
         deleteCmd.CommandText = $"DELETE FROM {table} WHERE {timeColumn} < $1";
         deleteCmd.Parameters.Add(new DuckDBParameter { Value = cutoff });
         var deleted = await deleteCmd.ExecuteNonQueryAsync();
+
+        /* #9994 part 2: a key whose newest row is older than the cutoff has all its hot rows archived, so it leaves the newest-row table.
+           A key with a row at or after the cutoff keeps its row. A leftover row is harmless until retention ages the archive out, so a
+           failure is logged and the next archive pass runs the same DELETE again. */
+        if (string.Equals(table, "query_store_stats", StringComparison.Ordinal))
+        {
+            try
+            {
+                QueryStoreIntervalNewest.DeleteBefore(writeConnection, cutoff);
+            }
+            catch (DuckDBException ex)
+            {
+                _logger?.LogWarning("Query Store newest-row cleanup after archiving failed; the next archive pass retries: {Error}", ex.Message);
+            }
+        }
 
         /* A live table just lost rows, so cached archive answers are invalid until re-read. Only when rows went:
            a no-op DELETE changes nothing a cached answer depends on. Still inside the caller's write lock. */
@@ -2611,6 +2641,31 @@ COPY (
         }
     }
 
+    /// <summary>
+    /// Brings the <c>query_store_stats</c> derived newest-row files in line with the archive's files (#9994). It runs outside every
+    /// store lock and is best effort: a failure is logged, and a source without its file is read whole until the next pass.
+    /// </summary>
+    internal async Task ReconcileQueryStoreDerivedFilesAsync(CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        try
+        {
+            await QueryStoreDerivedFiles.ReconcileAsync(_archivePath, _logger, cancellationToken, beforeMoveForTests: BeforeDerivedFileMoveForTests).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            /* Shutting down: the next pass continues. */
+        }
+        catch (Exception ex) when (ex is not SimulatedKillException)
+        {
+            _logger?.LogWarning(ex, "Query Store derived files could not be reconciled; the next archive pass retries");
+        }
+    }
+
     private string ResetMarkerPath => Path.Combine(_archivePath, ResetMarkerFileName);
     private string RestoreMarkerPath => Path.Combine(_archivePath, PreservedTableRestore.RestoreMarkerFileName);
     private string RestoreMarkerWritingPath => Path.Combine(_archivePath, PreservedTableRestore.RestoreMarkerWritingFileName);
@@ -2777,6 +2832,7 @@ COPY (
         /* #9250: true once the store file was really deleted and reinitialized, so the caller can tell a reset from a
            deferral or a failure that also return normally. */
         var storeWasReset = false;
+        var reconcileDerivedFiles = false;
         string? preId = null;
         long exportedRows = 0;
 
@@ -3088,6 +3144,10 @@ COPY (
                    silently degrading. */
                 _logger?.LogError(compactEx, "Parquet compaction failed after the database reset");
             }
+
+            /* #9994: the promoted exports and the compacted months get their derived newest-row files, after the locks and the
+               collection gate are released (the build reads every Query Store archive file on one thread). */
+            reconcileDerivedFiles = true;
         }
         catch (Exception ex) when (!resetStarted)
         {
@@ -3112,6 +3172,11 @@ COPY (
             IsArchiving = false;
             ReleaseCollectionGate();
             s_archiveLock.Release();
+        }
+
+        if (reconcileDerivedFiles)
+        {
+            await ReconcileQueryStoreDerivedFilesAsync(cancellationToken);
         }
 
         return storeWasReset;

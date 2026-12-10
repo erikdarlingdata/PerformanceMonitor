@@ -37,6 +37,7 @@ namespace Darling.Tests;
 /// <c>sys.query_store_*</c> join, #6221).</para>
 /// </summary>
 [Collection("remediation-live-sql")]
+[Trait("LiveSql", "leg")]
 public sealed class QueryStoreTopNFetchLiveTests
 {
     private const int SmallN = 3;

@@ -110,18 +110,18 @@ LIMIT 1";
     /// <c>DarlingServerMetadataReader.ReadAsync</c>: a failure is non-fatal, because a missing value
     /// degrades rule 38 to its Info branch rather than failing the whole analysis.
     /// </summary>
-    public async Task<ServerMetadata?> GetServerMetadataForPlanAnalysisAsync(int serverId, string? databaseName = null)
+    public async Task<ServerMetadata?> GetServerMetadataForPlanAnalysisAsync(int serverId, string? databaseName = null, CancellationToken cancellationToken = default)
     {
         try
         {
-            using var connection = await OpenConnectionAsync();
+            using var connection = await OpenConnectionAsync(timer: null, cancellationToken);
             using var command = connection.CreateCommand();
             command.CommandText = PlanServerMetadataSql;
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = (object?)databaseName ?? DBNull.Value });
 
-            using var reader = await command.ExecuteReaderAsync();
-            if (!await reader.ReadAsync()) return null;
+            using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken)) return null;
 
             /* On an Azure SQL Database the Server Context card's Hardware row names the vCores (n/a for a DTU objective or an
                elastic pool) and no RAM: the stored physical_memory_mb is the HOST's. The stored cpu_count there is the
@@ -159,7 +159,7 @@ LIMIT 1";
                     },
             };
         }
-        catch (Exception)
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
             return null;
         }

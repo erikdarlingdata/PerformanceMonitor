@@ -126,7 +126,7 @@ public partial class FleetSweepsTab : UserControl
 
             _timelineLoaded = false;
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report("Fleet Sweeps", timer, ex));
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report("Fleet Sweeps", timer, ex, hasRange: true));
         }
         finally
         {
@@ -175,7 +175,7 @@ public partial class FleetSweepsTab : UserControl
 
             _detailLoaded = false;
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report("Fleet Sweeps", timer, ex));
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report("Fleet Sweeps", timer, ex, hasRange: true));
         }
     }
 
@@ -245,7 +245,7 @@ public partial class FleetSweepsTab : UserControl
 
             _watchItemsLoaded = false;
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report("Fleet Sweeps", timer, ex));
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report("Fleet Sweeps", timer, ex, hasRange: true));
         }
     }
 

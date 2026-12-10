@@ -56,8 +56,19 @@ public static class PostgresOutagePredictorThresholds
        warn; one stuck at or above it, never seen lower within the window, does. */
 
     /// <summary>The relative Warning arm: age at (1.0×) <c>autovacuum_freeze_max_age</c>, gated on the
-    /// counter NOT having come down from its window peak — the crossing point itself, not an approach.</summary>
+    /// counter NOT having come down from its window peak and on its having stayed at or over the line for
+    /// <see cref="WraparoundWarningSustainedMinutes"/> — the crossing point itself, held, not an approach.</summary>
     public const double WraparoundWarningFractionOfFreezeMaxAge = 1.0;
+
+    /// <summary>
+    /// How long a counter must have stayed at or over its setting before the relative Warning fires, in
+    /// minutes. The forced anti-wraparound vacuum that starts at the setting is the routine freeze, and on a
+    /// healthy server it brings the age back under the line within the hour, so the first sample over the line
+    /// is the start of normal work and not evidence that autovacuum is stuck. The run is measured from the
+    /// first sample over the line after the last sample under it. Shared by the alert and the scorer, so the
+    /// two cannot disagree about when "not recovering" is true.
+    /// </summary>
+    public const int WraparoundWarningSustainedMinutes = 60;
 
     /// <summary>The relative Critical arm: age at twice the setting — far enough past the engine's own
     /// line to mean the forced vacuum it triggered is not keeping up.</summary>

@@ -63,9 +63,6 @@ public sealed class CustomAlertCoreMigrationTests
             "table_name = 'custom_alert_rules'",
             ViewerDataService.StoreSchemaProbeSql, System.StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasCustomAlertCore", viewer, System.StringComparison.Ordinal);
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService)

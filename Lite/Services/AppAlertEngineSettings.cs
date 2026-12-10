@@ -62,6 +62,18 @@ public sealed class AppAlertEngineSettings : IAlertEngineSettings
     public bool InstanceRestartedEnabled => App.AlertInstanceRestartedEnabled;
     public bool MemoryDumpsEnabled => App.AlertMemoryDumpsEnabled;
 
+    /* #8890: off by default, switched on in settings.json (alert_severe_error_enabled) through the Settings window. */
+    public bool SevereErrorEnabled => App.AlertSevereErrorEnabled;
+
+    /* #10153: off by default, switched on in settings.json (alert_wait_pileup_enabled) through the Settings window. The bars and the window
+       as the engine reads them: Warning at least 1, Critical never below Warning, the window inside its bounds. */
+    public bool WaitPileupEnabled => App.AlertWaitPileupEnabled;
+    public int WaitPileupWarningRequests =>
+        WaitPileupEvaluator.ClampBars(App.AlertWaitPileupWarningRequests, App.AlertWaitPileupCriticalRequests).Warning;
+    public int WaitPileupCriticalRequests =>
+        WaitPileupEvaluator.ClampBars(App.AlertWaitPileupWarningRequests, App.AlertWaitPileupCriticalRequests).Critical;
+    public int WaitPileupWindowMinutes => WaitPileupEvaluator.ClampWindow(App.AlertWaitPileupWindowMinutes);
+
     public int CpuThresholdPercent => App.AlertCpuThreshold;
     public int BlockingCountThreshold => App.AlertBlockingThreshold;
 
@@ -129,6 +141,7 @@ public sealed class AppAlertEngineSettings : IAlertEngineSettings
     public int FileGrowthVolumePercent => Math.Clamp(App.AlertFileGrowthVolumePercent, 0, 100);
     public int FileGrowthLookbackMinutes => Math.Clamp(App.AlertFileGrowthLookbackMinutes, 5, 1440);
     public int LongRunningJobMultiplier => App.AlertLongRunningJobMultiplier;
+    public int LongRunningJobMaxMinutes => Math.Clamp(App.AlertLongRunningJobMaxMinutes, 0, 10080);
     public int FailedJobLookbackMinutes => App.AlertFailedJobLookbackMinutes;
     public int CooldownMinutes => App.AlertCooldownMinutes;
 

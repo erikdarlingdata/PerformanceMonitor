@@ -101,7 +101,7 @@ public sealed class AzureSqlDatabaseHardwareTests
             {
                 "server", "captured_at", "edition", "engine_edition", "product_version", "product_level", "product_update_level",
                 "cpu_count", "hyperthread_ratio", "socket_count", "cores_per_socket", "physical_memory_mb", "is_hadr_enabled",
-                "is_clustered", "enterprise_features", "service_objective", "utc_offset_minutes", "time_zone_id", "time_zone_note",
+                "is_clustered", "enterprise_features", "service_objective", "utc_offset_minutes", "time_zone_id", "time_zone_note", "sqlserver_start_time",
             },
             json.EnumerateObject().Select(p => p.Name).ToArray());
     }

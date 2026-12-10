@@ -90,6 +90,9 @@ public sealed record PlanMissingIndexRow(
 public static class PlanFeatureExtractor
 {
     /// <summary>
+    /// 8 since the Key Lookup, RID Lookup, Exchange Spill, Many-to-Many Merge Join and Table-Valued Function messages no longer open with
+    /// their own warning type, and the Nested Loops inner executions sentence reads "1 execution" and "1 join execution" for a count of one
+    /// and prints a ratio under 0.01 as a non-zero figure, so the old and new warning rows stay apart.
     /// 7 since the Key Lookup residual line reads "filtered 1 row", its no-statement-time line and the Row Estimate Mismatch and Nested
     /// Loops outer-side sentences write every number in the invariant culture and read "1 row x 500 executions" and "estimated
     /// 1 row", every other analyzer and parser sentence writes its numbers in the invariant culture, a percentage keeps its sign
@@ -111,7 +114,7 @@ public static class PlanFeatureExtractor
     /// 2 since the pin moved to 4d730bb42: the parser reads an IF condition's query plan (#4470), and the analyzer's
     /// warning set changed.
     /// </summary>
-    public const int FeatureVersion = 7;
+    public const int FeatureVersion = 8;
 
     /// <summary>
     /// Parse cap (16 MiB). Measured real plans top out at 3.6 MB; this guards against a runaway document: it is never
@@ -198,7 +201,7 @@ public static class PlanFeatureExtractor
         {
             var settings = new XmlReaderSettings
             {
-                DtdProcessing = DtdProcessing.Ignore,
+                DtdProcessing = DtdProcessing.Prohibit,
                 XmlResolver = null,
             };
             using var stringReader = new System.IO.StringReader(xml);

@@ -413,7 +413,7 @@ public sealed class ViewerCollectorScheduleLogicTests
     public void ServerOverrideRows_AreAFullSnapshot_ForWysiwyg()
     {
         var edited = CollectorSchedulePresets.BuildDefaultSchedule();
-        var rows = CollectorScheduleOverlay.ToServerOverrideRows(edited, serverId: 7);
+        var rows = CollectorScheduleOverlay.ToServerOverrideRows(edited, serverId: 7, Array.Empty<CollectorScheduleRow>());
 
         Assert.Equal(CollectorScheduleDefaults.All.Count, rows.Count);
         Assert.All(rows, r => Assert.Equal(7, r.ServerId));
@@ -430,7 +430,7 @@ public sealed class ViewerCollectorScheduleLogicTests
         Assert.Equal(45, edited.Single(s => s.Name == "wait_stats").RetentionDays);
         edited.Single(s => s.Name == "wait_stats").FrequencyMinutes = 3;
 
-        var serverRows = CollectorScheduleOverlay.ToServerOverrideRows(edited, serverId: 7);
+        var serverRows = CollectorScheduleOverlay.ToServerOverrideRows(edited, serverId: 7, Array.Empty<CollectorScheduleRow>());
         Assert.All(serverRows, r => Assert.Null(r.RetentionDays));
         Assert.Equal(3, serverRows.Single(r => r.CollectorName == "wait_stats").FrequencyMinutes);
 

@@ -289,7 +289,7 @@ public sealed class QueryStorePlanViaMapLiveTests
 
         foreach (var plan in AllPlans())
         {
-            using var dim = new NpgsqlCommand("DELETE FROM query_plan_dim WHERE digest = $1", connection);
+            using var dim = new NpgsqlCommand("WITH stamps AS (DELETE FROM query_plan_dim_seen WHERE digest = $1) DELETE FROM query_plan_dim WHERE digest = $1", connection);
             dim.Parameters.AddWithValue(PayloadDimensions.Digest(plan));
             await dim.ExecuteNonQueryAsync(ct);
         }

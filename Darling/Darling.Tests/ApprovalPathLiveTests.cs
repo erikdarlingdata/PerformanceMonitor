@@ -28,13 +28,13 @@ namespace Darling.Tests;
 /// the kill runs through <see cref="InvestigationRequestStore.RunApprovedActionAsync"/> with no claim. Each test names the part it covers.
 /// </summary>
 /* #1776 own-store: each test mints its own scratch store database through ScratchPostgres and its own roles on the cluster. */
-public sealed partial class ApprovalPathLiveTests(PostgresKillLiveTests.ScramTlsCluster target) : IClassFixture<PostgresKillLiveTests.ScramTlsCluster>
+public sealed partial class ApprovalPathLiveTests(ScramTlsCluster target) : IClassFixture<ScramTlsCluster>
 {
     private static string? Cluster => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private const string VictimPassword = "Victim-1x";
 
-    private sealed record Ctx(NpgsqlDataSource Source, NpgsqlConnection Store, NpgsqlConnection Admin, PostgresKillLiveTests.ScramTlsCluster Target,
+    private sealed record Ctx(NpgsqlDataSource Source, NpgsqlConnection Store, NpgsqlConnection Admin, ScramTlsCluster Target,
         string Victim, string Arg, Guid RequestId, CancellationToken Ct)
     {
         public ActionProposalPress Press(Func<DateTime>? utcNow = null) => new(Source, NullLogger.Instance, utcNow);
@@ -51,11 +51,11 @@ public sealed partial class ApprovalPathLiveTests(PostgresKillLiveTests.ScramTls
         public async Task<(NpgsqlConnection Connection, int Pid, Guid ProposalId)> ProposeKillAsync()
         {
             var builder = new NpgsqlConnectionStringBuilder(Target.ConnectionString(Victim, VictimPassword)) { ApplicationName = "pm7109-victim" };
-            var connection = new NpgsqlConnection(builder.ConnectionString);
+            var connection = PostgresTlsChainPolicy.CreateConnection(builder.ConnectionString);
             await connection.OpenAsync(Ct);
             await using var pidCommand = new NpgsqlCommand("SELECT pg_backend_pid()", connection);
             var pid = Convert.ToInt32(await pidCommand.ExecuteScalarAsync(Ct), CultureInfo.InvariantCulture);
-            await using var read = new NpgsqlCommand(PostgresKillLiveTests.CollectorBackendIdSql, Admin);
+            await using var read = new NpgsqlCommand(ScramTlsCluster.CollectorBackendIdSql, Admin);
             read.Parameters.Add(new NpgsqlParameter { Value = pid, NpgsqlDbType = NpgsqlDbType.Integer });
             var backendId = (string)(await read.ExecuteScalarAsync(Ct))!;
             var answer = JsonNode.Parse(await DarlingMcpPlanForceTools.RunKillAsync(Source, Source, null, "pg-7", pid, null, backendId, Arg, false, Ct))!;
@@ -111,7 +111,7 @@ public sealed partial class ApprovalPathLiveTests(PostgresKillLiveTests.ScramTls
         var envName = "PM_PGA_" + tag;
         await using var scratch = await ScratchPostgres.CreateAsync(Cluster!, ct, emptyStore: true);
         var bodySucceeded = false;
-        await using var admin = new NpgsqlConnection(target.SuperuserConnectionString);
+        await using var admin = PostgresTlsChainPolicy.CreateConnection(target.SuperuserConnectionString);
         await admin.OpenAsync(ct);
         try
         {
@@ -121,7 +121,7 @@ public sealed partial class ApprovalPathLiveTests(PostgresKillLiveTests.ScramTls
             await ExecAsync(admin, $"GRANT pg_read_all_stats TO \"{remediation}\"", ct);
             Environment.SetEnvironmentVariable(envName, secret);
 
-            await using var store = new NpgsqlConnection(scratch.ConnectionString);
+            await using var store = PostgresTlsChainPolicy.CreateConnection(scratch.ConnectionString);
             await store.OpenAsync(ct);
             await PgMigrations.MigrateAsync(store, ct);
             await ExecAsync(store,
@@ -135,7 +135,7 @@ public sealed partial class ApprovalPathLiveTests(PostgresKillLiveTests.ScramTls
             await ExecAsync(store, "INSERT INTO config.config_server_actions (server_id, action, enabled, set_by) VALUES (7, 'kill_session', true, 'test')", ct);
 
             var builder = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath };
-            await using var source = NpgsqlDataSource.Create(builder.ConnectionString);
+            await using var source = PostgresTlsChainPolicy.CreateDataSource(builder.ConnectionString);
             var requests = new InvestigationRequestStore(source, 30);
             var alert = new InvestigationAlert(1, 7, "pg-7", "blocking", "Blocking", DateTime.UtcNow, Array.Empty<string>(), null, 20, 100,
                 LeaseMinutes: 15, ExpiryMinutes: 240) { AutonomyLevel = 3 };
@@ -150,7 +150,7 @@ public sealed partial class ApprovalPathLiveTests(PostgresKillLiveTests.ScramTls
             Environment.SetEnvironmentVariable(envName, null);
             await LiveStoreCleanup.RunOwnedAsync(bodySucceeded, async () =>
             {
-                await using var cleanup = new NpgsqlConnection(target.SuperuserConnectionString);
+                await using var cleanup = PostgresTlsChainPolicy.CreateConnection(target.SuperuserConnectionString);
                 await cleanup.OpenAsync(CancellationToken.None);
                 try
                 {

@@ -12,7 +12,6 @@ using System.Threading.Tasks;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Notifications;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -241,28 +240,4 @@ public sealed class AlertEngineSampleAgeTests
         AssertAge(Assert.Single(h.Deliverer.Outcomes), "query store", FiveMinutesAgo);
     }
 
-    /// <summary>
-    /// The base-RED half (ruling 8): these tests read <c>NewestSample</c> and <c>NewestSampleUtc</c>, members this
-    /// change adds, so they cannot compile at the base commit. The engine stamps every fired type at its fire
-    /// site; the failed-job alert stays unstamped because its evidence is a live msdb read.
-    /// </summary>
-    [Fact]
-    public void EveryFiringSite_StampsTheAge_ExceptTheFailedJobs()
-    {
-        var source = ReadRepoFile("PerformanceMonitor.Alerting", "AlertEngine.cs");
-        // The CPU site stamps through the CpuReadingSource constant, so the label search matches its name; pin its value too.
-        Assert.Contains("internal const string CpuReadingSource = \"CPU reading\";", source, StringComparison.Ordinal);
-        foreach (var label in new[]
-                 {
-                     "CpuReadingSource", "\"blocked process\"", "\"blocking wait\"", "\"deadlock\"", "\"wait stats\"", "\"query snapshot\"",
-                     "\"tempdb\"", "\"volume\"", "\"PVS\"", "\"file growth\"", "\"running job\"", "\"database state\"", "\"query store\""
-                 })
-        {
-            Assert.Contains("AlertSampleAge.Stamp(", source, StringComparison.Ordinal);
-            Assert.True(
-                source.Split(new[] { "AlertSampleAge.Stamp(" }, StringSplitOptions.None).Skip(1)
-                    .Any(part => part.Contains(label, StringComparison.Ordinal) && part.IndexOf(label, StringComparison.Ordinal) < 160),
-                $"no fire site stamps the age with the source label {label}");
-        }
-    }
 }

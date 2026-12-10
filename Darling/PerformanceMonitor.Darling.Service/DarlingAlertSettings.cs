@@ -157,6 +157,18 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     public bool InstanceRestartedEnabled => _config.Alerts.InstanceRestartedEnabled;
     public bool MemoryDumpsEnabled => _config.Alerts.MemoryDumpsEnabled;
 
+    /* #8890: off by default, switched on in the store (V328 column) or in darling.json, which seeds a fresh store. */
+    public bool SevereErrorEnabled => _config.Alerts.SevereErrorEnabled;
+
+    /* #10153: off by default, switched on in the store (V342 columns) or in darling.json, which seeds a fresh store. The bars are read as the
+       engine uses them (Warning at least 1, Critical never below Warning) and the window clamped to its bounds. */
+    public bool WaitPileupEnabled => _config.Alerts.WaitPileupEnabled;
+    public int WaitPileupWarningRequests =>
+        WaitPileupEvaluator.ClampBars(_config.Alerts.WaitPileupWarningRequests, _config.Alerts.WaitPileupCriticalRequests).Warning;
+    public int WaitPileupCriticalRequests =>
+        WaitPileupEvaluator.ClampBars(_config.Alerts.WaitPileupWarningRequests, _config.Alerts.WaitPileupCriticalRequests).Critical;
+    public int WaitPileupWindowMinutes => WaitPileupEvaluator.ClampWindow(_config.Alerts.WaitPileupWindowMinutes);
+
     public int CpuThresholdPercent => _config.Alerts.CpuThresholdPercent;
 
     /// <summary>#3528: floored at the same named constant as its PostgreSQL twin below, for the identical
@@ -339,6 +351,8 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     public int FileGrowthVolumePercent => Math.Clamp(_config.Alerts.FileGrowthVolumePercent, 0, 100);
     public int FileGrowthLookbackMinutes => Math.Clamp(_config.Alerts.FileGrowthLookbackMinutes, 5, 1440);
     public int LongRunningJobMultiplier => _config.Alerts.LongRunningJobMultiplier;
+    /* #10165: clamped like Lite, because the read multiplies this by 60 as an int4 and a value past 35,791,394 would fail it on every sweep. */
+    public int LongRunningJobMaxMinutes => Math.Clamp(_config.Alerts.LongRunningJobMaxMinutes, 0, 10080);
     public int FailedJobLookbackMinutes => Math.Clamp(_config.Alerts.FailedJobLookbackMinutes, 1, 1440);
     public int CooldownMinutes => Math.Clamp(_config.Alerts.CooldownMinutes, 1, 120);
 

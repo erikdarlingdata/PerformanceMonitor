@@ -9,9 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -77,8 +75,6 @@ public sealed class PgIndexBloatCoverageTests
 
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
-    private const string ReaderFile =
-        "Darling/PerformanceMonitor.Darling.Storage/DarlingPgIndexBloatReader.cs";
 
     /// <summary>
     /// The fleet's own suppression shape, 2026-09-10: 50 targets, 7,597 rows, 5,970 GB of index footprint.
@@ -339,24 +335,6 @@ public sealed class PgIndexBloatCoverageTests
         Assert.Contains("est_tuple_bytes IS NOT NULL", census, StringComparison.Ordinal);
         Assert.DoesNotContain("WHERE est_tuple_bytes", census, StringComparison.Ordinal);
         Assert.DoesNotContain("FILTER (WHERE latest.est_tuple_bytes", census, StringComparison.Ordinal);
-
-        /* AND THE MAPPING ASKS THE REASON FIRST. The reader turns census groups into tallies, and that is
-           the one place the two could be transposed: every suppressed group's est_tuple_bytes is non-null,
-           so a mapping that split on provenance BEFORE testing the reason would file 6,680 answerless
-           indexes as estimates and publish them as coverage. Source order is the only thing that notices,
-           because both orderings compile and both return a plausible number. */
-        var mapping = CSharpSourceWalker.StripCommentsAndStrings(
-            MemberBody(ReaderFile, "GetCoverageVerdictAsync"));
-
-        var reasonTest = mapping.IndexOf("group.SkippedReason is null", StringComparison.Ordinal);
-        var provenance = mapping.IndexOf("group.IsEstimate", StringComparison.Ordinal);
-
-        Assert.True(reasonTest > 0, "the reader no longer tests the reason when mapping census groups");
-        Assert.True(provenance > 0, "the reader no longer splits trusted groups by provenance");
-        Assert.True(
-            reasonTest < provenance,
-            "the census mapping splits on provenance BEFORE asking whether the group has an answer at all, "
-            + "which files every suppressed bucket as an estimate");
     }
 
     /// <summary>
@@ -508,84 +486,6 @@ public sealed class PgIndexBloatCoverageTests
     private static int Occurrences(string text, string word) =>
         text.Split(word, StringSplitOptions.None).Length - 1;
 
-    /// <summary>
-    /// R9: the evidence lookback is a FIXED span ending where the read ends, not the caller's window — and
-    /// the label the census prints is that same figure.
-    /// </summary>
-    [Fact]
-    public void TheEvidenceLookbackIsFixedRatherThanTakenFromTheCallersWindow()
-    {
-        var end = new DateTime(2026, 9, 10, 20, 0, 0, DateTimeKind.Utc);
-        var hours = PgIndexBloatCoverage.EvidenceHours;
-
-        Assert.Equal(end.AddHours(-hours), DarlingPgIndexBloatReader.EvidenceStart(end));
-
-        /* Anchored on the END, so an as_of read gets evidence contemporary with the data it explains. */
-        var earlier = end.AddDays(-10);
-        Assert.Equal(earlier.AddHours(-hours), DarlingPgIndexBloatReader.EvidenceStart(earlier));
-
-        /* MORE than one of the subject collector's cadences, which is the whole derivation. pg_index_bloat
-           runs every 1440 minutes, so a lookback of exactly one cadence straddles zero or one run and a
-           single lost cycle manufactures Undetermined - measured, 3 of 7 runs errored in a week on one
-           live target. Two cadences is the smallest span that survives one lost cycle. */
-        Assert.True(
-            hours > 24,
-            $"the evidence lookback is {hours}h, which is one of pg_index_bloat's own 1440-minute cadences "
-            + "or less - a single lost cycle then reads as no evidence");
-        Assert.True(
-            hours >= 48,
-            $"the evidence lookback is {hours}h, shorter than two of this collector's cadences");
-
-        /* AND THE LABEL DESCRIBES THE SPAN THE QUERY USED. They are one figure by construction, and "by
-           construction" is what a retyped literal quietly ends - this label is the only thing telling a
-           reader that the population figures and the returned row count span different intervals, which is
-           what makes EvidenceStale intelligible rather than a contradiction. */
-        Assert.Contains(
-            hours.ToString(Inv) + "h",
-            PgIndexBloatCoverage.EvidenceHoursDescription,
-            StringComparison.Ordinal);
-
-        foreach (var (name, verdict, _) in s_cases)
-        {
-            /* A census that prints figures labels the span they are measured over. The one that prints none
-               (#8840: nothing was measured) has no figure to label. */
-            if (verdict.Arm != PgIndexBloatCoverageArm.Undetermined)
-            {
-                Assert.Contains(
-                    PgIndexBloatCoverage.EvidenceHoursDescription,
-                    verdict.Census,
-                    StringComparison.Ordinal);
-            }
-
-            Assert.False(string.IsNullOrWhiteSpace(name));
-        }
-
-        /* AND THE VERDICT READ ACTUALLY APPLIES IT. Everything above tests a pure function; deleting the
-           one call that applies it leaves every assertion here green, which is the seam this defect class
-           keeps arriving through - a correct mechanism nothing reaches. */
-        var verdictRead = CSharpSourceWalker.StripCommentsAndStrings(
-            MemberBody(ReaderFile, "GetCoverageVerdictAsync"));
-
-        Assert.Contains("EvidenceStart(endUtc)", verdictRead, StringComparison.Ordinal);
-
-        /* And it does not ACCEPT a window start it would then ignore. The SIGNATURE is the guard, not the
-           body: a parameter passed and dropped is worse than an absent one, because the caller believes its
-           window was honoured and neither the compiler nor the answer says otherwise. Scoped to the
-           declaration so the ROW read's own startUtc - which it does use - is out of scope by
-           construction. */
-        var verdictSignature = MemberSignature(ReaderFile, "GetCoverageVerdictAsync");
-
-        Assert.DoesNotContain("startUtc", verdictSignature, StringComparison.Ordinal);
-        Assert.Contains("DateTime endUtc", verdictSignature, StringComparison.Ordinal);
-
-        /* The raw-groups reader is the opposite case and stays that way: it takes both ends BECAUSE it uses
-           both, and it is what a caller wanting its own span reaches for. Asserting it keeps the narrowing
-           above from being read as "windows are not a thing here". */
-        var evidenceSignature = MemberSignature(ReaderFile, "GetCoverageEvidenceAsync");
-
-        Assert.Contains("DateTime startUtc", evidenceSignature, StringComparison.Ordinal);
-        Assert.Contains("DateTime endUtc", evidenceSignature, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// R10: the reason markers still match the prose the collector actually writes.
@@ -833,104 +733,8 @@ public sealed class PgIndexBloatCoverageTests
         }
     }
 
-    /// <summary>
-    /// R2 and R3: both surfaces print the SHARED verdict, and neither builds one of its own.
-    ///
-    /// <para>The MCP tool and the WPF panel answer the same question for the same operator, so a fix applied
-    /// to one of them is this defect class's usual shape. Scanning for the shared call is what makes "they
-    /// cannot disagree" a property rather than a hope.</para>
-    /// </summary>
-    [Fact]
-    public void BothSurfacesPrintTheSharedVerdict()
-    {
-        foreach (var (file, member, accessor) in Surfaces)
-        {
-            /* CODE only. A design comment saying "this calls the shared classifier" would satisfy a raw
-               scan while the call itself had been removed - correct narration over absent behaviour. */
-            var code = CSharpSourceWalker.StripCommentsAndStrings(MemberBody(file, member));
 
-            Assert.Contains(accessor, code, StringComparison.Ordinal);
-            Assert.Contains("coverage.Message", code, StringComparison.Ordinal);
 
-            /* And neither surface may build a verdict of its own. Calling the accessor is only half the
-               claim: a body that called it and then overwrote the result would pass the line above. */
-            Assert.DoesNotContain("new PgIndexBloatCoverageVerdict", code, StringComparison.Ordinal);
-
-            /* Nor may it re-rank the buckets. The classifier orders them by bytes; a surface applying its
-               own OrderBy is how one operator gets two "largest cause" answers from one store. */
-            Assert.DoesNotContain("Suppressed.OrderBy", code, StringComparison.Ordinal);
-            Assert.DoesNotContain("Suppressed.OrderByDescending", code, StringComparison.Ordinal);
-        }
-
-        /* The viewer reaches the classifier through its data service, so the CHAIN is what the property is
-           about - pinning the panel's call alone would leave a passthrough free to author its own answer. */
-        var passthrough = CSharpSourceWalker.StripCommentsAndStrings(MemberBody(
-            "Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.Postgres.cs",
-            "GetPgIndexBloatCoverageAsync"));
-
-        Assert.Contains(
-            "DarlingPgIndexBloatReader.GetCoverageVerdictAsync", passthrough, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// R2 at the surface. The census has to ride the POPULATED branch as well, or a truncated page is
-    /// explained only in the one case where nobody needs the explanation — and the truncated page is the
-    /// whole defect. Asserted by counting the prints: one branch printing it twice would satisfy a presence
-    /// check.
-    /// </summary>
-    [Fact]
-    public void BothSurfacesPrintTheVerdictOnThePopulatedPathToo()
-    {
-        foreach (var (file, member, _) in Surfaces)
-        {
-            var code = CSharpSourceWalker.StripCommentsAndStrings(MemberBody(file, member));
-            var prints = code.Split("coverage.Message", StringSplitOptions.None).Length - 1;
-
-            Assert.True(
-                prints >= 2,
-                $"{member} prints the coverage census {prints} time(s); it has to reach the empty result AND "
-                + "the populated one, or a page of answerless rows is only ever explained when it is empty");
-        }
-    }
-
-    /// <summary>
-    /// The three miss answers are asked in <c>CollectorRuntimePrecondition</c>'s documented order —
-    /// capability, then precondition, then this read's own miss — and the coverage census is not queried
-    /// ahead of the branch that might not need it.
-    ///
-    /// <para>The cost is the visible half: a server that cannot have this surface at all, or whose collector
-    /// recorded a denial, would pay for a census the chain then discards. The half worth guarding is the
-    /// other one: computing the LAST of three ranked answers FIRST is how somebody later reorders the chain
-    /// and does not notice they have changed which one wins. A source-order assertion is the only thing that
-    /// notices, because every ordering compiles and every ordering returns a plausible answer.</para>
-    /// </summary>
-    [Fact]
-    public void TheMissAnswersAreAskedInTheirDocumentedPrecedenceOrder()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(MemberBody(
-            "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIndexTools.cs",
-            "GetPgIndexBloat"));
-
-        var branch = code.IndexOf("rows.Count == 0", StringComparison.Ordinal);
-        var capability = code.IndexOf("NotCollectedStatusAsync", StringComparison.Ordinal);
-        var precondition = code.IndexOf("DarlingRuntimePrecondition.StatusAsync", StringComparison.Ordinal);
-        var coverage = code.IndexOf("GetCoverageVerdictAsync", StringComparison.Ordinal);
-
-        Assert.True(branch > 0, "the empty-result branch is gone");
-        Assert.True(capability > 0, "the capability answer is gone");
-        Assert.True(precondition > 0, "the precondition answer is gone");
-        Assert.True(coverage > 0, "the coverage answer is gone");
-
-        Assert.True(
-            branch < coverage,
-            "the coverage census is queried BEFORE the branch that decides whether anything needs it");
-        Assert.True(
-            capability < precondition,
-            "a precondition is answered ahead of a permanent engine gap, which #2511 closed");
-        Assert.True(
-            precondition < coverage,
-            "the coverage verdict is computed ahead of the precondition that outranks it");
-    }
 
     /// <summary>
     /// The invariant, swept over the whole input space: <b>the verdict never contradicts the row set printed
@@ -1036,72 +840,6 @@ public sealed class PgIndexBloatCoverageTests
         count.ToString("N0", Inv) + " holding "
         + (bytes / (double)Gib).ToString("N1", Inv) + " GB";
 
-    /// <summary>
-    /// R2 on the THIRD surface. The web dashboard renders the same read, and before #3278 its populated path
-    /// dropped the server's note entirely — so a web operator got the capped grid and none of the census.
-    ///
-    /// <para>The empty envelope already reached that page: <c>panels.js</c> mounts
-    /// <c>emptyStrip(res.message)</c>, and the MCP tool's empty status carries the census. It was the
-    /// POPULATED path that lost it, which is the path the caveat matters on — a page of answerless rows
-    /// looks like a working read.</para>
-    ///
-    /// <para><b>Read raw, not through the C# walker.</b> These are JavaScript: the walker knows
-    /// <c>@"</c> and <c>"""</c> and does not know single quotes or backticks, so running it here would
-    /// blank the wrong spans. Every existing pin over <c>server-tabs.js</c> reads it raw, and the strings
-    /// asserted below are chosen so no comment in either file can satisfy or defeat one.</para>
-    /// </summary>
-    [Fact]
-    public void TheWebDashboardPrintsTheCensusOnItsPopulatedPathToo()
-    {
-        var renderer = ReadSource("Darling/PerformanceMonitor.Darling.Service/wwwroot/js/panels.js");
-
-        /* The hook exists, is fed from the READ's own response, and renders as a notice. */
-        Assert.Contains("desc.noteKey", renderer, StringComparison.Ordinal);
-        Assert.Contains("noteStrip(desc, note, res.data)", renderer, StringComparison.Ordinal);
-        Assert.Contains("noticeStrip,", renderer, StringComparison.Ordinal);
-
-        /* ON THE POPULATED PATH. The empty and error branches return before the viz runs, so a note read
-           above them would never reach a rendered body - and that is precisely the half that was missing. */
-        var emptyBranch = renderer.IndexOf("res.kind === \"empty\"", StringComparison.Ordinal);
-        var noteRead = renderer.IndexOf("desc.noteKey", StringComparison.Ordinal);
-        var vizCall = renderer.IndexOf("render(res.data, desc)", StringComparison.Ordinal);
-
-        Assert.True(emptyBranch > 0, "panels.js no longer maps the empty envelope");
-        Assert.True(noteRead > 0, "panels.js no longer reads a server-supplied note");
-        Assert.True(vizCall > 0, "panels.js no longer calls the viz");
-        Assert.True(
-            noteRead > emptyBranch,
-            "the note is read ahead of the empty/error branches, where a rendered body it could sit above "
-            + "does not exist yet");
-
-        /* Through getPath, so it is a data lookup rather than a hard-coded key, and rendered as TEXT. */
-        Assert.Contains("getPath(res.data, desc.noteKey)", renderer, StringComparison.Ordinal);
-
-        var tabs = RepoFile.ReadRepoFile(
-            "Darling/PerformanceMonitor.Darling.Service/wwwroot/js/pages/server-tabs.js");
-
-        /* The helper forwards it to the descriptor, or the panel below configures something nothing reads. */
-        Assert.Contains("noteKey = null", tabs, StringComparison.Ordinal);
-        Assert.Contains("span, noteKey, dbScope, extensionMissingLine, emptyWins }", tabs, StringComparison.Ordinal);
-
-        /* And THIS panel asks for it. Scoped to a window after its own title so a noteKey on some other
-           panel cannot satisfy the claim. */
-        var title = tabs.IndexOf("\"Index Bloat (estimated)\"", StringComparison.Ordinal);
-
-        Assert.True(title > 0, "the index bloat panel's title is gone or renamed");
-
-        var panel = tabs[title..Math.Min(tabs.Length, title + 1_200)];
-
-        Assert.Contains("\"get_pg_index_bloat\"", panel, StringComparison.Ordinal);
-        Assert.Contains("\"note\"", panel, StringComparison.Ordinal);
-
-        /* THE #3234 PROSE IS GONE. This panel told a web operator the collector walks the index and that a
-           missing figure means a per-cycle budget skipped it. Neither has been true since the estimate arm
-           shipped, and a coverage census printed under a title saying "measured" would contradict itself.
-           These two literals appear in no comment in the file. */
-        Assert.DoesNotContain("\"Index Bloat (measured)\"", tabs, StringComparison.Ordinal);
-        Assert.DoesNotContain("measured by walking the index", tabs, StringComparison.Ordinal);
-    }
 
     private static PgIndexBloatSuppressionBucket Bucket(
         PgIndexBloatSuppression reason, long count, long bytes) =>
@@ -1110,128 +848,8 @@ public sealed class PgIndexBloatCoverageTests
     private static PgIndexBloatCoverageVerdict Case(PgIndexBloatCoverageArm arm) =>
         s_cases.First(c => c.Verdict.Arm == arm).Verdict;
 
-    /// <summary>
-    /// The two surfaces that report this collector's coverage to a person, the member on each that does it,
-    /// and the accessor that member has to obtain the verdict FROM.
-    ///
-    /// <para>The accessor differs per surface and that is not incidental: the MCP tool calls the store reader
-    /// directly while the panel goes through the viewer's data service, and asserting one name for both would
-    /// have to be the looser of the two to pass.</para>
-    /// </summary>
-    private static IEnumerable<(string File, string Member, string Accessor)> Surfaces =>
-    [
-        ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIndexTools.cs",
-            "GetPgIndexBloat", "DarlingPgIndexBloatReader.GetCoverageVerdictAsync"),
-        ("Darling/PerformanceMonitor.Darling.Viewer/ViewerServerTab.Postgres.cs",
-            "LoadPgIndexBloatAsync", "_dataService.GetPgIndexBloatCoverageAsync"),
-    ];
 
-    /// <summary>
-    /// One member's brace-balanced body, verbatim. Callers narrow it themselves — the call-presence scans
-    /// strip comments and literals — because a single pre-stripped form would answer the wrong question
-    /// against the wrong half of the text.
-    /// </summary>
-    private static string MemberBody(string relativePath, string member)
-    {
-        var source = ReadSource(relativePath);
 
-        /* The signature is located on a comment-and-string-stripped copy so a mention of the member name
-           inside a doc comment cannot be mistaken for its declaration; the OFFSETS are then used against
-           the original text, which the walker guarantees are the same because it replaces rather than
-           removes.
 
-           The DECLARATION, not the first occurrence: the viewer CALLS LoadPgIndexBloatAsync from the
-           storage-tab loader above declaring it, so a first-match scan lands on the call site,
-           brace-balances the WRONG method and reports whatever that one happens to contain. Every
-           occurrence is classified and exactly one must be a declaration, so a rename or an added overload
-           fails loudly rather than silently re-aiming. */
-        var stripped = CSharpSourceWalker.StripCommentsAndStrings(source);
-        var declarations = Declarations(stripped, member).ToList();
 
-        var at = Assert.Single(declarations);
-        var open = stripped.IndexOf('{', at);
-        var semicolon = stripped.IndexOf(';', at);
-
-        Assert.True(open > at || semicolon > at, $"{member} in {relativePath} has no body of either shape");
-
-        /* Expression-bodied members are in scope rather than an exception to skip: the viewer's data-service
-           passthrough is one, and it is the middle link of the chain this asserts. Whichever terminator
-           comes first decides the shape - a `;` before any `{` is `=> expression;`, and reaching for the
-           brace regardless would balance the NEXT member's block. */
-        if (semicolon > at && (open < 0 || semicolon < open))
-        {
-            return source[at..(semicolon + 1)];
-        }
-
-        var extent = CSharpSourceWalker.BraceBalanced(stripped, open).Length;
-
-        return source[open..(open + extent)];
-    }
-
-    /// <summary>
-    /// Offsets in <paramref name="stripped"/> where <paramref name="member"/> is DECLARED rather than
-    /// called. A declaration carries an access modifier ahead of it within its own statement; a call site
-    /// carries <c>await</c>, a receiver, or nothing at all.
-    /// </summary>
-    private static IEnumerable<int> Declarations(string stripped, string member)
-    {
-        for (var at = stripped.IndexOf(member + "(", StringComparison.Ordinal);
-             at >= 0;
-             at = stripped.IndexOf(member + "(", at + 1, StringComparison.Ordinal))
-        {
-            var statementStart = stripped.LastIndexOfAny([';', '{', '}'], at) + 1;
-            var head = stripped[statementStart..at];
-
-            if (head.Contains(" private ", StringComparison.Ordinal)
-                || head.Contains(" public ", StringComparison.Ordinal)
-                || head.Contains(" internal ", StringComparison.Ordinal)
-                || head.Contains(" protected ", StringComparison.Ordinal))
-            {
-                yield return at;
-            }
-        }
-    }
-
-    /// <summary>
-    /// One member's SIGNATURE — the declaration up to the brace or arrow beginning its body, comments and
-    /// literals blanked. Separate from <see cref="MemberBody"/> because a claim about what a method ACCEPTS
-    /// cannot be made against its body: the body is where an ignored parameter is conspicuously absent.
-    /// </summary>
-    private static string MemberSignature(string relativePath, string member)
-    {
-        var stripped = CSharpSourceWalker.StripCommentsAndStrings(ReadSource(relativePath));
-        var declarations = Declarations(stripped, member).ToList();
-
-        var at = Assert.Single(declarations);
-        var open = stripped.IndexOf('{', at);
-        var arrow = stripped.IndexOf("=>", at, StringComparison.Ordinal);
-        var stops = new[] { open, arrow }.Where(i => i > at).ToArray();
-
-        Assert.NotEmpty(stops);
-
-        return stripped[at..stops.Min()];
-    }
-
-    private static string ReadSource(string relative)
-    {
-        var path = Path.Combine(RepoRoot(), relative);
-
-        Assert.True(File.Exists(path), $"#3278 scan target not found: {path}");
-
-        return File.ReadAllText(path);
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null
-               && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln"))
-               && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
 }

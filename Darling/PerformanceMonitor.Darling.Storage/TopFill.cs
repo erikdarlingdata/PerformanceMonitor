@@ -57,9 +57,9 @@ public static class TopFill
     /// until it stops. One run at this limit returns exactly what the rounds return, whenever they stop: the candidates
     /// are a prefix of one fixed order, and a page is the first <c>top</c> candidates the WAITFOR trim keeps, so a round
     /// that filled its page, or found fewer candidates than it asked for, has the same page at any larger limit, and the
-    /// rounds never pass this one. A statement whose page looks up text only until the page is full (the Query Store
-    /// read's tail) costs no more at this limit than at the first, so it runs once instead of up to
-    /// <see cref="MaxRounds"/> times.
+    /// rounds never pass this one. The Query Store read's tail resolves text for every candidate key once, in one batch
+    /// (#10417), so the single run at this limit pays for the text of all its candidates. #10417's measurement found that
+    /// cheaper than the earlier per-row lookup, so the read runs once instead of up to <see cref="MaxRounds"/> times.
     /// </summary>
     public static int FinalCandidates(int top)
     {

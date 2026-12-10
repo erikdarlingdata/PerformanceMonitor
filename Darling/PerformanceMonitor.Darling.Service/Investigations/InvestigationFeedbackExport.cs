@@ -101,9 +101,17 @@ public static class InvestigationFeedbackExport
     /// newest request first, one case at a time. Returns what it wrote; when <see cref="InvestigationExportOutcome.Refused"/> is set
     /// the caller discards what the stream holds.
     /// </summary>
-    public static async Task<InvestigationExportOutcome> WriteAsync(
+    public static Task<InvestigationExportOutcome> WriteAsync(
         InvestigationRequestStore store, DateTime? sinceUtc, DateTime? untilUtc, int? serverId, string? verdict,
-        McpDataDetail mode, PseudonymKey? key, Stream output, CancellationToken cancellationToken)
+        McpDataDetail mode, PseudonymKey? key, Stream output, CancellationToken cancellationToken) =>
+        WriteAsync(store, sinceUtc, untilUtc, serverId, verdict, mode, key, output, null, cancellationToken);
+
+    /// <summary>The same write with the statement check <paramref name="statementCheck"/> in place of the shared one (null: the shared one),
+    /// the web route's test seam.</summary>
+    internal static async Task<InvestigationExportOutcome> WriteAsync(
+        InvestigationRequestStore store, DateTime? sinceUtc, DateTime? untilUtc, int? serverId, string? verdict,
+        McpDataDetail mode, PseudonymKey? key, Stream output, Func<string, DarlingWebStatementSweep.Swept>? statementCheck,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(output);
@@ -129,7 +137,7 @@ public static class InvestigationFeedbackExport
 
                     /* A brief stored before the practice started still lists the replayed case's report: the one shared filter takes it out. */
                     var served = replayed.Count == 0 ? export : export with { Brief = InvestigationReplayFilter.WithoutReplayed(export.Brief, replayed) };
-                    if (Line(served, mode, key) is not { } line)
+                    if (Line(served, mode, key, statementCheck) is not { } line)
                     {
                         refused = true;
                         return;
@@ -146,7 +154,11 @@ public static class InvestigationFeedbackExport
 
     /// <summary>One case as one JSON line, masked at <paramref name="mode"/> and checked for credential statements; null when a check
     /// cannot read the line (the export is refused, never written with the line raw).</summary>
-    public static string? Line(InvestigationFeedbackCase export, McpDataDetail mode, PseudonymKey? key)
+    public static string? Line(InvestigationFeedbackCase export, McpDataDetail mode, PseudonymKey? key) => Line(export, mode, key, null);
+
+    /// <summary>The same line with the statement check <paramref name="statementCheck"/> in place of the shared one (null: the shared one).</summary>
+    internal static string? Line(
+        InvestigationFeedbackCase export, McpDataDetail mode, PseudonymKey? key, Func<string, DarlingWebStatementSweep.Swept>? statementCheck)
     {
         ArgumentNullException.ThrowIfNull(export);
         var answer = JsonNode.Parse(InvestigationToolCore.ReportsAnswer(
@@ -166,7 +178,8 @@ public static class InvestigationFeedbackExport
             ["feedback"] = feedback,
         };
 
-        var swept = DarlingWebStatementSweep.Apply(line.ToJsonString(McpHelpers.JsonOptions));
+        var lineText = line.ToJsonString(McpHelpers.JsonOptions);
+        var swept = statementCheck is null ? DarlingWebStatementSweep.Apply(lineText) : statementCheck(lineText);
         if (swept.Refused)
             return null;
         var masked = McpDataDetailMasker.ForAnswer(mode, key).Answer(swept.Text);

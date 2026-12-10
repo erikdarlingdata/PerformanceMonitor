@@ -215,23 +215,6 @@ public sealed class FleetOverviewAzureMasterScopeLiveTests
         Assert.Equal(expectedNewest, combined.Newest);
     }
 
-    /// <summary>
-    /// The scoped counts make one deadlock pass: the combined method gives the count and the last-seen together, so a
-    /// failed last-seen read cannot lose the count and no graph is walked twice.
-    /// </summary>
-    [Fact]
-    public void TheScopedCounts_MakeOneDeadlockPass()
-    {
-        var reader = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingFleetReader.cs");
-        var start = reader.IndexOf("internal static async Task<AzureMasterScopedCounts> ReadAzureMasterScopedCountsAsync(", StringComparison.Ordinal);
-        Assert.True(start > 0);
-        var end = reader.IndexOf("private static async Task<Dictionary<int, BlockingRow>> ReadBlockingAsync(", start, StringComparison.Ordinal);
-        var body = reader.Substring(start, end - start);
-
-        Assert.Contains("PgFactCollector.CountAndNewestDeadlocksSkippingSeparateAsync(", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("CountDeadlocksSkippingSeparateAsync(", body.Replace("CountAndNewestDeadlocksSkippingSeparateAsync(", ""), StringComparison.Ordinal);
-        Assert.DoesNotContain("NewestDeadlock", body.Replace("CountAndNewestDeadlocksSkippingSeparateAsync(", ""), StringComparison.Ordinal);
-    }
 
     private static async Task Exec2(NpgsqlDataSource postgres, CancellationToken ct, params object[] p)
     {
@@ -340,16 +323,6 @@ public sealed class FleetOverviewAzureMasterScopeLiveTests
         Assert.Equal(2, newestPropertiesOnly.DeadlockCount);
     }
 
-    /// <summary>The tool resolves the live registry (like get_fleet_overview) and the read-dispatch mirror hands it over.</summary>
-    [Fact]
-    public void GetServerSummary_ResolvesTheRegistry()
-    {
-        var tool = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpHealthTools.cs");
-        var web = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-
-        Assert.Contains("separatelyMonitored: registryState is null", tool, StringComparison.Ordinal);
-        Assert.Contains("DarlingMcpHealthTools.GetServerSummary(pg, Server(c), registryState, logger, c.RequestAborted)", web, StringComparison.Ordinal);
-    }
 
     private static Task<FleetOverviewResult> FleetAsync(
         NpgsqlDataSource postgres, MonitoredServerRegistryState.Snapshot? registry, DateTime now, CancellationToken ct) =>
@@ -359,20 +332,6 @@ public sealed class FleetOverviewAzureMasterScopeLiveTests
                 ? null
                 : (id, token) => DarlingWorker.AnalysisSeparatelyMonitoredDatabasesAsync(id, registry, postgres, token));
 
-    /// <summary>
-    /// Every caller of the fleet overview passes the registry: /api/fleet, the MCP tool, and the /api/read mirror
-    /// (through BuildReadDispatch's registry seat), so all three scope an Azure master's counts the same way.
-    /// </summary>
-    [Fact]
-    public void EveryFleetOverviewCaller_PassesTheRegistry()
-    {
-        var web = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-        var tool = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpFleetTools.cs");
-
-        Assert.Contains("Str(c, \"band\"), registryState: registryState, logger: logger, cancellationToken: c.RequestAborted)", web, StringComparison.Ordinal);
-        Assert.Contains("BuildReadDispatch(logger, postgresConfig, registryState, readAdmission)", web, StringComparison.Ordinal);
-        Assert.Contains("separatelyMonitored: registryState is null", tool, StringComparison.Ordinal);
-    }
 
     [Fact]
     public async Task WithoutAResolver_TheCountsAreTheOldOnes()

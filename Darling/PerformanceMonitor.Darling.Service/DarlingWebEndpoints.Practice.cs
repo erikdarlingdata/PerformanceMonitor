@@ -632,102 +632,149 @@ public static partial class DarlingWebEndpoints
             }
 
             /* One export runs at a time, from before its work file exists until the file is gone: a second request answers busy and
-               creates nothing. */
+               creates nothing. Every path after the gate is taken (a refused admission, a caller that leaves the admission queue, a
+               failure in any step) gives it back once, in the one finally below, after the work file is gone. */
             if (!exportGate.TryEnter())
             {
                 return BusyResult(new ReadAdmissionRefusal(
                     "An investigation export is already running. Try again when it has finished.", InvestigationExportRetryAfterSeconds, 1, 0));
             }
 
-            /* Up to 2000 cases are read, so the route is heavy from its first call (ReadAdmission.AlwaysHeavyRoutes). The slot covers the
-               store read into the work file only: it is released before the file is sent. */
-            using var readScope = ReadScope.Open(logger);
-            using var ticket = await AdmitWebRouteAsync(readAdmission, InvestigationExportRoute, ReadWindowBand.None, context, readLatencyRecorder, readScope.Scope);
-            if (ticket.Refusal is { } refusal)
-            {
-                exportGate.Exit();
-                return BusyResult(refusal);
-            }
-
-            using var run = new WebRouteRun(readLatencyRecorder, InvestigationExportRoute, ReadWindowBand.None, context, readScope.Scope);
             try
             {
-                /* #6600: the access probe runs as the login a feedback record would use; the cases are still read on the web's own pool. */
-                await using (var connection = await WebAdminArm.SourceFor(adminArm, context, postgres).OpenConnectionAsync(context.RequestAborted))
+                /* Up to 2000 cases are read, so the route is heavy from its first call (ReadAdmission.AlwaysHeavyRoutes). The slot covers the
+                   store read into the work file only: it is released before the file is sent. */
+                using var readScope = ReadScope.Open(logger);
+                using var ticket = await AdmitWebRouteAsync(readAdmission, InvestigationExportRoute, ReadWindowBand.None, context, readLatencyRecorder, readScope.Scope);
+                if (ticket.Refusal is { } refusal)
                 {
-                    if (!await feedbackStore.CanRecordAsync(connection, context.RequestAborted))
+                    return BusyResult(refusal);
+                }
+
+                using var run = new WebRouteRun(readLatencyRecorder, InvestigationExportRoute, ReadWindowBand.None, context, readScope.Scope);
+                try
+                {
+                    /* #6600: the access probe runs as the login a feedback record would use; the cases are still read on the web's own pool. */
+                    await using (var connection = await WebAdminArm.SourceFor(adminArm, context, postgres).OpenConnectionAsync(context.RequestAborted))
                     {
-                        run.Complete(ReadOutcome.GateFailed);
-                        return DarlingWebStatementSweep.JsonText(new JsonObject { ["error"] = InvestigationExportRefusedMessage(managedStore, adminWritesOff) }, "/api/investigation-export", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted, StatusCodes.Status403Forbidden);
+                        if (!await feedbackStore.CanRecordAsync(connection, context.RequestAborted))
+                        {
+                            run.Complete(ReadOutcome.GateFailed);
+                            return DarlingWebStatementSweep.JsonText(new JsonObject { ["error"] = InvestigationExportRefusedMessage(managedStore, adminWritesOff) }, "/api/investigation-export", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted, StatusCodes.Status403Forbidden);
+                        }
                     }
-                }
 
-                var (serverId, serverLabel, serverError) = await InvestigationFeedbackExport.ResolveServerAsync(postgres, context.Request.Query.TryGetValue("server", out var serverText) ? serverText.ToString() : null, context.RequestAborted);
-                if (serverError is not null)
-                {
+                    var (serverId, serverLabel, serverError) = await InvestigationFeedbackExport.ResolveServerAsync(postgres, context.Request.Query.TryGetValue("server", out var serverText) ? serverText.ToString() : null, context.RequestAborted);
+                    if (serverError is not null)
+                    {
+                        run.Complete(ReadOutcome.Ok);
+                        return DarlingWebStatementSweep.JsonText(new JsonObject { ["error"] = serverError }, "/api/investigation-export", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted, StatusCodes.Status400BadRequest);
+                    }
+
+                    var key = await PseudonymKeySources.KeyForAsync(pseudonymKeys, dataDetail, context.RequestAborted);
+                    /* One handle for the whole life of the file: written, rewound and sent through the same handle, never reopened by name. */
+                    await using var file = InvestigationExportFile.CreateScratch(exportGate.Folder);
+                    exportGate.ScratchOpened?.Invoke(file);
+                    var outcome = await InvestigationFeedbackExport.WriteAsync(
+                        requestStore, since, until, serverId, verdict, dataDetail, key, file, exportGate.StatementCheck, context.RequestAborted);
+                    await file.FlushAsync(context.RequestAborted);
+                    file.Position = 0;
+
+                    if (outcome.Refused)
+                    {
+                        return DarlingWebStatementSweep.Refusal("/api/investigation-export", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted);
+                    }
+
+                    /* The store work is done: the slot and the route's timing end here, so a slow download holds neither. The one-export gate
+                       stays held until the file is gone. */
                     run.Complete(ReadOutcome.Ok);
-                    return DarlingWebStatementSweep.JsonText(new JsonObject { ["error"] = serverError }, "/api/investigation-export", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted, StatusCodes.Status400BadRequest);
+                    run.Dispose();
+                    ticket.Dispose();
+                    if (exportGate.BeforeSend is { } beforeSend)
+                    {
+                        await beforeSend();
+                    }
+
+                    /* The download headers go on last, right before the body: a failure at any earlier step answers a plain 500 that no
+                       browser saves as a download. */
+                    context.Response.ContentType = "application/x-ndjson; charset=utf-8";
+                    context.Response.Headers.ContentDisposition = "attachment; filename=\"investigation-cases.jsonl\"";
+                    if (outcome.Truncated)
+                    {
+                        context.Response.Headers["X-Export-Truncated"] = InvestigationRequestStore.FeedbackExportLimit.ToString(CultureInfo.InvariantCulture);
+                    }
+
+                    if (outcome.HeldBack > 0)
+                    {
+                        context.Response.Headers["X-Export-Held-Back"] = outcome.HeldBack.ToString(CultureInfo.InvariantCulture);
+                    }
+
+                    if (serverLabel is not null)
+                    {
+                        context.Response.Headers["X-Export-Server"] = Uri.EscapeDataString(serverLabel);
+                    }
+
+                    context.Response.ContentLength = file.Length;
+                    await file.CopyToAsync(context.Response.Body, context.RequestAborted);
+                    return Results.Empty;
                 }
-
-                var key = await PseudonymKeySources.KeyForAsync(pseudonymKeys, dataDetail, context.RequestAborted);
-                /* One handle for the whole life of the file: written, rewound and sent through the same handle, never reopened by name. */
-                await using var file = InvestigationExportFile.CreateScratch(exportGate.Folder);
-                var outcome = await InvestigationFeedbackExport.WriteAsync(
-                    requestStore, since, until, serverId, verdict, dataDetail, key, file, context.RequestAborted);
-                await file.FlushAsync(context.RequestAborted);
-                file.Position = 0;
-
-                if (outcome.Refused)
+                catch (Exception ex) when (IsFeedbackPrivilegeRefusal(ex))
                 {
-                    return DarlingWebStatementSweep.Refusal("/api/investigation-export", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted);
-                }
+                    run.Complete(ReadOutcome.GateFailed);
+                    if (!TryTakeBackTheDownload(context))
+                    {
+                        return Results.Empty;
+                    }
 
-                context.Response.ContentType = "application/x-ndjson; charset=utf-8";
-                context.Response.Headers.ContentDisposition = "attachment; filename=\"investigation-cases.jsonl\"";
-                if (outcome.Truncated)
+                    return DarlingWebStatementSweep.JsonText(new JsonObject { ["error"] = InvestigationExportRefusedMessage(managedStore, adminWritesOff) }, "/api/investigation-export", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted, StatusCodes.Status403Forbidden);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    context.Response.Headers["X-Export-Truncated"] = InvestigationRequestStore.FeedbackExportLimit.ToString(CultureInfo.InvariantCulture);
-                }
+                    DarlingWebFailureLog.Report(logger, "/api/investigation-export", stopwatch.ElapsedMilliseconds, ex, context.RequestAborted);
+                    if (!TryTakeBackTheDownload(context))
+                    {
+                        return Results.Empty;
+                    }
 
-                if (outcome.HeldBack > 0)
-                {
-                    context.Response.Headers["X-Export-Held-Back"] = outcome.HeldBack.ToString(CultureInfo.InvariantCulture);
+                    return Results.Json(DarlingWebFailureLog.Body(ex), statusCode: DarlingWebFailureLog.StatusCode(ex));
                 }
-
-                if (serverLabel is not null)
-                {
-                    context.Response.Headers["X-Export-Server"] = Uri.EscapeDataString(serverLabel);
-                }
-
-                /* The store work is done: the slot and the route's timing end here, so a slow download holds neither. The one-export gate
-                   stays held until the file is gone. */
-                run.Complete(ReadOutcome.Ok);
-                run.Dispose();
-                ticket.Dispose();
-                if (exportGate.BeforeSend is { } beforeSend)
-                {
-                    await beforeSend();
-                }
-
-                context.Response.ContentLength = file.Length;
-                await file.CopyToAsync(context.Response.Body, context.RequestAborted);
-                return Results.Empty;
-            }
-            catch (Exception ex) when (IsFeedbackPrivilegeRefusal(ex))
-            {
-                run.Complete(ReadOutcome.GateFailed);
-                return DarlingWebStatementSweep.JsonText(new JsonObject { ["error"] = InvestigationExportRefusedMessage(managedStore, adminWritesOff) }, "/api/investigation-export", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted, StatusCodes.Status403Forbidden);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                DarlingWebFailureLog.Report(logger, "/api/investigation-export", stopwatch.ElapsedMilliseconds, ex, context.RequestAborted);
-                return Results.Json(DarlingWebFailureLog.Body(ex), statusCode: DarlingWebFailureLog.StatusCode(ex));
             }
             finally
             {
                 exportGate.Exit();
             }
         });
+    }
+
+    /// <summary>What both failure arms of the export do before they answer with JSON. False when bytes of the download are already on the wire:
+    /// no status can follow them, so the connection ends and the client sees the cut. True when none has been sent: the headers a browser saves
+    /// the export by are off the response (<see cref="ClearExportDownloadHeaders"/>), and the answer is a plain JSON error, not a download.</summary>
+    private static bool TryTakeBackTheDownload(HttpContext context)
+    {
+        if (context.Response.HasStarted)
+        {
+            context.Abort();
+            return false;
+        }
+
+        ClearExportDownloadHeaders(context.Response);
+        return true;
+    }
+
+    /// <summary>Takes the headers a browser saves the export by (the content type, the attachment name, the export's own details and the
+    /// length of the file) off a response that is about to carry a JSON error instead.</summary>
+    internal static void ClearExportDownloadHeaders(HttpResponse response)
+    {
+        response.ContentType = null;
+        response.ContentLength = null;
+        response.Headers.Remove("Content-Disposition");
+        foreach (var name in new List<string>(response.Headers.Keys))
+        {
+            if (name.StartsWith("X-Export-", StringComparison.OrdinalIgnoreCase))
+            {
+                response.Headers.Remove(name);
+            }
+        }
     }
 
     /// <summary>One date query parameter of the export (#6236): null when absent, with <paramref name="bad"/> set when it is not a date.</summary>
@@ -832,7 +879,7 @@ public static partial class DarlingWebEndpoints
 
     /// <summary>The list body: <c>{hours_back, can_record, requests_returned, truncated, families: [{family, reported, with_feedback, marked_wrong,
     /// agent_false_positives, false_positives}], requests: [{request_id, server_name, family, first_metric, opened_at_utc, reported_at_utc,
-    /// agent_id, report_verdict, root_cause, summary, feedback: [{verdict, corrected_verdict, missed_step, comment, author, recorded_at_utc}]}]}</c>,
+    /// agent_id, report_verdict, root_cause, summary, corrections: [{corrected_at_utc, text}], feedback: [{verdict, corrected_verdict, missed_step, comment, author, recorded_at_utc}]}]}</c>,
     /// newest report first. <c>can_record</c> is whether the web dashboard's own store login may write feedback (false on managed and
     /// compose stores, where it connects as the viewer role): the page shows its form only when it is true (#5913).</summary>
     internal static JsonObject FeedbackListBody(
@@ -857,6 +904,13 @@ public static partial class DarlingWebEndpoints
                 });
             }
 
+            /* #10245: the agent's dated corrections to the report, oldest first, always an array. */
+            var corrections = new JsonArray();
+            foreach (var c in row.Corrections ?? [])
+            {
+                corrections.Add(new JsonObject { ["corrected_at_utc"] = Iso(c.CorrectedAtUtc), ["text"] = c.Text });
+            }
+
             requests.Add(new JsonObject
             {
                 ["request_id"] = row.RequestId.ToString(),
@@ -869,6 +923,7 @@ public static partial class DarlingWebEndpoints
                 ["report_verdict"] = row.ReportVerdict,
                 ["root_cause"] = row.RootCause,
                 ["summary"] = row.Summary,
+                ["corrections"] = corrections,
                 ["feedback"] = feedback,
             });
         }

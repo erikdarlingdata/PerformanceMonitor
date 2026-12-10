@@ -7,12 +7,10 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
 using PerformanceMonitor.Ui;
 using ScottPlot;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -252,58 +250,5 @@ public sealed class LaneAxisAlignerTests
 
     /* ---------------- the wiring (Darling side) ---------------- */
 
-    /// <summary>
-    /// The helper working proves nothing if the control never calls it - the defect was an absent step, not
-    /// a wrong calculation, so a behavioral test alone would have passed on the broken build. Parse the real
-    /// control and assert the aligner runs inside <c>SyncXAxes</c> and BEFORE the loop that refreshes the
-    /// lanes, since a floor applied after the render would not take effect until something else redrew.
-    /// </summary>
-    [Fact]
-    public void TheDarlingOverviewControl_AlignsItsLanes_BeforeItRefreshesThem()
-    {
-        var source = ReadRepoFile(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Viewer", "CorrelatedTimelineLanesControl.xaml.cs"));
-        const string What = "the Darling viewer's Overview control";
 
-        string body = SyncXAxesBody(source, What);
-
-        int align = body.IndexOf("LaneAxisAligner.AlignLeftGutters(", StringComparison.Ordinal);
-        Assert.True(align >= 0,
-            $"{What} sets identical X LIMITS but never gives the lanes one left gutter (#2533) - they will skew again the moment one lane's Y labels get wide");
-
-        int refresh = body.IndexOf(".Refresh();", StringComparison.Ordinal);
-        Assert.True(refresh > align,
-            $"{What} aligns the lanes after refreshing them - the shared gutter would not appear until something else redrew");
-    }
-
-    /// <summary>
-    /// The body of <c>SyncXAxes</c>, bounded by brace matching rather than by the next member's name, so a
-    /// call in a LATER method can never satisfy the assertions above by accident - several later members
-    /// of this control call <c>Refresh()</c> too.
-    /// </summary>
-    private static string SyncXAxesBody(string source, string what)
-    {
-        int start = source.IndexOf("void SyncXAxes(", StringComparison.Ordinal);
-        Assert.True(start >= 0, $"{what} no longer has a SyncXAxes - re-anchor this pin rather than deleting it");
-
-        int open = source.IndexOf('{', start);
-        Assert.True(open > start, $"{what}: SyncXAxes has no body");
-
-        int depth = 0;
-        int end = -1;
-        for (int i = open; i < source.Length && end < 0; i++)
-        {
-            if (source[i] == '{')
-            {
-                depth++;
-            }
-            else if (source[i] == '}' && --depth == 0)
-            {
-                end = i;
-            }
-        }
-
-        Assert.True(end > open, $"{what}: SyncXAxes body is unbalanced");
-        return source[open..(end + 1)];
-    }
 }

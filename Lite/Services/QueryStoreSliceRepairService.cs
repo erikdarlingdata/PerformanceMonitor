@@ -139,6 +139,9 @@ public sealed partial class QueryStoreSliceRepairService
     /// </summary>
     internal const string MarkerTable = "query_store_slice_repair";
 
+    /// <summary>Tests only (#9994): handed to the derived-file reconcile this instance runs after a repair, so no other instance sees it.</summary>
+    internal Action<string>? BeforeDerivedFileMoveForTests { get; set; }
+
     /// <summary>
     /// True when a completed repair has already been recorded for this store.
     ///
@@ -498,6 +501,19 @@ SELECT
                     RetryOutlook(attemptNumber),
                     string.Join(" | ", result.Failures));
             }
+
+            /* #9994: a rewritten archive file is a new file, so its derived newest-row file is rebuilt. Whether or not every file
+               was repaired: the ones that were rewritten need theirs, and a failure here is only a slower compare read. Below the
+               completion marker above: the build is cancellable and on a first run builds every file, and a shutdown during it must
+               not cost the next launch the full survey (#2465). */
+            try
+            {
+                await QueryStoreDerivedFiles.ReconcileAsync(_archivePath, _logger, cancellationToken, beforeMoveForTests: BeforeDerivedFileMoveForTests);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException and not ArchiveService.SimulatedKillException)
+            {
+                _logger?.LogWarning(ex, "Query Store derived files could not be rebuilt after the repair; the next archive pass retries");
+            }
         }
         catch (OperationCanceledException)
         {
@@ -780,7 +796,22 @@ HAVING SUM(pm_copies) > 1";
                 await command.ExecuteNonQueryAsync(cancellationToken);
             }
 
+            /* #9994 part 2: the collapse deleted slices and rewrote measurements, so a stored newest row can be a deleted slice. Not ready,
+               in the same transaction, until the rebuild below lands; a reader uses the raw rows meanwhile. */
+            QueryStoreIntervalNewest.MarkNotReady(connection, transaction);
+
             transaction.Commit();
+
+            /* The rebuild is its own transaction. A failure leaves the store not ready: the housekeeping refresh rebuilds it on its next tick,
+               and the repair itself does not fail on it. */
+            try
+            {
+                QueryStoreIntervalNewest.Rebuild(connection);
+            }
+            catch (DuckDBException ex)
+            {
+                _logger?.LogWarning("Query Store newest-row rebuild after the slice repair failed; the next refresh retries: {Error}", ex.Message);
+            }
 
             /* #9241: the collapse removed hot rows, so a query text no hot row references any more can leave the dimension. Under
                the write lock this block holds, and a failure never fails the repair. */
