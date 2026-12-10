@@ -104,7 +104,7 @@ public sealed class DarlingMcpTrendTools
         DurationTrendRouting.TierClock(string.IsNullOrWhiteSpace(asOf), windowEndUtc, wallClock);
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_memory_trend"), Description("Gets memory usage over time in time buckets: total server, target, buffer pool and plan cache memory, with granted memory from the memory-grant series joined per bucket. total_granted_mb is null where that series has no snapshot (granted_note says why); use get_memory_grants for grant detail." + McpHelpers.UtcStampsDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_memory_trend"), Description("Gets memory usage over time in time buckets: total server, target, buffer pool and plan cache memory, with granted memory from the memory-grant series joined per bucket. total_granted_mb is null where that series has no snapshot (granted_note says why); use get_memory_grants for grant detail. A reply over the 32,768-byte response budget keeps the newest whole points: budget_truncated is true with a budget_note saying how many of how many points fit and the time of the first point returned (set as_of to that time to read the points before it, narrow hours_back, or pass a wider bucket_minutes when the note offers one)." + McpHelpers.UtcStampsDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static Task<string> GetMemoryTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -112,14 +112,23 @@ public sealed class DarlingMcpTrendTools
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description(TrendBuckets.BucketMinutesDescription)] int? bucket_minutes = null,
         CancellationToken cancellationToken = default) =>
-        GetMemoryTrend(postgres, server_name, hours_back, as_of, bucket_minutes, TrendBudget.Mcp(TrendBuckets.MemoryMaxPoints), cancellationToken);
+        GetMemoryTrend(
+            postgres, server_name, hours_back, as_of, bucket_minutes, TrendBudget.Mcp(TrendBuckets.MemoryMaxPoints), McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>get_memory_trend under an explicit <paramref name="budget"/> (#3960): the MCP tool passes its own, the
     /// web viewer's <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>. The memory samples and the memory-grant
-    /// snapshots are bucketed at the same width and joined on the bucket (<see cref="TrendPayloads.MemoryTrend"/>).</summary>
+    /// snapshots are bucketed at the same width and joined on the bucket (<see cref="TrendPayloads.MemoryTrend"/>).
+    /// #11243: this form keeps every point, as the web viewer's mirror reads it.</summary>
+    internal static Task<string> GetMemoryTrend(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, TrendBudget budget,
+        CancellationToken cancellationToken = default) =>
+        GetMemoryTrend(postgres, server_name, hours_back, as_of, bucket_minutes, budget, null, cancellationToken);
+
+    /// <summary>#11243: The form above under an explicit <paramref name="responseByteBudget"/>. The MCP tool passes
+    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest points that fit it.</summary>
     internal static async Task<string> GetMemoryTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, TrendBudget budget,
-        CancellationToken cancellationToken = default)
+        int? responseByteBudget, CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -184,11 +193,23 @@ public sealed class DarlingMcpTrendTools
 
             /* #7010: the window-floor notice, appended to the shared payload (Lite builds it too). */
             var notice = await TrendNoticeAsync(postgres, "memory_stats", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: false, cancellationToken);
-            return DarlingMcpWindowNotice.Attach(
+            var trendReply = DarlingMcpWindowNotice.Attach(
                 TrendPayloads.MemoryTrend(
                     resolved.DisplayName, hours_back, points, grants, bucketMinutes, bucket_minutes is not null,
                     budget.AutoPoints, BaselineDiscontinuities.ToPayload(discontinuities)),
                 notice);
+
+            /* #11243: a week of memory points ran past the 32,768-byte response budget with no word of it. The MCP tool keeps the newest whole
+               points that fit and says so (budget_truncated, budget_note with how many of how many fit, the first point returned, the bucket
+               width that fits the window and the as_of that reads the points before it), as get_query_trend does. The bucket is not widened here:
+               the note offers a wider bucket_minutes and the caller passes it. The web mirror passes no budget and keeps every point its chart
+               draws. Lite's twin. */
+            return responseByteBudget is int byteBudget
+                ? McpResponseBudget.CapArrayInReply(
+                    trendReply, "trend", "newest points kept, oldest first", "points",
+                    kept => TrendBuckets.BudgetCutRemedy(hours_back, kept, 1, points[points.Count - kept].BucketStart),
+                    "budget_truncated", "budget_note", byteBudget, keepNewest: true)
+                : trendReply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
