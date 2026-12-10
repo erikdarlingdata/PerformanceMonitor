@@ -102,8 +102,9 @@ const scenarios = {
       { name: "w", a: 10000, b: 1, tags: [] },
       { name: "d", a: 5, b: 1, tags: [] },
     ];
+    let n = 0;
     const run = (op, text) => {
-      globalThis.location = { hash: "#/server/a/th-" + op };
+      globalThis.location = { hash: "#/server/a/th" + n++ };
       const w = build({}, nrows);
       open(w, 1);
       const sel = all(w).find((x) => x.className === "grid-filter-op");
