@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -81,6 +82,49 @@ internal static class LiveStoreCleanup
                may still be dirty on this path (cleanup itself failed), but the reported failure is now
                the REAL one — and a dirty store with a true diagnosis beats a clean-looking one with
                "Connection is not open" standing in front of it. */
+        }
+    }
+
+    /// <summary>
+    /// The continuous aggregates in <c>collect</c> right now, empty on a store without TimescaleDB (#11307).
+    ///
+    /// <para>A class that rewinds the schema ladder on the shared store and climbs it again replays every migration above the rewind, and
+    /// a migration that builds an aggregate when its source is already a hypertable (V354's grant-only hourly) creates it on the replay.
+    /// The residue baseline was taken before any class converted a table, so the replay's aggregate reads as debris. The class takes
+    /// this snapshot before it rewinds and hands it to <see cref="DropContinuousAggregatesAddedSinceAsync"/> in its cleanup, which drops
+    /// whatever the replay built whichever migration built it. A hand-written list of names would miss the next aggregate a migration adds.</para>
+    /// </summary>
+    public static async Task<string[]> ContinuousAggregatesAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        using var command = new NpgsqlCommand(
+            "SELECT view_name FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' ORDER BY view_name", connection);
+        try
+        {
+            var names = new System.Collections.Generic.List<string>();
+            using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                names.Add(reader.GetString(0));
+            }
+
+            return [.. names];
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InvalidSchemaName)
+        {
+            /* No timescaledb_information schema: the store has no TimescaleDB, so it has no aggregates to snapshot. */
+            return [];
+        }
+    }
+
+    /// <summary>Drops every continuous aggregate in <c>collect</c> that <paramref name="before"/> did not hold (#11307), through
+    /// <see cref="LiveCleanupBatch.DropContinuousAggregatesAsync"/> so a drop that cannot finish reaches the residue ledger.</summary>
+    public static async Task DropContinuousAggregatesAddedSinceAsync(
+        NpgsqlConnection cleanup, System.Collections.Generic.IReadOnlyCollection<string> before, CancellationToken ct)
+    {
+        var added = (await ContinuousAggregatesAsync(cleanup, ct)).Except(before, StringComparer.Ordinal).ToArray();
+        if (added.Length > 0)
+        {
+            await new LiveCleanupBatch(cleanup).DropContinuousAggregatesAsync(added, ct);
         }
     }
 

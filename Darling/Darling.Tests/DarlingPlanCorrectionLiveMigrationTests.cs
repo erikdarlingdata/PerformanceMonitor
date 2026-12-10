@@ -85,32 +85,51 @@ public sealed class DarlingPlanCorrectionLiveMigrationTests
            MAX(version) and skips anything at or below it, so leaving 47 stamped would make the rewind a
            no-op that still asserted green. Only plan_correction is dropped — V47's own objects survive and
            its re-run is a no-op, which is the point of every migration being idempotent. */
-        await ExecuteAsync(connection, "DROP TABLE IF EXISTS collect.plan_correction", cancellationToken);
-        await ExecuteAsync(connection, "DELETE FROM collect.darling_schema_version WHERE version >= 46", cancellationToken);
+        /* #11307: the climb replays every migration from V46, and one that builds a continuous aggregate once its source is a
+           hypertable (V354) builds it on this shared store. Snapshot first so the cleanup removes what the replay added. */
+        var aggregatesBefore = await LiveStoreCleanup.ContinuousAggregatesAsync(connection, cancellationToken);
 
-        Assert.Empty(await ReadColumnsAsync(connection, cancellationToken));
-        Assert.Equal(44, await CurrentVersionAsync(connection, cancellationToken));
+        var bodySucceeded = false;
+        try
+        {
+            await ExecuteAsync(connection, "DROP TABLE IF EXISTS collect.plan_correction", cancellationToken);
+            await ExecuteAsync(connection, "DELETE FROM collect.darling_schema_version WHERE version >= 46", cancellationToken);
 
-        var applied = await PgMigrations.MigrateAsync(connection, cancellationToken);
+            Assert.Empty(await ReadColumnsAsync(connection, cancellationToken));
+            Assert.Equal(44, await CurrentVersionAsync(connection, cancellationToken));
 
-        /* Exactly the scripts above 44 ran — V46, V47, V48 (#1984), V49 (#1986 database-state alert),
-           V50 (#2008 2a server-tag colour), V51 (#2012 stage 2 query-stats host object), V52 (#2060
-           persisted finding drill-down), V53 (#2068 store self-metrics), V54 (#2069 plan-dim gzip), and
-           V55 (#2107 self-alert knobs). If the applier had stumbled over the permanent V45 gap it would
-           either re-run everything above 1 or nothing at all, and both show up right here. Version-agnostic
-           on purpose: the ladder-top pin lives in ScaffoldTests, and this count just tracks it. */
-        Assert.Equal(PgMigrations.Scripts.Count(m => m.Version > 44), applied);
-        Assert.Equal(StorageVersion.SchemaVersion, await CurrentVersionAsync(connection, cancellationToken));
+            var applied = await PgMigrations.MigrateAsync(connection, cancellationToken);
 
-        var fromMigration = await ReadColumnsAsync(connection, cancellationToken);
-        Assert.Equal(ExpectedColumns(), fromMigration);
+            /* Exactly the scripts above 44 ran — V46, V47, V48 (#1984), V49 (#1986 database-state alert),
+               V50 (#2008 2a server-tag colour), V51 (#2012 stage 2 query-stats host object), V52 (#2060
+               persisted finding drill-down), V53 (#2068 store self-metrics), V54 (#2069 plan-dim gzip), and
+               V55 (#2107 self-alert knobs). If the applier had stumbled over the permanent V45 gap it would
+               either re-run everything above 1 or nothing at all, and both show up right here. Version-agnostic
+               on purpose: the ladder-top pin lives in ScaffoldTests, and this count just tracks it. */
+            Assert.Equal(PgMigrations.Scripts.Count(m => m.Version > 44), applied);
+            Assert.Equal(StorageVersion.SchemaVersion, await CurrentVersionAsync(connection, cancellationToken));
 
-        /* The two paths agree column-for-column, which is the invariant the positional appender needs. */
-        Assert.Equal(fromFreshSchema, fromMigration);
+            var fromMigration = await ReadColumnsAsync(connection, cancellationToken);
+            Assert.Equal(ExpectedColumns(), fromMigration);
 
-        /* And the retrieval index came with it — retention and every windowed read depend on it. */
-        Assert.True(await IndexExistsAsync(connection, "idx_plan_correction_time", cancellationToken),
-            "V46 created collect.plan_correction without idx_plan_correction_time");
+            /* The two paths agree column-for-column, which is the invariant the positional appender needs. */
+            Assert.Equal(fromFreshSchema, fromMigration);
+
+            /* And the retrieval index came with it — retention and every windowed read depend on it. */
+            Assert.True(await IndexExistsAsync(connection, "idx_plan_correction_time", cancellationToken),
+                "V46 created collect.plan_correction without idx_plan_correction_time");
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                /* Re-migrate FIRST: a body that failed between the rewind and the climb would otherwise leave the shared store short. */
+                await PgMigrations.MigrateAsync(cleanup, cleanupCt);
+                await LiveStoreCleanup.DropContinuousAggregatesAddedSinceAsync(cleanup, aggregatesBefore, cleanupCt);
+            });
+        }
     }
 
     private static async Task<List<(string Name, string Type)>> ReadColumnsAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
