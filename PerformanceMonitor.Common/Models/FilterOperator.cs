@@ -23,5 +23,11 @@ public enum FilterOperator
     StartsWith,
     EndsWith,
     IsEmpty,
-    IsNotEmpty
+    IsNotEmpty,
+
+    /// <summary>
+    /// Added last (#11288): a stored filter names its operator, and a value is never renumbered. A comma separates
+    /// alternatives, and a row passes only when its cell holds none of them.
+    /// </summary>
+    DoesNotContain
 }
