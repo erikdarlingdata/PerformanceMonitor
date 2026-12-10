@@ -96,7 +96,7 @@ public sealed class StoreSettingSourceFlipLiveTests
     [InlineData("off", "session", null, false, "off", "session", null, true, 0, 0, "")]
     [InlineData("off", "session", null, true, "off", "session", null, false, 0, 0, "")]
     [InlineData("off", "session", null, false, "off", "override", null, true, 0, 0, "")]
-    [InlineData("off", "configuration file", "/pg/postgresql.conf", false, "off", "configuration file", "/pg/postgresql.conf", true, 0, 0, "")]
+    [InlineData("off", "configuration file", "/pg/postgresql.conf", false, "off", "configuration file", "/pg/postgresql.conf", true, 0, 1, "")]
     [InlineData("off", "session", null, false, "on", "session", null, true, 1, 1, "value,pending_restart")]
     [InlineData("off", "default", null, false, "off", "configuration file", "/pg/postgresql.auto.conf", true, 1, 1, "source,pending_restart")]
     public async Task TheRecorder_WritesARow_OnlyForAMoveThatIsNotASourceFlipBetweenSessionAndOverride(
@@ -299,8 +299,8 @@ FROM generate_series(1, 1000) AS g", ct);
             Assert.True(row.GetProperty("new_pending_restart").GetBoolean());
             Assert.NotEqual(JsonValueKind.Null, row.GetProperty("conf_load_time").ValueKind);
 
-            /* A second reload, after that row: the flag read differently from the state's (true), so it is recorded once more. */
-            await ExecAsync(source, "UPDATE collect.store_setting_changes SET seen_at = timestamp '2000-01-02'", ct);
+            /* A second reload, after that row (moved back inside the retention, which the capture that wrote a row prunes): the flag read differently from the state's (true), so it is recorded once more. */
+            await ExecAsync(source, "UPDATE collect.store_setting_changes SET seen_at = timezone('UTC', now()) - interval '399 days'", ct);
             var second = await StoreSettingChanges.CaptureAsync(capture, Reading("off", "configuration file", "/pg/postgresql.conf", 3, false), ct);
             Assert.Equal(1, second.Changes);
             Assert.Equal(0, (await StoreSettingChanges.CaptureAsync(capture, Reading("off", "configuration file", "/pg/postgresql.conf", 3, true), ct)).Changes);
