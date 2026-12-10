@@ -43,7 +43,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpDefaultTraceTools
 {
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_default_trace_events"), Description("Significant Default Trace events: file auto-grow/shrink stalls over 1 second (and tempdb auto-grows of any duration, capped per cycle), ErrorLog writes at severity 16+ (a null severity also counts), schema DDL, security audits, Server Memory Change, with category, over an event_time window ending at as_of, newest first. Config-change events are excluded: use get_server_config_changes / get_database_config_changes / get_trace_flag_changes. Empty: nothing significant in the window, or nothing collected in it; not_collected means this engine has no default trace (Azure SQL Database). <<GUIDE>> Gets significant server events captured by the built-in Default Trace (stored, read-only): data/log file auto-grow/shrink STALLS (over 1 second) plus tempdb data/log auto-grows of any duration (sub-1-second tempdb auto-grows are stored at most 50 per collection cycle, and tempdb_autogrows_dropped is how many the cap dropped in the window, 0 when none, so add it to the stored auto-grows in by_event read with database_name = tempdb for the full count), severe ErrorLog writes (severity >= 16), schema DDL (object create/alter/delete), security audits (audit-change / DBCC / alter-trace), and Server Memory Change. Each event is tagged with a category. event_time is UTC here, the same frame as this tool's own as_of, so it lines up directly against get_collection_log's collection_time and list_servers' last_collection (the Default Trace stores its StartTime in the monitored server's local clock; this read de-skews it). NOTE: configuration-change events are intentionally excluded here to avoid double-counting, use get_server_config_changes / get_database_config_changes / get_trace_flag_changes for those. Not available on Azure SQL Database (no default trace there).")]
+    [McpServerTool(Name = "get_default_trace_events"), Description("Significant Default Trace events: file auto-grow/shrink stalls over 1 second (and tempdb auto-grows of any duration, capped per cycle), ErrorLog writes at severity 16+ (a null severity also counts), schema DDL, security audits, Server Memory Change, with category, over an event_time window ending at as_of, newest first. Config-change events are excluded: use get_server_config_changes / get_database_config_changes / get_trace_flag_changes. A reply past the 32 KB budget drops the oldest events and says so (budget_truncated, budget_note). Empty: nothing significant in the window, or nothing collected in it; not_collected means this engine has no default trace (Azure SQL Database). <<GUIDE>> Gets significant server events captured by the built-in Default Trace (stored, read-only): data/log file auto-grow/shrink STALLS (over 1 second) plus tempdb data/log auto-grows of any duration (sub-1-second tempdb auto-grows are stored at most 50 per collection cycle, and tempdb_autogrows_dropped is how many the cap dropped in the window, 0 when none, so add it to the stored auto-grows in by_event read with database_name = tempdb for the full count), severe ErrorLog writes (severity >= 16), schema DDL (object create/alter/delete), security audits (audit-change / DBCC / alter-trace), and Server Memory Change. Each event is tagged with a category. event_time is UTC here, the same frame as this tool's own as_of, so it lines up directly against get_collection_log's collection_time and list_servers' last_collection (the Default Trace stores its StartTime in the monitored server's local clock; this read de-skews it). NOTE: configuration-change events are intentionally excluded here to avoid double-counting, use get_server_config_changes / get_database_config_changes / get_trace_flag_changes for those. Not available on Azure SQL Database (no default trace there).")]
     public static Task<string> GetDefaultTraceEvents(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -53,7 +53,7 @@ public sealed class DarlingMcpDefaultTraceTools
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetDefaultTraceEvents(postgres, server_name, hours_back, limit, DatabaseFilter.One(database_name), as_of, logger, cancellationToken);
+        GetDefaultTraceEvents(postgres, server_name, hours_back, limit, DatabaseFilter.One(database_name), as_of, logger, cancellationToken, McpResponseBudget.DefaultBytes);
 
     /// <summary>
     /// The same read over a SET of databases (#5245). The MCP tool passes <c>DatabaseFilter.One(database_name)</c> (blank is every
@@ -61,7 +61,8 @@ public sealed class DarlingMcpDefaultTraceTools
     /// <c>total_events</c> are the chosen databases' events. An empty answer under a filter says " for the database X" or " for the
     /// chosen databases" (<see cref="DarlingMcpBlockingTools.ForChosenDatabases"/>, the sentence Lite's twin builds): it is no verdict
     /// on a database the read did not look at, and the not_collected answer stays the server's own. Every answer shape echoes
-    /// <c>database_name</c> (the name for one database, "the chosen databases" for two or more, null for all).
+    /// <c>database_name</c> (the name for one database, "the chosen databases" for two or more, null for all). <paramref name="responseByteBudget"/>
+    /// (#11243) is the MCP tool's reply budget: null, as the web route passes it, keeps every event up to the limit.
     /// </summary>
     internal static async Task<string> GetDefaultTraceEvents(
         NpgsqlDataSource postgres,
@@ -71,7 +72,8 @@ public sealed class DarlingMcpDefaultTraceTools
         DatabaseFilter databases,
         string? as_of,
         ILogger? logger = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int? responseByteBudget = null)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -189,7 +191,20 @@ public sealed class DarlingMcpDefaultTraceTools
                 shown = events.Count,
                 events
             }, McpHelpers.JsonOptions);
-            return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+            var reply = notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+
+            /* #11243: limit caps the events by count, not by bytes, and each event carries up to 2,000 characters of text_data, so a busy
+               week at the default limit ran past the 32,768-byte response budget with no word of it. The events are newest first: the MCP
+               tool keeps the first ones that fit, whole events only, and the oldest of the page are the ones left off. It says so
+               (budget_truncated, budget_note), and shown counts what the reply holds. total_events and by_event still describe the whole
+               window. Lite's twin does the same. The web route passes no budget. */
+            return responseByteBudget is int byteBudget
+                ? McpResponseBudget.CapArrayInReply(
+                    reply, "events", "newest events kept, newest first", "events",
+                    kept => McpEventListBudget.CutRemedy(kept, "oldest", significant[kept - 1].EventTimeUtc),
+                    "budget_truncated", "budget_note", byteBudget,
+                    onKept: (payload, kept) => payload["shown"] = kept)
+                : reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
