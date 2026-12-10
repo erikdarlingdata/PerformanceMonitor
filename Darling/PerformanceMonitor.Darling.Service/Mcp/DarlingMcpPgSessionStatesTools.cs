@@ -443,8 +443,8 @@ public sealed class DarlingMcpPgSessionStatesTools
                     /* The denominator, always, on a sampled surface. */
                     captures_in_window = captures.CapturesTotal,
                     captures_with_sessions = captures.CapturesWithSessions,
-                    first_capture_at = captures.FirstCaptureAt?.ToString("o"),
-                    last_capture_at = captures.LastCaptureAt?.ToString("o"),
+                    first_capture_at = McpHelpers.FormatUtcInstant(captures.FirstCaptureAt),
+                    last_capture_at = McpHelpers.FormatUtcInstant(captures.LastCaptureAt),
                     redacted_row_count = redacted,
                     truncated,
                     offset,
@@ -514,8 +514,8 @@ public sealed class DarlingMcpPgSessionStatesTools
             hours_back = hoursBack,
             captures_in_window = captures.CapturesTotal,
             captures_with_sessions = captures.CapturesWithSessions,
-            first_capture_at = captures.FirstCaptureAt?.ToString("o"),
-            last_capture_at = captures.LastCaptureAt?.ToString("o"),
+            first_capture_at = McpHelpers.FormatUtcInstant(captures.FirstCaptureAt),
+            last_capture_at = McpHelpers.FormatUtcInstant(captures.LastCaptureAt),
         };
 
         if (captures.CapturesTotal > 0)

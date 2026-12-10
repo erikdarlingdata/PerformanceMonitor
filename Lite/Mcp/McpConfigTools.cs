@@ -34,7 +34,7 @@ public sealed class McpConfigTools
             {
                 server = resolved.DisplayName,
                 /* #3541 A10: the connect-time capture this "current" configuration is as of. */
-                captured_at = rows[0].CaptureTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CaptureTime),
                 setting_count = rows.Count,
                 settings = rows.Select(r => new
                 {
@@ -112,7 +112,7 @@ public sealed class McpConfigTools
                 return JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
-                    captured_at = capturedAt.ToString("o"),
+                    captured_at = McpHelpers.FormatUtcInstant(capturedAt),
                     database_count = result.Count,
                     databases = result,
                     note = McpHelpers.DatabaseConfigFilterMissNote
@@ -122,7 +122,7 @@ public sealed class McpConfigTools
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = capturedAt.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(capturedAt),
                 database_count = result.Count,
                 databases = result
             }, McpHelpers.JsonOptions);
@@ -177,7 +177,7 @@ public sealed class McpConfigTools
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = capturedAt.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(capturedAt),
                 database_count = grouped.Count,
                 databases = grouped
             }, McpHelpers.JsonOptions);
@@ -261,7 +261,7 @@ public sealed class McpConfigTools
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = capturedAt.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(capturedAt),
                 note = QueryStoreSnapshotStaleness.Join(secondaryNote, staleNote),
                 database_count = result.Count,
                 databases = result
@@ -303,7 +303,7 @@ public sealed class McpConfigTools
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = rows[0].CaptureTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CaptureTime),
                 trace_flag_count = rows.Count,
                 trace_flags = rows.Select(r => new
                 {

@@ -533,7 +533,7 @@ public sealed class DarlingMcpDataTools
         {
             server = serverName,
             /* #3541 A10: the one stamp every latest-snapshot read publishes, under the one name. */
-            captured_at = stats.CollectionTime.ToString("o"),
+            captured_at = McpHelpers.FormatUtcInstant(stats.CollectionTime),
             total_physical_memory_mb = stats.TotalPhysicalMemoryMb,
             available_physical_memory_mb = stats.AvailablePhysicalMemoryMb,
             memory_utilization_pct = Math.Round(utilization, 1),
@@ -593,7 +593,7 @@ public sealed class DarlingMcpDataTools
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = snapshot.CapturedAt!.Value.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value),
                 clerks = result
             }, McpHelpers.JsonOptions);
         }
@@ -639,7 +639,7 @@ public sealed class DarlingMcpDataTools
                     {
                         return McpHelpers.StatusForDatabase(
                             "empty",
-                            $"The newest file I/O snapshot for {resolved.DisplayName} (captured_at {capturedAt.Value.ToString("o")}) holds no files{DarlingMcpBlockingTools.ForChosenDatabases(databases)}. "
+                            $"The newest file I/O snapshot for {resolved.DisplayName} (captured_at {McpHelpers.FormatUtcInstant(capturedAt.Value)}) holds no files{DarlingMcpBlockingTools.ForChosenDatabases(databases)}. "
                             + $"The {(databases.Names.Count == 1 ? "name" : "names")}"
                             + " must match a collected database exactly; omit database_name for every database.",
                             databases.Describe());
@@ -660,7 +660,7 @@ public sealed class DarlingMcpDataTools
             {
                 server = resolved.DisplayName,
                 database_name = databases.Describe(),
-                captured_at = snapshot.CapturedAt!.Value.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value),
                 files = result
             }, McpHelpers.JsonOptions);
         }
@@ -780,7 +780,7 @@ public sealed class DarlingMcpDataTools
                counter's name does not take its longer neighbours. The shared helper is Lite's twin's too. */
             var byCounter = McpHelpers.FilterByNameExactThenContains(snapshot.Rows, r => r.CounterName, counter_name);
             var filtered = McpHelpers.FilterByNameExactThenContains(byCounter, r => r.InstanceName, instance_name);
-            var capturedAt = snapshot.CapturedAt!.Value.ToString("o");
+            var capturedAt = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value);
 
             /* #8090: a filter that matches nothing answers a status word with the names the snapshot does hold, as the trend
                does for an unknown counter, instead of counters: [] with no word beside it. */
@@ -2139,7 +2139,7 @@ public sealed class DarlingMcpDataTools
                 connect_down_since = s.IsEnabled ? connectDownSince?.ToString("o") : null,
                 last_connect_error = s.IsEnabled && connectDownSince.HasValue ? s.LastConnectError : null,
                 read_only = s.ServerName.EndsWith(":RO", StringComparison.Ordinal),
-                last_collection = s.LastCollection?.ToString("o"),
+                last_collection = McpHelpers.FormatUtcInstant(s.LastCollection),
                 /* #6351: the other enabled registrations that last reported this machine's identity. Worked out at read, never stored. */
                 same_machine_as = s.SameMachineAs ?? Array.Empty<string>(),
                 /* #6402: the monthly cost the definition holds; 0 means none is set. Read the rest of the editable fields with get_server_settings. */
@@ -2518,7 +2518,7 @@ ORDER BY server_name";
                 rows_stored = r.RowsStored,
                 runs_with_rows = r.RunsWithRows,
                 productive_run_pct = Math.Round(r.ProductiveRunPercent, 1),
-                last_success = r.LastSuccessTime?.ToString("o"),
+                last_success = McpHelpers.FormatUtcInstant(r.LastSuccessTime),
                 last_error = r.LastError,
                 /* #3010: WHEN that error was, which the field never carried. `last_error` is a single slot
                    holding the newest ERROR/PERMISSIONS message in the window, and it was served with no
@@ -3070,7 +3070,7 @@ ORDER BY server_name";
             total_runs = r.TotalRuns,
             rows_stored = r.RowsStored,
             avg_duration_ms = Math.Round(r.AvgDurationMs, 0),
-            last_success = r.LastSuccessTime?.ToString("o"),
+            last_success = McpHelpers.FormatUtcInstant(r.LastSuccessTime),
         }
         /* #4938: a compact row exists to stay small, so two null keys on every one of ~40 rows would only make it
            bigger. A compact row carries the run time only when the collector has one, which is the row that needs it:
@@ -3083,7 +3083,7 @@ ORDER BY server_name";
             total_runs = r.TotalRuns,
             rows_stored = r.RowsStored,
             avg_duration_ms = Math.Round(r.AvgDurationMs, 0),
-            last_success = r.LastSuccessTime?.ToString("o"),
+            last_success = McpHelpers.FormatUtcInstant(r.LastSuccessTime),
             run_at = (string?)runTime.RunAt,
             next_run_utc = runTime.NextRunUtcText,
         };
@@ -3236,7 +3236,7 @@ ORDER BY server_name";
                named allowance; the web surface read none of its keys by that name, so the cut-over is
                clean - no alias, because the census is the contract and a second key for one instant is
                the drift it exists to refuse. */
-            captured_at = row.CollectionTime.ToString("o"),
+            captured_at = McpHelpers.FormatUtcInstant(row.CollectionTime),
             edition = row.Edition,
             engine_edition = row.EngineEdition,
             product_version = row.ProductVersion,
@@ -3588,7 +3588,7 @@ ORDER BY server_name";
             var result = rows.Select(r => new
             {
                 collector = r.CollectorName,
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 duration_ms = r.DurationMs is null ? (double?)null : Math.Round(r.DurationMs.Value, 0),
                 /*
                     The split matters more than the total. A collector slow because the monitored
@@ -3914,7 +3914,7 @@ ORDER BY server_name";
                    already parses one page's `runs` needs only this one extra field to parse the other. */
                 server_name = fr.ServerName,
                 collector = fr.Entry.CollectorName,
-                collection_time = fr.Entry.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(fr.Entry.CollectionTime),
                 duration_ms = fr.Entry.DurationMs is null ? (double?)null : Math.Round(fr.Entry.DurationMs.Value, 0),
                 sql_duration_ms = fr.Entry.SqlDurationMs is null ? (double?)null : Math.Round(fr.Entry.SqlDurationMs.Value, 0),
                 store_duration_ms = fr.Entry.StoreDurationMs is null ? (double?)null : Math.Round(fr.Entry.StoreDurationMs.Value, 0),

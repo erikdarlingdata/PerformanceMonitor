@@ -1393,7 +1393,7 @@ public sealed class McpPageContractLivePostgresTests
             Assert.All(whole.GetProperty("settings").EnumerateArray(), s => Assert.False(s.GetProperty("is_default").GetBoolean()));
             Assert.DoesNotContain("application_name", whole.GetRawText(), StringComparison.Ordinal);
             Assert.DoesNotContain("old_setting_", whole.GetRawText(), StringComparison.Ordinal);
-            Assert.Equal(newest.ToString("o"), whole.GetProperty("captured_at").GetString());
+            Assert.Equal(DateTime.SpecifyKind(newest, DateTimeKind.Utc).ToString("o"), whole.GetProperty("captured_at").GetString());
 
             /* Every setting: population 6, and the snapshot count does not move. */
             var allCut = JsonDocument.Parse(await DarlingMcpPgServerStateTools.GetPgServerConfig(postgres, ServerName, 5, include_defaults: true)).RootElement;

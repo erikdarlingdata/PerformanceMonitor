@@ -232,8 +232,8 @@ public sealed class DarlingMcpQueryHeatmapTools
                 metric_unit = DarlingQueryHeatmapReader.MetricUnit(parsedMetric),
                 database_name = databaseFilter.Describe(),
                 /* The window that was QUERIED, anchored or not — the caller reads the bins against it. */
-                window_start = start.ToString("o"),
-                window_end = end.ToString("o"),
+                window_start = McpHelpers.FormatUtcInstant(start),
+                window_end = McpHelpers.FormatUtcInstant(end),
                 bucket_minutes,
                 /* The same bin width the desktop viewer hardcodes, so the two surfaces cannot disagree
                    about the same server over the same window. */

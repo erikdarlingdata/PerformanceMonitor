@@ -71,7 +71,7 @@ public sealed class DarlingMcpHeadroomTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_headroom_projection"), Description(
-        "CPU, storage, SQL Server limit and maintenance window headroom over the coming weeks: the hourly CPU projection with its band, the CPU limit, and the queries multiplier at which the projected weekly peak reaches it, each data file's projected used size against its first limit, nearest first, the SQL Server and edition limits (worker threads, file and database sizes, cores, memory, identity columns), and the data growth at which each tagged maintenance job stops finishing inside its window. <<GUIDE>> " +
+        "PerfCast's projection read of CPU, storage, SQL Server limit and maintenance window headroom over the coming weeks: the hourly CPU projection with its band, the CPU limit, and the queries multiplier at which the projected weekly peak reaches it, each data file's projected used size against its first limit, nearest first, the SQL Server and edition limits (worker threads, file and database sizes, cores, memory, identity columns), and the data growth at which each tagged maintenance job stops finishing inside its window. <<GUIDE>> " +
         "A projection, not a forecast of plan changes: it assumes the workload keeps its weekly shape and scales only by the queries multiplier asked. " +
         "Reads cpu_utilization_stats minute samples, cpu_scheduler_stats CPU counts and perfmon_stats hourly Batch Requests/sec over lookback_days ending at as_of, never a monitored server. " +
         "An hour counts at 30 or more distinct sampled minutes, each placed by sample_time_utc (collection time on older rows), so a ring-buffer catch-up lands in the hours it sampled and Azure SQL Database 15 second rows count once per minute. Only rows collected before as_of are read (load from collections inside the window too), so an as_of replay reads no row collected later. A window off the hour has partial first and last hours of its own minutes only, counted alike. Each hour's CPU percent becomes cores used at that hour's CPU count (the last sampled before it ends, else the first), shown as a percent of today's (the last sampled before as_of, so a change after the last counted hour still sets it). Count changes are applied, listed in cpu.cpu_count_changes and stated in cpu.cpu_count_sentence, never read as workload changes. " +
@@ -192,29 +192,35 @@ public sealed class DarlingMcpHeadroomTools
             }
 
             var (resolved, windowEnd, read, projection) = computed;
-            var limits = await DarlingMcpHeadroomLimits.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, database_name, logger, cancellationToken);
+            /* #11212: the engine kind is the one thing the sections take from the limits read, so it is read first and the limits facts
+               read beside the sections. A kind read that fails leaves limits failed and the sections reading the kind themselves. */
+            var kind = await DarlingMcpHeadroomLimits.ReadKindAsync(postgres, resolved.ServerId, cancellationToken);
+            var engineKind = kind.Kind;
 
-            /* #11048: the sections after limits need nothing from each other, so they read together, each on its own pooled connection and
-               under its own deadline, armed when it starts. A section that throws cancels the others, and every one is awaited before the
-               call returns or throws. A store open a section stops waiting for (StoreReadDeadline) is left to its connection Timeout. */
+            /* #11048: the limits facts and the sections need nothing from each other, so they read together, each on its own pooled
+               connection, every section under its own deadline, armed when it starts. A section that throws cancels the others and the
+               limits read, and every one is awaited before the call returns or throws. A store open a section stops waiting for
+               (StoreReadDeadline) is left to its connection Timeout. At most 8 store connections are open at once for one call: one each
+               for limits, ceilings, resize, storage and maintenance, and three in plan_risk (its spills, plan and semaphore reads). */
             var boxed = BoxedSqlServer(read);
             var tenantStorage = tenants?.Result?.Storage;
             using var together = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var sectionsToken = together.Token;
             var sources = new SectionSources();
-            // #10677: the ceilings take the engine kind the limits read found, and the CPU counts the projection converted its hours at.
+            var limitsTask = DarlingMcpHeadroomLimits.ReadFactsAsync(kind, postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, database_name, logger, sectionsToken);
+            // #10677: the ceilings take the engine kind read above, and the CPU counts the projection converted its hours at.
             var ceilingsTask = TogetherAsync(together, sources, "ceilings", () => DarlingMcpHeadroomCeilings.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, lookahead_days, projection, DarlingMcpHeadroomCeilings.ReadSeconds, logger, sectionsToken, read.EngineEdition, resolved.ServerName,
-                limits.EngineKind, computed.Request.CpuCounts, replay: !string.IsNullOrWhiteSpace(as_of)));
+                engineKind, computed.Request.CpuCounts, replay: !string.IsNullOrWhiteSpace(as_of)));
             /* #10534: the resize section reuses the live projection: nothing the adapter reads is removed by a quiet answer, so a quiet
                server still gets it. A tripped #10531 guardrail, read with the projection, makes it low confidence as it makes the CPU answer.
-               #11048: it takes the engine kind the limits read found. */
+               #11048: it takes the engine kind read above. */
             var resizeTask = TogetherAsync(together, sources, "resize", () => DarlingMcpHeadroomResizeSection.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, DarlingMcpHeadroomResizeSection.ReadSeconds, logger, sectionsToken,
-                guardrailTripped: computed.Guardrail?.Tripped == true, knownEngineKind: limits.EngineKind));
+                guardrailTripped: computed.Guardrail?.Tripped == true, knownEngineKind: engineKind));
             /* #10535: the plan risks of the top queries by CPU under data growth, read on every answer (quiet servers included) under the
-               section's own deadline, with the engine kind the limits read found. #11048: its ranking takes the hours the CPU read found
-               holding a CPU sample over the same window, so the call scans the raw CPU rows once. */
+               section's own deadline, with the engine kind read above. #11048: its ranking takes the hours the CPU read found holding a
+               CPU sample over the same window, so the call scans the raw CPU rows once. */
             var planRiskTask = TogetherAsync(together, sources, "plan_risk", () => DarlingMcpHeadroomPlanRisk.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, "get_headroom_projection", windowEnd, lookback_days,
-                DarlingMcpHeadroomPlanRisk.ReadSeconds, logger, sectionsToken, limits.EngineKind, read.CpuHours.Select(h => h.HourUtc).ToList()));
+                DarlingMcpHeadroomPlanRisk.ReadSeconds, logger, sectionsToken, engineKind, read.CpuHours.Select(h => h.HourUtc).ToList(), lineBesidePlans: true));
             /* #10525: the storage section, read after the CPU projection so a storage failure never costs the CPU answer. */
             var storageTask = TogetherAsync(together, sources, "storage", () => StorageProjectAsync(postgres, resolved.ServerId, DarlingMcpHeadroomTenants.StorageDatabaseName(database_name, tenantStorage), windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, sectionsToken,
                 DarlingMcpHeadroomTenants.Addition(tenantStorage), DarlingMcpHeadroomTenants.UpperAddition(tenantStorage),
@@ -222,13 +228,14 @@ public sealed class DarlingMcpHeadroomTools
             var maintenanceTask = TogetherAsync(together, sources, "maintenance", () => DarlingMcpHeadroomMaintenance.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, logger, sectionsToken));
             try
             {
-                await AllSectionsAsync(cancellationToken, ceilingsTask, resizeTask, planRiskTask, storageTask, maintenanceTask);
+                await AllSectionsAsync(cancellationToken, ceilingsTask, resizeTask, planRiskTask, storageTask, maintenanceTask, limitsTask);
             }
             finally
             {
                 // #11137: every section has ended here (AllSectionsAsync waits for each first), so each has added its note.
                 sources.NoteSlowest();
             }
+            var limits = await limitsTask;
             var ceilingsSection = await ceilingsTask;
             var ceilingsNode = ceilingsSection.Node;
             var resizeSection = await resizeTask;

@@ -70,7 +70,7 @@ public sealed class McpBlockingTools
 
             var result = page.Select(r => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 deadlock_time = r.DeadlockTime?.ToString("o"),
                 database_name = r.DatabaseName,
                 victim_process_id = r.VictimProcessId,
@@ -191,7 +191,7 @@ public sealed class McpBlockingTools
                 string? filtered = full_graph ? r.DeadlockGraphXml : McpPlanTools.FilterStoredPlan(r.DeadlockGraphXml, DeadlockGraphPreviewLength);
                 return new
                 {
-                    collection_time = r.CollectionTime.ToString("o"),
+                    collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                     deadlock_time = r.DeadlockTime?.ToString("o"),
                     victim_process_id = r.VictimProcessId,
                     deadlock_graph_xml = full_graph ? filtered : McpHelpers.Truncate(filtered, DeadlockGraphPreviewLength),
@@ -823,8 +823,8 @@ public sealed class McpBlockingTools
             {
                 collector = c.CollectorName,
                 runs = c.Runs,
-                first_run_at = c.FirstRunAt?.ToString("o"),
-                last_run_at = c.LastRunAt?.ToString("o"),
+                first_run_at = McpHelpers.FormatUtcInstant(c.FirstRunAt),
+                last_run_at = McpHelpers.FormatUtcInstant(c.LastRunAt),
             }),
         };
 

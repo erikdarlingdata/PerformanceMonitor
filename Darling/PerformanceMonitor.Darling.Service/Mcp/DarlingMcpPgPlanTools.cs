@@ -169,7 +169,7 @@ public sealed class DarlingMcpPgPlanTools
             var newestReading = rows.Max(r => r.CaptureTime);
             var stamp = new
             {
-                captured_at = newestReading.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(newestReading),
                 age_seconds = LatestSnapshotStamp.AgeSeconds(newestReading, windowEnd),
             };
             return BuildReadinessJson(resolved.DisplayName, hours_back, rows, limit, stamp.captured_at, stamp.age_seconds);
