@@ -198,6 +198,30 @@ FROM ({source}) s";
             using var readLock = _duckDb!.AcquireReadLock();
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(TestContext.Current.CancellationToken);
+            var variants = new[] { false, true }.ToDictionary(v => v, v => new List<long>());
+            for (var rep = 0; rep < 4; rep++)
+            {
+                foreach (var structMax in new[] { false, true })
+                {
+                    var variantSql = LocalDataService.SwapArchiveView(
+                        LocalDataService.RegressionsSql("", 4, "", "168", "168", "FALSE", "CAST($5 AS INTEGER)", structMax), "query_store_stats", "v_query_store_stats");
+                    var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                    using var cmd = connection.CreateCommand();
+                    cmd.CommandText = variantSql;
+                    cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = start });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = end });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = baselineStart });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = 31 });
+                    using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken);
+                    var n = 0;
+                    while (await reader.ReadAsync(TestContext.Current.CancellationToken)) n++;
+                    variants[structMax].Add((long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                }
+            }
+            foreach (var (structMax, times) in variants)
+                report.AppendLine($"statement {(structMax ? "struct max" : "window    ")} ms per run: {string.Join(", ", times)}");
+
             await ExecuteAsync(connection, "PRAGMA enable_profiling = 'json'");
             await ExecuteAsync(connection, $"PRAGMA profiling_output = '{profilePath}'");
             using (var cmd = connection.CreateCommand())
