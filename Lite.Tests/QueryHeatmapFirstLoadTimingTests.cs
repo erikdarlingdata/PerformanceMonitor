@@ -156,13 +156,13 @@ CROSS JOIN generate_series(0, $5::BIGINT - 1) AS h(k)";
                 _seed.Flush();
             }
 
-            var holding = new System.Threading.ManualResetEventSlim();
+            var holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             double holdMs = 0;
             var holder = Task.Run(() =>
             {
                 using var writeLock = _duckDb.AcquireWriteLock();
                 var sw = Stopwatch.StartNew();
-                holding.Set();
+                holding.SetResult();
                 using var conn = _duckDb.CreateConnection();
                 conn.Open();
                 using var cmd = conn.CreateCommand();
@@ -170,7 +170,7 @@ CROSS JOIN generate_series(0, $5::BIGINT - 1) AS h(k)";
                 cmd.ExecuteNonQuery();
                 holdMs = sw.Elapsed.TotalMilliseconds;
             });
-            holding.Wait();
+            await holding.Task;
             var waited = Stopwatch.StartNew();
             await service.ReadRunningJobsAsync(ServerId);
             var loadMs = waited.Elapsed.TotalMilliseconds;
