@@ -1298,8 +1298,8 @@ public class ScheduleManager
     }
 
     /// <summary>
-    /// #11263: why a Look back can't be honored, or null when it can. The editor's column is named Look back (days),
-    /// so the refusal says Look back too, not the retention the column no longer deletes by. A Look back under a day
+    /// #11263: why a Look back can't be honored, or null when it can. The editor's column is named Look back (days)
+    /// and deletes nothing, so the refusal names Look back. A Look back under a day
     /// is refused. The editor shows this message before saving.
     /// </summary>
     internal static string? LookBackError(string collectorName, int lookBackDays)
