@@ -536,7 +536,7 @@ public sealed class WebTimeRangeTests
     private static void AssertClearedBoxReason(JsonElement c, string reason)
     {
         Assert.Equal("status", c.GetProperty("role").GetString());
-        Assert.Equal(JsonValueKind.Null, c.GetProperty("opened").GetProperty("applyTitle").ValueKind);
+        Assert.Equal(string.Empty, c.GetProperty("opened").GetProperty("applyTitle").GetString());
 
         var cleared = c.GetProperty("cleared");
         Assert.Equal(reason, cleared.GetProperty("preview").GetString());
