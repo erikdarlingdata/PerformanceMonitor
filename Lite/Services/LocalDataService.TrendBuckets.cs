@@ -38,8 +38,8 @@ namespace PerformanceMonitorLite.Services;
  * where PostgreSQL has date_bin, both on TrendBuckets.OriginSql so a width that does not divide a day still
  * bins the same rows the same way on both SKUs. The rules are the same: counts summed, rates and ratios
  * recomputed from the bucket's sums (never averaged averages), levels averaged (never summed), the worst single
- * collection kept as the peak, every point stamped at its bucket's start and the first at the window's start —
- * except CPU, whose points sit on the samples' own clock on both SKUs.
+ * collection kept as the peak, every point stamped at its bucket's start and the first at the window's start
+ * (CPU too, since #11218).
  */
 public partial class LocalDataService
 {
@@ -579,8 +579,9 @@ ORDER BY 1";
     /// points come back in instant order. The busiest sample's SQL and total CPU ride beside the averages. A NULL SQL reading counts as 0,
     /// as that read always read it. A NULL other-process reading (SQL Server on Linux before 2025 CU1, #7682) is not
     /// 0: it leaves the sample out of the other, total, idle and peak-total figures, so a bucket whose samples all
-    /// lack it returns null for them and a mixed bucket averages only the samples that have it. Stamped at each bucket's start, unclamped, as Darling's twin
-    /// (<c>DarlingDataReader.CpuUtilizationBucketedSql</c>, which buckets on the instant too) is.
+    /// lack it returns null for them and a mixed bucket averages only the samples that have it. Stamped at each bucket's start, the first clamped to the window's start (#11218) as Darling's twin
+    /// (<c>DarlingDataReader.CpuUtilizationBucketedSql</c>, which buckets on the instant too) is: a UTC-arm bucket to $2, a server-local-arm one to $4,
+    /// the same two clamps <see cref="CpuUtilizationTrendSqlFor"/> makes.
     /// </summary>
     internal async Task<List<CpuBucketPoint>> GetCpuBucketsAsync(int serverId, int hoursBack, DateTime asOfUtc, ServerClock serverClock, int bucketMinutes)
     {
@@ -597,8 +598,8 @@ ORDER BY 1";
         command.CommandText = $@"
 SELECT
     CASE WHEN sample_time_utc IS NULL
-         THEN time_bucket(to_minutes(CAST($6 AS INTEGER)), sample_time, {TrendBuckets.OriginSql})
-         ELSE time_bucket(to_minutes(CAST($6 AS INTEGER)), sample_time_utc, {TrendBuckets.OriginSql})
+         THEN GREATEST(time_bucket(to_minutes(CAST($6 AS INTEGER)), sample_time, {TrendBuckets.OriginSql}), $4)
+         ELSE GREATEST(time_bucket(to_minutes(CAST($6 AS INTEGER)), sample_time_utc, {TrendBuckets.OriginSql}), $2)
     END AS bucket_start,
     AVG(COALESCE(sqlserver_cpu_utilization, 0)) AS sql_server_cpu,
     AVG(other_process_cpu_utilization) AS other_process_cpu,

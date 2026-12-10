@@ -384,7 +384,7 @@ internal static class TrendPayloads
     /// <summary>
     /// <c>get_cpu_utilization</c>'s data envelope (#3960), both SKUs. The percentages are the bucket's averages,
     /// rounded to whole percents as they always were; the peaks keep the busiest sample, so a one-minute spike
-    /// survives a ten-minute bucket. A point sits on its samples' own clock, not clamped to the window's start.
+    /// survives a ten-minute bucket. A point sits on its samples' own clock, and the first is stamped at the window's start (#11218).
     /// </summary>
     public static string CpuUtilization(
         string serverName, int hoursBack, IReadOnlyList<CpuBucketPoint> points, int bucketMinutes, bool requested, int autoBudget)
@@ -395,7 +395,7 @@ internal static class TrendPayloads
             ["hours_back"] = hoursBack,
             ["bucket"] = TrendBuckets.Word(bucketMinutes),
             ["bucket_minutes"] = bucketMinutes,
-            ["aggregate_note"] = TrendBuckets.LevelNote(bucketMinutes, requested, autoBudget, firstAtWindowStart: false),
+            ["aggregate_note"] = TrendBuckets.LevelNote(bucketMinutes, requested, autoBudget),
             ["note"] = CpuCadenceNote,
             ["samples"] = points.Select(p => new
             {

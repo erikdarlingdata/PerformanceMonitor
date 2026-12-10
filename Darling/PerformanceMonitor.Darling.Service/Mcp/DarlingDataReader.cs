@@ -382,13 +382,14 @@ internal static partial class DarlingDataReader
     /// CPU beside the averages and the sample count. A NULL SQL reading counts as 0, as the per-sample reader always read
     /// it. A NULL other-process reading (#7682: SQL Server on Linux before 2025 CU1 cannot report host CPU) is NOT 0: the other, total, idle and
     /// peak-total figures average or take the maximum over the rows that have one, so a bucket with none returns NULL for all four and a bucket
-    /// that mixes both keeps what it can measure. Each point is stamped at its bucket's start and NOT clamped to the window's: the window is on
-    /// collection_time, and a collection can carry samples from before it, which the per-minute points always showed
-    /// at their own minute. $1 server_id, $2/$3 window (naive UTC), $4 the bucket width in minutes.
+    /// that mixes both keeps what it can measure. Each point is stamped at its bucket's start, the first clamped to the window's start (#11218): a
+    /// window that opens inside a bucket stamps that bucket at the window's start, the rule every other bucketed trend read uses
+    /// (<c>GREATEST(date_bin(...), $2)</c>). The window is on collection_time and a collection can carry samples from before it, which
+    /// join that first point. $1 server_id, $2/$3 window (naive UTC), $4 the bucket width in minutes.
     /// </summary>
     public const string CpuUtilizationBucketedSql = $"""
         SELECT
-            date_bin(CAST($4 AS integer) * INTERVAL '1 minute', sample_time, {TrendBucketSql.OriginSql}) AS bucket_start,
+            GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', sample_time, {TrendBucketSql.OriginSql}), $2) AS bucket_start,
             AVG(COALESCE(sqlserver_cpu_utilization, 0)) AS sql_server_cpu,
             AVG(other_process_cpu_utilization) AS other_process_cpu,
             AVG(COALESCE(sqlserver_cpu_utilization, 0) + other_process_cpu_utilization) AS total_cpu,
