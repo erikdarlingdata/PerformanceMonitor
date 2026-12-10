@@ -53,7 +53,7 @@ public sealed class DarlingMcpDefaultTraceTools
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetDefaultTraceEvents(postgres, server_name, hours_back, limit, DatabaseFilter.One(database_name), as_of, logger, cancellationToken, McpResponseBudget.DefaultBytes);
+        GetDefaultTraceEventsCore(postgres, server_name, hours_back, limit, DatabaseFilter.One(database_name), as_of, logger, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
     /// The same read over a SET of databases (#5245). The MCP tool passes <c>DatabaseFilter.One(database_name)</c> (blank is every
@@ -61,10 +61,10 @@ public sealed class DarlingMcpDefaultTraceTools
     /// <c>total_events</c> are the chosen databases' events. An empty answer under a filter says " for the database X" or " for the
     /// chosen databases" (<see cref="DarlingMcpBlockingTools.ForChosenDatabases"/>, the sentence Lite's twin builds): it is no verdict
     /// on a database the read did not look at, and the not_collected answer stays the server's own. Every answer shape echoes
-    /// <c>database_name</c> (the name for one database, "the chosen databases" for two or more, null for all). <paramref name="responseByteBudget"/>
-    /// (#11243) is the MCP tool's reply budget: null, as the web route passes it, keeps every event up to the limit.
+    /// <c>database_name</c> (the name for one database, "the chosen databases" for two or more, null for all). This overload, which
+    /// the web route calls, keeps every event up to the limit: only the MCP tool holds its reply to the response budget (#11243).
     /// </summary>
-    internal static async Task<string> GetDefaultTraceEvents(
+    internal static Task<string> GetDefaultTraceEvents(
         NpgsqlDataSource postgres,
         string? server_name,
         int hours_back,
@@ -72,8 +72,19 @@ public sealed class DarlingMcpDefaultTraceTools
         DatabaseFilter databases,
         string? as_of,
         ILogger? logger = null,
-        CancellationToken cancellationToken = default,
-        int? responseByteBudget = null)
+        CancellationToken cancellationToken = default) =>
+        GetDefaultTraceEventsCore(postgres, server_name, hours_back, limit, databases, as_of, logger, responseByteBudget: null, cancellationToken);
+
+    private static async Task<string> GetDefaultTraceEventsCore(
+        NpgsqlDataSource postgres,
+        string? server_name,
+        int hours_back,
+        int limit,
+        DatabaseFilter databases,
+        string? as_of,
+        ILogger? logger,
+        int? responseByteBudget,
+        CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;

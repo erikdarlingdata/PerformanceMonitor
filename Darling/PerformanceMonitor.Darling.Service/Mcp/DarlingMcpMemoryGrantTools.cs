@@ -341,7 +341,7 @@ public sealed class DarlingMcpMemoryGrantTools
         var limitError = McpHelpers.ValidateTop(limit);
         return limitError != null
             ? Task.FromResult(limitError)
-            : GetMemoryPressureEventsCore(postgres, server_name, hours_back, limit, as_of, logger, cancellationToken, McpResponseBudget.DefaultBytes);
+            : GetMemoryPressureEventsCore(postgres, server_name, hours_back, limit, as_of, logger, McpResponseBudget.DefaultBytes, cancellationToken);
     }
 
     /// <summary>The default page of get_memory_pressure_events (#7516): a server under pressure writes thousands of samples a day.</summary>
@@ -353,12 +353,12 @@ public sealed class DarlingMcpMemoryGrantTools
     /// </summary>
     internal static Task<string> GetMemoryPressureEventsUncapped(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, ILogger? logger, CancellationToken cancellationToken) =>
-        GetMemoryPressureEventsCore(postgres, server_name, hours_back, null, as_of, logger, cancellationToken, responseByteBudget: null);
+        GetMemoryPressureEventsCore(postgres, server_name, hours_back, null, as_of, logger, responseByteBudget: null, cancellationToken);
 
     /* #11243: responseByteBudget is the MCP tool's reply budget. The web mirror passes null and keeps every event its chart counts. */
     private static async Task<string> GetMemoryPressureEventsCore(
-        NpgsqlDataSource postgres, string? server_name, int hours_back, int? limit, string? as_of, ILogger? logger, CancellationToken cancellationToken,
-        int? responseByteBudget)
+        NpgsqlDataSource postgres, string? server_name, int hours_back, int? limit, string? as_of, ILogger? logger, int? responseByteBudget,
+        CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
