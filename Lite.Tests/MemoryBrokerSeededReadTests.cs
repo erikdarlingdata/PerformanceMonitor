@@ -12,6 +12,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
@@ -41,13 +42,16 @@ public sealed class MemoryBrokerSeededReadTests : IClassFixture<SharedDuckDbFixt
     private static string LoadFixture(string name) =>
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "SystemHealth", name));
 
+    /// <summary>The broker fixture in the one-line shape SQL Server writes, which is what the plain-event path reads.</summary>
+    private static string OneLine(string xml) => Regex.Replace(xml.Trim(), @">\s+<", "><");
+
     /// <summary>
     /// Seeds <paramref name="brokerEvents"/> broker events over the last week (a SHRINK every <paramref name="shrinkEvery"/>th, GROW and STABLE
     /// for the rest) and <paramref name="otherEvents"/> events of other kinds, all with distinct XML.
     /// </summary>
-    private async Task SeedWeekAsync(int brokerEvents, int shrinkEvery, int otherEvents)
+    private async Task SeedWeekAsync(int brokerEvents, int shrinkEvery, int otherEvents, string? brokerXml = null)
     {
-        var broker = LoadFixture("memory_broker.xml");
+        var broker = brokerXml ?? LoadFixture("memory_broker.xml");
         var waitInfo = LoadFixture("wait_info.xml");
         var error = LoadFixture("error_reported.xml");
 
@@ -85,11 +89,118 @@ FROM range(1, $4 + 1) AS t(i)",
             ServerId, SystemHealthParser.WaitInfoEvent, SystemHealthParser.ErrorReportedEvent, otherEvents, weekSeconds, waitInfo, error);
     }
 
+    /// <summary>What the read answered before #11244: shred every event, count them all, keep the SHRINK ones.</summary>
+    private async Task<(List<MemoryBrokerRecord> Significant, SortedDictionary<string, int> Counts, int Raw)> ShredEveryEventAsync()
+    {
+        var xmls = new List<string>();
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT event_xml FROM system_health_events WHERE event_type = $1 ORDER BY event_time DESC";
+        cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
+        using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+            xmls.Add(reader.GetString(0));
+
+        var records = xmls.Select(SystemHealthParser.ParseMemoryBroker).Where(r => r != null).Select(r => r!).ToList();
+        return (records.Where(SystemHealthSignificance.IsSignificant).ToList(), SystemHealthSignificance.CountBrokerNotifications(records), xmls.Count);
+    }
+
+    /// <summary>
+    /// #11244: a week of mixed system_health rows with a few SHRINK among many STABLE and GROW broker events. The read answers the rows and
+    /// the counts that shredding every event answers, and it shreds only the events that can be shown.
+    /// </summary>
+    [Fact]
+    public async Task WeekOfMixedEvents_AnswersWhatShreddingEveryEventAnswers_ShreddingOnlyTheShrinks_11244()
+    {
+        await SeedWeekAsync(brokerEvents: 3000, shrinkEvery: 100, otherEvents: 3000, brokerXml: OneLine(LoadFixture("memory_broker.xml")));
+        var reference = await ShredEveryEventAsync();
+        Assert.Equal(30, reference.Significant.Count);
+
+        var service = new LocalDataService(_duckDb);
+        var shredded = 0;
+        var (rows, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 168, shred: xml =>
+        {
+            shredded++;
+            return SystemHealthParser.ParseMemoryBroker(xml);
+        });
+
+        Assert.Equal(reference.Raw, raw);
+        Assert.Equal(reference.Counts.ToDictionary(kv => kv.Key, kv => kv.Value), counts.ToDictionary(kv => kv.Key, kv => kv.Value));
+        Assert.Equal(reference.Significant.Select(r => (r.EventTime, r.BrokerId, r.Notification)), rows.Select(r => (r.EventTime, r.BrokerId, r.Notification)));
+
+        /* Only the 30 SHRINK events are shredded: the 2970 STABLE and GROW events are counted from their notification. */
+        Assert.Equal(30, shredded);
+    }
+
+    /// <summary>
+    /// #11244: the same answer for the broker events a plain read cannot take at their word: the fixture's own indented shape, a SHRINK spelled
+    /// with a reference or a CDATA section, an event with no notification, and one that does not shred at all.
+    /// </summary>
+    [Fact]
+    public async Task OddBrokerEvents_AnswerWhatShreddingEveryEventAnswers_11244()
+    {
+        var oneLine = OneLine(LoadFixture("memory_broker.xml"));
+        var odd = new List<string>
+        {
+            LoadFixture("memory_broker.xml"),
+            oneLine,
+            oneLine.Replace(">STABLE<", ">SHRINK<", StringComparison.Ordinal),
+            oneLine.Replace(">STABLE<", ">GROW<", StringComparison.Ordinal),
+            oneLine.Replace(">STABLE<", ">SHRINK <", StringComparison.Ordinal),
+            oneLine.Replace(">STABLE<", ">&#83;HRINK<", StringComparison.Ordinal),
+            oneLine.Replace(">STABLE<", "><![CDATA[SHRINK]]><", StringComparison.Ordinal),
+            oneLine.Replace(">STABLE<", ">SH<!-- c -->RINK<", StringComparison.Ordinal),
+            oneLine.Replace(">STABLE<", ">STABL&#69;<", StringComparison.Ordinal),
+            oneLine.Replace(">STABLE<", "><", StringComparison.Ordinal),
+            oneLine.Replace("<value>STABLE</value>", "<value/>", StringComparison.Ordinal),
+            oneLine.Replace(">STABLE<", ">STABLE\r\nGROW<", StringComparison.Ordinal),
+            oneLine.Replace(">STABLE<", ">STABLEé<", StringComparison.Ordinal),
+            oneLine.Replace("<data name=\"notification\"><value>STABLE</value></data>", "", StringComparison.Ordinal),
+            oneLine.Replace("<data name=\"broker\">", "<data name=\"notification\"><value>GROW</value></data><data name=\"broker\">", StringComparison.Ordinal),
+            oneLine.Replace("</event>", "", StringComparison.Ordinal),
+            oneLine.Replace("</event>", "<data name=\"notification\"><value>SHRINK</value></data></event>", StringComparison.Ordinal),
+            "  " + oneLine,
+            oneLine + "\n",
+            "<?xml version=\"1.0\"?>" + oneLine,
+            "<events>" + oneLine + "</events>",
+            "not xml",
+        };
+
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync();
+            for (var i = 0; i < odd.Count; i++)
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = @"
+INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
+VALUES ($1, now()::TIMESTAMP, $2, 'TestSrv', now()::TIMESTAMP - to_minutes($3), $4, $5)";
+                cmd.Parameters.Add(new DuckDBParameter { Value = (long)i + 1 });
+                cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
+                cmd.Parameters.Add(new DuckDBParameter { Value = (long)i + 1 });
+                cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
+                cmd.Parameters.Add(new DuckDBParameter { Value = odd[i] });
+                await cmd.ExecuteNonQueryAsync();
+            }
+        }
+
+        var reference = await ShredEveryEventAsync();
+        var service = new LocalDataService(_duckDb);
+        var (rows, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 24);
+
+        Assert.Equal(reference.Raw, raw);
+        Assert.Equal(reference.Counts.ToDictionary(kv => kv.Key, kv => kv.Value), counts.ToDictionary(kv => kv.Key, kv => kv.Value));
+        Assert.Equal(reference.Significant.Select(r => (r.EventTime, r.Notification)), rows.Select(r => (r.EventTime, r.Notification)));
+    }
+
     [Fact]
     public async Task Measure_11244()
     {
         var sb = new StringBuilder();
-        await SeedWeekAsync(brokerEvents: 120_000, shrinkEvery: 400, otherEvents: 120_000);
+        await SeedWeekAsync(brokerEvents: 120_000, shrinkEvery: 400, otherEvents: 120_000, brokerXml: OneLine(LoadFixture("memory_broker.xml")));
         var service = new LocalDataService(_duckDb);
 
         for (var run = 0; run < 3; run++)
@@ -97,56 +208,6 @@ FROM range(1, $4 + 1) AS t(i)",
             var sw = Stopwatch.StartNew();
             var (rows, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 168);
             sb.AppendLine($"run {run}: {sw.ElapsedMilliseconds} ms rows={rows.Count} raw={raw} counts={string.Join(",", counts.Select(kv => kv.Key + "=" + kv.Value))}");
-        }
-
-        using (var readLock = _duckDb.AcquireReadLock())
-        using (var connection = _duckDb.CreateConnection())
-        {
-            await connection.OpenAsync();
-            var where = "server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL";
-            var sql = "SELECT event_xml FROM " + StoredEventCopies.SystemHealthEvents(where) + " AS ev ORDER BY event_time DESC";
-            var sw = Stopwatch.StartNew();
-            using (var cmd = connection.CreateCommand())
-            {
-                cmd.CommandText = sql;
-                cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
-                cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddHours(-168) });
-                cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow });
-                cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
-                var n = 0;
-                using var reader = await cmd.ExecuteReaderAsync();
-                while (await reader.ReadAsync()) { reader.GetString(0); n++; }
-                sb.AppendLine($"statement only: {sw.ElapsedMilliseconds} ms rows={n}");
-            }
-
-            var xml = new List<string>();
-            using (var cmd = connection.CreateCommand())
-            {
-                cmd.CommandText = sql;
-                cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
-                cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddHours(-168) });
-                cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow });
-                cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
-                using var reader = await cmd.ExecuteReaderAsync();
-                while (await reader.ReadAsync()) xml.Add(reader.GetString(0));
-            }
-            sw.Restart();
-            var parsed = 0;
-            foreach (var x in xml) if (SystemHealthParser.ParseMemoryBroker(x) != null) parsed++;
-            sb.AppendLine($"shred only: {sw.ElapsedMilliseconds} ms parsed={parsed}");
-
-            using (var cmd = connection.CreateCommand())
-            {
-                cmd.CommandText = "EXPLAIN ANALYZE " + sql;
-                cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
-                cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddHours(-168) });
-                cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow });
-                cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
-                using var reader = await cmd.ExecuteReaderAsync();
-                while (await reader.ReadAsync())
-                    for (var i = 0; i < reader.FieldCount; i++)
-                        sb.AppendLine(reader.GetValue(i)?.ToString());
-            }
         }
 
         File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "mb_report_11244.txt"), sb.ToString());

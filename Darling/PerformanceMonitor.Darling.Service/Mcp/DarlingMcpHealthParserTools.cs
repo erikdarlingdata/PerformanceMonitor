@@ -631,11 +631,17 @@ public sealed class DarlingMcpHealthParserTools
             /* #7466: every broker event of the window is kept so the reply can count them by notification value before the
                gate drops the STABLE and GROW ones. */
             var all = new List<MemoryBrokerRecord>();
+            /* #11244: a STABLE or GROW event is counted and dropped by the gate, so it is not shredded (ShredBrokerForCounting): the counts and the
+               SHRINK rows are those of shredding every event, and the shred was most of what a week's read cost. */
+            var shredded = 0;
+            var collected = System.Diagnostics.Stopwatch.StartNew();
             var c = await CollectAsync(postgres, server_name, hours_back, limit, as_of,
                 SystemHealthParser.MemoryBrokerEvent,
-                xml => One(SystemHealthParser.ParseMemoryBroker(xml)),
+                xml => One(SystemHealthSignificance.ShredBrokerForCounting(xml, x => { shredded++; return SystemHealthParser.ParseMemoryBroker(x); })),
                 r => { all.Add(r); return SystemHealthSignificance.IsSignificant(r); }, cancellationToken);
             if (c.EarlyReturn != null) return c.EarlyReturn;
+            logger?.LogInformation("get_health_parser_memory_broker server={Server} hours_back={HoursBack} read_and_shred_ms={Ms} rows_read={RowsRead} shredded={Shredded} rows_returned={RowsReturned}",
+                c.ServerName, hours_back, collected.ElapsedMilliseconds, c.RawEventCount, shredded, c.Rows.Count);
             var notificationCounts = SystemHealthSignificance.CountBrokerNotifications(all);
             c = c with { NotificationCounts = notificationCounts };
             if (c.Rows.Count == 0)
