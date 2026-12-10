@@ -7,9 +7,11 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Text;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -102,8 +104,6 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
         await _duckDb.CreateArchiveViewsAsync();
         var files = Directory.GetFiles(_archiveDir, "*_query_store_stats*.parquet");
         report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"archive: {files.Length} query_store_stats files, {files.Sum(f => new FileInfo(f).Length) / 1024 / 1024} MB"));
-        foreach (var f in files.OrderBy(f => f))
-            report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"  {Path.GetFileName(f)} {new FileInfo(f).Length / 1024 / 1024} MB"));
     }
 
     private const int PlanPool = 15_000;
@@ -115,7 +115,7 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
         await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
-    /// <summary>The seed statement. Plans from the last two days run slower for one plan in fifty, so the window holds regressions.</summary>
+    /// <summary>The seed statement. Every plan of one query in 250 (twenty queries over the five databases) runs slower in the last two days, so the window holds about twenty regressions, as a busy server's read returns.</summary>
     private static string InsertSql(int d, int days, int serverId, string source) => $@"INSERT INTO query_store_stats
     (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
      first_execution_time, last_execution_time, interval_end_time_utc, runtime_stats_interval_id, query_text, query_hash,
@@ -126,8 +126,8 @@ SELECT CAST({d} AS BIGINT) * 1000000000 + c * 100000 + r, ts, {serverId}, '{Serv
        CAST(epoch(date_trunc('hour', ts)) // 3600 AS BIGINT),
        'SELECT o.OrderId, o.Total FROM dbo.Orders AS o JOIN dbo.Customers AS cu ON cu.CustomerId = o.CustomerId WHERE o.Region = @r AND o.Q = ' || ((p // 5) // 3 + 1) || ' /* ' || repeat('x', 120) || ' */',
        '0xQH' || (p % 5) || '_' || ((p // 5) // 3 + 1),
-       20 + ((r * 7) % 200) * (1 + c % 4), 1000 + (p * 31) % 900 + CASE WHEN p % 50 = 0 AND {d} >= {days - 2} THEN 4000 ELSE 0 END,
-       2000 + (p * 37) % 3000 + CASE WHEN p % 50 = 0 AND {d} >= {days - 2} THEN 9000 ELSE 0 END, 100 + (p % 40),
+       20 + ((r * 7) % 200) * (1 + c % 4), 1000 + (p * 31) % 900 + CASE WHEN ((p // 5) // 3) % 250 = 0 AND {d} >= {days - 2} THEN 4000 ELSE 0 END,
+       2000 + (p * 37) % 3000 + CASE WHEN ((p // 5) // 3) % 250 = 0 AND {d} >= {days - 2} THEN 9000 ELSE 0 END, 100 + (p % 40),
        '0xPLAN' || p, false, 0
 FROM ({source}) s";
 
@@ -173,36 +173,62 @@ FROM ({source}) s";
             report.AppendLine($"phases {call}: rows {rows.Count}, {phases.Describe(phases.Total)}");
         }
 
-        /* The statement under EXPLAIN ANALYZE, as the read builds it over the archive view. */
+        /* The statement as the read builds it over the archive view, profiled: one line per operator, the slowest first. */
         {
             var end = DateTime.UtcNow;
             var start = end.AddHours(-hoursBack);
             var baselineStart = start.AddDays(-LocalDataService.BaselineLookbackDays);
             var sql = LocalDataService.RegressionsSql("", 4, "", "168", "168", "FALSE", "CAST($5 AS INTEGER)");
             sql = LocalDataService.SwapArchiveView(sql, "query_store_stats", "v_query_store_stats");
+            var profilePath = Path.Combine(_tempDir, "profile.json").Replace('\', '/');
             using var readLock = _duckDb!.AcquireReadLock();
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(TestContext.Current.CancellationToken);
-            foreach (var call in new[] { "first", "repeat" })
+            await ExecuteAsync(connection, "PRAGMA enable_profiling = 'json'");
+            await ExecuteAsync(connection, $"PRAGMA profiling_output = '{profilePath}'");
+            using (var cmd = connection.CreateCommand())
             {
-                using var cmd = connection.CreateCommand();
-                cmd.CommandText = "EXPLAIN ANALYZE " + sql;
+                cmd.CommandText = sql;
                 cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = start });
                 cmd.Parameters.Add(new DuckDBParameter { Value = end });
                 cmd.Parameters.Add(new DuckDBParameter { Value = baselineStart });
                 cmd.Parameters.Add(new DuckDBParameter { Value = 31 });
                 using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken);
-                while (await reader.ReadAsync(TestContext.Current.CancellationToken))
-                {
-                    report.AppendLine($"explain {call}: " + reader.GetString(1));
-                }
+                while (await reader.ReadAsync(TestContext.Current.CancellationToken)) { }
             }
+            await ExecuteAsync(connection, "PRAGMA disable_profiling");
+
+            var operators = new List<(string Name, long Rows, double Seconds)>();
+            using (var profile = JsonDocument.Parse(File.ReadAllText(profilePath)))
+                CollectOperators(profile.RootElement, operators);
+            report.AppendLine($"slowest operators of the statement ({operators.Count} in all): name, rows, seconds");
+            foreach (var op in operators.OrderByDescending(o => o.Seconds).Take(15))
+                report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"  {op.Name} | {op.Rows} rows | {op.Seconds:F3} s"));
         }
 
         var path = Environment.GetEnvironmentVariable("PM_TIMING_OUT");
         if (!string.IsNullOrEmpty(path)) File.WriteAllText(path, report.ToString());
         TestContext.Current.SendDiagnosticMessage(report.ToString());
+    }
+
+    private static void CollectOperators(JsonElement node, List<(string Name, long Rows, double Seconds)> into)
+    {
+        if (node.TryGetProperty("operator_timing", out var timing) && node.TryGetProperty("operator_type", out var type))
+        {
+            var name = type.GetString() ?? "?";
+            if (node.TryGetProperty("extra_info", out var info) && info.ValueKind == JsonValueKind.Object)
+            {
+                if (info.TryGetProperty("Function", out var function)) name += " " + function;
+                else if (info.TryGetProperty("Table", out var table)) name += " " + table;
+            }
+
+            into.Add((name, node.TryGetProperty("operator_cardinality", out var rows) ? rows.GetInt64() : 0, timing.GetDouble()));
+        }
+
+        if (node.TryGetProperty("children", out var children))
+            foreach (var child in children.EnumerateArray())
+                CollectOperators(child, into);
     }
 
     private static string Between(string text, string after, string before)
