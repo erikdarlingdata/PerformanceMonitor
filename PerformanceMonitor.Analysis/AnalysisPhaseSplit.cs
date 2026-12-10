@@ -14,8 +14,8 @@ using System.Globalization;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// #11246: where the time of one analysis pass went, by phase, in the order the phases ran. An <c>analyze_server</c> call took
-/// 11 to 15 s on a busy server and the log timed only the fact pass, so the slow phase could not be named. A phase is timed from
+/// #11246: where the time of one analysis pass went, by phase, in the order the phases ran. An <c>analyze_server</c> call was slow
+/// in the field and the log timed only the fact pass, so the slow phase could not be named. A phase is timed from
 /// the end of the previous one (<see cref="Mark"/>), so the phases add up to the pass and nothing falls between them. The same
 /// class serves Lite and Darling, whose services run the same pipeline.
 /// </summary>

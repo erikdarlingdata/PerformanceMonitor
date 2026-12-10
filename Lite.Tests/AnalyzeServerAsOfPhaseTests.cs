@@ -23,7 +23,7 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #11246: an <c>analyze_server</c> call with <c>as_of</c> took 11 to 15 s on a busy server and the log did not say which phase held
+/// #11246: an <c>analyze_server</c> call with <c>as_of</c> was slow in the field and the log did not say which phase held
 /// the time. These tests run the pass over a store seeded with 30 days of history, the way the MCP tool builds it (a service per
 /// call sharing the store's <see cref="BaselineCache"/>), and read the phase split the pass records.
 /// It asserts no defect and seeds a large store, so it runs only when PM_TIMING_HARNESS=1.
