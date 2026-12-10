@@ -15,6 +15,12 @@ name: Claude Auto Review
 #     ancestor of the head (a force-push), a re-run on the head the verdict already covers, a
 #     verdict whose marker head does not fit its commit (below), and any read that fails. A
 #     verdict with no `review-pass` line counts as full, so the push after it gets a follow-up.
+#     One exception (#11282): a push that only merged the base gets no follow-up when the newest
+#     verdict is an LGTM (`review-ledger: verdict=LGTM`), its reviewed head is an ancestor of the
+#     pushed head, and the pull request's own diff is the same at both (two `compare BASE...SHA`
+#     reads, each file's name, status, previous name and patch compared with its `@@` hunk header
+#     lines removed). A failed read, a file with no `patch`, 300 or more files, or any verdict that is
+#     not an LGTM counts as a different diff, so the follow-up runs. A test-only push still gets one.
 #     Two more reads can change a push's answer. (1) A push that would get no review, because the
 #     newest verdict is already a follow-up, gets a FULL one when another run of this workflow for
 #     the pull request has not finished. After a follow-up only a full trigger (ready for review,
@@ -210,6 +216,8 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           # The branch the head came from and this run's id, for the one read of the workflow's runs.
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          # The pull request's base branch, for the two reads that compare its own diff (#11282).
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           RUN_ID: ${{ github.run_id }}
           HAS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 're-review') }}
           RE_REVIEW: re-review
@@ -255,7 +263,28 @@ jobs:
             [ -n "$vs_missing" ]
           }
 
-          pass=''; base=''; reason=''; marker_note=''
+          # #11282: sets LOOKUP_OUT to a normalized form of the pull request's OWN diff at a commit,
+          # from `compare BASE...SHA`: the files sorted by filename, each with its filename, status,
+          # previous_filename and patch, with every line that starts with `@@` removed (a merge of the
+          # base moves hunk line numbers, which says nothing about the pull request's own change). Two
+          # commits with equal output carry the same own diff. It fails, and the caller treats that as
+          # "different", when the read fails, the list is empty or holds 300 or more files (the most
+          # one compare returns, so the list may be cut), or any file has no `patch` field (a binary
+          # file, a pure rename or mode change, or a diff too large to include), because for those
+          # the lists cannot prove anything. jq's error() makes gh exit non-zero, so lookup reports it.
+          own_diff() {
+            lookup "repos/$R/compare/$BASE_REF...$1?per_page=1" --jq '
+              (.files // []) as $f
+              | if ($f | length) == 0 or ($f | length) >= 300 or ($f | any(has("patch") | not))
+                then error("own diff cannot be compared")
+                else $f | sort_by(.filename)
+                     | map([.filename, .status, (.previous_filename // ""),
+                            (.patch | split("\n") | map(select(startswith("@@") | not)) | join("\n"))])
+                     | tojson
+                end'
+          }
+
+          pass=''; base=''; reason=''; marker_note=''; verdict_lgtm=false
           # #6782: true only when the bot has already posted a verdict whose ledger says tier=full on
           # this pull request, and this pass was not asked for by the `re-review` label. The tier step
           # turns it into the light tier. It stays false for the label (an explicit request keeps the
@@ -319,6 +348,10 @@ jobs:
                   # over them. No base comes from it: this push gets a full review.
                   pass=full; reason="the newest verdict is malformed (it lacks:$vs_missing), so no commit is known to be reviewed and this push gets a full review"
                 else
+                  # #11282: the ledger line the shape check just found says whether this verdict is an LGTM.
+                  case "$vs_ledger" in
+                    '<!-- review-ledger: verdict=LGTM '*) verdict_lgtm=true ;;
+                  esac
                   # The kind the verdict marked itself with, and the head it reviewed. The LAST matching
                   # line wins: the prompt puts it directly above the ledger at the end of the body. The
                   # reviewed commit is the marker's head when it has one and the verdict's commit_id
@@ -413,8 +446,22 @@ jobs:
                       pass=skip; reason="the newest verdict is already a follow-up"
                     fi
                   else
-                    pass=follow-up; base=$reviewed
-                    reason="the newest verdict (${reviewed:0:12}) was a full review, so the commits since it get one follow-up"
+                    # #11282: a push that only merged the base since an LGTM has nothing new to review.
+                    # The newest verdict is an LGTM, its reviewed head is an ancestor of this head (the
+                    # compare above said ahead), and the pull request's own diff reads the same at both
+                    # commits. Any read that fails, or a diff the reads cannot vouch for, runs the
+                    # follow-up as before. A test-only commit changes the own diff, so it still gets one.
+                    same_own_diff=false
+                    if [ "$verdict_lgtm" = true ] && own_diff "$reviewed"; then
+                      lgtm_diff=$LOOKUP_OUT
+                      if own_diff "$HEAD_SHA" && [ "$LOOKUP_OUT" = "$lgtm_diff" ]; then same_own_diff=true; fi
+                    fi
+                    if [ "$same_own_diff" = true ]; then
+                      pass=skip; reason="the push only merged $BASE_REF since the LGTM at ${reviewed:0:12}"
+                    else
+                      pass=follow-up; base=$reviewed
+                      reason="the newest verdict (${reviewed:0:12}) was a full review, so the commits since it get one follow-up"
+                    fi
                   fi
                 fi
               fi
