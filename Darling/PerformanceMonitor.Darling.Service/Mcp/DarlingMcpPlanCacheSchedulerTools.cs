@@ -158,7 +158,7 @@ public sealed class DarlingMcpPlanCacheSchedulerTools
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = item.CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(item.CollectionTime),
                 age_seconds = LatestSnapshotStamp.AgeSeconds(item.CollectionTime, now),
                 schedulers = item.SchedulerCount,
                 runnable_tasks = item.TotalRunnableTasksCount,

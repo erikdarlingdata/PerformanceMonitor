@@ -191,7 +191,7 @@ WHERE c.journal_id = $1 AND c.event = 'action_called' AND c.detail->>'kind' = '"
                 identity,
                 state = OldPlanStillSeen,
                 message = "Rows were collected after the eviction, but none has a later creation_time, so the statement has not compiled again yet.",
-                last_seen = new { collection_time = seen.CollectionTime, last_execution_time = seen.LastExecutionTime, execution_count = seen.ExecutionCount },
+                last_seen = new { collection_time = McpHelpers.FormatUtcInstant(seen.CollectionTime), last_execution_time = seen.LastExecutionTime, execution_count = seen.ExecutionCount },
                 before = beforeNode,
             };
         }
@@ -216,7 +216,7 @@ WHERE c.journal_id = $1 AND c.event = 'action_called' AND c.detail->>'kind' = '"
                 plan_generation_num = next.PlanGenerationNum,
                 executions_since = next.ExecutionCount,
                 last_execution_time = next.LastExecutionTime,
-                collection_time = next.CollectionTime,
+                collection_time = McpHelpers.FormatUtcInstant(next.CollectionTime),
                 avg_cpu_ms = next.AvgCpuMs,
                 avg_elapsed_ms = next.AvgElapsedMs,
                 avg_logical_reads = next.AvgLogicalReads,

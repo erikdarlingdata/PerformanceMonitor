@@ -276,7 +276,7 @@ public sealed class DarlingMcpSessionTools
 
             var result = shown.Select(r => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 session_id = r.SessionId,
                 database_name = r.DatabaseName,
                 status = r.Status,
@@ -459,7 +459,7 @@ public sealed class DarlingMcpSessionTools
             total_snapshot_times = page.SnapshotCount,
             truncated,
             order = "collection_time_desc",
-            snapshots = shown.Select(x => new { collection_time = x.CollectionTime.ToString("o"), row_count = x.RowCount }).ToList()
+            snapshots = shown.Select(x => new { collection_time = McpHelpers.FormatUtcInstant(x.CollectionTime), row_count = x.RowCount }).ToList()
         }, McpHelpers.JsonOptions);
     }
 
@@ -600,7 +600,7 @@ public sealed class DarlingMcpSessionTools
                 blocking_session_ids = r.BlockingSessionIds,
                 database_name = r.DatabaseName,
                 resource_description = r.ResourceDescription,
-                collection_time = r.CollectionTime.ToString("o")
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime)
             });
 
             var json = JsonSerializer.Serialize(new

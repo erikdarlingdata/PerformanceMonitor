@@ -110,7 +110,7 @@ public sealed class DarlingMcpConfigHistoryTools
                 is_dynamic = c.IsDynamic,
                 is_advanced = c.IsAdvanced,
                 /* #7662: change_time is the first capture that held the new value; the change happened after this one. */
-                previous_capture_time = c.PreviousCaptureTime?.ToString("o")
+                previous_capture_time = McpHelpers.FormatUtcInstant(c.PreviousCaptureTime)
             });
 
             var json = JsonSerializer.Serialize(new
@@ -215,7 +215,7 @@ public sealed class DarlingMcpConfigHistoryTools
                 setting_name = c.SettingName,
                 old_value = c.OldValue,
                 new_value = c.NewValue,
-                previous_capture_time = c.PreviousCaptureTime?.ToString("o")
+                previous_capture_time = McpHelpers.FormatUtcInstant(c.PreviousCaptureTime)
             });
 
             var json = JsonSerializer.Serialize(new
@@ -237,7 +237,7 @@ public sealed class DarlingMcpConfigHistoryTools
                     setting_name = c.SettingName,
                     old_value = c.OldValue,
                     new_value = c.NewValue,
-                    previous_capture_time = c.PreviousCaptureTime?.ToString("o")
+                    previous_capture_time = McpHelpers.FormatUtcInstant(c.PreviousCaptureTime)
                 })
             }, McpHelpers.JsonOptions);
 
@@ -300,7 +300,7 @@ public sealed class DarlingMcpConfigHistoryTools
             {
                 change_time = c.ChangeTime.ToString("o"),
                 /* #11187: change_time is the first capture that showed the new state; the change happened after this earlier capture. Lite's twin. */
-                previous_capture_time = c.PreviousCaptureTime?.ToString("o"),
+                previous_capture_time = McpHelpers.FormatUtcInstant(c.PreviousCaptureTime),
                 trace_flag = c.TraceFlag,
                 change_type = c.ChangeType,
                 previous_status = c.PreviousStatus,
@@ -388,7 +388,7 @@ public sealed class DarlingMcpConfigHistoryTools
             {
                 server = resolved.DisplayName,
                 /* #3541 A10: the connect-time capture these settings are as of. */
-                captured_at = snapshot.CapturedAt!.Value.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value),
                 database_count = grouped.Count,
                 databases = grouped
             }, McpHelpers.JsonOptions);
@@ -483,7 +483,7 @@ public sealed class DarlingMcpConfigHistoryTools
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = snapshot.CapturedAt!.Value.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value),
                 note = QueryStoreSnapshotStaleness.Join(secondaryNote, staleNote),
                 database_count = result.Count,
                 databases = result
