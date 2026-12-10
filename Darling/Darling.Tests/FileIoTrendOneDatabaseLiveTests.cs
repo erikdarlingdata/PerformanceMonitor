@@ -146,6 +146,13 @@ CROSS JOIN (SELECT d, g AS f FROM generate_series(0, 39) AS d, LATERAL generate_
             sb.AppendLine("PHASE 2: segmentby server_id, database_name");
         }
 
+        await using (var szCmd = new NpgsqlCommand("SELECT sum(before_compression_total_bytes), sum(after_compression_total_bytes) FROM chunk_compression_stats('file_io_stats')", c))
+        await using (var sz = await szCmd.ExecuteReaderAsync(ct))
+        {
+            await sz.ReadAsync(ct);
+            sb.AppendLine("compressedBytes before=" + sz.GetValue(0) + " after=" + sz.GetValue(1));
+        }
+
         foreach (var s in shapes)
         {
             await using var j = Build(c, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ", s.Sql, serverId, start, end, s.F, s.Trend);
