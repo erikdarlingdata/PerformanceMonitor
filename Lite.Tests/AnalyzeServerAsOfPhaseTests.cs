@@ -27,6 +27,7 @@ namespace PerformanceMonitorLite.Tests;
 /// the time. These tests run the pass over a store seeded with 30 days of history, the way the MCP tool builds it (a service per
 /// call sharing the store's <see cref="BaselineCache"/>), and read the phase split the pass records.
 /// </summary>
+[Collection("timing")]
 public sealed class AnalyzeServerAsOfPhaseTests : IClassFixture<SharedDuckDbFixture>
 {
     private const int ServerId = -112_460;
