@@ -53,7 +53,7 @@ public sealed class PlanRegressionHoldFitTests : IDisposable
         _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "test.duckdb"));
         _duckDb.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         global::Lite.Tests.RawQueryStoreReads.Mark(_duckDb);
-        DuckDbFactCollector.PlanRegressionHoldFit.ForgetForTests(_duckDb);
+        DuckDbFactCollector.PlanRegressionHoldFit.Forget(_duckDb);
     }
 
     public void Dispose()
@@ -255,5 +255,213 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         Assert.Equal(5, holds);
         Assert.Equal(1.0, price.Factor);
         Assert.Equal<DuckDbFactCollector.PlanRegressionHoldFit?>(taught, DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb));
+    }
+
+    private const int FifteenDatabases = 15;
+
+    /// <summary>The rows the fifteen databases of <see cref="SeedFifteenDatabasesAsync"/> hold between them: 8, 16, ... 120.</summary>
+    private const long FifteenDatabasesRows = 8 * FifteenDatabases * (FifteenDatabases + 1) / 2;
+
+    /// <summary>Fifteen databases of 8 to 120 rows, each with one regression, the read's window and plan, and the one statement's answer.</summary>
+    private async Task<(AnalysisContext Context, ArchiveReadPlan Plan, List<DuckDbFactCollector.PlanRegressionCandidate> OneStatement)> SeedFifteenDatabasesAsync()
+    {
+        var statements = new List<string>();
+        for (var d = 1; d <= FifteenDatabases; d++)
+        {
+            statements.AddRange(Query($"Db{d:00}", d * 100, regressed: true, 300_000 + d * 1_000));
+            for (var q = 1; q < d; q++)
+                statements.AddRange(Query($"Db{d:00}", d * 100 + q, regressed: false, 0));
+        }
+        Execute(statements);
+        var context = Comparison();
+        var token = TestContext.Current.CancellationToken;
+        var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-15), token);
+        List<DuckDbFactCollector.PlanRegressionCandidate> oneStatement;
+        using (var readLock = _duckDb.AcquireReadLock(token))
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync(token);
+            oneStatement = await DuckDbFactCollector.ReadPlanRegressionCandidatesAsync(connection, context, plan, DuckDbFactCollector.PlanRegressionCostSql);
+        }
+
+        Assert.Equal(FifteenDatabases, oneStatement.Count);
+        return (context, plan, oneStatement);
+    }
+
+    /// <summary>
+    /// One cost read with each hold's time given by <paramref name="holdTime"/> from the rows it read, the first hold counted as having
+    /// spent <paramref name="firstSpent"/> before its statement and its list as having taken <paramref name="listTime"/>, and each hold
+    /// the read was given, in the order they were asked for.
+    /// </summary>
+    private async Task<(List<DuckDbFactCollector.PlanRegressionCandidate> Rows, int Holds, List<(long Rows, TimeSpan Held)> Given)> CostReadWithHoldTimesAsync(
+        AnalysisContext context, ArchiveReadPlan plan, TimeSpan firstSpent, Func<long, TimeSpan> holdTime, TimeSpan? listTime = null)
+    {
+        var given = new List<(long Rows, TimeSpan Held)>();
+        PlanRegressionHoldPrice.ReplaceForTests(_duckDb, new global::Lite.Tests.PlanRegressionHoldPriceTests.ManualTime());
+        DuckDbFactCollector.SetFirstHoldSpentForTests(firstSpent);
+        DuckDbFactCollector.SetRemainderCeilingForTests(ProductParkTail);
+        DuckDbFactCollector.SetListTimeForTests(listTime);
+        DuckDbFactCollector.SetHoldTimeForTests((rows, _) =>
+        {
+            var held = holdTime(rows);
+            lock (given) given.Add((rows, held));
+            return held;
+        });
+        try
+        {
+            var read = await CostReadAsync(context, plan);
+            return (read.Rows, read.Holds, given);
+        }
+        finally
+        {
+            DuckDbFactCollector.SetFirstHoldSpentForTests(null);
+            DuckDbFactCollector.SetRemainderCeilingForTests(null);
+            DuckDbFactCollector.SetListTimeForTests(null);
+            DuckDbFactCollector.SetHoldTimeForTests(null);
+            PlanRegressionHoldPrice.ReplaceForTests(_duckDb);
+        }
+    }
+
+    /// <summary>
+    /// A store whose fit says a hold costs 1 s and 0.1 us a row, on a host that has since slowed so that every hold takes 3 s (#11174).
+    /// The stored fit puts the whole read in one hold, a read that learns nothing, and that hold runs past the estimate the fit gave it,
+    /// so the store forgets the fit. The next read sizes as a store with no fit does, splits, and learns a floor near the 3 s the host
+    /// now takes. Both reads give the one statement's rows.
+    /// </summary>
+    [Fact]
+    public async Task AStaleFit_IsForgottenByTheOneHoldReadItSized_AndTheNextReadLearnsTheSlowerHost()
+    {
+        var (context, plan, oneStatement) = await SeedFifteenDatabasesAsync();
+        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, new DuckDbFactCollector.PlanRegressionHoldFit(Floor.TotalMicroseconds, 0.1));
+        var slow = TimeSpan.FromSeconds(3);
+        var firstSpent = DuckDbFactCollector.PlanRegressionHoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance;
+
+        var stale = await CostReadWithHoldTimesAsync(context, plan, firstSpent, _ => slow);
+        var afterStale = DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb);
+        var next = await CostReadWithHoldTimesAsync(context, plan, firstSpent, _ => slow);
+        var learned = DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb);
+
+        Assert.Equal(1, stale.Holds);
+        Assert.Equal(oneStatement, stale.Rows);
+        Assert.Null(afterStale);
+        Assert.True(next.Holds >= 2, $"the read after the stale one took {next.Holds} holds");
+        Assert.Equal(oneStatement, next.Rows);
+        Assert.NotNull(learned);
+        Assert.InRange(learned!.Value.FixedMicros, TimeSpan.FromSeconds(2.5).TotalMicroseconds, slow.TotalMicroseconds);
+    }
+
+    /// <summary>
+    /// A one-hold read whose hold runs inside the estimate its fit gave it leaves the fit as it is (#11174): the store does not forget
+    /// a fit the host still bears out. It passes on the code before the forget rule existed and fails if the rule forgets the fit of
+    /// every read that learns nothing, so it pins the rule's overrun condition.
+    /// </summary>
+    [Fact]
+    public async Task AOneHoldRead_InsideItsEstimate_LeavesTheStoresFitAsItWas()
+    {
+        var (context, plan, oneStatement) = await SeedFifteenDatabasesAsync();
+        var taught = new DuckDbFactCollector.PlanRegressionHoldFit(Floor.TotalMicroseconds, 0.1);
+        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, taught);
+        var firstSpent = DuckDbFactCollector.PlanRegressionHoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance;
+
+        var read = await CostReadWithHoldTimesAsync(context, plan, firstSpent, rows => Floor + TimeSpan.FromMicroseconds(rows * 0.1));
+
+        Assert.Equal(1, read.Holds);
+        Assert.Equal(oneStatement, read.Rows);
+        Assert.Equal<DuckDbFactCollector.PlanRegressionHoldFit?>(taught, DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb));
+    }
+
+    /// <summary>
+    /// A fit that puts the whole read past the one-hold ceiling, with a floor small against its rate (#11174): the fit says a hold of
+    /// the target's length is not mostly floor, so the first hold, which leaves databases behind, is sized to the target at the fitted
+    /// rate, 0.9 s of rows at 5 ms a row, 180 rows, and takes the databases of 120 and 56 rows that fit them. Sized to the ceiling it
+    /// would take 520. Both the first hold and the whole read answer as the one statement does.
+    /// </summary>
+    [Fact]
+    public async Task TheFirstHold_PastTheCeiling_OnAFitThatIsNotMostlyFloor_IsSizedToTheTarget()
+    {
+        var (context, plan, oneStatement) = await SeedFifteenDatabasesAsync();
+        const double MicrosPerRow = 5_000;
+        var floor = TimeSpan.FromMilliseconds(100);
+        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, new DuckDbFactCollector.PlanRegressionHoldFit(floor.TotalMicroseconds, MicrosPerRow));
+
+        var read = await CostReadWithHoldTimesAsync(context, plan, TimeSpan.Zero, rows => floor + TimeSpan.FromMicroseconds(rows * MicrosPerRow));
+
+        Assert.True(floor.TotalMicroseconds + FifteenDatabasesRows * MicrosPerRow * DuckDbFactCollector.PlanRegressionRemainderRateMargin
+            > DuckDbFactCollector.PlanRegressionOneHoldCeiling.TotalMicroseconds, "the whole read is inside the ceiling");
+        Assert.Equal(120 + 56, read.Given[0].Rows);
+        Assert.Equal(oneStatement, read.Rows);
+    }
+
+    /// <summary>
+    /// The same read on a fit that is mostly floor, 0.95 s of the 1 s target (#11174): a hold of that length costs little past its
+    /// floor, so the first hold is sized to the ceiling at the fitted rate times the margin, 3.05 s of rows at 7.5 ms a row, 406 rows,
+    /// and takes the databases of 120, 112, 104 and 64 rows that fit them. Sized to the target it would take the 8 rows of the smallest.
+    /// </summary>
+    [Fact]
+    public async Task TheFirstHold_PastTheCeiling_OnAFitThatIsMostlyFloor_IsSizedToTheCeiling()
+    {
+        var (context, plan, oneStatement) = await SeedFifteenDatabasesAsync();
+        const double MicrosPerRow = 5_000;
+        var floor = TimeSpan.FromMilliseconds(950);
+        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, new DuckDbFactCollector.PlanRegressionHoldFit(floor.TotalMicroseconds, MicrosPerRow));
+
+        var read = await CostReadWithHoldTimesAsync(context, plan, TimeSpan.Zero, rows => floor + TimeSpan.FromMicroseconds(rows * MicrosPerRow));
+
+        Assert.Equal(120 + 112 + 104 + 64, read.Given[0].Rows);
+        Assert.Equal(oneStatement, read.Rows);
+    }
+
+    /// <summary>
+    /// A host whose rows cost the fitted rate times the margin, 7.5 ms a row against a fit of 5 ms (#11174): the first hold's rows
+    /// come from the ceiling less the floor over the rate times the margin, 406 rows, so the first hold takes the 400 rows of its
+    /// databases and 3.95 s of the 4 s ceiling, and every hold of the read stays inside it. Sized without the margin the first hold
+    /// would take 608 rows and 5.5 s. The whole read at that rate would take 8.15 s, so the ceiling is what splits it.
+    /// </summary>
+    [Fact]
+    public async Task TheCeiling_BindsTheFirstHold_AtTheFittedRateTimesTheMargin_AndEveryHoldStaysInsideIt()
+    {
+        var (context, plan, oneStatement) = await SeedFifteenDatabasesAsync();
+        const double FittedMicrosPerRow = 5_000;
+        const double RealMicrosPerRow = FittedMicrosPerRow * DuckDbFactCollector.PlanRegressionRemainderRateMargin;
+        var floor = TimeSpan.FromMilliseconds(950);
+        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, new DuckDbFactCollector.PlanRegressionHoldFit(floor.TotalMicroseconds, FittedMicrosPerRow));
+
+        var read = await CostReadWithHoldTimesAsync(context, plan, TimeSpan.Zero, rows => floor + TimeSpan.FromMicroseconds(rows * RealMicrosPerRow));
+
+        Assert.True(floor + TimeSpan.FromMicroseconds(FifteenDatabasesRows * RealMicrosPerRow) > DuckDbFactCollector.PlanRegressionOneHoldCeiling,
+            "the whole read is inside the ceiling, so it does not bind");
+        Assert.True(read.Holds > 1, "the read took one hold");
+        Assert.Equal(120 + 112 + 104 + 64, read.Given[0].Rows);
+        Assert.True(read.Given[0].Held > DuckDbFactCollector.PlanRegressionOneHoldCeiling - TimeSpan.FromMilliseconds(100), $"the first hold was given {read.Given[0].Held}");
+        Assert.All(read.Given, given => Assert.True(given.Held <= DuckDbFactCollector.PlanRegressionOneHoldCeiling, $"a hold of {given.Rows} rows was given {given.Held}"));
+        Assert.Equal(oneStatement, read.Rows);
+    }
+
+    /// <summary>
+    /// The first hold of a cost read lists the databases and a later hold lists none, so the list's time is no part of the fit's first
+    /// point (#11174). The same holds with a first hold two seconds longer, the two seconds the list took, fit as the holds with no
+    /// list do: the same floor and the same time per row.
+    /// </summary>
+    [Fact]
+    public async Task TheFirstHoldsListTime_IsLeftOutOfTheFit()
+    {
+        var (context, plan, oneStatement) = await SeedFifteenDatabasesAsync();
+        var list = TimeSpan.FromSeconds(2);
+        var firstSpent = DuckDbFactCollector.PlanRegressionHoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance;
+        const long smallest = 8;
+        TimeSpan Hold(long rows) => TimeSpan.FromMilliseconds(200) + TimeSpan.FromMicroseconds(rows * 1_000);
+
+        var withList = await CostReadWithHoldTimesAsync(context, plan, firstSpent, rows => rows == smallest ? Hold(rows) + list : Hold(rows), list);
+        var fitWithList = DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb);
+        DuckDbFactCollector.PlanRegressionHoldFit.Forget(_duckDb);
+        var withoutList = await CostReadWithHoldTimesAsync(context, plan, firstSpent, Hold);
+        var fitWithoutList = DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb);
+
+        Assert.True(withList.Holds >= 3, $"the read took {withList.Holds} holds");
+        Assert.Equal(withoutList.Holds, withList.Holds);
+        Assert.Equal(oneStatement, withList.Rows);
+        Assert.Equal(oneStatement, withoutList.Rows);
+        Assert.NotNull(fitWithoutList);
+        Assert.Equal(fitWithoutList, fitWithList);
     }
 }
