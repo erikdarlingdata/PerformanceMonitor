@@ -162,6 +162,9 @@ Full entries: [docs/changelog/3.15.md](docs/changelog/3.15.md)
 - **`darling-export run` exits 3 when a child export lost an optional window** ([#10846])
 - **The Query Store collector names the failed stage and reads once more past a divide by zero** ([#10800])
 - **The exporter may now export `resource_governor_stats`** ([#11053])
+- **`get_query_store_top` reads less on its first call after a cold cache** ([#11203])
+- **PerfCast plan risk reads whole days from the io daily** ([#11206])
+- **Lite's plan regression cost read takes one lock hold when the databases that can return a row fit it** ([#11174])
 
 ### Fixed
 
@@ -258,6 +261,7 @@ Full entries: [docs/changelog/3.15.md](docs/changelog/3.15.md)
 - **A service stop during a fleet sweep no longer logs a false Error** ([#10981], [#10996])
 - **A tree kill that falls short no longer replaces a runner's cancellation or timeout** ([#10880])
 - **The first connection no longer stalls on a machine with no internet access** ([#10943])
+- **Query Store reads cover rows from databases with a long flush interval or a capturing secondary** ([#11207])
 
 ## [3.14.0] - 2026-11-27
 
@@ -9245,3 +9249,6 @@ Full entries: [docs/changelog/3.0.md](docs/changelog/3.0.md)
 [#11193]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/11193
 [#11197]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/11197
 [#11200]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/11200
+[#11203]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/11203
+[#11206]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/11206
+[#11207]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/11207

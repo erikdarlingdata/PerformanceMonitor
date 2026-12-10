@@ -624,7 +624,7 @@
       ]
     }
   ],
-  "generated_from": "18ae2f41d",
+  "generated_from": "09e3e5995",
   "mcp_tools": [
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertSourceTools.cs",
@@ -2007,6 +2007,11 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastAppliedTools.cs",
+      "name": "remove_perfcast_applied_change",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastSavedTools.cs",
       "name": "remove_perfcast_problem_mark",
       "product": "Darling"
@@ -2973,9 +2978,9 @@
     }
   ],
   "migrations": {
-    "count": 350,
+    "count": 351,
     "file": "Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs",
-    "newest_version": 351
+    "newest_version": 352
   },
   "overview": [
     "This repository holds two products you can build and run. Darling is a headless collector service that keeps its data in PostgreSQL with TimescaleDB, and it comes with a WPF viewer and a web dashboard. Lite is a portable WPF app that keeps its data in DuckDB.",
@@ -3211,7 +3216,7 @@
     {
       "name": "Darling.Tests",
       "project": "Darling/Darling.Tests/Darling.Tests.csproj",
-      "test_classes": 3894
+      "test_classes": 3902
     },
     {
       "name": "PerformanceMonitor.Exporter.TestChild",
@@ -3226,7 +3231,7 @@
     {
       "name": "Lite.Tests",
       "project": "Lite.Tests/Lite.Tests.csproj",
-      "test_classes": 1287
+      "test_classes": 1289
     }
   ]
 }
