@@ -1469,7 +1469,9 @@ internal static class DarlingTrendReader
                     route.HourlyFromClauseOrDefault, withDatabaseFilter: true,
                     /* #5449: the procedure rollups hold no row for an hour in which no procedure worked. */
                     coverIdleHours: route.RawTable == "procedure_stats",
-                    withProcedureFilter: procedureFullName is not null));
+                    withProcedureFilter: procedureFullName is not null,
+                    /* #11226: the plan-cache trend sums its whole hours from the per-collection summary where it covers them. */
+                    fromSummary: route.RawTable == "query_stats"));
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddWindow(command, serverId, startUtc, endUtc);
         /* #5244: $4 the database set (SQL NULL for every database), then $5 the bucket width, on both tiers. */

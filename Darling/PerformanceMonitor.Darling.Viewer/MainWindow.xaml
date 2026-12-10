@@ -1163,6 +1163,12 @@
                                                             <WrapPanel/>
                                                         </ItemsPanelTemplate>
                                                     </ItemsControl.ItemsPanel>
+                                                    <!-- #11229: a tag pill reads as its tag name, not as the pill's type name. -->
+                                                    <ItemsControl.ItemContainerStyle>
+                                                        <Style TargetType="ContentPresenter">
+                                                            <Setter Property="AutomationProperties.Name" Value="{Binding Name, Mode=OneTime}"/>
+                                                        </Style>
+                                                    </ItemsControl.ItemContainerStyle>
                                                     <ItemsControl.ItemTemplate>
                                                         <DataTemplate>
                                                             <Border Background="{Binding Fill}" CornerRadius="3"
@@ -1503,7 +1509,21 @@
                                 </Expander.HeaderTemplate>
                                 <ItemsControl ItemsSource="{Binding Cards}"
                                               ItemTemplate="{StaticResource RecoCardTemplate}"
-                                              Margin="0,8,0,0"/>
+                                              Margin="0,8,0,0">
+                                    <!-- #11229: a card reads as its severity and title, not as the card view model's type name. -->
+                                    <ItemsControl.ItemContainerStyle>
+                                        <Style TargetType="ContentPresenter">
+                                            <Setter Property="AutomationProperties.Name">
+                                                <Setter.Value>
+                                                    <MultiBinding StringFormat="{}{0}: {1}" Mode="OneTime">
+                                                        <Binding Path="SeverityLabel"/>
+                                                        <Binding Path="Title"/>
+                                                    </MultiBinding>
+                                                </Setter.Value>
+                                            </Setter>
+                                        </Style>
+                                    </ItemsControl.ItemContainerStyle>
+                                </ItemsControl>
                             </Expander>
                         </DataTemplate>
                     </TabItem.Resources>
@@ -1556,7 +1576,14 @@
                             <ScrollViewer x:Name="RecommendationsScroll" VerticalScrollBarVisibility="Auto"
                                           Padding="10" Visibility="Collapsed">
                                 <ItemsControl x:Name="RecommendationsSectionsList"
-                                              ItemTemplate="{StaticResource RecoSectionTemplate}"/>
+                                              ItemTemplate="{StaticResource RecoSectionTemplate}">
+                                    <!-- #11229: a section reads as its header, not as the section view model's type name. -->
+                                    <ItemsControl.ItemContainerStyle>
+                                        <Style TargetType="ContentPresenter">
+                                            <Setter Property="AutomationProperties.Name" Value="{Binding Header, Mode=OneTime}"/>
+                                        </Style>
+                                    </ItemsControl.ItemContainerStyle>
+                                </ItemsControl>
                             </ScrollViewer>
 
                             <TextBlock x:Name="RecommendationsEmptyText"

@@ -167,13 +167,15 @@ public sealed partial class McpAlertTools
                 /* An empty default page over a window that DOES hold dismissed rows is not "no alerts": it is
                    "every alert here was acknowledged", and the one-sentence quiet-window answer would send
                    the caller off widening a window whose contents they were never shown. */
+                /* #11215: both empty arms carry hints.dismissed_excluded_count, as a non-empty page does, so a caller reads "nothing was hidden" (0)
+                   from the field instead of from its absence. With include_dismissed = true the count is not probed and reads 0, as on a non-empty page. */
                 return dismissedExcludedCount > 0
                     ? McpHelpers.Status(
                         "empty",
                         $"No undismissed alerts found in the specified time range{filterSentence}, but {dismissedExcludedCount} dismissed {(dismissedExcludedCount == 1 ? "alert was" : "alerts were")} excluded by the default filter. Re-run with include_dismissed = true to see them: a dismissed alert still fired.",
                         /* #7410: the count as a field, at the path Darling's twin carries it (hints.dismissed_excluded_count), so the web page can say it in its own words. The window notice (WithWindowNotice) adds its keys to this hints object. */
                         new { dismissed_excluded_count = dismissedExcludedCount })
-                    : McpHelpers.Status("empty", $"No alerts found in the specified time range{filterSentence}.");
+                    : McpHelpers.Status("empty", $"No alerts found in the specified time range{filterSentence}.", new { dismissed_excluded_count = dismissedExcludedCount });
             }
 
             IEnumerable<object> alerts = page.Select<AlertHistoryRow, object>(r =>
