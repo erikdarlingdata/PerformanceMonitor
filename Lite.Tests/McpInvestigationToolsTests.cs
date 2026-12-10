@@ -6,6 +6,9 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Darling.Tests;
+using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.Server;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Investigations;
@@ -361,6 +364,46 @@ public sealed class McpInvestigationToolsTests : IDisposable
 
         var late = Root(await McpInvestigationTools.SubmitAsync(_store, id, secondClaim, 1, "real", "a blocking chain", Evidence, "summary", null, null, Ct));
         Assert.Equal("lease_lost", late.GetProperty("status").GetString());
+    }
+
+    /// <summary>Test-only tool: <c>get_investigation_reports</c> answers what the real reads built at maskLiterals.</summary>
+    [McpServerToolType]
+    public sealed class ReportsProbeTools
+    {
+        internal static Func<Task<string>> Read { get; set; } = () => Task.FromResult("{}");
+
+        [McpServerTool(Name = "get_investigation_reports"), System.ComponentModel.Description("Test-only: the reports read, masked by the tool.")]
+        public static Task<string> Reports() => Read();
+    }
+
+    /* #11269: the host filter masks every answer by key and text is a statement key, so a correction's text, which the tool already
+       masked as a sentence, was masked a second time as SQL and session's came back as session'?'. The reports are read from the
+       real store by the real read and served through the real MCP pipeline with the real host filter. */
+    [Fact]
+    public async Task ReportsThroughTheHostFilter_KeepAPossessiveInACorrection_AndStillMaskAQuotedValue()
+    {
+        var openedId = (await _store.OpenOrJoinAsync(Alert(), Ct)).RequestId!.Value;
+        var id = openedId.ToString();
+        var claim = Root(await McpInvestigationTools.ClaimAsync(_store, Composer(), id, "agent-a", null, null, Ct));
+        var claimId = claim.GetProperty("claim_id").GetString()!;
+        Root(await McpInvestigationTools.SubmitAsync(_store, id, claimId, 1, "real", "a blocking chain", Evidence, "summary", null, null, Ct));
+        var corrected = Root(await McpInvestigationTools.CorrectReportAsync(_store, id, claimId, "the session's lock held by 'abc'", Ct));
+        Assert.Equal("corrected", corrected.GetProperty("status").GetString());
+        ReportsProbeTools.Read = () => McpInvestigationTools.ReportsAsync(_servers, _store, McpDataDetail.MaskLiterals, null, id, 24, Ct);
+
+        await using var host = await McpInProcessHost.StartAsync(
+            [typeof(ReportsProbeTools)], _ => false, _ => null, installGuard: false, Ct,
+            builder =>
+            {
+                builder.Services.AddSingleton(new McpDataDetailSetting(McpDataDetail.MaskLiterals));
+                builder.WithRequestFilters(filters => filters.AddCallToolFilter(McpDataDetailFilter.Instance));
+            });
+
+        var result = await host.Client.CallToolAsync("get_investigation_reports", cancellationToken: Ct);
+        var served = Root(McpInProcessHost.TextOf(result));
+        Assert.Equal(
+            "the session's lock held by '?'",
+            served.GetProperty("reports")[0].GetProperty("corrections")[0].GetProperty("text").GetString());
     }
 
     [Fact]

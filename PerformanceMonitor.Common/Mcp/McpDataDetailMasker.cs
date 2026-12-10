@@ -57,10 +57,29 @@ public sealed class McpDataDetailMasker
     private readonly Dictionary<string, string> _hostsTaken = new(StringComparer.Ordinal);
     private readonly PseudonymKey? _key;
 
+    private HashSet<string>? _selfMaskedKeys;
+    private HashSet<string>? _selfMaskedRoots;
+
     private McpDataDetailMasker(McpDataDetail mode, PseudonymKey? key)
     {
         _mode = mode;
         _key = key;
+    }
+
+    /// <summary>
+    /// #11269: this answer's masker, told that the tool that built the answer already masked the values under
+    /// <paramref name="keys"/> by its own rule, inside the top-level properties named in <paramref name="underTopLevelKeys"/>
+    /// (a stored brief, the reports, the journal). <see cref="Answer(string)"/> keeps those keys inside those subtrees only.
+    /// The host filter masks every answer by key and <c>text</c> is a statement key, so a correction's or a note's <c>text</c>,
+    /// which <see cref="FreeProse"/> already masked as a sentence, would be masked a second time as SQL and <c>session's</c> would
+    /// turn into <c>session'?'</c> again. Every other value of the answer, a <c>text</c> the tool did not mask (a person's
+    /// words in <c>person_requests</c>) included, is judged by the table.
+    /// </summary>
+    public McpDataDetailMasker KeepingSelfMasked(IEnumerable<string> keys, IEnumerable<string> underTopLevelKeys)
+    {
+        _selfMaskedKeys = keys.Select(McpDataDetailKeys.Normalize).ToHashSet(StringComparer.Ordinal);
+        _selfMaskedRoots = underTopLevelKeys.ToHashSet(StringComparer.Ordinal);
+        return this;
     }
 
     /// <summary>
@@ -122,6 +141,7 @@ public sealed class McpDataDetailMasker
     public string Answer(string output)
     {
         if (_mode == McpDataDetail.Full || string.IsNullOrEmpty(output)) return output;
+        if (_selfMaskedKeys is not null) return AnswerKeepingSelfMasked(output);
         if (!TryEnvelope(output, out JsonObject? root, out string? message)) return Json(output);
 
         // Keep the key in its place while the rest is masked: a JSON null passes the walker untouched.
@@ -136,6 +156,64 @@ public sealed class McpDataDetailMasker
         JsonObject masked = JsonNode.Parse(maskedRest)!.AsObject();
         masked["message"] = maskedMessage;
         return masked.ToJsonString(McpHelpers.JsonOptions);
+    }
+
+    /// <summary>
+    /// #11269: <see cref="Answer(string)"/> for a masker told <see cref="KeepingSelfMasked"/>. The subtrees the tool masked itself
+    /// are lifted out (a JSON null keeps each key in its place), the rest of the answer is masked by the table with no key kept,
+    /// and each subtree is masked with its self-masked keys kept and put back. Both passes share this masker's pseudonyms. An
+    /// answer that is not a JSON object, or has none of the subtrees, is masked by the table throughout.
+    /// </summary>
+    private string AnswerKeepingSelfMasked(string output)
+    {
+        HashSet<string> keys = _selfMaskedKeys!;
+        HashSet<string> roots = _selfMaskedRoots ?? new HashSet<string>(StringComparer.Ordinal);
+        _selfMaskedKeys = null;
+        _selfMaskedRoots = null;
+        try
+        {
+            JsonObject? obj = null;
+            try
+            {
+                obj = JsonNode.Parse(output) as JsonObject;
+            }
+            catch (JsonException)
+            {
+                // Not JSON: Answer refuses or judges it whole, with nothing kept.
+            }
+
+            var held = new List<(string Name, string Json)>();
+            if (obj is not null)
+            {
+                foreach (string name in roots)
+                {
+                    if (obj[name] is not { } node) continue;
+                    held.Add((name, node.ToJsonString(McpHelpers.JsonOptions)));
+                    obj[name] = null;
+                }
+            }
+
+            if (obj is null || held.Count == 0) return Answer(output);
+
+            string rest = Answer(obj.ToJsonString(McpHelpers.JsonOptions));
+            if (string.Equals(rest, Refusal, StringComparison.Ordinal)) return Refusal;
+            if (JsonNode.Parse(rest) is not JsonObject maskedRoot) return Refusal;
+
+            _selfMaskedKeys = keys;
+            foreach (var (name, json) in held)
+            {
+                string maskedSubtree = Json(json);
+                if (string.Equals(maskedSubtree, Refusal, StringComparison.Ordinal)) return Refusal;
+                maskedRoot[name] = JsonNode.Parse(maskedSubtree);
+            }
+
+            return maskedRoot.ToJsonString(McpHelpers.JsonOptions);
+        }
+        finally
+        {
+            _selfMaskedKeys = keys;
+            _selfMaskedRoots = roots;
+        }
     }
 
     /// <summary>
@@ -202,6 +280,16 @@ public sealed class McpDataDetailMasker
     public string? FreeText(string? text) =>
         _mode == McpDataDetail.Full || text is null ? text : Value(null, text, freeText: false);
 
+    /// <summary>
+    /// #11269: <see cref="FreeText"/> for text written in sentences (a report's root cause, a note, a reason), where an
+    /// apostrophe inside a word (<c>session's</c>) is not the start of a quoted string. The same in every mode (withheld
+    /// under <c>metadataOnly</c>, XML by its shape, an own placeholder kept) except that <c>maskLiterals</c> masks with
+    /// <see cref="MaskProse"/>, so a quoted value and a number are still replaced. Text that is SQL, JSON or collected
+    /// text stays on <see cref="FreeText"/>.
+    /// </summary>
+    public string? FreeProse(string? text) =>
+        _mode == McpDataDetail.Full || text is null ? text : Value(null, text, freeText: false, prose: true);
+
     /// <summary>Error text of this answer: statement text.</summary>
     public string ErrorText(string message) =>
         _mode == McpDataDetail.Full || string.IsNullOrEmpty(message) ? message : Masked(McpDataDetailClass.Statement, message);
@@ -209,9 +297,10 @@ public sealed class McpDataDetailMasker
     /// <summary>The value judge: XML by shape, everything else by its key's class. A null key is a whole answer that
     /// is not JSON, which is error text. A comma-joined list of logins or hosts (<c>Excluded Logins</c>,
     /// <see cref="McpDataDetailKeys.IsCommaList"/>) is masked name by name.</summary>
-    private string? Value(string? key, string? value, bool freeText)
+    private string? Value(string? key, string? value, bool freeText, bool prose = false)
     {
         if (string.IsNullOrEmpty(value)) return value;
+        if (_selfMaskedKeys is not null && !string.IsNullOrEmpty(key) && _selfMaskedKeys.Contains(McpDataDetailKeys.Normalize(key))) return value;
         if (StartsWithAngle(value)) return Xml(key, value);
         McpDataDetailClass cls = string.IsNullOrEmpty(key) ? McpDataDetailClass.Statement : McpDataDetailKeys.Classify(key);
         if (cls == McpDataDetailClass.Kept && freeText) cls = McpDataDetailClass.Statement;
@@ -222,15 +311,15 @@ public sealed class McpDataDetailMasker
         {
             return string.Join(", ", value
                 .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-                .Select(name => Masked(cls, name)));
+                .Select(name => Masked(cls, name, prose)));
         }
 
-        return Masked(cls, value);
+        return Masked(cls, value, prose);
     }
 
-    private string Masked(McpDataDetailClass cls, string value) => IsOwnPlaceholder(value) ? value : cls switch
+    private string Masked(McpDataDetailClass cls, string value, bool prose = false) => IsOwnPlaceholder(value) ? value : cls switch
     {
-        McpDataDetailClass.Statement => _mode == McpDataDetail.MetadataOnly ? WithheldText : MaskLiterals(value),
+        McpDataDetailClass.Statement => _mode == McpDataDetail.MetadataOnly ? WithheldText : prose ? MaskProse(value) : MaskLiterals(value),
         McpDataDetailClass.ParameterValue => _mode == McpDataDetail.MetadataOnly ? WithheldText : ReplacedValue,
         McpDataDetailClass.Login => _mode == McpDataDetail.MetadataOnly ? Pseudonym(Login, value) : value,
         McpDataDetailClass.Host => _mode == McpDataDetail.MetadataOnly ? Pseudonym(Host, value) : value,
@@ -392,11 +481,13 @@ public sealed class McpDataDetailMasker
 
     /// <summary>
     /// #7106: <see cref="MaskLiterals"/> for text an agent or a person wrote in sentences, such as a report notice's root
-    /// cause. An apostrophe right after a letter or digit (<c>session's</c>, <c>doesn't</c>, <c>O'Brien</c>, <c>sessions' locks</c>)
-    /// is part of a word, not the start of a quoted string, so the rest of the sentence stays readable. A string prefix
-    /// keeps its literal: <c>N'abc'</c>, <c>'abc'</c>, <c>name='abc'</c> and <c>'it''s'</c> are still masked. <c>--</c> and
-    /// <c>/*</c> are not comments in prose (an agent writes " -- " as a dash), though a quoted value after them is still
-    /// masked. Everything else is as <see cref="MaskLiterals"/>.
+    /// cause. An apostrophe after an ASCII letter that makes a contraction or a possessive (<c>session's</c>, <c>doesn't</c>,
+    /// <c>we'll</c>, <c>sessions' locks</c>) is part of a word, not the start of a quoted string, so the rest of the sentence
+    /// stays readable (#11269). Any other quote is a literal: <c>N'abc'</c>, <c>'abc'</c>, <c>name='abc'</c>, <c>'it''s'</c>,
+    /// <c>THEN'abc'</c>, a quote after a non-ASCII letter (<c>值为'Smith'的行</c>) and the apostrophe of <c>O'Brien</c>.
+    /// <c>--</c> is not a comment in prose (an agent writes " -- " as a dash), though a quoted value after it is still masked.
+    /// A <c>/* */</c> comment is blanked as in SQL text (#11269), since it can carry a name or a number. Everything else is as
+    /// <see cref="MaskLiterals"/>.
     /// SQL text keeps using <see cref="MaskLiterals"/>, where an apostrophe is always a quote.
     /// </summary>
     public static string MaskProse(string text) => MaskCore(text, prose: true);
@@ -442,7 +533,7 @@ public sealed class McpDataDetailMasker
                 end = eol < 0 ? text.Length : eol;
                 replacement = "--";
             }
-            else if (!prose && c == '/' && i + 1 < text.Length && text[i + 1] == '*')
+            else if (c == '/' && i + 1 < text.Length && text[i + 1] == '*')
             {
                 int close = text.IndexOf("*/", i + 2, StringComparison.Ordinal);
                 end = close < 0 ? text.Length : close + 2;
@@ -538,17 +629,39 @@ public sealed class McpDataDetailMasker
         return text.Length;
     }
 
-    /// <summary>True when the apostrophe at <paramref name="index"/> follows a letter or digit, so it is part of a word
-    /// (#7106): <c>session's</c>, <c>doesn't</c>, <c>O'Brien</c> and the possessive plural <c>sessions' locks</c>. A single
-    /// string-prefix letter that starts a token (<c>N'abc'</c>, <c>E'abc'</c>, <c>B'101'</c>, <c>X'1F'</c>) is not a word, so
-    /// that apostrophe still opens a literal. An apostrophe at the start or after a space, <c>=</c>, <c>(</c>, <c>,</c> or
-    /// other punctuation opens one too.</summary>
+    /// <summary>True when the apostrophe at <paramref name="index"/> is part of an English word (#7106, #11269): it follows an
+    /// ASCII letter and what comes next is a contraction or possessive ending (<c>s</c>, <c>t</c>, <c>d</c>, <c>m</c>,
+    /// <c>ll</c>, <c>re</c> or <c>ve</c>, then no letter, as in <c>session's</c> and <c>doesn't</c>), or it is the <c>s'</c> of a
+    /// possessive plural before white space or the end (<c>sessions' locks</c>). Every other apostrophe opens a literal:
+    /// one after a non-ASCII letter, a digit or punctuation, one before any other word (<c>THEN'secret'ELSE</c>,
+    /// <c>O'Brien</c>), and one after a single string-prefix letter that starts a token (<c>N'abc'</c>, <c>E'abc'</c>,
+    /// <c>B'101'</c>, <c>X'1F'</c>).</summary>
     private static bool IsWordApostrophe(string text, int index)
     {
-        if (index == 0 || !char.IsLetterOrDigit(text[index - 1])) return false;
+        if (index == 0 || !char.IsAsciiLetter(text[index - 1])) return false;
         bool prefixLetter = "NnEeBbXx".Contains(text[index - 1])
             && (index == 1 || !(char.IsLetterOrDigit(text[index - 2]) || text[index - 2] == '_'));
-        return !prefixLetter;
+        if (prefixLetter) return false;
+
+        int end = index + 1;
+        while (end < text.Length && char.IsLetter(text[end]))
+        {
+            end++;
+        }
+
+        ReadOnlySpan<char> ending = text.AsSpan(index + 1, end - index - 1);
+        if (ending.Length > 0)
+        {
+            return ending.Equals("s", StringComparison.OrdinalIgnoreCase)
+                || ending.Equals("t", StringComparison.OrdinalIgnoreCase)
+                || ending.Equals("d", StringComparison.OrdinalIgnoreCase)
+                || ending.Equals("m", StringComparison.OrdinalIgnoreCase)
+                || ending.Equals("ll", StringComparison.OrdinalIgnoreCase)
+                || ending.Equals("re", StringComparison.OrdinalIgnoreCase)
+                || ending.Equals("ve", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return text[index - 1] is 's' or 'S' && (end >= text.Length || char.IsWhiteSpace(text[end]));
     }
 
     /// <summary>True when the character before <paramref name="index"/> continues a name, so a digit there is part of
