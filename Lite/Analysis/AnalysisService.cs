@@ -65,10 +65,6 @@ public class AnalysisService
     /// </summary>
     public DateTime? LastAnalysisTime { get; private set; }
 
-    /// <summary>#11246: where the last pass that reached its findings spent its time. Null when the pass stopped earlier (no history, an
-    /// empty window, an abandonment) or has not run. <c>analyze_server</c> adds its own phases and logs the whole split.</summary>
-    public AnalysisPhaseSplit? LastPhaseSplit { get; private set; }
-
     /// <summary>
     /// Set after AnalyzeAsync if insufficient data was found. Null if enough data exists.
     /// </summary>
@@ -212,6 +208,9 @@ public class AnalysisService
     /// budget (and at app shutdown). Optional so the on-demand callers — the Recommendations tab
     /// and the MCP tool, neither of which has a budget to enforce — keep the prior behavior. The
     /// argument order matches the Darling twin's AnalyzeAsync so the two stay transplantable.</param>
+    /// <param name="phases">#11246: the caller's own phase split. The pass marks its phases on it and sets
+    /// <see cref="AnalysisPhaseSplit.ReachedFindings"/> when it gets to its findings, so a caller reads its own pass and not whichever
+    /// pass on this shared service ended last. Null (every caller but <c>analyze_server</c>) times nothing a caller can read.</param>
     /// <param name="asOfUtc">#2506: moves the END of the window off "now" while
     /// <paramref name="hoursBack"/> stays its LENGTH, so an incident can be analyzed where it happened.
     /// Null — every caller but the anchored MCP tool — is the pre-#2506 behaviour exactly. Anchoring
@@ -225,7 +224,7 @@ public class AnalysisService
                         "do that, and the Darling twin keeps the same order so the two stay transplantable.")]
     public async Task<List<AnalysisFinding>> AnalyzeAsync(
         int serverId, string serverName, int hoursBack = 4, CancellationToken cancellationToken = default,
-        DateTime? asOfUtc = null)
+        DateTime? asOfUtc = null, AnalysisPhaseSplit? phases = null)
     {
         var timeRangeEnd = asOfUtc ?? UtcNow;
         var timeRangeStart = timeRangeEnd.AddHours(-hoursBack);
@@ -241,7 +240,7 @@ public class AnalysisService
             CancellationToken = cancellationToken
         };
 
-        return await AnalyzeAsync(context);
+        return await AnalyzeAsync(context, phases);
     }
 
     /// <summary>
@@ -271,7 +270,7 @@ public class AnalysisService
     /// <summary>
     /// Runs the full analysis pipeline with a specific context.
     /// </summary>
-    public async Task<List<AnalysisFinding>> AnalyzeAsync(AnalysisContext context)
+    public async Task<List<AnalysisFinding>> AnalyzeAsync(AnalysisContext context, AnalysisPhaseSplit? phases = null)
     {
         if (IsAnalyzing)
             return [];
@@ -289,8 +288,7 @@ public class AnalysisService
         LastFactCount = null;
         LastFactsScored = null;
         LastSecondaryReplicaNote = null;
-        LastPhaseSplit = null;
-        var phases = new AnalysisPhaseSplit();
+        phases ??= new AnalysisPhaseSplit();
 
         try
         {
@@ -581,7 +579,7 @@ public class AnalysisService
             }
 
             phases.Mark("remediation build and store");
-            LastPhaseSplit = phases;
+            phases.ReachedFindings = true;
             LastAnalysisTime = DateTime.UtcNow;
 
             // 8. Notify listeners. Gated with the insert for the same reason and not a weaker one:

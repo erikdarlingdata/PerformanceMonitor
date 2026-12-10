@@ -40,6 +40,11 @@ public sealed class AnalysisPhaseSplit
             _phases[at] = (phase, _phases[at].Elapsed + elapsed);
     }
 
+    /// <summary>True once the pass this split times reached its findings. A pass that stopped earlier (no history, an empty
+    /// window, an abandonment) leaves it false, and <see cref="DescribeCall"/> says so. The split is the call's own, so another pass on
+    /// the same service cannot change what the call reads.</summary>
+    public bool ReachedFindings { get; set; }
+
     /// <summary>Time from the split's creation to the last mark.</summary>
     public TimeSpan Total => Stopwatch.GetElapsedTime(_started, _last);
 
@@ -58,14 +63,14 @@ public sealed class AnalysisPhaseSplit
     /// <summary>
     /// The one Information line for an on-demand <c>analyze_server</c> call: the call's total, the pass's phases, the call's own
     /// phases after the pass (the remediation state read and the reply build) and "other", the part of the total no phase holds. The
-    /// pass has no split when it stopped before its findings (no history, an empty window), and the line says so rather than omit it.
+    /// pass has no phases to show when it stopped before its findings (no history, an empty window), and the line says so rather than omit it.
     /// </summary>
     public static string DescribeCall(string call, TimeSpan total, AnalysisPhaseSplit? pass, AnalysisPhaseSplit tail)
     {
         var accounted = (pass?.Total ?? TimeSpan.Zero) + tail.Total;
         var other = total > accounted ? total - accounted : TimeSpan.Zero;
         return string.Create(CultureInfo.InvariantCulture,
-            $"{call} took {(long)total.TotalMilliseconds} ms: {(pass is null ? "pass stopped before its findings" : pass.Describe())}, " +
+            $"{call} took {(long)total.TotalMilliseconds} ms: {(pass is { ReachedFindings: true } ? pass.Describe() : "pass stopped before its findings")}, " +
             $"{tail.Describe()}, other {(long)other.TotalMilliseconds} ms");
     }
 }

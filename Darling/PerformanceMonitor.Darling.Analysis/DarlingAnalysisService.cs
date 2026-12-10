@@ -169,10 +169,6 @@ public sealed class DarlingAnalysisService
     /// </summary>
     public DateTime? LastAnalysisTime { get; private set; }
 
-    /// <summary>#11246: where the last pass that reached its findings spent its time, phase by phase. Null when the pass stopped earlier or has not
-    /// run. <c>analyze_server</c> adds its own phases and logs the whole split. Lite's AnalysisService.LastPhaseSplit, twinned.</summary>
-    public AnalysisPhaseSplit? LastPhaseSplit { get; private set; }
-
     /// <summary>
     /// Set after AnalyzeAsync if insufficient data was found. Null if enough data exists.
     /// </summary>
@@ -456,7 +452,7 @@ public sealed class DarlingAnalysisService
     public async Task<List<AnalysisFinding>> AnalyzeAsync(
         int serverId, string serverName, int hoursBack = 4, CancellationToken cancellationToken = default,
         CancellationToken shutdownToken = default, DateTime? asOfUtc = null, bool persistCollectionCaveats = false,
-        AnalysisPassClock? passClock = null)
+        AnalysisPassClock? passClock = null, AnalysisPhaseSplit? phases = null)
     {
         /* #10446: the stage instants count from this clock. The MCP tool starts it when its method is entered, so the work
            before the pass (server resolution, the store route) and after it (ranking, the response fit) comes out of the
@@ -540,7 +536,7 @@ public sealed class DarlingAnalysisService
             ShutdownToken = shutdownToken
         };
 
-        return await AnalyzeAsync(context, persistCollectionCaveats);
+        return await AnalyzeAsync(context, persistCollectionCaveats, phases);
     }
 
     /// <summary>
@@ -560,14 +556,13 @@ public sealed class DarlingAnalysisService
     /// <summary>
     /// Runs the full analysis pipeline with a specific context.
     /// </summary>
-    public async Task<List<AnalysisFinding>> AnalyzeAsync(AnalysisContext context, bool persistCollectionCaveats = false)
+    public async Task<List<AnalysisFinding>> AnalyzeAsync(AnalysisContext context, bool persistCollectionCaveats = false, AnalysisPhaseSplit? phases = null)
     {
         if (IsAnalyzing)
             return [];
 
         IsAnalyzing = true;
-        LastPhaseSplit = null;
-        var phases = new AnalysisPhaseSplit();
+        phases ??= new AnalysisPhaseSplit();
         InsufficientDataMessage = null;
         WindowEmptyMessage = null;
         WindowEmptyRemovedByRetention = false;
@@ -996,7 +991,7 @@ public sealed class DarlingAnalysisService
             }
 
             phases.Mark("remediation build and store");
-            LastPhaseSplit = phases;
+            phases.ReachedFindings = true;
             LastAnalysisTime = DateTime.UtcNow;
 
             // 8. Notify listeners — the returned/enriched findings (now action-bearing) also

@@ -46,8 +46,10 @@ public sealed class McpAnalysisTools
         var callStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
+            /* #11246: this call's own split. The service is shared, so a split kept on it would show whichever pass ended last. */
+            var pass = new AnalysisPhaseSplit();
             var findings = await analysisService.AnalyzeAsync(
-                resolved.ServerId, resolved.ServerName, hours_back, cancellationToken: cancellationToken, asOfUtc: anchor);
+                resolved.ServerId, resolved.ServerName, hours_back, cancellationToken: cancellationToken, asOfUtc: anchor, phases: pass);
 
             if (analysisService.InsufficientDataMessage != null)
             {
@@ -296,7 +298,7 @@ public sealed class McpAnalysisTools
             tail.Mark("response build");
             AnalysisService.ReportAnalyzeServerPhases(
                 $"{resolved.ServerName} (server {resolved.ServerId})",
-                System.Diagnostics.Stopwatch.GetElapsedTime(callStarted), analysisService.LastPhaseSplit, tail);
+                System.Diagnostics.Stopwatch.GetElapsedTime(callStarted), pass, tail);
             return reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

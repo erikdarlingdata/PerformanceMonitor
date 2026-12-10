@@ -106,8 +106,10 @@ public sealed class DarlingMcpTools
             if (BeforeThePassForTests.Value is { } beforeThePass)
                 await beforeThePass();
 
+            /* #11246: this call's own split. The service is shared, so a split kept on it would show whichever pass ended last. */
+            var pass = new AnalysisPhaseSplit();
             var findings = await analysisService.AnalyzeAsync(
-                resolved.ServerId, resolved.ServerName, hours_back, cancellationToken: cancellationToken, asOfUtc: anchor, passClock: passClock);
+                resolved.ServerId, resolved.ServerName, hours_back, cancellationToken: cancellationToken, asOfUtc: anchor, passClock: passClock, phases: pass);
             if (FindingsForTests.Value is { } findingsForTest)
                 findings = await findingsForTest();
 
@@ -433,7 +435,7 @@ public sealed class DarlingMcpTools
             if (callTime > SlowCallThreshold)
             {
                 logger?.LogInformation("{Line}", AnalysisPhaseSplit.DescribeCall(
-                    $"analyze_server for {resolved.ServerName} (server {resolved.ServerId})", callTime, analysisService.LastPhaseSplit, tail));
+                    $"analyze_server for {resolved.ServerName} (server {resolved.ServerId})", callTime, pass, tail));
             }
 
             return reply;

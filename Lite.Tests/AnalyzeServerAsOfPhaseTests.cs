@@ -119,8 +119,9 @@ FROM range(0, {minutes}) AS mm(m) CROSS JOIN range(0, 3) AS cc(c)",
     {
         var service = new AnalysisService(_duckDb, baselineCache: BaselineCache.For(_duckDb));
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var findings = await service.AnalyzeAsync(ServerId, ServerName, hoursBack, TestContext.Current.CancellationToken, asOf);
-        return (findings, service.LastPhaseSplit, System.Diagnostics.Stopwatch.GetElapsedTime(started));
+        var split = new AnalysisPhaseSplit();
+        var findings = await service.AnalyzeAsync(ServerId, ServerName, hoursBack, TestContext.Current.CancellationToken, asOf, split);
+        return (findings, split, System.Diagnostics.Stopwatch.GetElapsedTime(started));
     }
 
     /// <summary>What a finding says, without the time the pass ran at.</summary>
@@ -147,8 +148,8 @@ FROM range(0, {minutes}) AS mm(m) CROSS JOIN range(0, 3) AS cc(c)",
             foreach (var call in new[] { "first", "repeat" })
             {
                 var (findings, split, total) = await RunAsync(asOf, hoursBack);
-                Assert.NotNull(split);
-                Assert.Contains("fact pass", split!.Describe());
+                Assert.True(split!.ReachedFindings);
+                Assert.Contains("fact pass", split.Describe());
                 Assert.Contains("anomaly detector", split.Describe());
                 report.AppendLine(string.Create(CultureInfo.InvariantCulture,
                     $"{hoursBack} h {call}: total {(long)total.TotalMilliseconds} ms, findings {findings.Count}, {split.Describe()}"));
