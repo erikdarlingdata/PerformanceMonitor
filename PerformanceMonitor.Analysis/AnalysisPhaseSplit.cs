@@ -32,7 +32,7 @@ public sealed class AnalysisPhaseSplit
     /// pass runs, so the <c>finally</c> that logs the call has one on every way out, and calls this when the pass returns. Without it the
     /// first phase after the pass holds the pass too, and <see cref="DescribeCall"/> counts that time twice (#11246).
     /// </summary>
-    public void Restart() { }
+    public void Restart() => _last = _started = Stopwatch.GetTimestamp();
 
     /// <summary>Closes the phase that ran since the previous mark and names it. A name marked twice adds up.</summary>
     public void Mark(string phase)
