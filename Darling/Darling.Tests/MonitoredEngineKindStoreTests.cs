@@ -347,6 +347,10 @@ public sealed class MonitoredEngineKindStoreTests
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteTestRowsAsync(connection, ct);
 
+        /* #11307: the climb replays every migration from V82, and one that builds a continuous aggregate once its source is a
+           hypertable (V354) builds it on this shared store. Snapshot first so the cleanup removes what the replay added. */
+        var aggregatesBefore = await LiveStoreCleanup.ContinuousAggregatesAsync(connection, ct);
+
         var bodySucceeded = false;
         try
         {
@@ -402,6 +406,7 @@ public sealed class MonitoredEngineKindStoreTests
                 /* Re-migrate FIRST: a body that failed between the DROP and the MigrateAsync would otherwise
                    leave the shared store one rung short for every test after it. */
                 await PgMigrations.MigrateAsync(cleanup, cleanupCt);
+                await LiveStoreCleanup.DropContinuousAggregatesAddedSinceAsync(cleanup, aggregatesBefore, cleanupCt);
                 await DeleteTestRowsAsync(cleanup, cleanupCt);
             });
         }
