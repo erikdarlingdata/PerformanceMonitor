@@ -75,14 +75,6 @@ public sealed class ColumnFilterDoesNotContainTests : IDisposable
         Assert.Equal("Does Not Contain", ColumnFilterState.GetOperatorDisplayName(FilterOperator.DoesNotContain));
     }
 
-    [Fact]
-    public void The_new_operator_keeps_the_number_after_the_last_old_one()
-    {
-        // A stored filter may carry the number, so the existing values are never renumbered.
-        Assert.Equal(10, (int)FilterOperator.IsNotEmpty);
-        Assert.Equal(11, (int)FilterOperator.DoesNotContain);
-    }
-
     private sealed class NumberRow
     {
         public object? Value { get; set; }

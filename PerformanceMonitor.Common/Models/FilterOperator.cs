@@ -26,8 +26,8 @@ public enum FilterOperator
     IsNotEmpty,
 
     /// <summary>
-    /// Added last (#11288): a stored filter names its operator, and a value is never renumbered. A comma separates
-    /// alternatives, and a row passes only when its cell holds none of them.
+    /// Does not contain (#11288). A stored filter names its operator, so the enum's numbers are not stored. A comma
+    /// separates alternatives, and a row passes only when its cell holds none of them.
     /// </summary>
     DoesNotContain
 }
