@@ -177,6 +177,12 @@ public static class DarlingXeSessions
     public static readonly TimeSpan TransientRetryInterval = TimeSpan.FromMinutes(5);
 
     /// <summary>
+    /// #11261: the failure to open one database's connection, in a row, at which the Azure SQL Database ensure stops treating it as
+    /// transient and records it as unreached. The failures before it retry in <see cref="TransientRetryInterval"/>.
+    /// </summary>
+    public const int MaxTransientOpenFailures = 3;
+
+    /// <summary>
     /// Whether a failed on-premises ensure is a blip that says nothing about the session (#7164): a command timeout (-2) or a dropped
     /// or refused connection, as <see cref="SqlErrorClassification.IsTransient"/> reads them, or a transport exception the driver
     /// did not wrap in a SqlException. A permission denial is never transient.
@@ -349,7 +355,7 @@ public static class DarlingXeSessions
     /// </summary>
     public static async Task<AttentionEnsureFault?> EnsureAllAsync(
         ServerRuntime server, DarlingCollectorRunner runner, ILogger? logger, CancellationToken cancellationToken, bool attentionEnabled = true,
-        CaptureEnsureOutcome? outcome = null)
+        CaptureEnsureOutcome? outcome = null, Dictionary<string, int>? openFailures = null)
     {
         /* Same self-gate as ReconcileLongQueryCompletionsAsync, same reason: this method constructs a
            SqlConnection from the engine-ambiguous connection string, so it enforces its own precondition
@@ -376,7 +382,8 @@ public static class DarlingXeSessions
 
         if (server.Target.IsAzureSqlDb)
         {
-            return await EnsureDatabaseScopedAsync(server, runner, logger, attentionEnabled, outcome, cancellationToken);
+            return await EnsureDatabaseScopedAsync(
+                server, runner, logger, attentionEnabled, outcome, openFailures ?? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase), cancellationToken);
         }
 
         AttentionEnsureFault? attentionFault = null;
@@ -532,7 +539,8 @@ public static class DarlingXeSessions
     /// one broken session) never blocks the rest.
     /// </summary>
     private static async Task<AttentionEnsureFault?> EnsureDatabaseScopedAsync(
-        ServerRuntime server, DarlingCollectorRunner runner, ILogger? logger, bool attentionEnabled, CaptureEnsureOutcome? outcome, CancellationToken cancellationToken)
+        ServerRuntime server, DarlingCollectorRunner runner, ILogger? logger, bool attentionEnabled, CaptureEnsureOutcome? outcome,
+        Dictionary<string, int> openFailures, CancellationToken cancellationToken)
     {
         /* #6893: how each of the deadlock and blocked-process creates went, per database. */
         var deadlockTally = new CaptureTally();
@@ -588,6 +596,7 @@ public static class DarlingXeSessions
 
             SqlConnection? connection = null;
             IAlwaysOnXeDatabase? database = null;
+            var opened = false;
             try
             {
                 if (runner.AlwaysOnXeDatabaseForTests is { } open)
@@ -606,6 +615,9 @@ public static class DarlingXeSessions
                     database = DarlingAlwaysOnXeSessions.WithReadOnlyIntent(
                         runner, server, databaseName, new DarlingAlwaysOnXeSessions.Database(connection));
                 }
+
+                opened = true;
+                openFailures.Remove(databaseName);
 
                 /* #4961: the shared session when it is usable, this install's own when it is not, and back again. */
                 deadlockTally.Record(databaseName, await DarlingAlwaysOnXeSessions.EnsureAsync(
@@ -627,10 +639,45 @@ public static class DarlingXeSessions
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                logger?.LogWarning("[{Server}] [{Database}] Failed to open a connection for XE session ensure: {Message}",
-                    server.Config.DisplayName, databaseName, ex.Message);
+                /* #11261: the open failures of this database in a row, this one included. */
+                var openFailuresInARow = 0;
+                if (!opened)
+                {
+                    openFailures.TryGetValue(databaseName, out openFailuresInARow);
+                    openFailures[databaseName] = ++openFailuresInARow;
+                }
 
-                /* #6893: a database that could not be reached has neither session ensured. */
+                var pastTheLimit = openFailuresInARow >= MaxTransientOpenFailures;
+                logger?.LogWarning("[{Server}] [{Database}] Failed to open a connection for XE session ensure: {Message}{Cadence}",
+                    server.Config.DisplayName, databaseName, ex.Message,
+                    pastTheLimit
+                        ? $" (failed to open {openFailuresInARow} times in a row, so its sessions are recorded as not ensured and it is asked again at the hourly ensure)"
+                        : string.Empty);
+
+                /* #11242: a connection that would not open says nothing about the sessions (a firewall that was down for a minute, a
+                   database that was paused), so the database records no fault and the outcome is transient: the runs read the sessions
+                   as they did before the ensure and the worker asks again in TransientRetryInterval, not at the hourly ensure. The
+                   databases that did open keep their results. Error 40615 is deliberately not in SqlErrorClassification's transient
+                   list, so the open's own failure is what marks this, whatever the error number. A failure after the open (a create
+                   refused, a probe that failed) is recorded below as before.
+                   #11261: that holds for the first MaxTransientOpenFailures - 1 failures in a row. A database the login can never open
+                   (error 4060 or 916) fails the same way for as long as the service runs, and the error number cannot tell it from a
+                   failover or a serverless resume (4060 is both), so the count does. From the limit on, the database is recorded as
+                   unreached below, the way it was before #11242, and it no longer holds the worker to the five-minute retry. A
+                   successful open resets the count. */
+                if (!opened && !pastTheLimit)
+                {
+                    if (outcome is not null)
+                    {
+                        outcome.DeadlockTransient = true;
+                        outcome.BlockedProcessTransient = true;
+                        outcome.AttentionTransient |= attentionEnabled;
+                    }
+
+                    continue;
+                }
+
+                /* #6893: a database that failed after it opened has neither session ensured. */
                 var unreached = new XeEnsureFailure($"The database could not be reached to create its XE sessions: {ex.Message}", IsPermission: false);
                 deadlockTally.Record(databaseName, unreached);
                 blockedTally.Record(databaseName, unreached);
