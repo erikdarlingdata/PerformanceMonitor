@@ -352,6 +352,7 @@ span_hours AS
     WHERE g.server_id = $1
     AND   g.bucket >= date_trunc('hour', $6)
     AND   g.bucket <  $7
+    AND   g.grant_pick[1] >= CAST(EXTRACT(EPOCH FROM $6) * 1000000 AS bigint)
 ),"
             : "";
         var grants = grantRollup
