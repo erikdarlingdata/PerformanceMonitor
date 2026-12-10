@@ -108,7 +108,24 @@ public sealed class Tmp11247TimingLiveTests
                 {
                     foreach (var shape in shapes)
                     {
-                        var (exec, plan, buffers) = await Explain(connection, shape.Sql, w.From, w.To, ct);
+                        string exec, plan, buffers;
+                        try
+                        {
+                            (exec, plan, buffers) = await Explain(connection, shape.Sql, w.From, w.To, ct);
+                        }
+                        catch (Exception e) when (e is NpgsqlException or TimeoutException)
+                        {
+                            lines.Add($"{w.Name} | {shape.Name} | run {run} | TIMEOUT {e.Message}");
+                            await using var cmd = Command(connection, "EXPLAIN " + shape.Sql, w.From, w.To);
+                            await using var r = await cmd.ExecuteReaderAsync(ct);
+                            while (await r.ReadAsync(ct))
+                            {
+                                lines.Add("   PLAN " + r.GetString(0));
+                            }
+
+                            continue;
+                        }
+
                         lines.Add($"{w.Name} | {shape.Name} | run {(run == 0 ? "warmup" : run.ToString(CultureInfo.InvariantCulture))} | exec {exec} ms | plan {plan} ms | buffers {buffers}");
                     }
                 }
@@ -125,7 +142,7 @@ public sealed class Tmp11247TimingLiveTests
 
     private static NpgsqlCommand Command(NpgsqlConnection c, string sql, DateTime from, DateTime to)
     {
-        var cmd = new NpgsqlCommand(sql, c) { CommandTimeout = 600 };
+        var cmd = new NpgsqlCommand(sql, c) { CommandTimeout = 40 };
         cmd.Parameters.Add(new NpgsqlParameter<int> { TypedValue = -1022618 });
         cmd.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = from });
         cmd.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = to });
