@@ -65,9 +65,9 @@
       },
       "System.Security.Cryptography.ProtectedData": {
         "type": "Direct",
-        "requested": "[10.0.16, )",
-        "resolved": "10.0.16",
-        "contentHash": "OQ//5KAkMYVd4qboo5sUKfYZW+BDprAgx7wzLNBkNXB1+hmh8u0GIglDwakZ2rEDUHpczbIipqlIfNscAPV2tw=="
+        "requested": "[11.0.1, )",
+        "resolved": "11.0.1",
+        "contentHash": "+gV7Rrx2fQXRfCxeXqMTOaaWOpvRy6E/6iy2tnNiY3bjoptXHEZMP+PP/+xVdBi8uERH31u4nJk0lhKOh75yyA=="
       },
       "Apache.Arrow": {
         "type": "Transitive",
@@ -331,7 +331,7 @@
           "Microsoft.Data.SqlClient": "[8.0.0, )",
           "PerformanceMonitor.Common": "[3.15.0, )",
           "System.Security.Cryptography.Pkcs": "[10.0.16, )",
-          "System.Security.Cryptography.ProtectedData": "[10.0.16, )"
+          "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "CredentialManagement": {
