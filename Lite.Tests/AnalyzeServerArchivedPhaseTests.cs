@@ -66,14 +66,21 @@ public sealed class AnalyzeServerArchivedPhaseTests : IDisposable
         await _duckDb.InitializeFromTemplateAsync();
         using (var seeder = new TestDataSeeder(_duckDb))
             await seeder.SeedEverythingOnFireServerAsync();
-        await AnalyzeServerAsOfPhaseTests.SeedHistoryAsync(_duckDb, ServerId, ServerName, DateTime.UtcNow.AddMinutes(-10), 32, 0);
 
-        await SeedQueryStoreHistoryAsync();
+        /* PM_PHASE_FILES=n splits the 32 days into n resets, so each archived table is n Parquet files and not one. */
+        var files = int.TryParse(Environment.GetEnvironmentVariable("PM_PHASE_FILES"), out var n) && n > 1 ? n : 1;
+        var archiver = new ArchiveService(_duckDb, _archiveDir);
+        for (var i = 0; i < files; i++)
+        {
+            var chunkEnd = DateTime.UtcNow.AddMinutes(-10).AddDays(-32.0 * (files - 1 - i) / files);
+            await AnalyzeServerAsOfPhaseTests.SeedHistoryAsync(_duckDb, ServerId, ServerName, chunkEnd, 32.0 / files, i * 10_000_000L);
+            if (i == 0) await SeedQueryStoreHistoryAsync();
+            Assert.True(await archiver.ArchiveAllAndResetAsync(), "the reset did not run");
+        }
 
-        Assert.True(await new ArchiveService(_duckDb, _archiveDir).ArchiveAllAndResetAsync(), "the reset did not run");
         Assert.Equal(0, await HotRowsAsync("wait_stats"));
 
-        await AnalyzeServerAsOfPhaseTests.SeedHistoryAsync(_duckDb, ServerId, ServerName, DateTime.UtcNow, 10.0 / 1440, 100_000_000);
+        await AnalyzeServerAsOfPhaseTests.SeedHistoryAsync(_duckDb, ServerId, ServerName, DateTime.UtcNow, 10.0 / 1440, 5_000_000_000L);
         Assert.True(await HotRowsAsync("wait_stats") > 0, "the fresh rows were not written");
     }
 
