@@ -889,7 +889,7 @@ public sealed class DarlingMcpTrendTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_query_store_duration_trend"), Description("Gets a time-series of Query Store duration and executions per second, summed across every query, each interval counted once, at the hour it ran. not_collected: engine cannot run Query Store. unavailable: never sampled here. empty: quiet on Lite always; on Darling, empty can also be a rollup coverage gap (window predates the corrected rollup, run --backfill-rollups). Only a point that stored no interval end and has no earlier point to rate against has null rates, never 0 (unrated_points, unrated_note says why). window_truncated marks the retention floor, not a page cut. <<GUIDE>> Gets a time-series of Query Store duration per second and executions per second over time, summed across every query. hours_back reaches 2160 (90 days), served from the hourly rollup past the raw tier's four days. Where get_query_duration_trend reads the plan cache and loses everything an eviction or a restart takes with it, this reads Query Store, which persists per interval - so it is the series that survives a failover and the one to reach for when a regression is older than the cache. Each interval is counted once, at the hour the work ran. A rollup point (an hourly bucket the corrected rollup has materialized) is rated over its bucket width, so every rollup point is rated, the window's first bucket included; a raw point (a Query Store interval placed at its start, or a legacy row at its collection time) is rated over its own stored interval, its end minus its start. Each point carries interval_end, that end (the latest end when databases sharing the start have different interval lengths, null when it stored none, and on a rollup point). A raw point with no stored end (a row collected before the end was recorded, and every legacy row) falls back to the gap since the PREVIOUS point, so only such a point, when it is first in the window and has no previous one to difference against, carries null rates: unknowable, never reported as 0 (unrated_points counts them, unrated_note says why). The newest raw point is usually the Query Store interval still OPEN: it is rated over the time it has covered so far (the newest snapshot that stored one of its rows, less the interval's start), not over its whole length, and it carries partial: true and covered_seconds; a closed interval carries neither. An open interval that had run under 60 seconds when last captured has null rates and counts in unrated_points." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_query_store_duration_trend"), Description("Gets a time-series of Query Store duration and executions per second, summed across every query, each interval counted once, at the hour it ran. not_collected: engine cannot run Query Store. unavailable: never sampled here. empty: quiet on Lite always; on Darling, empty can also be a rollup coverage gap (window predates the corrected rollup, run --backfill-rollups). Only a point that stored no interval end and has no earlier point to rate against has null rates, never 0 (unrated_points, unrated_note says why). window_truncated marks the retention floor, not a page cut. <<GUIDE>> Gets a time-series of Query Store duration per second and executions per second over time, summed across every query. hours_back reaches 2160 (90 days), served from the hourly rollup past the raw tier's four days. Where get_query_duration_trend reads the plan cache and loses everything an eviction or a restart takes with it, this reads Query Store, which persists per interval - so it is the series that survives a failover and the one to reach for when a regression is older than the cache. Each interval is counted once, at the hour the work ran. A rollup point (an hourly bucket the corrected rollup has materialized) is rated over its bucket width, so every rollup point is rated, the window's first bucket included; a raw point (a Query Store interval placed at its start, or a legacy row at its collection time) is rated over its own stored interval, its end minus its start. Each point carries interval_end, that end (the latest end when databases sharing the start have different interval lengths, null when it stored none; a rollup point leaves interval_end and peak_elapsed_ms_per_second out). A raw point with no stored end (a row collected before the end was recorded, and every legacy row) falls back to the gap since the PREVIOUS point, so only such a point, when it is first in the window and has no previous one to difference against, carries null rates: unknowable, never reported as 0 (unrated_points counts them, unrated_note says why). The newest raw point is usually the Query Store interval still OPEN: it is rated over the time it has covered so far (the newest snapshot that stored one of its rows, less the interval's start), not over its whole length, and it carries partial: true and covered_seconds; a closed interval carries neither. An open interval that had run under 60 seconds when last captured has null rates and counts in unrated_points. The reply is held to the 32,768-byte response budget: when the points do not fit, the NEWEST whole points are kept, oldest first, and budget_truncated is true with a budget_note saying how many of how many points fit and the time of the first point returned (set as_of to that time to read the points before it, or narrow hours_back); the bucket is never widened." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static Task<string> GetQueryStoreDurationTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -897,16 +897,17 @@ public sealed class DarlingMcpTrendTools
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         CancellationToken cancellationToken = default) =>
-        GetQueryStoreDurationTrend(postgres, server_name, hours_back, as_of, DatabaseFilter.One(database_name), cancellationToken);
+        GetQueryStoreDurationTrend(postgres, server_name, hours_back, as_of, DatabaseFilter.One(database_name), cancellationToken, McpResponseBudget.DefaultBytes);
 
     /// <summary>
     /// get_query_store_duration_trend over a SET of databases (#5244). The predicate is on the rollup arm and both
     /// raw arms (or both raw-only arms), so the series is the chosen databases' Query Store work and an empty answer
-    /// names them.
+    /// names them. #11223: the MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/> as <paramref name="responseByteBudget"/> and
+    /// keeps the newest points that fit it, the web viewer's <c>/api/read</c> mirror passes null and keeps every point.
     /// </summary>
     internal static async Task<string> GetQueryStoreDurationTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, DatabaseFilter databases,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, int? responseByteBudget = null)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -1035,8 +1036,20 @@ public sealed class DarlingMcpTrendTools
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus("empty", QuietWindowMessage(ScopedServer(resolved.DisplayName, databases), hours_back, "Query Store"), disclosure, databases), cancellationToken, startUtc);
             }
 
-            return SerializeTrend(resolved.DisplayName, hours_back, points, disclosure,
-                await DarlingTrendReader.GetBaselineDiscontinuitiesAsync(postgres, resolved.ServerId, startUtc, now, cancellationToken), databases, queryStoreIntervals: true);
+            var trendReply = SerializeTrend(resolved.DisplayName, hours_back, points, disclosure,
+                await DarlingTrendReader.GetBaselineDiscontinuitiesAsync(postgres, resolved.ServerId, startUtc, now, cancellationToken), databases, queryStoreIntervals: true,
+                rollupBeforeUtc: route.UseRollup ? route.RawStartUtc : null);
+
+            /* #11223: a week of hourly points ran past the 32,768-byte response budget with no word of it. The MCP tool keeps the NEWEST points that
+               fit, whole points only, and says so (budget_truncated, budget_note with how many of how many fit and the first point returned),
+               as get_query_trend does. The bucket is not widened: this read takes no bucket_minutes. The web mirror passes no budget and keeps
+               every point its chart draws. */
+            return responseByteBudget is int byteBudget
+                ? McpResponseBudget.CapArrayInReply(
+                    trendReply, "trend", "newest points kept, oldest first", "points",
+                    kept => TrendBuckets.BudgetCutRemedyWithoutBucket(points[points.Count - kept].CollectionTime),
+                    "budget_truncated", "budget_note", byteBudget, keepNewest: true)
+                : trendReply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1266,9 +1279,20 @@ public sealed class DarlingMcpTrendTools
     /// <summary>#11187: a Query Store point's interval end, written after the point's own keys (ISO-8601 "o", null when the point
     /// stored no end or is a rollup bucket), so the span is read from the point rather than guessed from the gap to the next one.
     /// The plan-cache trends' points have no interval end and never get the key. Lite's twin.</summary>
-    private static JsonObject WithIntervalEnd(object point, DateTime? intervalEnd)
+    internal static JsonObject WithIntervalEnd(object point, DateTime? intervalEnd, bool rollupPoint = false)
     {
         var node = JsonSerializer.SerializeToNode(point, McpHelpers.JsonOptions)!.AsObject();
+        if (rollupPoint && intervalEnd is null)
+        {
+            /* #11223: a rollup point carries neither key (see SerializeTrend). */
+            if (node["peak_elapsed_ms_per_second"] is null)
+            {
+                node.Remove("peak_elapsed_ms_per_second");
+            }
+
+            return node;
+        }
+
         node["interval_end"] = intervalEnd?.ToString("o");
         return node;
     }
@@ -1276,7 +1300,7 @@ public sealed class DarlingMcpTrendTools
     private static string SerializeTrend(
         string serverName, int hours_back, List<DarlingTrendReader.QueryDurationTrendPoint> points,
         TrendDisclosure disclosure, IReadOnlyList<BaselineDiscontinuity> discontinuities, DatabaseFilter databases,
-        bool queryStoreIntervals = false)
+        bool queryStoreIntervals = false, DateTime? rollupBeforeUtc = null)
     {
         var envelope = new Dictionary<string, object?>
         {
@@ -1329,8 +1353,12 @@ public sealed class DarlingMcpTrendTools
                survives the bucket; null on a Query Store point, which is not a bucket. */
                 peak_elapsed_ms_per_second = TrendPayloads.RoundRate(p.PeakElapsedMsPerSecond, 6),
             };
-            /* #11187: the Query Store trend adds interval_end to every point, before the open-interval keys MarkPartial appends. */
-            object shaped = queryStoreIntervals ? WithIntervalEnd(point, p.IntervalEnd) : point;
+            /* #11187: the Query Store trend adds interval_end to every point, before the open-interval keys MarkPartial appends.
+               #11223: a rollup point (an hour before the raw seam) never has an interval end or a per-collection peak, so it leaves both
+               keys out instead of printing two nulls on every row; no reader of the reply (web pages, Viewer, other tools) reads either key
+               from a rollup point. A raw point keeps both, since null there means the interval stored no end. */
+            var isRollupPoint = rollupBeforeUtc is DateTime seam && p.CollectionTime < seam;
+            object shaped = queryStoreIntervals ? WithIntervalEnd(point, p.IntervalEnd, isRollupPoint) : point;
             return p.PartialCoveredSeconds is double covered ? MarkPartial(shaped, covered) : shaped;
         });
         /* #3653 A5: trailing, after the points, on the data envelope only — the class remarks. */
