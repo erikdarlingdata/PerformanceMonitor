@@ -32,7 +32,7 @@ public sealed class HighImpactQuery
     /// raw rows begin, #10095). A measured zero stays zero. The scorer ranks a null as zero.</summary>
     public decimal? PeakMemoryMb { get; set; }
 
-    /// <summary>The hash's last hour with an execution in the window, when the candidate statement measured it (both routes, #10095 and #11262).
+    /// <summary>The hash's last hour with an execution in the window, when the candidate statement measured it (the hourly route, #10095).
     /// The sample lookup reads that hour for a hash with no text or plan in the grant span.</summary>
     public DateTime? LastHourUtc { get; set; }
     public decimal CpuShare { get; set; }
@@ -68,6 +68,9 @@ public static class DarlingFinOpsHighImpactReader
     /// ranks on memory as 0, as it does on the hourly route, and only a KEPT hash with no row in the span probes its own last hour for the
     /// grant it shows. A kept hash whose last hour holds no grant row ends with a NULL grant. Among rows equal on collection time, plan creation
     /// time and CPU delta the grant is the largest one, where the per-hash probe took whichever the sort returned first.</para>
+    ///
+    /// <para>The statement returns nine columns and not the hourly statement's tenth, the hash's last hour: the sample lookup keeps reading a hash
+    /// with no text or plan in the grant span from the whole window, as it did before.</para>
     /// </summary>
     public const string HighImpactQueriesSql = $@"
 WITH per_database AS
@@ -146,8 +149,7 @@ SELECT
     -- NULL when no grant was read: the picked row carries none (the -1 of the array), or the hash has no row in the grant span and its
     -- last hour holds none. A grant of zero is a measurement and reads 0.
     CASE WHEN r.newest IS NOT NULL THEN NULLIF(r.newest[4], -1) ELSE o.max_grant_kb END / 1024.0 AS peak_memory_mb,
-    r.database_count,
-    r.last_hour
+    r.database_count
 FROM ranked AS r
 -- #11262: a KEPT hash with no row in the grant span (a window longer than the span) reads its last hour alone (one chunk, the batches of
 -- one hour), with the same row rule and order as the pass above. At most one probe per kept hash, and none for any other hash.
@@ -243,8 +245,8 @@ ORDER BY r.total_worker_time DESC, r.query_hash";
     }
 
     /// <summary>
-    /// <see cref="HighImpactQueriesSql"/> over the hourly rollup (#10095): the same columns, the same ranks and the same order. Both statements
-    /// carry the hash's last hour with an execution in the window (<see cref="HighImpactQuery.LastHourUtc"/>) as a tenth column. $1 server_id,
+    /// <see cref="HighImpactQueriesSql"/> over the hourly rollup (#10095): the same nine columns, the same ranks and the same order, plus a tenth
+    /// column, the hash's last hour with an execution in the window (<see cref="HighImpactQuery.LastHourUtc"/>). $1 server_id,
     /// $2 cutoff, $3 the scorer's per-measure keep count, $4 the first hour read from the rollup, $5 the rollup's ceiling, $6 where the grant
     /// pass starts (the later of the cutoff and <see cref="GrantSpanHours"/> hours before now).
     ///

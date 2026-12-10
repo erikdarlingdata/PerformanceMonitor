@@ -112,11 +112,11 @@ OR    writes_rank <= $3 OR memory_rank <= $3 OR executions_rank <= $3
 ORDER BY total_worker_time DESC, query_hash";
 
     private sealed record Row(string Hash, string Database, int DatabaseCount, long Executions, decimal CpuMs, decimal DurationMs, long Reads,
-        long Writes, decimal? PeakMemoryMb, DateTime? LastHour);
+        long Writes, decimal? PeakMemoryMb);
 
-    private static Row[] Rows(IEnumerable<HighImpactQuery> rows, bool withLastHour) =>
+    private static Row[] Rows(IEnumerable<HighImpactQuery> rows) =>
         rows.Select(r => new Row(r.QueryHash, r.DatabaseName, r.DatabaseCount, r.TotalExecutions, r.TotalCpuMs, r.TotalDurationMs, r.TotalReads,
-            r.TotalWrites, r.PeakMemoryMb, withLastHour ? r.LastHourUtc : null)).ToArray();
+            r.TotalWrites, r.PeakMemoryMb)).ToArray();
 
     private static RollupCoverage Coverage()
     {
@@ -145,7 +145,7 @@ ORDER BY total_worker_time DESC, query_hash";
                 {
                     var prior = await RunPriorAsync(connection, cutoff, topN, ct);
                     var current = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(
-                        source, ServerId, cutoff, topN, 60, route: null, Now, ct), withLastHour: false);
+                        source, ServerId, cutoff, topN, 60, route: null, Now, ct));
                     Assert.Equal(prior, current);
                     rowCounts.Add(current.Length);
 
@@ -188,8 +188,8 @@ ORDER BY total_worker_time DESC, query_hash";
             var rowCounts = new List<int>();
             foreach (var topN in new[] { 1, 2, 3, 50 })
             {
-                var hourly = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, topN, 60, route, Now, ct), withLastHour: true);
-                var raw = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, topN, 60, route: null, Now, ct), withLastHour: true);
+                var hourly = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, topN, 60, route, Now, ct));
+                var raw = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, topN, 60, route: null, Now, ct));
                 Assert.Equal(hourly, raw);
                 rowCounts.Add(raw.Length);
 
@@ -222,7 +222,7 @@ ORDER BY total_worker_time DESC, query_hash";
                 reader.GetString(0), reader.IsDBNull(1) ? "" : reader.GetString(1), Convert.ToInt32(reader.GetValue(8)),
                 Convert.ToInt64(reader.GetValue(2)), Convert.ToDecimal(reader.GetValue(3)), Convert.ToDecimal(reader.GetValue(4)),
                 Convert.ToInt64(reader.GetValue(5)), Convert.ToInt64(reader.GetValue(6)),
-                reader.IsDBNull(7) ? null : Convert.ToDecimal(reader.GetValue(7)), null));
+                reader.IsDBNull(7) ? null : Convert.ToDecimal(reader.GetValue(7))));
         }
 
         return rows.ToArray();
