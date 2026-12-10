@@ -158,5 +158,6 @@ FROM range(0, {minutes}) AS mm(m) CROSS JOIN range(0, 3) AS cc(c)",
 
         var path = Environment.GetEnvironmentVariable("PM_PHASE_OUT");
         if (!string.IsNullOrEmpty(path)) File.AppendAllText(path, report.ToString());
+        TestContext.Current.SendDiagnosticMessage(report.ToString());
     }
 }

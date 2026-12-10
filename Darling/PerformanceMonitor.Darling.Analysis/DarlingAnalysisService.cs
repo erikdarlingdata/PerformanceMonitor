@@ -169,6 +169,10 @@ public sealed class DarlingAnalysisService
     /// </summary>
     public DateTime? LastAnalysisTime { get; private set; }
 
+    /// <summary>#11246: where the last pass that reached its findings spent its time, phase by phase. Null when the pass stopped earlier or has not
+    /// run. <c>analyze_server</c> adds its own phases and logs the whole split. Lite's AnalysisService.LastPhaseSplit, twinned.</summary>
+    public AnalysisPhaseSplit? LastPhaseSplit { get; private set; }
+
     /// <summary>
     /// Set after AnalyzeAsync if insufficient data was found. Null if enough data exists.
     /// </summary>
@@ -562,6 +566,8 @@ public sealed class DarlingAnalysisService
             return [];
 
         IsAnalyzing = true;
+        LastPhaseSplit = null;
+        var phases = new AnalysisPhaseSplit();
         InsufficientDataMessage = null;
         WindowEmptyMessage = null;
         WindowEmptyRemovedByRetention = false;
@@ -679,8 +685,11 @@ public sealed class DarlingAnalysisService
                 ? null
                 : new AnomalyReadBesideFamilies(engine.Detector.DetectAnomaliesAsync);
 
+            phases.Mark("scope and gates");
+
             // 1. Collect facts from the Postgres store
             var facts = await engine.Collector.CollectFactsAsync(context);
+            phases.Mark("fact pass");
             LastWindowCoverage = context.Coverage;
             LastCollectionFailures = context.CollectionFailures;
             LastCollectionFamilyCount = context.CollectionFamilyCount;
@@ -853,6 +862,9 @@ public sealed class DarlingAnalysisService
             }
 
             facts.AddRange(anomalies);
+            /* #11246: on an on-demand pass the detector ran beside the family reads, so this is only the time the pass waited for
+               it after them. */
+            phases.Mark("anomaly detector (after the fact pass)");
 
             // 2. Score facts (base severity + amplifiers)
             _scorer.ScoreAll(facts);
@@ -871,6 +883,7 @@ public sealed class DarlingAnalysisService
             // one card, never the pass.
             context.CancellationToken.ThrowIfCancellationRequested();
             await AttributeConfigChangesAsync(engine, context, facts);
+            phases.Mark("scoring");
 
             // 3. Build stories via graph traversal
             var stories = engine.Engine.BuildStories(facts);
@@ -896,6 +909,7 @@ public sealed class DarlingAnalysisService
             // maintenance-family anomaly folded onto a fired RUNNING_JOBS' incident can name the job
             // in its frozen StoryText — the name is on the fact (#3693), not on any story.
             AnomalyIncidentReconciler.Reconcile(stories, facts);
+            phases.Mark("graph");
 
             // 3.8. Label the chains that keep a weekly schedule (#3653 item 3, ruling Q3: LABEL, not discount).
             // One store read of the prior three weeks — every chain that fired in this pass's hour×weekday
@@ -925,6 +939,7 @@ public sealed class DarlingAnalysisService
             //    absolution findings are dropped here and never enriched.
             //    #9879: on an on-demand pass the read of the mute rules stops at the pass's last instant. A pass that
             //    could not finish it cannot tell which findings are muted, so it shows none and names the read.
+            phases.Mark("prior occurrences");
             List<AnalysisFinding> findings = [];
             if (!await StageDeadline.RunUnownedAsync(context, StageTimeBudget.MuteFilter, async () =>
                 {
@@ -940,7 +955,9 @@ public sealed class DarlingAnalysisService
 
             // 5. Enrich the survivors with drill-down data (ephemeral except through the built
             //    action; the cheap config drill-downs run below the 0.5 gate inside the collector).
+            phases.Mark("mute filter");
             await engine.DrillDown.EnrichFindingsAsync(findings, context);
+            phases.Mark("drill-down");
 
             // 6. Build + attach each finding's RemediationAction from the now drill-down-
             //    populated finding (D2). The builders REQUIRE finding.DrillDown, which the
@@ -978,6 +995,8 @@ public sealed class DarlingAnalysisService
                 await _findingStore.InsertFindingsAsync(findings, context);
             }
 
+            phases.Mark("remediation build and store");
+            LastPhaseSplit = phases;
             LastAnalysisTime = DateTime.UtcNow;
 
             // 8. Notify listeners — the returned/enriched findings (now action-bearing) also
