@@ -791,6 +791,40 @@ HAVING bool_or(two_plans)";
     internal static TimeSpan PlanRegressionOneHoldCeiling => LocalDataService.DefaultWriteLockBudget * DuckDbInitializer.MaxAdaptiveTailShare;
 
     /// <summary>
+    /// A hold's floor and time per row on this host, fitted over the holds a one-window cost read has taken so far (#11174): least squares
+    /// of each hold's time on its rows. The slope is never below a tenth of the cheapest hold's time per row, so holds
+    /// that read about the same rows still price a row, and the floor lies within zero and the shortest hold. Null until two holds that
+    /// read different row counts are known.
+    /// </summary>
+    internal readonly record struct PlanRegressionHoldFit(double FixedMicros, double MicrosPerRow)
+    {
+        internal static PlanRegressionHoldFit? From(IReadOnlyList<(long Rows, TimeSpan Held)> holds)
+        {
+            if (holds.Count < 2) return null;
+            var meanRows = holds.Average(h => (double)h.Rows);
+            var meanMicros = holds.Average(h => h.Held.TotalMicroseconds);
+            var sxx = holds.Sum(h => (h.Rows - meanRows) * (h.Rows - meanRows));
+            if (!(sxx > 0)) return null;
+            var sxy = holds.Sum(h => (h.Rows - meanRows) * (h.Held.TotalMicroseconds - meanMicros));
+            var slope = Math.Max(sxy / sxx, 0.1 * holds.Min(h => h.Held.TotalMicroseconds / Math.Max(1, h.Rows)));
+            var fixedMicros = Math.Clamp(meanMicros - slope * meanRows, 0, holds.Min(h => h.Held.TotalMicroseconds));
+            return new PlanRegressionHoldFit(fixedMicros, slope);
+        }
+
+        /* A fit is kept boxed and replaced whole, so a reader sees one read's fit, never half of two. */
+        private static readonly ConditionalWeakTable<DuckDbInitializer, object> s_learned = new();
+
+        /// <summary>The fit the store's last one-window cost read measured, or null.</summary>
+        internal static PlanRegressionHoldFit? Learned(DuckDbInitializer store) =>
+            s_learned.TryGetValue(store, out var fit) ? (PlanRegressionHoldFit?)(PlanRegressionHoldFit)fit : null;
+
+        internal static void Learn(DuckDbInitializer store, PlanRegressionHoldFit fit) => s_learned.AddOrUpdate(store, fit);
+
+        /// <summary>A test seam: the store forgets what its reads measured, as a store just opened has.</summary>
+        internal static void ForgetForTests(DuckDbInitializer store) => s_learned.Remove(store);
+    }
+
+    /// <summary>
     /// The longest one final hold of a compare's split read is let be estimated to take (#10330): the configured park tail of a
     /// housekeeping writer (<see cref="LocalDataService.DefaultWriteLockBudget"/>, <see cref="DuckDbInitializer.ConfiguredWriteLockParkTail"/>),
     /// 1 s in the product, never past <see cref="PlanRegressionOneHoldCeiling"/>. A writer that is still polling when a hold ends woke last
@@ -1416,6 +1450,33 @@ HAVING bool_or(two_plans)";
         var lowestHoldFixedCost = TimeSpan.Zero;
         var foldBudget = 0L;
         long? previousCeilingRows = null;
+        var fitHolds = new List<(long Rows, TimeSpan Held)>();
+
+        /* #11174: on a host whose holds cost about their floor whatever they read, the path's fixed cost (HoldFixedCost) is far under
+           the floor, so the rate a hold measures carries the floor in it, and every later hold is sized as one database while the rest is
+           estimated far past the park tail. On the one-window cost read (listPriceableCpu), once the call has two holds, their floor and
+           time per row are fitted (PlanRegressionHoldFit), and before that the fit the store's last cost read measured stands in, and the
+           next hold and the fold are sized from the fit. Any other read, the compare's keyed read among them, keeps the sizing above
+           (#10330, #10673, #10689). A hold whose time past the fitted floor is under a third of it is mostly
+           floor: it says a row costs little next to the hold, so the next hold is sized to the one-hold ceiling at the fitted rate times
+           the margin, and the rest folds when it is estimated inside the ceiling. Any other hold is sized to the target at the fitted
+           rate, and the rest folds when it is estimated inside the park tail at the rate times the margin. A hold still takes at least
+           the next database. */
+        void SizeFromFit(TimeSpan held)
+        {
+            if (pending.Count == 0 || listPriceableCpu is null) return;
+            if ((PlanRegressionHoldFit.From(fitHolds) ?? PlanRegressionHoldFit.Learned(duckDb)) is not { } fit) return;
+            var heldMicros = held.TotalMicroseconds;
+            var mostlyFloor = heldMicros - fit.FixedMicros < heldMicros / 3;
+            var limit = mostlyFloor ? PlanRegressionOneHoldCeiling : target;
+            var foldLimit = mostlyFloor ? PlanRegressionOneHoldCeiling : (s_remainderCeiling.Value ?? RemainderCeiling(duckDb));
+            var rate = fit.MicrosPerRow * (mostlyFloor ? PlanRegressionRemainderRateMargin : 1.0);
+            var room = limit.TotalMicroseconds - fit.FixedMicros;
+            var rows = room > 0 && rate > 0 ? room / rate : 0;
+            budget = Math.Max(rows >= long.MaxValue ? long.MaxValue : (long)rows, pending[0].Rows);
+            var estimate = fit.FixedMicros + pending.Sum(d => d.Rows) * fit.MicrosPerRow * PlanRegressionRemainderRateMargin;
+            foldBudget = estimate <= foldLimit.TotalMicroseconds ? long.MaxValue : 0;
+        }
 
         /* #10330: a compare's later holds are sized from the statement's own time per row, the hold's time less the per-hold fixed cost,
            taken at whichever end of the source's fixed cost sizes fewer rows, and never below the next database. What is left goes in one
@@ -1439,6 +1500,7 @@ HAVING bool_or(two_plans)";
                stays in, so the rate is the statement's on this host. */
             var keyPassLeftOut = keyPassTime < held ? keyPassTime : held;
             held -= keyPassLeftOut;
+            fitHolds.Add((rowsRead, held));
             /* #9994: what a hold spent before its statement (setupTime: the connection and the source build, timed apart inside each
                hold, the first hold's key pass left out) can be most of it: the first hold reads the fewest rows of the call, often the
                smallest database alone, and a small later hold is no different. Every hold spends that before its statement, so it is a
@@ -1493,6 +1555,8 @@ HAVING bool_or(two_plans)";
                     context.ServerName, context.ServerId, holds, rowsRead, held, estimateFixedCost, estimateRate, remainder, pending.Count, estimate, ceiling,
                     keyPassLeftOut));
             }
+
+            SizeFromFit(held);
         }
 
         void Listed(List<PlanRegressionDatabase> databases)
@@ -1608,6 +1672,22 @@ HAVING bool_or(two_plans)";
                         firstPriceFactor = holdPrice!.Factor;
                         firstHeldBefore = heldBefore;
                         budget = FirstBatchRows(listedRows, heldBefore, target, firstPriceFactor);
+                        /* #11174: on the one-window cost read, with the floor and time per row the store's last cost read measured,
+                           the whole read takes this hold when what the hold has spent (the list), the floor and every listed row at the
+                           rate times the margin are estimated inside the one-hold ceiling. Otherwise the hold takes at least the rows
+                           that fit inside what the ceiling has left after what it has spent and the floor. */
+                        if (listPriceableCpu is not null && PlanRegressionHoldFit.Learned(duckDb) is { } learned)
+                        {
+                            var rowMicros = learned.MicrosPerRow * PlanRegressionRemainderRateMargin;
+                            var whole = heldBefore.TotalMicroseconds + learned.FixedMicros + listedRows * rowMicros;
+                            if (whole <= PlanRegressionOneHoldCeiling.TotalMicroseconds) budget = long.MaxValue;
+                            else
+                            {
+                                var room = (PlanRegressionOneHoldCeiling - heldBefore).TotalMicroseconds - learned.FixedMicros;
+                                var fits = room > 0 && rowMicros > 0 ? room / rowMicros : 0;
+                                budget = Math.Max(budget, fits >= long.MaxValue ? long.MaxValue : (long)fits);
+                            }
+                        }
                         /* #10330: the fixed cost of a hold on the path in use, and the least it can be, which the holds after this one
                            are sized from and the rest is set against the writers' configured park tail with (SizeNextHold). */
                         holdFixedCost = HoldFixedCost(source);
@@ -1699,6 +1779,8 @@ HAVING bool_or(two_plans)";
             WriteHoldLines();
         }
 
+        /* #11174: the fit of a cost read's holds is what the store's next cost read sizes its first hold from. */
+        if (listPriceableCpu is not null && PlanRegressionHoldFit.From(fitHolds) is { } measured) PlanRegressionHoldFit.Learn(duckDb, measured);
         return (rows, time);
     }
 
