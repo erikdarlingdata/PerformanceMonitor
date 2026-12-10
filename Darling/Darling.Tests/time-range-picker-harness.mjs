@@ -370,7 +370,7 @@ const previewState = (root) => ({ text: byClass(root, "trp-text")[0].value, prev
   const cleared = previewState(popup);
   fire(box, "keydown", { key: "Enter" });
   fire(byClass(popup, "btn")[0], "click");
-  const afterEnterAndApply = { changes: changes.length, open: p.isOpen() };
+  const afterEnterAndApply = { changes: changes.length, open: p.isOpen(), ...previewState(popup) };
   box.value = "45m";
   fire(box, "input");
   from.value = "";

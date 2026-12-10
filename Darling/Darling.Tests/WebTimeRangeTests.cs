@@ -397,10 +397,12 @@ public sealed class WebTimeRangeTests
         Assert.Equal("2h  10/01 1:00 PM - 10/01 3:00 PM (UTC-04:00)", c.GetProperty("picked").GetProperty("preview").GetString());
         Assert.False(c.GetProperty("picked").GetProperty("applyDisabled").GetBoolean());
         Assert.Equal(string.Empty, c.GetProperty("cleared").GetProperty("text").GetString());
-        Assert.Equal("Type a range, or pick one on the left.", c.GetProperty("cleared").GetProperty("preview").GetString());
-        Assert.Equal("trp-preview", c.GetProperty("cleared").GetProperty("previewClass").GetString());
+        Assert.Equal("Enter an end time.", c.GetProperty("cleared").GetProperty("preview").GetString());
+        Assert.Equal("trp-preview trp-error", c.GetProperty("cleared").GetProperty("previewClass").GetString());
         Assert.True(c.GetProperty("cleared").GetProperty("applyDisabled").GetBoolean());
         Assert.Equal(0, c.GetProperty("afterEnterAndApply").GetProperty("changes").GetInt32());
+        Assert.Equal("Enter an end time.", c.GetProperty("afterEnterAndApply").GetProperty("preview").GetString());
+        Assert.Equal("Enter an end time.", c.GetProperty("afterEnterAndApply").GetProperty("applyTitle").GetString());
         Assert.True(c.GetProperty("afterEnterAndApply").GetProperty("open").GetBoolean());
         Assert.Equal("45m", c.GetProperty("typedThenCleared").GetProperty("text").GetString());
         Assert.Equal("45m  10/08 6:16 AM - 10/08 7:01 AM (UTC-04:00)", c.GetProperty("typedThenCleared").GetProperty("preview").GetString());
