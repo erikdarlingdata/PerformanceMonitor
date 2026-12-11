@@ -45,9 +45,9 @@ public sealed class ProbeCheckpointTemp
                 catch (Exception ex) { return ex.GetType().FullName + " :: " + ex.Message; }
             });
             var done = await Task.WhenAny(t, Task.Delay(8000));
-            var result = ReferenceEquals(done, t) ? await t : "BLOCKED 8s";
+            var res = ReferenceEquals(done, t) ? await t : "BLOCKED 8s";
             using (var r = w.CreateCommand()) { r.CommandText = "ROLLBACK"; r.ExecuteNonQuery(); }
-            report += " || [" + stmt + "] => " + result;
+            report += " || [" + stmt + "] => " + res;
             if (!ReferenceEquals(done, t)) { await Task.WhenAny(t, Task.Delay(5000)); }
         }
         var result = report;
