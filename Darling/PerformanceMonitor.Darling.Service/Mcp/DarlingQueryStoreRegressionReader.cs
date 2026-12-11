@@ -430,9 +430,9 @@ internal static class DarlingQueryStoreRegressionReader
             plan = QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, edgeMargin);
 
             /* #11340: counted before the read's own reader opens: one command at a time on the connection. The count carries the same
-               margin the read's asof_late carries (WithMeasuredMargin), the same baseline start (the read's @@B, $6) and this snapshot, so a
+               margin the read's asof_late carries (WithMeasuredMargin), the same probe bound (the margin, not the baseline start) and this snapshot, so a
                shortened margin cannot make the read keep a table row the count drops. */
-            var afterEnd = wide.SplitAtEnd ? await CountAsOfAfterEndAsync(connection, transaction, serverId, endUtc, spans.RegularStart, databases, edgeMargin, cancellationToken) : 0;
+            var afterEnd = wide.SplitAtEnd ? await CountAsOfAfterEndAsync(connection, transaction, serverId, endUtc, databases, edgeMargin, cancellationToken) : 0;
             await using (var workMem = new NpgsqlCommand(TableReadWorkMemSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
             {
                 await workMem.ExecuteNonQueryAsync(cancellationToken);
@@ -467,7 +467,7 @@ internal static class DarlingQueryStoreRegressionReader
     /// <summary>#11340: the intervals an as-of read served from a table row collected after the end (<see cref="QueryStoreRegressionBaseline.AsOfAfterEndCountSql"/>),
     /// in the read's own snapshot. A fault in the count costs the count, never the rows.</summary>
     private static async Task<int> CountAsOfAfterEndAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime endUtc, DateTime baselineStartUtc, DatabaseFilter databases,
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime endUtc, DatabaseFilter databases,
         TimeSpan edgeMargin, CancellationToken cancellationToken)
     {
         const string savepoint = "qs_regression_asof_count";
@@ -477,7 +477,6 @@ internal static class DarlingQueryStoreRegressionReader
             await using var command = new NpgsqlCommand(WithMeasuredMargin(QueryStoreRegressionBaseline.AsOfAfterEndCountSql, edgeMargin), connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(baselineStartUtc, DateTimeKind.Unspecified) });
             command.Parameters.Add(databases.Parameter());
             return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
         }
