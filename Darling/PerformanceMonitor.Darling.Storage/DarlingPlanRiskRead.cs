@@ -125,7 +125,8 @@ internal static class DarlingPlanRiskRead
     /// statement runs under <paramref name="commandTimeoutSeconds"/> and <paramref name="token"/>, and a failure throws.</summary>
     /// <param name="rollupsOf">The rollup probe the ranking and the spill floor take. Null reads the store's.</param>
     /// <param name="beforePlanParse">Runs just before the plans are parsed, with <paramref name="token"/>. Null in the product.</param>
-    /// <param name="beforePlansRead">Runs just before the plan read, with <paramref name="token"/>. Null in the product.</param>
+    /// <param name="beforePlansRead">Runs just before the plan read, with the plan read's own token: linked to <paramref name="token"/>, and
+    /// also cancelled when the line read fails while the plan read runs (#11320). Null in the product.</param>
     /// <param name="beforeSpillsRead">Runs at the start of the spills read, with the spills read's own token. Null in the product.</param>
     /// <param name="spillsReadDeadline">The spills read's own deadline. Null takes <see cref="SpillsReadSeconds"/>.</param>
     /// <param name="spillsBeforePlans">True reads the spills, then the plans and semaphores, one after the other, for a caller that holds
@@ -251,9 +252,12 @@ internal static class DarlingPlanRiskRead
                 await beforePlansRead(plansToken);
             }
 
-            return await DarlingHeadroomReader.ReadPlanRiskPlansAsync(
-                postgres, serverId, top.Select(t => (t.QueryHash, t.DatabaseName)).ToList(), start, end,
-                QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes, commandTimeoutSeconds, plansToken);
+            /* #11320: the plan read stops being waited for when plansToken is cancelled, even on an open the store has not answered, as the
+               line read's is, so a line read that fails while the plan read is parked in an open is answered then, not at the connection
+               Timeout. The abandoned open goes on to that Timeout and closes through its own disposal. */
+            return await StoreReadDeadline.WithinAsync(t => DarlingHeadroomReader.ReadPlanRiskPlansAsync(
+                postgres, serverId, top.Select(x => (x.QueryHash, x.DatabaseName)).ToList(), start, end,
+                QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes, commandTimeoutSeconds, t), plansToken);
         }
 
         var (spillsRead, spillFloor, spills) = await spillsTask;

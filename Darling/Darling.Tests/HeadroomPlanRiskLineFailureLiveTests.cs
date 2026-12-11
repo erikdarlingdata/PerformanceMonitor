@@ -36,6 +36,9 @@ public sealed class HeadroomPlanRiskLineFailureLiveTests
 
     private static readonly TimeSpan AnswerBound = TimeSpan.FromSeconds(20);
 
+    /// <summary>How long a held open is awaited after the read ended (#11320).</summary>
+    private static readonly TimeSpan HeldCeiling = TimeSpan.FromSeconds(5);
+
     private static int BoxId => HeadroomCeilingsReadLiveTests.BoxId;
     private const string BoxServer = HeadroomCeilingsReadLiveTests.BoxServer;
     private static DateTime AsOf => HeadroomCeilingsReadLiveTests.AsOf;
@@ -117,7 +120,133 @@ public sealed class HeadroomPlanRiskLineFailureLiveTests
                 lineBesidePlans: lineBesidePlans);
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(AnswerBound, ct));
-            Assert.True(store.Held.IsCompleted, "the line read never opened a connection to the held store");
+            /* #11320: the listener's accept loop can be scheduled after the read's deadline on a starved box, so the open is awaited for a
+               few seconds, not checked once. */
+            await store.Held.WaitAsync(HeldCeiling, ct);
+        });
+    }
+
+    [Fact]
+    public async Task APlanReadThatFailsWhileTheLineReadRuns_AnswersFailedAndEndsTheLineRead()
+    {
+        /* #11320: the plans hook throws once the line read is inside its hook, which holds until it is cancelled. The failure is taken
+           from the plan task, and the catch that awaits both ends the line read before the section answers. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(HeadroomPlanRiskTestData.GrantAndSpillAsync, async (postgres, ct) =>
+        {
+            var lineEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var lineStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = async t =>
+            {
+                await lineEntered.Task.WaitAsync(t);
+                throw new InvalidOperationException("the plan read failed");
+            };
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSemaphoresRead.Value = async t =>
+            {
+                lineEntered.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, t);
+                }
+                catch (OperationCanceledException)
+                {
+                    lineStopped.TrySetResult();
+                    throw;
+                }
+            };
+            try
+            {
+                var section = await DarlingMcpHeadroomPlanRisk.ReadSectionAsync(
+                    postgres, BoxId, BoxServer, "get_headroom_projection", AsOf, 21, 30, null, ct, lineBesidePlans: true).WaitAsync(AnswerBound, ct);
+
+                Assert.Null(section.Result);
+                var node = JsonSerializer.SerializeToElement(section.Node);
+                Assert.Equal(DarlingMcpHeadroomPlanRisk.StateFailed, node.GetProperty("state").GetString());
+                Assert.Equal("The plan risk read failed (InvalidOperationException), so no plan risks are given. The CPU answer is complete.",
+                    node.GetProperty("sentence").GetString());
+                Assert.True(lineStopped.Task.IsCompleted, "the line read was not cancelled when the plan read failed");
+            }
+            finally
+            {
+                DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = null;
+                DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSemaphoresRead.Value = null;
+            }
+        });
+    }
+
+    [Fact]
+    public async Task ACallerThatCancelsWhileBothReadsRun_EndsBothReads_AndOnlyItsOwnCancelEscapes()
+    {
+        /* #11320: both hooks hold until their token ends. The caller cancels once both are inside. The section throws the caller's own
+           cancel and nothing else, and the catch that awaits both reads ends the plan read and the line read. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(HeadroomPlanRiskTestData.GrantAndSpillAsync, async (postgres, ct) =>
+        {
+            var plansEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var lineEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var plansStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var lineStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            static Func<CancellationToken, Task> Hold(TaskCompletionSource entered, TaskCompletionSource stopped) => async t =>
+            {
+                entered.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, t);
+                }
+                catch (OperationCanceledException)
+                {
+                    stopped.TrySetResult();
+                    throw;
+                }
+            };
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = Hold(plansEntered, plansStopped);
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSemaphoresRead.Value = Hold(lineEntered, lineStopped);
+            using var caller = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            try
+            {
+                var read = DarlingMcpHeadroomPlanRisk.ReadSectionAsync(
+                    postgres, BoxId, BoxServer, "get_headroom_projection", AsOf, 21, 30, null, caller.Token, lineBesidePlans: true);
+                await Task.WhenAll(plansEntered.Task, lineEntered.Task).WaitAsync(AnswerBound, ct);
+                await caller.CancelAsync();
+
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(AnswerBound, ct));
+                await Task.WhenAll(plansStopped.Task, lineStopped.Task).WaitAsync(HeldCeiling, ct);
+            }
+            finally
+            {
+                DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = null;
+                DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSemaphoresRead.Value = null;
+            }
+        });
+    }
+
+    [Fact]
+    public async Task APlanReadParkedInAStoreOpen_IsEnded_WhenTheLineReadFails()
+    {
+        /* #11320: the plan read's open is accepted and never answered, and Npgsql holds it to the 60 s connection Timeout whatever the
+           token. The spills read and the line read wait for it to be held before they open theirs, then the line read fails. The failure
+           is answered inside the 20 s wait: a plan read waited for to its Timeout runs past it. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(HeadroomPlanRiskTestData.GrantAndSpillAsync, async (_, connectionString, ct) =>
+        {
+            await using var store = HoldingStore.Start(connectionString, ct);
+            var through = store.DataSource();
+            Func<CancellationToken, Task> untilHeld = t => store.Held.WaitAsync(t);
+
+            var read = DarlingPlanRiskRead.ComputeAsync(
+                through, BoxId, AsOf, 21, 30, HeadroomPlanRiskTestData.Rollups(RollupAvailability.None), null, ct,
+                beforePlansRead: _ =>
+                {
+                    store.HoldNextOpen();
+                    return Task.CompletedTask;
+                },
+                beforeSpillsRead: untilHeld,
+                beforeSemaphoresRead: async t =>
+                {
+                    await untilHeld(t);
+                    throw new InvalidOperationException("the semaphore read failed");
+                },
+                lineBesidePlans: true);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => read.WaitAsync(AnswerBound, ct));
+            await store.Held.WaitAsync(HeldCeiling, ct);
         });
     }
 
