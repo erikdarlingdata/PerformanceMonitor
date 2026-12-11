@@ -191,7 +191,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         var root = doc.RootElement;
         /* Raw alone answered empty. The table holds hour 2 whole (18 runs) and the hour-10 interval on its later snapshot (18), so the plan
            totals 36 and the read counts the one interval whose figures can include runs after the end. The hour-11 interval began after it. */
-        Assert.False(root.TryGetProperty("status", out _), "the read answered empty");
+        Assert.False(root.TryGetProperty("status", out var statusWord), "the read answered empty");
         var plan = Assert.Single(root.GetProperty("plans").EnumerateArray());
         Assert.Equal(102, plan.GetProperty("plan_id").GetInt64());
         Assert.Equal(36, plan.GetProperty("execution_count").GetInt64());
