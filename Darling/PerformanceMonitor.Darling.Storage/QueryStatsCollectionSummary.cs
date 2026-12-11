@@ -55,8 +55,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <para><b>A plain table, on both store kinds,</b> like the hour ledger (V164) and the procedure totals (V176): not a collector,
 /// not in <c>CollectorCatalog.All</c>, not a hypertable, about one row per database per collection. It sits in the
 /// <c>collect</c> schema, so the blanket SELECT and the owner's default privileges cover it, and the collector writes as the owner.
-/// Retention is the retention sweep's: the same days as <c>query_stats</c>, so a summary row never outlives the raw rows of its age
-/// (raw keeps a chunk past that cutoff when a purge gate holds it, which only makes raw hold more than the summary).</para>
+/// Retention is the retention sweep's: a summary row ages at the <c>query_stats</c> retention days (<c>EffectivePurgeRetentionDays</c>, 30
+/// by default). On a plain store raw ages at the same cutoff, so a summary row does not outlive the raw rows of its age (raw keeps a chunk
+/// past that cutoff when a purge gate holds it, which only makes raw hold more than the summary). On a TimescaleDB store raw keeps only
+/// the gated raw span (4 days), so the summary outlives raw by design, and the week form of the duration trend reads it only where it
+/// covers the window (#11226).</para>
 /// </summary>
 public static class QueryStatsCollectionSummary
 {
