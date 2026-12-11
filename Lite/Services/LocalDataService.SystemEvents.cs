@@ -457,23 +457,24 @@ ORDER BY event_time DESC";
     /// </summary>
     public async Task<(List<MemoryBrokerRow> Rows, SortedDictionary<string, int> NotificationCounts, int RawEventCount)> GetMemoryBrokerWithCountsAsync(
         int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null,
-        Func<string, MemoryBrokerRecord?>? shred = null)
+        Func<string, MemoryBrokerRecord?>? shred = null, ReadPhaseSplit? phases = null)
     {
         using var _q = TimeQuery("GetMemoryBrokerWithCountsAsync", "v_system_health_events memory_broker shred");
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
+        phases ??= new ReadPhaseSplit();
 
-        var statement = System.Diagnostics.Stopwatch.StartNew();
-        var xmls = await ReadSystemHealthEventXmlAsync(serverId, startTime, endTime, SystemHealthParser.MemoryBrokerEvent);
-        var statementMs = statement.ElapsedMilliseconds;
+        var xmls = await phases.TimeAsync("store read", () => ReadSystemHealthEventXmlAsync(serverId, startTime, endTime, SystemHealthParser.MemoryBrokerEvent));
 
         /* #11244: a STABLE or GROW event is counted and dropped by the gate, so it is not shredded (ShredBrokerForCounting). The window's
-           own counts and the SHRINK rows are those of shredding every event. */
-        var shredTime = System.Diagnostics.Stopwatch.StartNew();
-        var shredded = 0;
+           own counts and the SHRINK rows are those of shredding every event. The shred of the events that can be shown is timed apart from
+           the count, which is the rest of the loop. */
+        var loop = System.Diagnostics.Stopwatch.GetTimestamp();
+        long shredTicks = 0;
         Func<string, MemoryBrokerRecord?> countShred = xml =>
         {
-            shredded++;
-            return (shred ?? SystemHealthParser.ParseMemoryBroker)(xml);
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            try { return (shred ?? SystemHealthParser.ParseMemoryBroker)(xml); }
+            finally { shredTicks += System.Diagnostics.Stopwatch.GetTimestamp() - started; }
         };
 
         var records = new List<MemoryBrokerRecord>();
@@ -486,11 +487,8 @@ ORDER BY event_time DESC";
 
         var rows = records.Where(SystemHealthSignificance.IsSignificant).Select(r => new MemoryBrokerRow(r)).ToList();
         var counts = SystemHealthSignificance.CountBrokerNotifications(records);
-
-        /* #11244: where the read's time goes, in the log beside the Query Store and object usage reads. The statement returns every broker event of the
-           window (the counts need each one), so RowsRead is the window's broker events and Shredded is the share that was parsed. */
-        AppLogger.Info("HealthParser",
-            $"get_health_parser_memory_broker server={serverId} hours_back={hoursBack} statement_ms={statementMs} rows_read={xmls.Count} shred_ms={shredTime.ElapsedMilliseconds} shredded={shredded} rows_returned={rows.Count}");
+        phases.Add("shred of shown events", shredTicks);
+        phases.Add("count", System.Diagnostics.Stopwatch.GetTimestamp() - loop - shredTicks);
 
         return (rows, counts, xmls.Count);
     }
