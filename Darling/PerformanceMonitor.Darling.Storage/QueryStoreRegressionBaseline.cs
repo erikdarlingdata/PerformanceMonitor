@@ -997,7 +997,7 @@ public static class QueryStoreRegressionBaseline
     /// the baseline start and the database filter.
     /// </summary>
     internal static string AsOfLateSelectSql(string server, string end, string baselineStart, string databases) => $$"""
-            SELECT w.database_name, w.query_id, w.plan_id, w.execution_type_desc,
+            SELECT w.database_name, w.runtime_stats_interval_id, w.query_id, w.plan_id, w.execution_type_desc,
                    CASE WHEN r.found THEN r.query_text ELSE w.query_text END AS query_text,
                    CASE WHEN r.found THEN r.execution_count ELSE w.execution_count END AS execution_count,
                    CASE WHEN r.found THEN r.avg_duration_us ELSE w.avg_duration_us END AS avg_duration_us,
@@ -1038,10 +1038,10 @@ public static class QueryStoreRegressionBaseline
             AND   (r.found OR (NOT c.covers AND w.first_execution_time <= {{end}}))
 """;
 
-    /// <summary>#11340: how many intervals of an as-of read were served from a table row collected after the end because raw no longer
+    /// <summary>#11340: how many Query Store intervals (a database and a runtime stats interval) of an as-of read were served from a table row collected after the end because raw no longer
     /// holds their as-of snapshot. $1 server_id, $2 window end, $3 baseline start, $4 database filter (text[] or NULL).</summary>
     internal static readonly string AsOfAfterEndCountSql =
-        "SELECT COUNT(*) FROM (" + AsOfLateSelectSql("$1", "$2", "$3", "$4") + ") AS late WHERE late.from_after_end";
+        "SELECT COUNT(DISTINCT (late.database_name, late.runtime_stats_interval_id)) FROM (" + AsOfLateSelectSql("$1", "$2", "$3", "$4") + ") AS late WHERE late.from_after_end";
 
     private static string TableArms(bool regularFromLatest, bool recentFromDaily = false, bool splitAtEnd = false)
     {
