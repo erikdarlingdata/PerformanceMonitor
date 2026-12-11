@@ -1,0 +1,207 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #11340: get_query_store_regressions with an <c>as_of</c> before the interval table's applied point read raw for the whole window, so a
+/// window deeper than raw's retention lost its baseline. The read now takes the table for every interval whose stored snapshot was
+/// collected at or before the end and raw (the newest snapshot at or before the end) only for an interval collected after it. The window
+/// holds one interval collected twice (a count of 1 run unit, then 3), with the end between the two snapshots, so the table holds the
+/// later one and only raw holds the as-of value.
+/// </summary>
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test here reaches DARLING_TEST_PG only to CREATE and DROP its
+   own database through ScratchPostgres and works entirely inside it. It shares the gap-cache collection with the other regressions
+   table tests, because the gate's cadence check reads a process-wide cache. */
+[Collection("gap-cache-serial")]
+public sealed class QueryStoreRegressionsAsOfSplitLiveTests
+{
+    private const int ServerId = QueryStoreIntervalWideBelowFloorLiveTests.ServerId;
+    private const string Db = "qsAsOf";
+
+    private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private sealed record Store(ScratchPostgres Scratch, NpgsqlConnection Connection, NpgsqlDataSource Postgres, DateTime Start, DateTime BaselineStart, DateTime End, DateTime AsOf);
+
+    private static async Task<Store> SeedAsync(string baseCs, CancellationToken ct)
+    {
+        var scratch = await ScratchPostgres.CreateAsync(baseCs, ct);
+        var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(connection, @"
+INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
+VALUES (@server_id, 'qsasof', 'qsasof', TRUE, 16, now(), now())
+ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
+
+        var start = LiveClock.Now().AddHours(-24);
+        start = start.AddTicks(-(start.Ticks % TimeSpan.TicksPerSecond));
+        var baselineStart = start.AddDays(-DarlingQueryStoreRegressionReader.BaselineLookbackDays);
+
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+        var context = new CollectorContext { ServerId = ServerId, ServerName = "qsasof-host", CollectionTime = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc), Deltas = new CollectorDeltaCalculator() };
+        var server = new ServerRuntime
+        {
+            Config = new MonitoredServer { Name = "qsasof", Host = "qsasof-host" },
+            ConnectionString = "Server=qsasof-host",
+            Target = new CollectorTargetInfo { SqlMajorVersion = 16 },
+            StorageName = "qsasof-host",
+            ServerId = ServerId,
+            EngineEdition = 3,
+        };
+
+        long intervalId = 7000;
+        QueryStoreCollector.Row Row(long queryId, long planId, string outcome, DateTime first, long executions, long cpuUs, long durationUs) => new()
+        {
+            DatabaseName = Db,
+            QueryId = queryId,
+            PlanId = planId,
+            ExecutionTypeDesc = outcome,
+            FirstExecutionTime = first,
+            LastExecutionTime = first.AddMinutes(30),
+            QueryHash = "0x" + queryId.ToString("X8", CultureInfo.InvariantCulture),
+            QueryPlanHash = "0x" + planId.ToString("X8", CultureInfo.InvariantCulture),
+            QueryText = "SELECT " + queryId.ToString(CultureInfo.InvariantCulture),
+            ExecutionCount = executions,
+            AvgCpuTimeUs = cpuUs,
+            AvgDurationUs = durationUs,
+            AvgLogicalIoReads = cpuUs / 10,
+            IsForcedPlan = false,
+            ForceFailureCount = 0,
+            RuntimeStatsIntervalId = intervalId,
+            IntervalStartTimeUtc = first,
+        };
+
+        /* One interval, collected twice: a first snapshot 20 minutes in (count k = 1) and the latest 50 minutes in (k = 3). */
+        async Task IntervalAsync(DateTime first, Func<DateTime, long, List<QueryStoreCollector.Row>> rows)
+        {
+            intervalId++;
+            await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, rows(first, 1), server, first.AddMinutes(20), context, ct);
+            await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, rows(first, 3), server, first.AddMinutes(50), context, ct);
+        }
+
+        /* The table's floor: an interval two days before the baseline, outside both arms. */
+        await IntervalAsync(baselineStart.AddDays(-2), (f, k) => [Row(30, 301, "Regular", f, 5 * k, 1_000, 2_000)]);
+        foreach (var day in new[] { 1, 3, 5 })
+        {
+            await IntervalAsync(baselineStart.AddDays(day), (f, k) =>
+            [
+                Row(10, 101, "Regular", f, 10 * k, 1_000, 2_000),
+                Row(20, 201, "Regular", f, 4 * k, 3_000, 3_000),
+            ]);
+        }
+
+        /* The window: query 10 regresses at hour 2 (closed long before the end) and at hour 10, whose second snapshot comes after the end. */
+        foreach (var hour in new[] { 2, 10 })
+        {
+            await IntervalAsync(start.AddHours(hour), (f, k) =>
+            [
+                Row(10, 102, "Regular", f, 6 * k, 60_000, 9_000),
+                Row(10, 102, "Aborted", f, k, 40_000, 30_000_000),
+                Row(20, 201, "Regular", f, 4 * k, 3_000, 3_000),
+            ]);
+        }
+
+        /* The seed's writer stamps applied_through with the real clock (#6374), so the coverage row ends at the real now: a literal end
+           in the past is before it, which is the case under test. */
+        var realNow = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var end = LiveClock.Now();
+        end = end > realNow ? end : realNow;
+        end = end.AddTicks(-(end.Ticks % TimeSpan.TicksPerSecond)).AddSeconds(1);
+        await QueryStoreIntervalWideBelowFloorLiveTests.SeedQueryStoreLogAsync(connection, ServerId, baselineStart.AddDays(-5), end, null, null, ct);
+        await QueryStoreIntervalWideBelowFloorLiveTests.ForceFilledSinceAsync(connection, baselineStart.AddDays(-3), ct);
+
+        /* Between the hour-10 interval's two snapshots (20 and 50 minutes in). */
+        var asOf = start.AddHours(10).AddMinutes(35);
+        return new Store(scratch, connection, postgres, start, baselineStart, end, asOf);
+    }
+
+    private static async Task DisposeAsync(Store store)
+    {
+        await store.Postgres.DisposeAsync();
+        await store.Connection.DisposeAsync();
+        await store.Scratch.DisposeAsync();
+    }
+
+    private static string Describe(DarlingQueryStoreRegressionReader.RegressionRow r) => string.Join("|",
+        r.DatabaseName, r.QueryId, Math.Round(r.BaselineDurationMs, 6), Math.Round(r.RecentDurationMs, 6), Math.Round(r.BaselineCpuMs, 6),
+        Math.Round(r.RecentCpuMs, 6), Math.Round(r.AdditionalDurationMs, 6),
+        r.BaselineExecCount, r.RecentExecCount, r.BaselinePlanCount, r.RecentPlanCount, r.Severity, r.QueryTextSample, r.LastExecutionTime);
+
+    [Fact]
+    public async Task AnAsOfEndBeforeAppliedThrough_ReadsTheIntervalTable_AndAnswersWithTheAsOfCounts()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11340 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        var store = await SeedAsync(baseCs!, ct);
+        await using var _ = new AsyncDisposeAction(() => DisposeAsync(store));
+
+        /* The raw read of that end, where raw holds the whole window: the answer an as-of read must give. */
+        var raw = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
+            store.Postgres, ServerId, store.Start, store.AsOf, DatabaseFilter.One(Db), 50, store.BaselineStart, null, ct);
+        /* The leak: the table holds the hour-10 interval's later snapshot (3 units, 18 runs), the as-of count is its first (1 unit, 6 runs). */
+        var rawRow = Assert.Single(raw.Rows);
+        Assert.Equal(24, rawRow.RecentExecCount);
+
+        var table = await DarlingQueryStoreRegressionReader.TryGetQueryStoreRegressionsFromTableAsync(
+            store.Postgres, ServerId, store.Start, store.AsOf, DatabaseFilter.One(Db), 50, store.BaselineStart, ct);
+        /* Null is the gate sending the read to raw, which is what a literal end before applied_through did before #11340. */
+        Assert.NotNull(table);
+        Assert.Equal(raw.Rows.Select(Describe).ToList(), table.Select(Describe).ToList());
+
+        var served = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
+            store.Postgres, ServerId, store.Start, store.AsOf, DatabaseFilter.One(Db), 50, store.BaselineStart, null, ct);
+        Assert.Equal(ReadScope.SourceIntervalTable, served.Source);
+        /* Raw held the as-of snapshot of the one late interval, so no interval stands on a snapshot collected after the end. */
+        Assert.Equal(0, served.AsOfAfterEnd);
+    }
+
+    [Fact]
+    public async Task AnAsOfSnapshotRawNoLongerHolds_IsServedFromItsTableRow_AndTheReadCountsIt()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11340 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        var store = await SeedAsync(baseCs!, ct);
+        await using var _ = new AsyncDisposeAction(() => DisposeAsync(store));
+
+        /* Raw drops whole chunks from the oldest: here every snapshot collected up to the end is gone, and the one collected after it stays. */
+        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(store.Connection,
+            "DELETE FROM collect.query_store_stats WHERE server_id = @server_id AND collection_time <= @cutoff", store.AsOf, ct);
+
+        var served = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
+            store.Postgres, ServerId, store.Start, store.AsOf, DatabaseFilter.One(Db), 50, store.BaselineStart, null, ct);
+        Assert.Equal(ReadScope.SourceIntervalTable, served.Source);
+        /* The hour-10 interval is the one the incident ends in: its table row (collected after the end) answers, and the read counts it. */
+        Assert.Equal(1, served.AsOfAfterEnd);
+        var row = Assert.Single(served.Rows);
+        Assert.Equal(36, row.RecentExecCount);
+    }
+
+    /// <summary>Runs an async action when disposed, so a test's store is dropped on every exit.</summary>
+    private sealed class AsyncDisposeAction(Func<Task> action) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync() => await action();
+    }
+}

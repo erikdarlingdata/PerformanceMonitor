@@ -116,9 +116,9 @@ internal static class DarlingQueryStoreRegressionReader
     /// held), so the recent days' three parameters are $14 to $16. #9606: $17 is the watermark of their partial last day
     /// (<see cref="QueryStoreRegressionBaseline.Plan.RecentPartialThrough"/>, timestamp or NULL).
     /// </summary>
-    internal static string BuildSql(bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false) =>
+    internal static string BuildSql(bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false, bool splitAtEnd = false) =>
         QueryStoreRegressionBaseline.Bind(
-            QueryStoreRegressionBaseline.Statement(wide, useDailyTotals, regularFromLatest, recentFromDaily),
+            QueryStoreRegressionBaseline.Statement(wide, useDailyTotals, regularFromLatest, recentFromDaily, splitAtEnd),
             "$6", "$7", "$8", "$9", "$5", "$10", "$11", "$12", "$13", "$14", "$15", "$16", "$17");
 
     /// <summary>
@@ -133,7 +133,9 @@ internal static class DarlingQueryStoreRegressionReader
     public sealed record RegressionSpans(DateTime CostStart, DateTime FailureStart, bool BelowRawFloor, bool CostFromLatest, TimeSpan EdgeMargin);
 
     /// <summary>A regressions read with the tier that answered and, on the table path, where each arm started (#6750).</summary>
-    public sealed record RegressionRead(List<RegressionRow> Rows, string Source, RegressionSpans? Spans);
+    /// <param name="AsOfAfterEnd">#11340: on an as-of read that took the table through the end and raw after it, how many intervals stand on a table row
+    /// collected after the end because raw no longer holds their as-of snapshot. Zero otherwise.</param>
+    public sealed record RegressionRead(List<RegressionRow> Rows, string Source, RegressionSpans? Spans, int AsOfAfterEnd = 0);
 
     /// <summary>The table path's work_mem for the regressions statement (#6750, <see cref="QueryStoreRegressionBaseline.TableReadWorkMemSql"/>).</summary>
     internal const string TableReadWorkMemSql = QueryStoreRegressionBaseline.TableReadWorkMemSql;
@@ -309,8 +311,11 @@ internal static class DarlingQueryStoreRegressionReader
     /// <summary>The table form for a resolved baseline plan: daily totals when it has run days, and the Regular arms on
     /// <c>query_store_interval_latest</c> when its gate allows (#5506), else on the wide table. With recent days, the recent
     /// window's whole days come from the daily totals too.</summary>
-    internal static string TableSqlFor(QueryStoreRegressionBaseline.Plan plan) =>
-        QueryStoreRegressionBaseline.ReadsRecentDays(plan)
+    internal static string TableSqlFor(QueryStoreRegressionBaseline.Plan plan, bool splitAtEnd = false) =>
+        splitAtEnd
+            /* #11340: an as-of read never reads the recent days from the totals (its plan is resolved without a window end). */
+            ? BuildSql(wide: true, useDailyTotals: plan.BuiltDayCount > 0, regularFromLatest: plan.RegularFromLatest, splitAtEnd: true)
+            : QueryStoreRegressionBaseline.ReadsRecentDays(plan)
             ? (plan.BuiltDayCount > 0 ? s_recentDailySql : s_recentLiveSql)
             : plan.RegularFromLatest
                 ? (plan.BuiltDayCount > 0 ? s_latestDailySql : s_latestLiveSql)
@@ -381,7 +386,8 @@ internal static class DarlingQueryStoreRegressionReader
 
             var wide = await QueryStoreIntervalWide.ResolveReadAsync(
                 connection, serverId, baselineStartUtc, endUtc, endUtc, DarlingDataReader.QueryStoreTopMinWindow,
-                McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken);
+                McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken,
+                splitAtLiteralEnd: true);
             if (!wide.UseTable)
             {
                 if (wide.DecisionFailed)
@@ -403,12 +409,12 @@ internal static class DarlingQueryStoreRegressionReader
                 connection, transaction, serverId, baselineStartUtc, wide, McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, cancellationToken);
             var plan = await QueryStoreRegressionBaseline.ResolveAsync(
                 connection, transaction, serverId, spans.RegularStart, startUtc, McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, cancellationToken,
-                windowEnd: endUtc, spans: spans);
+                windowEnd: wide.SplitAtEnd ? null : endUtc, spans: spans);
             /* #6750: the cost start the plan chose (the baseline's first midnight when its built day serves it) is the one every
                Regular bind, the hours held and cost_baseline_start use. */
             spans = QueryStoreRegressionBaseline.WithPlanStart(spans, plan);
             plan = QueryStoreRegressionBaseline.WithArmStarts(plan, spans, wide.ClampedStart, dataStartUtc);
-            var wideSql = await WithSelfKeysWhenReadyAsync(connection, transaction, TableSqlFor(plan), cancellationToken);
+            var wideSql = await WithSelfKeysWhenReadyAsync(connection, transaction, TableSqlFor(plan, wide.SplitAtEnd), cancellationToken);
 
             /* #5506 step 2: the first_execution_time floors of the live arms reach PurgeEdgeMargin (26 hours) before their bound,
                because an interval may span a day. When the server's own intervals are shorter, the floors shrink to what they need
@@ -436,16 +442,41 @@ internal static class DarlingQueryStoreRegressionReader
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             var rows = await ReadRowsAsync(reader, cancellationToken);
             ReadScope.NoteSource(ReadScope.SourceIntervalTable);
+            var afterEnd = wide.SplitAtEnd ? await CountAsOfAfterEndAsync(connection, transaction, serverId, endUtc, spans.RegularStart, databases, cancellationToken) : 0;
             var clamp = DateTime.SpecifyKind(wide.ClampedStart, DateTimeKind.Unspecified);
             var belowRawFloor = spans.RegularStart < clamp || spans.FailureStart < clamp;
             return new RegressionRead(rows, ReadScope.SourceIntervalTable, new RegressionSpans(
-                plan.HoursHeldStart ?? spans.RegularStart, plan.FailureHoursHeldStart ?? spans.FailureStart, belowRawFloor, plan.RegularFromLatest, edgeMargin));
+                plan.HoursHeldStart ?? spans.RegularStart, plan.FailureHoursHeldStart ?? spans.FailureStart, belowRawFloor, plan.RegularFromLatest, edgeMargin), afterEnd);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ReadScope.Note(gateDecided ? ReadFallback.FallbackRaw : ReadFallback.GateFailed);
             LogTableFault(ReadScope.Current?.Logger, ex);
             return null;
+        }
+    }
+
+    /// <summary>#11340: the intervals an as-of read served from a table row collected after the end (<see cref="QueryStoreRegressionBaseline.AsOfAfterEndCountSql"/>),
+    /// in the read's own snapshot. A fault in the count costs the count, never the rows.</summary>
+    private static async Task<int> CountAsOfAfterEndAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime endUtc, DateTime baselineStartUtc, DatabaseFilter databases, CancellationToken cancellationToken)
+    {
+        const string savepoint = "qs_regression_asof_count";
+        await transaction.SaveAsync(savepoint, cancellationToken);
+        try
+        {
+            await using var command = new NpgsqlCommand(QueryStoreRegressionBaseline.AsOfAfterEndCountSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(baselineStartUtc, DateTimeKind.Unspecified) });
+            command.Parameters.Add(databases.Parameter());
+            return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await transaction.RollbackAsync(savepoint, CancellationToken.None);
+            ReadScope.Current?.Logger?.LogDebug(ex, "#11340 the count of as-of intervals served from a later snapshot failed");
+            return 0;
         }
     }
 

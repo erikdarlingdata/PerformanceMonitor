@@ -819,10 +819,10 @@ public static class QueryStoreRegressionBaseline
     /// the recent window's whole days from the daily totals (<see cref="RecentDaysArmsSql"/>); every other form is the text
     /// it was before.
     /// </summary>
-    public static string Statement(bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false)
+    public static string Statement(bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false, bool splitAtEnd = false)
     {
         var recent = wide && regularFromLatest && recentFromDaily;
-        return (wide ? TableArmsSql(regularFromLatest, recent) : RawArmsSql)
+        return (wide ? (splitAtEnd ? TableArms(regularFromLatest, recent, splitAtEnd: true) : TableArmsSql(regularFromLatest, recent)) : RawArmsSql)
             + "\n" + AggregatesSql(useDailyTotals) + "\n" + (recent ? RecentDaysSuffixSql : SuffixSql);
     }
 
@@ -984,7 +984,66 @@ public static class QueryStoreRegressionBaseline
         ),
         """;
 
-    private static string TableArms(bool regularFromLatest, bool recentFromDaily = false)
+    /// <summary>
+    /// #11340: the intervals whose interval-table row was collected after the window end, each as it stood at the end. The table keeps the
+    /// newest snapshot of an interval, so a row collected after the end must not answer an as-of read. Its as-of value is the newest raw
+    /// snapshot collected at or before the end (<c>query_store_stats</c>, the identity of <see cref="QueryStoreIntervalWide.IdentityColumns"/>).
+    /// Where raw holds no such snapshot and raw does not reach the end either (no snapshot of the server in the margin before the end:
+    /// raw drops whole chunks), the table row stands, because raw no longer holds the as-of value and the interval is usually the one an
+    /// incident ended in. Where raw reaches the end and holds no snapshot of the interval, it had not been collected by the end and is
+    /// left out, as the raw read leaves it out. <c>from_after_end</c> marks the table rows that stand, which the read's note counts.
+    /// Only intervals that began inside the margin before the end can be here (a table row's <c>first_execution_time</c> is within the
+    /// margin of its own <c>collection_time</c>, which is after the end). The four arguments are the SQL text of the server, the end,
+    /// the baseline start and the database filter.
+    /// </summary>
+    internal static string AsOfLateSelectSql(string server, string end, string baselineStart, string databases) => $$"""
+            SELECT w.database_name, w.query_id, w.plan_id, w.execution_type_desc,
+                   CASE WHEN r.found THEN r.query_text ELSE w.query_text END AS query_text,
+                   CASE WHEN r.found THEN r.execution_count ELSE w.execution_count END AS execution_count,
+                   CASE WHEN r.found THEN r.avg_duration_us ELSE w.avg_duration_us END AS avg_duration_us,
+                   CASE WHEN r.found THEN r.avg_cpu_time_us ELSE w.avg_cpu_time_us END AS avg_cpu_time_us,
+                   CASE WHEN r.found THEN r.last_execution_time ELSE w.last_execution_time END AS last_execution_time,
+                   NOT COALESCE(r.found, FALSE) AS from_after_end
+            FROM query_store_interval_wide AS w
+            CROSS JOIN (
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM query_store_stats AS h
+                    WHERE h.server_id = {{server}}
+                    AND   h.collection_time <= {{end}}
+                    AND   h.collection_time > {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+                ) AS covers
+            ) AS c
+            LEFT JOIN LATERAL (
+                SELECT TRUE AS found, s.query_text, s.execution_count, s.avg_duration_us, s.avg_cpu_time_us, s.last_execution_time
+                FROM query_store_stats AS s
+                WHERE s.server_id = w.server_id
+                AND   s.database_name = w.database_name
+                AND   s.query_id = w.query_id
+                AND   s.plan_id = w.plan_id
+                AND   s.runtime_stats_interval_id IS NOT DISTINCT FROM w.runtime_stats_interval_id
+                AND   s.first_execution_time IS NOT DISTINCT FROM w.first_execution_time
+                AND   s.execution_type_desc IS NOT DISTINCT FROM w.execution_type_desc
+                AND   s.replica_role IS NOT DISTINCT FROM w.replica_role
+                AND   s.collection_time >= {{baselineStart}}
+                AND   s.collection_time <= {{end}}
+                ORDER BY s.collection_time DESC, s.execution_count DESC
+                LIMIT 1
+            ) AS r ON TRUE
+            WHERE w.server_id = {{server}}
+            AND   w.collection_time > {{end}}
+            AND   w.first_execution_time >= {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+            AND   w.first_execution_time <= {{end}} + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
+            AND   ({{databases}}::text[] IS NULL OR w.database_name = ANY({{databases}}))
+            AND   (r.found OR (NOT c.covers AND w.first_execution_time <= {{end}}))
+""";
+
+    /// <summary>#11340: how many intervals of an as-of read were served from a table row collected after the end because raw no longer
+    /// holds their as-of snapshot. $1 server_id, $2 window end, $3 baseline start, $4 database filter (text[] or NULL).</summary>
+    internal static readonly string AsOfAfterEndCountSql =
+        "SELECT COUNT(*) FROM (" + AsOfLateSelectSql("$1", "$2", "$3", "$4") + ") AS late WHERE late.from_after_end";
+
+    private static string TableArms(bool regularFromLatest, bool recentFromDaily = false, bool splitAtEnd = false)
     {
         var regular = regularFromLatest ? QueryStoreIntervalLatest.TableName : QueryStoreIntervalWide.TableName;
         /* Latest holds Regular rows only, so its arms carry no outcome filter. */
@@ -998,6 +1057,48 @@ public static class QueryStoreRegressionBaseline
            that range is empty, but the first_execution_time range below @@B still scanned latest's day before it: 16 MB and about
            0.2 s cold on the large production store, for no row. "@@LOW > @@B" compares two parameters, so the planner folds it
            into a one-time filter and that scan never runs. It holds for every row the arm could keep, so the answer is unchanged. */
+        /* #11340: an as-of read (splitAtEnd) keeps from the table only the intervals collected at or before the end, and takes every
+           other interval's as-of value from asof_late. The late parts are summed per plan, like the arms they join. */
+        var upToEnd = splitAtEnd ? "\n            AND   collection_time <= $3" : "";
+        var nonRegularEnd = splitAtEnd ? "collection_time <= $3" : "(last_execution_time < $2 OR collection_time <= $3)";
+        var lateBaseline = splitAtEnd ? """
+
+
+            UNION ALL
+
+            SELECT database_name, query_id, plan_id, SUM(CAST(execution_count AS numeric)) AS execs,
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us
+            FROM asof_late
+            WHERE execution_type_desc = 'Regular'
+            AND   last_execution_time >= @@B
+            AND   last_execution_time < $2
+            AND   NOT (CAST(last_execution_time AS date) = ANY(@@DAYS))
+            GROUP BY database_name, query_id, plan_id
+            """ : "";
+        var lateRecent = splitAtEnd ? """
+
+
+            UNION ALL
+
+            SELECT database_name, query_id, plan_id, MAX(query_text) AS query_text_sample, SUM(CAST(execution_count AS numeric)) AS execs,
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
+                   MAX(last_execution_time) AS last_execution_time
+            FROM asof_late
+            WHERE execution_type_desc = 'Regular'
+            AND   last_execution_time >= $2
+            GROUP BY database_name, query_id, plan_id
+            """ : "";
+        var lateNonRegular = splitAtEnd ? """
+
+
+            UNION ALL
+
+            SELECT database_name, query_id, execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time,
+                   (last_execution_time >= $2) AS is_recent
+            FROM asof_late
+            WHERE execution_type_desc <> 'Regular'
+            AND   last_execution_time >= @@BF
+            """ : "";
         var arms = $$"""
         WITH deduped_baseline AS (
             SELECT database_name, query_id, plan_id, SUM(CAST(execution_count AS numeric)) AS execs,
@@ -1009,7 +1110,7 @@ public static class QueryStoreRegressionBaseline
             AND   @@LOW > @@B
             AND   last_execution_time >= @@B
             AND   last_execution_time < $2
-            AND   NOT (CAST(last_execution_time AS date) = ANY(@@DAYS))
+            AND   NOT (CAST(last_execution_time AS date) = ANY(@@DAYS)){{upToEnd}}
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             GROUP BY database_name, query_id, plan_id
 
@@ -1023,9 +1124,9 @@ public static class QueryStoreRegressionBaseline
             AND   first_execution_time < $2
             AND   last_execution_time >= @@B
             AND   last_execution_time < $2
-            AND   NOT (CAST(last_execution_time AS date) = ANY(@@DAYS))
+            AND   NOT (CAST(last_execution_time AS date) = ANY(@@DAYS)){{upToEnd}}
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
-            GROUP BY database_name, query_id, plan_id
+            GROUP BY database_name, query_id, plan_id{{lateBaseline}}
         ),
         {{recentCte}}
             SELECT database_name, query_id, plan_id, MAX(query_text) AS query_text_sample, SUM(CAST(execution_count AS numeric)) AS execs,
@@ -1039,7 +1140,7 @@ public static class QueryStoreRegressionBaseline
             AND   first_execution_time <= $3 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
             AND   last_execution_time >= $2
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
-            GROUP BY database_name, query_id, plan_id
+            GROUP BY database_name, query_id, plan_id{{lateRecent}}
         ),
         nonregular_rows AS (
             /* #5506: the Aborted and Exception rows of the baseline and the recent window, read live in one scan. The predicate
@@ -1054,10 +1155,15 @@ public static class QueryStoreRegressionBaseline
             AND   first_execution_time >= @@BF - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
             AND   first_execution_time <= $3 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
             AND   last_execution_time >= @@BF
-            AND   (last_execution_time < $2 OR collection_time <= $3)
-            AND   ($4::text[] IS NULL OR database_name = ANY($4))
+            AND   {{nonRegularEnd}}
+            AND   ($4::text[] IS NULL OR database_name = ANY($4)){{lateNonRegular}}
         ),
         """;
+        if (splitAtEnd)
+        {
+            arms = "WITH asof_late AS MATERIALIZED (\n" + AsOfLateSelectSql("$1", "$3", "@@B", "$4") + "        ),\n        " + arms["WITH ".Length..];
+        }
+
         if (!recentFromDaily)
         {
             return arms;

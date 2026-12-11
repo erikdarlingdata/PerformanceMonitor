@@ -150,6 +150,14 @@ public sealed class DarlingMcpQueryStoreRegressionTools
                    effective_start reports, so the note says so on either path. The row filters keep the requested start. */
                 tailFor: effectiveStart => QueryStoreRegressionRules.TailFor(effectiveStart, start));
 
+            /* #11340: an as_of read takes the interval table for intervals collected at or before the end and raw for the rest. An interval
+               collected after the end whose as-of snapshot raw no longer holds stands on its table row, so the note counts it. */
+            if (read.AsOfAfterEnd > 0)
+            {
+                var afterEndNote = $"{read.AsOfAfterEnd} interval(s) are counted from a snapshot collected after as_of, because the snapshot as of that time is no longer kept, so their figures can include runs after as_of.";
+                notice = notice with { TruncationNote = string.IsNullOrEmpty(notice.TruncationNote) ? afterEndNote : notice.TruncationNote + " " + afterEndNote };
+            }
+
             if (rows.Count == 0)
                 /* #7167: the all-clear rung below is a true negative only while the server is being collected. */
                 return await DarlingServerOfflineNote.EmptyAsync(
