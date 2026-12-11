@@ -310,18 +310,24 @@ internal static class DarlingMcpHeadroomCeilings
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyCollection<string> hashes, int commandTimeoutSeconds,
         ILogger? logger, CancellationToken cancellationToken, CancellationToken token)
     {
-        using var bound = CancellationTokenSource.CreateLinkedTokenSource(token);
-        bound.CancelAfter(TestOnlyMissingIndexBound.Value ?? TimeSpan.FromSeconds(MissingIndexReadSeconds));
+        var boundTime = TestOnlyMissingIndexBound.Value ?? TimeSpan.FromSeconds(MissingIndexReadSeconds);
         try
         {
             if (TestOnlyBeforeMissingIndexRead.Value is { } seam)
             {
-                await seam(bound.Token);
+                using var seamBound = CancellationTokenSource.CreateLinkedTokenSource(token);
+                seamBound.CancelAfter(boundTime);
+                await StoreReadDeadline.WithinAsync(async t =>
+                {
+                    await seam(t);
+                    return 0;
+                }, seamBound.Token);
             }
 
-            return (await StoreReadDeadline.WithinAsync(
-                t => DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
-                    postgres, serverId, start, end, hashes, Math.Min(commandTimeoutSeconds, MissingIndexReadSeconds), t, cancellationToken), bound.Token), null);
+            /* The reader owns the bound: it abandons a statement still running at boundTime, and a stalled older-plan statement keeps the
+               first statement's links (#11191). */
+            return (await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
+                postgres, serverId, start, end, hashes, Math.Min(commandTimeoutSeconds, MissingIndexReadSeconds), token, boundTime), null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {

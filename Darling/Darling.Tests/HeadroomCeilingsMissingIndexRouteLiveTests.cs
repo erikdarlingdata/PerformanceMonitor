@@ -584,7 +584,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
     }
 
     /// <summary>
-    /// #11191: the older-plan statement fails, or stalls until the read's bound cancels it (a token cancelled after 300 ms, the caller's own
+    /// #11191: the older-plan statement fails, or stalls until the read's bound cancels it (a 2 s bound the read owns, the caller's own
     /// token untouched). The first statement's links stand: 0xB2's, and 0x32's App link answered in its newest hour. 0x31 and 0x32 are counted
     /// as not searched, and not as having no stored plan, though 0x31 has none. The links_note sentence carries the count. With the older
     /// statement allowed, 0x32 also shows its Sales link and 0x31 counts as having no plan.
@@ -611,10 +611,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
                 foreach (var seam in seams)
                 {
                     DarlingHeadroomReader.TestOnlyBeforeOlderPlansRead.Value = seam;
-                    using var bound = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    bound.CancelAfter(TimeSpan.FromMilliseconds(300));
                     var read = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
-                        postgres, BoxId, StartInsideAnHour, End, hashes, 30, coverage, bound.Token, ct);
+                        postgres, BoxId, StartInsideAnHour, End, hashes, 30, coverage, ct, TimeSpan.FromSeconds(2));
                     Assert.Single(read.Links["0xB2"]);
                     Assert.Equal("App", Assert.Single(read.Links["0x32"]).DatabaseName);
                     Assert.Empty(read.Links["0x31"]);
@@ -638,7 +636,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
             try
             {
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
-                    postgres, BoxId, StartInsideAnHour, End, hashes, 30, coverage, cancelled.Token, cancelled.Token));
+                    postgres, BoxId, StartInsideAnHour, End, hashes, 30, coverage, cancelled.Token));
             }
             finally
             {

@@ -398,22 +398,24 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
     /// rollup hour than the pair's newest counted hour gives way to that hour's plan. The older plans of the pairs whose newest hour holds
     /// none are read by a second statement (<see cref="CeilingsOlderPlansSql"/>), under the same <paramref name="commandTimeoutSeconds"/>.
     /// When it fails or runs past that bound, the first statement's links stand, and the hashes of the pairs it did not answer are counted in
-    /// NotSearched, not in WithoutPlan. Only <paramref name="callerCancellation"/> (<paramref name="cancellationToken"/> when none is given)
-    /// propagates out of it. Everywhere else, a coverage that is not measured included, the raw read (<see cref="CeilingsNewestPlansSql"/>) runs.
+    /// NotSearched, not in WithoutPlan. <paramref name="bound"/> is the time the whole read has, both statements together, and the read
+    /// abandons a statement that has not answered by then (null: only <paramref name="cancellationToken"/> stops it). A first statement
+    /// that runs past it, or either statement cancelled by <paramref name="cancellationToken"/>, throws. Everywhere else, a coverage that
+    /// is not measured included, the raw read (<see cref="CeilingsNewestPlansSql"/>) runs.
     /// </summary>
     public static Task<CeilingsMissingIndexRead> ReadCeilingsMissingIndexLinksAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyCollection<string> queryHashes,
-        int commandTimeoutSeconds, CancellationToken cancellationToken = default, CancellationToken callerCancellation = default) =>
+        int commandTimeoutSeconds, CancellationToken cancellationToken = default, TimeSpan? bound = null) =>
         ReadCeilingsMissingIndexLinksAsync(
             postgres, serverId, start, end, queryHashes, commandTimeoutSeconds,
-            async (source, ct) => (await ComposeStoreAvailability.GetRollupsAsync(source, ct)).Coverage, cancellationToken, callerCancellation);
+            async (source, ct) => (await ComposeStoreAvailability.GetRollupsAsync(source, ct)).Coverage, cancellationToken, bound);
 
-    /// <summary><see cref="ReadCeilingsMissingIndexLinksAsync(NpgsqlDataSource, int, DateTime, DateTime, IReadOnlyCollection{string}, int, CancellationToken, CancellationToken)"/>
+    /// <summary><see cref="ReadCeilingsMissingIndexLinksAsync(NpgsqlDataSource, int, DateTime, DateTime, IReadOnlyCollection{string}, int, CancellationToken, TimeSpan?)"/>
     /// with the plans read on the coverage <paramref name="coverageOf"/> answers (<see cref="ReadCeilingsNewestPlansAsync"/>).</summary>
     internal static async Task<CeilingsMissingIndexRead> ReadCeilingsMissingIndexLinksAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyCollection<string> queryHashes,
         int commandTimeoutSeconds, Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf,
-        CancellationToken cancellationToken = default, CancellationToken callerCancellation = default)
+        CancellationToken cancellationToken = default, TimeSpan? bound = null)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         ArgumentNullException.ThrowIfNull(queryHashes);
@@ -427,10 +429,11 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
         }
 
         var (plans, _, notSearchedHashes) = await ReadCeilingsNewestPlansAsync(
-            postgres, serverId, start, end, hashes, commandTimeoutSeconds, coverageOf, cancellationToken, callerCancellation);
+            postgres, serverId, start, end, hashes, commandTimeoutSeconds, coverageOf, cancellationToken, bound);
         var notSearched = new HashSet<string>(notSearchedHashes, StringComparer.Ordinal);
 
-        /* The parse runs after the reader closes, off the store. */
+        /* The parse runs after the reader closes, off the store, and the read's bound does not stop it (#11191). */
+        var parseToken = cancellationToken;
         var endUtc = DateTime.SpecifyKind(end, DateTimeKind.Utc);
         foreach (var (hash, database, seen, xml) in plans)
         {
@@ -440,7 +443,7 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
             }
 
             withPlan.Add(hash);
-            if (CostliestRequest(xml, cancellationToken) is not { } index)
+            if (CostliestRequest(xml, parseToken) is not { } index)
             {
                 continue;
             }
@@ -468,14 +471,24 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
     internal static async Task<CeilingsPlansRead> ReadCeilingsNewestPlansAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, string[] hashes, int commandTimeoutSeconds,
         Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf, CancellationToken cancellationToken,
-        CancellationToken callerCancellation = default)
+        TimeSpan? bound = null)
     {
         var clock = Stopwatch.StartNew();
-        var coverage = await coverageOf(postgres, cancellationToken);
+        using var boundSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (bound is { } span)
+        {
+            boundSource.CancelAfter(span);
+        }
+
+        var boundToken = boundSource.Token;
+        var coverage = await StoreReadDeadline.WithinAsync(async t => await coverageOf(postgres, t), boundToken);
         var (_, plan) = PerfCastConsumerReader.PlanHourly(coverage, TimescaleSupport.QueryStatsHourlyView, start, end);
         if (plan is null)
         {
-            return new(await ReadNewestPlansAsync(postgres, CeilingsNewestPlansSql, serverId, start, end, hashes, commandTimeoutSeconds, cancellationToken), null, []);
+            return new(
+                await StoreReadDeadline.WithinAsync(
+                    t => ReadNewestPlansAsync(postgres, CeilingsNewestPlansSql, serverId, start, end, hashes, commandTimeoutSeconds, t), boundToken),
+                null, []);
         }
 
         var rollupLow = plan.From;
@@ -487,7 +500,7 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
 
         var sql = CeilingsNewestPlansRoutedSql.Replace(CeilingsRollupPlaceholder, plan.Relation, StringComparison.Ordinal);
         var (plans, notSearched) = await ReadRoutedNewestPlansAsync(
-            postgres, sql, serverId, start, end, hashes, commandTimeoutSeconds, (plan.From, plan.To, rollupLow), clock, cancellationToken, callerCancellation);
+            postgres, sql, serverId, start, end, hashes, commandTimeoutSeconds, (plan.From, plan.To, rollupLow), clock, cancellationToken, boundToken);
         return new(plans, plan.Relation, notSearched);
     }
 
@@ -499,66 +512,71 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
     /// #11191: the routed read's two statements. <see cref="CeilingsNewestPlansRoutedSql"/> returns every pair, and
     /// <see cref="CeilingsOlderPlansSql"/> then reads the older plans of the pairs it returned with no plan, only when there is one, in the
     /// transaction <see cref="PrefetchingScanRead"/> opens. The second statement's command timeout is what the first left of
-    /// <paramref name="commandTimeoutSeconds"/>, measured on <paramref name="clock"/>. A second statement that fails or runs past that bound
-    /// leaves the first one's plans standing, and the hashes of the pairs it did not answer are returned as not searched. Only a
-    /// cancellation of <paramref name="callerCancellation"/> (<paramref name="cancellationToken"/> when none is given) propagates. A failure
-    /// of the first statement propagates.
+    /// <paramref name="commandTimeoutSeconds"/>, measured on <paramref name="clock"/>, and <paramref name="boundToken"/> abandons a statement
+    /// that is still running when the read's bound ends. A second statement that fails or runs past the bound leaves the first one's plans
+    /// standing, and the hashes of the pairs it did not answer are returned as not searched. Only a cancellation of
+    /// <paramref name="cancellationToken"/> propagates. A failure of the first statement, or the bound ending during it, propagates.
     /// The rows come back in <see cref="CeilingsNewestPlansSql"/>'s order, hash, newest first, database, with the hash and database order
     /// taken from the first statement's, so the store's collation decides it as it does there.
     /// </summary>
     private static async Task<(IReadOnlyList<CeilingsNewestPlan> Plans, IReadOnlyList<string> NotSearched)> ReadRoutedNewestPlansAsync(
         NpgsqlDataSource postgres, string sql, int serverId, DateTime start, DateTime end, string[] hashes, int commandTimeoutSeconds,
-        (DateTime From, DateTime To, DateTime Low) rollup, Stopwatch clock, CancellationToken cancellationToken, CancellationToken callerCancellation)
+        (DateTime From, DateTime To, DateTime Low) rollup, Stopwatch clock, CancellationToken cancellationToken,
+        CancellationToken boundToken)
     {
         var found = new List<(int HashRank, int PairRank, CeilingsNewestPlan Plan)>();
         var ranks = new Dictionary<(string Hash, string Database), (int HashRank, int PairRank)>();
         var missed = new List<(string Hash, string Database, DateTime Newest)>();
-        await using (var command = postgres.CreateCommand(sql))
+        await StoreReadDeadline.WithinAsync(async t =>
         {
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, hashes);
-            command.Parameters.AddWithValue(DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
-            command.Parameters.AddWithValue(DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
-            command.Parameters.AddWithValue(DateTime.SpecifyKind(rollup.From, DateTimeKind.Unspecified));
-            command.Parameters.AddWithValue(DateTime.SpecifyKind(rollup.To, DateTimeKind.Unspecified));
-            command.Parameters.AddWithValue(DateTime.SpecifyKind(rollup.Low, DateTimeKind.Unspecified));
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            string? previousHash = null;
-            var hashRank = -1;
-            var pairRank = 0;
-            while (await reader.ReadAsync(cancellationToken))
+            await using (var command = postgres.CreateCommand(sql))
             {
-                var hash = reader.GetString(0);
-                var database = reader.GetString(1);
-                if (!string.Equals(hash, previousHash, StringComparison.Ordinal))
+                command.CommandTimeout = commandTimeoutSeconds;
+                command.Parameters.AddWithValue(serverId);
+                command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, hashes);
+                command.Parameters.AddWithValue(DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+                command.Parameters.AddWithValue(DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+                command.Parameters.AddWithValue(DateTime.SpecifyKind(rollup.From, DateTimeKind.Unspecified));
+                command.Parameters.AddWithValue(DateTime.SpecifyKind(rollup.To, DateTimeKind.Unspecified));
+                command.Parameters.AddWithValue(DateTime.SpecifyKind(rollup.Low, DateTimeKind.Unspecified));
+                await using var reader = await command.ExecuteReaderAsync(t);
+                string? previousHash = null;
+                var hashRank = -1;
+                var pairRank = 0;
+                while (await reader.ReadAsync(t))
                 {
-                    hashRank++;
-                    previousHash = hash;
-                }
+                    var hash = reader.GetString(0);
+                    var database = reader.GetString(1);
+                    if (!string.Equals(hash, previousHash, StringComparison.Ordinal))
+                    {
+                        hashRank++;
+                        previousHash = hash;
+                    }
 
-                ranks[(hash, database)] = (hashRank, pairRank++);
-                if (reader.IsDBNull(2))
-                {
-                    missed.Add((hash, database, reader.GetDateTime(5)));
-                    continue;
-                }
+                    ranks[(hash, database)] = (hashRank, pairRank++);
+                    if (reader.IsDBNull(2))
+                    {
+                        missed.Add((hash, database, reader.GetDateTime(5)));
+                        continue;
+                    }
 
-                var xml = PayloadDimensions.ResolveContent(
-                    reader.IsDBNull(3) ? null : reader.GetString(3),
-                    reader.IsDBNull(4) ? null : reader.GetFieldValue<byte[]>(4));
-                if (!string.IsNullOrEmpty(xml))
-                {
-                    found.Add((hashRank, pairRank - 1, new CeilingsNewestPlan(hash, database, DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc), xml)));
+                    var xml = PayloadDimensions.ResolveContent(
+                        reader.IsDBNull(3) ? null : reader.GetString(3),
+                        reader.IsDBNull(4) ? null : reader.GetFieldValue<byte[]>(4));
+                    if (!string.IsNullOrEmpty(xml))
+                    {
+                        found.Add((hashRank, pairRank - 1, new CeilingsNewestPlan(hash, database, DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc), xml)));
+                    }
                 }
             }
-        }
+
+            return 0;
+        }, boundToken);
 
         var notSearched = new List<string>();
         if (missed.Count > 0)
         {
             var remaining = commandTimeoutSeconds - (int)Math.Floor(clock.Elapsed.TotalSeconds);
-            var stop = callerCancellation.CanBeCanceled ? callerCancellation : cancellationToken;
             try
             {
                 if (remaining <= 0)
@@ -568,16 +586,18 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
 
                 if (TestOnlyBeforeOlderPlansRead.Value is { } seam)
                 {
-                    await seam(cancellationToken);
+                    await seam(boundToken);
                 }
 
-                foreach (var row in await ReadOlderPlansAsync(postgres, serverId, start, end, missed, remaining, cancellationToken))
+                var older = await StoreReadDeadline.WithinAsync(
+                    t => ReadOlderPlansAsync(postgres, serverId, start, end, missed, remaining, t), boundToken);
+                foreach (var row in older)
                 {
                     var (hashRank, pairRank) = ranks[(row.Hash, row.Database)];
                     found.Add((hashRank, pairRank, row));
                 }
             }
-            catch (Exception) when (!stop.IsCancellationRequested)
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
             {
                 notSearched.AddRange(missed.Select(m => m.Hash).Distinct(StringComparer.Ordinal));
             }
