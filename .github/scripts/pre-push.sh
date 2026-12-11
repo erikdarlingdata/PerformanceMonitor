@@ -352,8 +352,8 @@ run_batches() { # run_batches <suite> <project>: every batch of the suite, even 
 # #11349: one line per selected class (full name, passed, failed, skipped) in a file under the gate's log folder, summed from the
 # batches' result XML by element and attribute. Standard output gets the path, each class with a failure, each class that ran no
 # test at all (RED, as a batch with Total: 0 is, #5868) and an info line for a class whose tests were all skipped (a timing harness
-# without its variable). A class that passed has no line. Each kind prints at most 25 lines: a batch that ran nothing would name
-# every class of it, and the file holds them all.
+# without its variable). A class that passed has no line. A failure and a no-test kind print at most 25 lines each (a batch that ran
+# nothing would name every class of it) and the info kind five, since the live classes skip without a rig: the file holds them all.
 class_report() {
   local file="$SCRATCH/class-counts.txt" report
   # the path is printed from here: python on Windows would show its own spelling of $SCRATCH
@@ -383,14 +383,15 @@ none = [n for n in sorted(counts) if counts[n] == [0, 0, 0]]
 open(none_out, "w", encoding="utf-8", newline="\n").write("".join(n + "\n" for n in none))
 tot = [sum(c[i] for c in counts.values()) for i in range(3)]
 print("(%d classes: %d passed, %d failed, %d skipped)" % (len(counts), tot[0], tot[1], tot[2]))
-def show(label, rows):
-    for r in rows[:25]:
+def show(label, rows, cap):
+    for r in rows[:cap]:
         print("  [class-counts] " + label + r)
-    if len(rows) > 25:
-        print("  [class-counts] ... %d more of: %s, see the file" % (len(rows) - 25, label.strip(": ")))
-show("FAILED: ", ["%s: %d passed, %d failed, %d skipped" % ((n,) + tuple(counts[n])) for n in sorted(counts) if counts[n][1] > 0])
-show("RAN NO TEST: ", none)
-show("info, all skipped: ", ["%s: %d skipped" % (n, counts[n][2]) for n in sorted(counts) if counts[n][0] == 0 and counts[n][1] == 0 and counts[n][2] > 0])
+    if len(rows) > cap:
+        print("  [class-counts] ... %d more of: %s, see the file" % (len(rows) - cap, label.strip(": ")))
+show("FAILED: ", ["%s: %d passed, %d failed, %d skipped" % ((n,) + tuple(counts[n])) for n in sorted(counts) if counts[n][1] > 0], 25)
+show("RAN NO TEST: ", none, 25)
+# the live classes skip without a rig and are dozens of lines on a gate run with no SQL Server, so this kind prints five
+show("info, all skipped: ", ["%s: %d skipped" % (n, counts[n][2]) for n in sorted(counts) if counts[n][0] == 0 and counts[n][1] == 0 and counts[n][2] > 0], 5)
 for m in missing:
     print("  [class-counts] no results file %s (its run ended before writing one)" % m)
 ' "$file" "$SCRATCH/class-none.txt" "${result_pairs[@]}")
