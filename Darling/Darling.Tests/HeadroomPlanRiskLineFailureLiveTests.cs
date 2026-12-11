@@ -119,8 +119,7 @@ public sealed class HeadroomPlanRiskLineFailureLiveTests
                 },
                 lineBesidePlans: lineBesidePlans);
 
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            try { var r = await read.WaitAsync(AnswerBound, ct); Assert.Fail($"DIAG ended {sw.ElapsedMilliseconds} ms held={store.Held.IsCompleted} spillsRead={r.SpillsRead} {r.GetType().Name}"); } catch (OperationCanceledException) { }
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(AnswerBound, ct));
             /* #11320: the listener's accept loop can be scheduled after the read's deadline on a starved box, so the open is awaited for a
                few seconds, not checked once. */
             await store.Held.WaitAsync(HeldCeiling, ct);
