@@ -463,11 +463,13 @@ ORDER BY event_time DESC";
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
         phases ??= new ReadPhaseSplit();
 
-        var xmls = await phases.TimeAsync("store read", () => ReadSystemHealthEventXmlAsync(serverId, startTime, endTime, SystemHealthParser.MemoryBrokerEvent));
+        /* #11244: the store counts the events that are only counted, and hands back the XML of the rest. An event in the one shape SQL Server writes
+           (PlainBrokerEventPattern) whose notification is not SHRINK is counted and dropped by the gate, so its notification is read in the
+           store and its XML never crosses into .NET: at a week of broker events that transfer and the pattern match per event were most of the
+           read. Every other event (a SHRINK, one in another shape, one with no notification node) comes back and is shredded as before, so the
+           counts, the rows and events_in_window are those of shredding every event. */
+        var (stored, xmls) = await phases.TimeAsync("store read", () => ReadBrokerEventsForCountingAsync(serverId, startTime, endTime));
 
-        /* #11244: a STABLE or GROW event is counted and dropped by the gate, so it is not shredded (ShredBrokerForCounting). The window's
-           own counts and the SHRINK rows are those of shredding every event. The shred of the events that can be shown is timed apart from
-           the count, which is the rest of the loop. */
         var loop = System.Diagnostics.Stopwatch.GetTimestamp();
         long shredTicks = 0;
         Func<string, MemoryBrokerRecord?> countShred = xml =>
@@ -487,10 +489,76 @@ ORDER BY event_time DESC";
 
         var rows = records.Where(SystemHealthSignificance.IsSignificant).Select(r => new MemoryBrokerRow(r)).ToList();
         var counts = SystemHealthSignificance.CountBrokerNotifications(records);
+        var rawCount = xmls.Count;
+        foreach (var (notification, events) in stored)
+        {
+            SystemHealthSignificance.AddBrokerNotificationCount(counts, notification, events);
+            rawCount += events;
+        }
+
         phases.Add("shred of shown events", shredTicks);
         phases.Add("count", System.Diagnostics.Stopwatch.GetTimestamp() - loop - shredTicks);
 
-        return (rows, counts, xmls.Count);
+        return (rows, counts, rawCount);
+    }
+
+    /// <summary>
+    /// #11244: the broker events of a window as <see cref="GetMemoryBrokerWithCountsAsync"/> needs them. First statement: how many events of each
+    /// notification value are in the plain shape and not SHRINK, grouped in the store. Second: the XML of every other event, newest first. Both
+    /// read the events the copies rule leaves (<see cref="StoredEventCopies.SystemHealthEvents"/>), so an event is counted once. The notification
+    /// is NULL for an event that is not in the plain shape or has no notification node, and those come back with the SHRINK ones.
+    /// </summary>
+    private async Task<(List<(string Notification, int Events)> Counted, List<string> Xmls)> ReadBrokerEventsForCountingAsync(
+        int serverId, DateTime startUtc, DateTime endUtc)
+    {
+        using var connection = await OpenConnectionAsync();
+
+        const string notification = @"CASE WHEN contains(event_xml, '<data name=""notification"">') AND regexp_full_match(event_xml, $5)
+              THEN regexp_extract(event_xml, $6, 1) END";
+        var events = StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL");
+
+        void AddParameters(DuckDB.NET.Data.DuckDBCommand command)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = startUtc });
+            command.Parameters.Add(new DuckDBParameter { Value = endUtc });
+            command.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
+            command.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.PlainBrokerEventPattern });
+            command.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.PlainBrokerNotificationPattern });
+        }
+
+        var counted = new List<(string Notification, int Events)>();
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = $@"
+SELECT n, COUNT(*)
+FROM (SELECT {notification} AS n FROM {events} AS ev) AS c
+WHERE n IS NOT NULL
+AND   n <> 'SHRINK'
+GROUP BY n";
+            AddParameters(command);
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                counted.Add((reader.GetString(0), (int)reader.GetInt64(1)));
+        }
+
+        var xmls = new List<string>();
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = $@"
+SELECT event_xml
+FROM (SELECT event_xml, event_time, {notification} AS n FROM {events} AS ev) AS c
+WHERE n IS NULL
+OR    n = 'SHRINK'
+ORDER BY event_time DESC";
+            AddParameters(command);
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                xmls.Add(reader.GetString(0));
+        }
+
+        return (counted, xmls);
+
     }
 
     // ── Memory Node OOM ──

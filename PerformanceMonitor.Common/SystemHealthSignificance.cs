@@ -205,11 +205,20 @@ public static partial class SystemHealthSignificance
     /// a flat run of printable ASCII with no ampersand or angle bracket in it (so no reference, CDATA, comment or other markup, no carriage return to fold and no
     /// character the XML reader could refuse). Whitespace between the elements is allowed. A match is well formed whatever else the event holds.
     /// </summary>
-    [GeneratedRegex(
+    public const string PlainBrokerEventPattern =
         "\\A<event name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\" timestamp=\"[0-9TZ:.+-]+\">[ \\t\\r\\n]*"
         + "(?:<data name=\"[A-Za-z0-9_]+\">(?:<type name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\"/>)?<value>[\\x20-\\x25\\x27-\\x3B\\x3D\\x3F-\\x7E]*</value>(?:<text>[\\x20-\\x25\\x27-\\x3B\\x3D\\x3F-\\x7E]*</text>)?</data>[ \\t\\r\\n]*)*"
-        + "</event>[ \\t\\r\\n]*\\z",
-        RegexOptions.CultureInvariant)]
+        + "</event>[ \\t\\r\\n]*\\z";
+
+    /// <summary>
+    /// The notification value of a <see cref="PlainBrokerEventPattern"/> event, as <see cref="TryReadPlainNotification"/> reads it: the first
+    /// value after the first notification node, past an optional type element. The one capture group is the value. It is for a store that
+    /// counts events itself (#11244): Lite's DuckDB runs it, with <see cref="PlainBrokerEventPattern"/>, as an RE2 pattern.
+    /// </summary>
+    public const string PlainBrokerNotificationPattern =
+        "<data name=\"notification\">(?:<type name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\"/>)?<value>([^<]*)</value>";
+
+    [GeneratedRegex(PlainBrokerEventPattern, RegexOptions.CultureInvariant)]
     private static partial Regex PlainBrokerEvent();
 
     private const string NotificationNode = "<data name=\"notification\">";
@@ -278,6 +287,14 @@ public static partial class SystemHealthSignificance
             counts[key] = counts.TryGetValue(key, out var n) ? n + 1 : 1;
         }
         return counts;
+    }
+
+    /// <summary>Adds <paramref name="events"/> events of one notification value to counts <see cref="CountBrokerNotifications"/> made, under the key it
+    /// would have used, for a store that counted those events itself (#11244).</summary>
+    public static void AddBrokerNotificationCount(SortedDictionary<string, int> counts, string? notification, int events)
+    {
+        var key = string.IsNullOrEmpty(notification) ? NoBrokerNotification : notification;
+        counts[key] = counts.TryGetValue(key, out var n) ? n + events : events;
     }
 
     /// <summary>The key <see cref="CountBrokerNotifications"/> uses for a broker event that carried no notification value.</summary>
