@@ -225,7 +225,7 @@ public sealed class GrantHourlyRollupLiveTests
 
     /// <summary>
     /// #11213: a store that has the timescaledb extension but a plain <c>query_stats</c> (never converted) builds no aggregate, because the rung builds it only
-    /// on a hypertable. The viewer's V354 sentinel reads done for that shape, so the store does not read as V353 forever. The sentinel is the probe's last column.
+    /// on a hypertable. The viewer's V354 sentinel reads done for that shape, so the store does not read as V353 forever. The sentinel is the probe's second column from the end (V355's follows it).
     /// </summary>
     [Fact]
     public async Task AStoreWithTheExtensionAndAPlainQueryStats_ReadsV354AsDone_AndAHypertableWithoutTheAggregateDoesNot()
@@ -266,7 +266,7 @@ public sealed class GrantHourlyRollupLiveTests
         await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, c);
         await using var reader = await command.ExecuteReaderAsync(ct);
         Assert.True(await reader.ReadAsync(ct));
-        return reader.GetBoolean(reader.FieldCount - 1);
+        return reader.GetBoolean(reader.FieldCount - 2);
     }
 
     /// <summary>A TimescaleDB store the ensure sweep has built every aggregate on, with the background workers stopped so only the test refreshes.</summary>

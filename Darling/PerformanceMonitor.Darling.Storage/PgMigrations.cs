@@ -4285,6 +4285,10 @@ END $$;";
         /* V354 (#11213): collect.query_stats_grant_hourly, a grant-only hourly continuous aggregate over query_stats (the newest row's grant pick per server, hash and hour), created
            WITH NO DATA where query_stats is a hypertable and nothing elsewhere. The ensure sweep adds its refresh policy and retention. An older build never reads it, so no rollback line. */
         new Migration(GrantHourlyRollup.Version, "grant-hourly-rollup", GrantHourlyRollup.MigrationSql),
+        /* V355 (#11275): ux_query_stats_collection on the per-collection summary gains INCLUDE (n, sum_elapsed, sum_exec, max_interval), so the duration trend's week and day reads are
+           index-only. The new index is built under another name, the old one dropped and the new one renamed, in this rung's transaction, so a unique index with the same key exists at every
+           moment and the collector's ON CONFLICT on the key columns keeps working. V348's lock timeout. Same rows through the same key: no rollback line. */
+        new Migration(QueryStatsCollectionCoveringIndex.Version, "query-stats-collection-covering-index", QueryStatsCollectionCoveringIndex.MigrationSql),
     };
 
     /// <summary>

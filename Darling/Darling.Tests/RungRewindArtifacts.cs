@@ -1173,6 +1173,10 @@ CREATE OR REPLACE VIEW collect.v_query_snapshots AS SELECT * FROM collect.query_
         // V354 (#11213): the grant-only hourly rollup, a continuous aggregate, the probe's sentinel. The rewind drops it when it is one (a no-op without it), so a re-run of V354 builds it again.
         new(354, "hasGrantHourlyRollup",
             @"DO $$ BEGIN IF to_regclass('timescaledb_information.continuous_aggregates') IS NOT NULL AND EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND view_name = 'query_stats_grant_hourly') THEN DROP MATERIALIZED VIEW collect.query_stats_grant_hourly; END IF; END $$;"),
+        // V355 (#11275): the per-collection summary's key index with INCLUDE columns, the probe's sentinel. The rewind puts back V286's index without them (a no-op on a store that
+        // has no summary or whose index has none), so a re-run of V355 builds the covering one again.
+        new(355, "hasQueryStatsCollectionCoveringIndex",
+            @"DO $$ BEGIN IF to_regclass('collect.query_stats_collection') IS NOT NULL AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid = to_regclass('collect.ux_query_stats_collection') AND i.indnatts > i.indnkeyatts) THEN DROP INDEX collect.ux_query_stats_collection; CREATE UNIQUE INDEX ux_query_stats_collection ON collect.query_stats_collection (server_id, collection_time, database_name) NULLS NOT DISTINCT; END IF; END $$;"),
     ];
 
     /// <summary>
