@@ -193,6 +193,73 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
+    /// #11334: the persistent twin of <see cref="CarryMissingAfterThrow"/>. Each id in <paramref name="issued"/> (the persistent-only chunk whose target
+    /// read threw) counts one attempt. An id that reaches <see cref="MaxFetchThrowAttempts"/> is forgotten by the tracker, so it is not admitted again
+    /// while its entry lives, and its count goes. A persistent plan is never carried as debt, so there is no carryover to write. Returns how many ids were dropped.
+    /// </summary>
+    internal static int CountPersistentThrow(
+        (int ServerId, string Database, string Collector) carryKey,
+        IEnumerable<long> issued,
+        QueryStorePersistentPlans persistentPlans,
+        ConcurrentDictionary<(int ServerId, string Database, string Collector), Dictionary<long, int>> throwAttempts)
+    {
+        var counts = throwAttempts.TryGetValue(carryKey, out var prior) ? new Dictionary<long, int>(prior) : new Dictionary<long, int>();
+        var dropped = 0;
+        foreach (var id in issued)
+        {
+            var count = (counts.TryGetValue(id, out var earlier) ? earlier : 0) + 1;
+            if (count >= MaxFetchThrowAttempts)
+            {
+                persistentPlans.Forget(id);
+                counts.Remove(id);
+                dropped++;
+            }
+            else
+            {
+                counts[id] = count;
+            }
+        }
+
+        if (counts.Count > 0)
+        {
+            throwAttempts[carryKey] = counts;
+        }
+        else
+        {
+            throwAttempts.TryRemove(carryKey, out _);
+        }
+
+        return dropped;
+    }
+
+    /// <summary>#11334: a pass that completed ends the run of throws for each persistent id it issued, as <see cref="PruneThrowAttempts"/> does for debt ids.</summary>
+    internal static void ResetPersistentThrowAttempts(
+        (int ServerId, string Database, string Collector) carryKey,
+        IEnumerable<long> issued,
+        ConcurrentDictionary<(int ServerId, string Database, string Collector), Dictionary<long, int>> throwAttempts)
+    {
+        if (!throwAttempts.TryGetValue(carryKey, out var prior))
+        {
+            return;
+        }
+
+        var counts = new Dictionary<long, int>(prior);
+        foreach (var id in issued)
+        {
+            counts.Remove(id);
+        }
+
+        if (counts.Count > 0)
+        {
+            throwAttempts[carryKey] = counts;
+        }
+        else
+        {
+            throwAttempts.TryRemove(carryKey, out _);
+        }
+    }
+
+    /// <summary>
     /// #7187: after a pass that did not throw, keeps a throw count only for ids still owed, and starts the count again
     /// for every id the pass issued. An id that landed, or that the uncut-pass cleanup found gone from the target, no
     /// longer needs its count. An id the pass issued that is still owed did not throw this time, so the run of throws
@@ -647,7 +714,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
             _planFetchOwedSince[carryKey] = since;
         }
 
-        var summary = persistentPlans.Summarize(now);
+        var summary = persistentPlans.Summarize(now, debt);
         var oldest = since.Count > 0 ? since.Values.Min() : (DateTime?)null;
         if (summary.OldestFirstSeen is { } persistentOldest && (oldest is null || persistentOldest < oldest))
         {
@@ -961,6 +1028,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                                 /* #11334: a plan that never ranked but keeps showing up. Whether it is fetched this run depends on the
                                    room the cap leaves, which is known below. */
                                 persistentCandidates.Add(verdict.Id);
+                                persistentPlans.MarkProbedMissing(verdict.Id);
                             }
                         }
                         else
@@ -1039,6 +1107,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
             fetchOrder = QueryStoreFetchSelection.OrderForFetch(
                 hasCarryover ? carriedIds! : [], missing, persistentOrdered, cap);
             attempt = fetchOrder.Attempt;
+            var owedCount = attempt.Count - fetchOrder.PersistentAdmitted.Count;
             foreach (var id in fetchOrder.PersistentAdmitted)
             {
                 persistentAdmitted.Add(id);
@@ -1098,7 +1167,11 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                     break;
                 }
 
-                var chunk = attempt.GetRange(offset, Math.Min(width, attempt.Count - offset)).ToArray();
+                /* #11334: the persistent adds close the attempt, and they never share a chunk with the owed ids. A chunk that throws counts an attempt against
+                   every id in it, so a persistent plan whose read always throws would otherwise get the owed ids in its chunk dropped for it. The owed ids end at
+                   owedCount, and the persistent adds start a chunk of their own after them. */
+                var span = offset < owedCount ? owedCount - offset : attempt.Count - offset;
+                var chunk = attempt.GetRange(offset, Math.Min(width, span)).ToArray();
                 offset += chunk.Length;
                 issued = offset;
                 readingChunk = chunk;
@@ -1252,6 +1325,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
             }
 
             PruneThrowAttempts(carryKey, missing, attempt.Take(issued), _planFetchThrowAttempts);
+            ResetPersistentThrowAttempts(carryKey, attempt.Take(issued).Where(persistentAdmitted.Contains), _planFetchPersistentThrowAttempts);
 
             /* #11334: what this run leaves owed, for the run's collection_log row. The debt just written, plus the qualifying persistent plans still not fetched. */
             StampPlanFetchPending(context, carryKey, persistentPlans, missing);
@@ -1311,6 +1385,21 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                times in a row is dropped, so a plan that throws every time cannot sit at the head of the sorted
                retry. A throw from the store write counts against no id: a slow store is not the id's fault. */
             missing?.ExceptWith(persistentAdmitted);
+
+            /* #11334: a persistent add is never debt, so the count above cannot see it. Its own chunk is the only one that holds it, so a throw there
+               counts against the persistent ids alone, and one that reaches the cap leaves the persistent rule (Forget), so it is not admitted again. */
+            if (readingChunk is not null && persistentAdmitted.Count > 0)
+            {
+                var droppedPersistent = CountPersistentThrow(
+                    carryKey, readingChunk.Where(persistentAdmitted.Contains), persistentPlans, _planFetchPersistentThrowAttempts);
+                if (droppedPersistent > 0)
+                {
+                    _logger?.LogInformation(
+                        "query_store plan fetch on '{Server}' database [{Database}]: stopped fetching {Dropped} persistent plan id(s) that failed {Attempts} fetch attempts in a row that threw. They are not counted again while the plan keeps showing up.",
+                        server.Config.DisplayName, databaseName, droppedPersistent, MaxFetchThrowAttempts);
+                }
+            }
+
             var droppedPlans = missing is not null && probeStamped
                 ? CarryMissingAfterThrow(carryKey, missing, readingChunk ?? [], _planFetchCarryover, _planFetchThrowAttempts)
                 : 0;

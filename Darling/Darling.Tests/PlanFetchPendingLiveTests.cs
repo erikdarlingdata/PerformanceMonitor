@@ -110,6 +110,9 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
                 },
             }, DateTime.UtcNow);
         }
+
+        /* #11334: a plan that qualifies counts as pending only once the probe has reported it missing. */
+        tracker.MarkProbedMissing(planId);
     }
 
     private static void Stamp(DarlingCollectorRunner runner, CollectorContext context, QueryStorePersistentPlans tracker, params long[] debt)

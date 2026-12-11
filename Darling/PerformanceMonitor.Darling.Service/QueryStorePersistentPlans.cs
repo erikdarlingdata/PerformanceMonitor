@@ -42,6 +42,9 @@ internal sealed class QueryStorePersistentPlans
         public long QueryId { get; set; }
         public DateTime Newest { get; set; }
         public bool Done { get; set; }
+
+        /// <summary>The probe has reported the plan missing from the store (#11334), so a qualifying plan with this set owes a fetch. Only <see cref="Summarize"/> reads it.</summary>
+        public bool ProbedMissing { get; set; }
     }
 
     /// <summary>How many plans the tracker holds (live and tombstoned), for tests and the debug line.</summary>
@@ -151,10 +154,26 @@ internal sealed class QueryStorePersistentPlans
     }
 
     /// <summary>
-    /// #11334: the pending set at <paramref name="nowUtc"/>. <c>Qualifying</c> counts the live plans seen in enough distinct intervals, <c>OldestFirstSeen</c> is the earliest
+    /// #11334: the probe reported this plan missing from the store. Until then a qualifying entry is not known to owe a fetch: it may already have a map row, and the
+    /// pending count must not include it.
+    /// </summary>
+    internal void MarkProbedMissing(long planId)
+    {
+        lock (_gate)
+        {
+            if (_plans.TryGetValue(planId, out var entry) && !entry.Done)
+            {
+                entry.ProbedMissing = true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// #11334: the pending set at <paramref name="nowUtc"/>. <c>Qualifying</c> counts the live plans seen in enough distinct intervals that the probe has reported missing
+    /// and that are not in <paramref name="debt"/> (the carried ranked debt is counted on its own, so a plan in both counts once), <c>OldestFirstSeen</c> is the earliest
     /// first-seen among them (null when none), and <c>LeftOut</c> counts the live plans that do not qualify yet (they may, as more intervals are seen, or age out of the window).
     /// </summary>
-    internal (int Qualifying, DateTime? OldestFirstSeen, int LeftOut) Summarize(DateTime nowUtc)
+    internal (int Qualifying, DateTime? OldestFirstSeen, int LeftOut) Summarize(DateTime nowUtc, IReadOnlySet<long>? debt = null)
     {
         var floor = nowUtc - QueryStoreFetchSelection.PersistentWindow;
         var qualifying = 0;
@@ -162,7 +181,7 @@ internal sealed class QueryStorePersistentPlans
         DateTime? oldest = null;
         lock (_gate)
         {
-            foreach (var entry in _plans.Values)
+            foreach (var (planId, entry) in _plans)
             {
                 if (entry.Done)
                 {
@@ -185,10 +204,13 @@ internal sealed class QueryStorePersistentPlans
 
                 if (inWindow >= QueryStoreFetchSelection.PersistentMinIntervals)
                 {
-                    qualifying++;
-                    if (oldest is null || first < oldest)
+                    if (entry.ProbedMissing && debt?.Contains(planId) != true)
                     {
-                        oldest = first;
+                        qualifying++;
+                        if (oldest is null || first < oldest)
+                        {
+                            oldest = first;
+                        }
                     }
                 }
                 else if (inWindow > 0)

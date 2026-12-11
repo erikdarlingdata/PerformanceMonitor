@@ -1036,6 +1036,12 @@ public sealed partial class DarlingCollectorRunner
     /// </summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), Dictionary<long, int>> _planFetchThrowAttempts = new();
 
+    /// <summary>
+    /// #11334: <see cref="_planFetchThrowAttempts"/> for the persistent plans a pass admitted. They are never in the carryover, so their count is kept apart. An id that
+    /// reaches <see cref="MaxFetchThrowAttempts"/> is forgotten by the persistent tracker and its entry goes.
+    /// </summary>
+    private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), Dictionary<long, int>> _planFetchPersistentThrowAttempts = new();
+
     /// <summary>Text twin of <see cref="_planFetchThrowAttempts"/>, keyed by query_id.</summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), Dictionary<long, int>> _textFetchThrowAttempts = new();
 

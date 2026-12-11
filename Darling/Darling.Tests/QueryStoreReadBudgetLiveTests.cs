@@ -97,6 +97,9 @@ public sealed class QueryStoreReadBudgetLiveTests
         /// <summary>#7187: as <see cref="FailPlanIds"/>, for the statement-text fetch.</summary>
         public HashSet<long> FailTextIds { get; } = [];
 
+        /// <summary>#11334: every plan id a plan-fetch statement asked for, in order, across passes, whether or not the statement threw.</summary>
+        public List<long> AskedPlanIds { get; } = [];
+
         /// <summary>Every plan id the plan fetch shipped, in order, across passes.</summary>
         public List<long> ShippedPlans { get; } = [];
 
@@ -201,7 +204,7 @@ public sealed class QueryStoreReadBudgetLiveTests
         public CapturingLogger Log = new();
         public DarlingCollectorRunner Runner = null!;
 
-        public static async Task<Rig> OpenAsync(CancellationToken ct, TimeSpan? budget = null)
+        public static async Task<Rig> OpenAsync(CancellationToken ct, TimeSpan? budget = null, int? topN = null)
         {
             var rig = new Rig();
             rig.Scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
@@ -212,7 +215,7 @@ public sealed class QueryStoreReadBudgetLiveTests
             }
 
             rig.Source = new NpgsqlDataSourceBuilder(rig.Scratch.ConnectionString).Build();
-            rig.Runner = new DarlingCollectorRunner(rig.Source, new CollectorDeltaCalculator(), rig.Log)
+            rig.Runner = new DarlingCollectorRunner(rig.Source, new CollectorDeltaCalculator(), rig.Log, queryStoreFetchTopN: topN is { } n ? () => n : null)
             {
                 QueryStoreReadBudgetSpan = budget ?? Budget,
             };
@@ -1086,6 +1089,90 @@ public sealed class QueryStoreReadBudgetLiveTests
         Assert.Empty(rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
     }
 
+    /// <summary>One persistent plan as the tracker holds it after earlier runs: one start time per hour back, and the probe has reported the plan missing.</summary>
+    private static void SeedPersistentPlan(Rig rig, string database, long planId)
+    {
+        var tracker = rig.Runner.PersistentPlansFor(LiveServerId, database);
+        for (var i = 1; i <= QueryStoreFetchSelection.PersistentMinIntervals; i++)
+        {
+            tracker.Observe(
+            [
+                new QueryStoreCollector.Row
+                {
+                    DatabaseName = database, PlanId = planId, QueryId = planId, RuntimeStatsIntervalId = -i,
+                    IntervalStartTimeUtc = DateTime.UtcNow.AddHours(-i),
+                },
+            ], DateTime.UtcNow);
+        }
+
+        tracker.MarkProbedMissing(planId);
+    }
+
+    /// <summary>
+    /// #11334 review: a persistent plan whose target read throws every time counts its own throws and leaves the persistent rule at
+    /// <see cref="DarlingCollectorRunner.MaxFetchThrowAttempts"/>. It rides in a chunk of its own, so the ranked ids owed in the same run take
+    /// no blame: they stay carried every pass, are never dropped, and are stored once the persistent plan stops being admitted.
+    /// </summary>
+    [Fact]
+    public async Task APersistentPlanThatKeepsThrowing_IsDroppedAfterTheCap_AndTheRankedIdsBesideItAreNotBlamed()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #11334 persistent throw pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token, topN: 2);
+        var collector = QueryStoreCollector.Instance.Name;
+
+        var now = WholeSecondNow();
+        SeedPersistentPlan(rig, Alpha, 50);
+        var target = new Target();
+        target.Rows[Alpha] = [Row(1, now.AddMinutes(-8)), Row(2, now.AddMinutes(-8)), Row(50, now.AddMinutes(-8))];
+        target.FailPlanIds.Add(50);
+
+        for (var pass = 0; pass < DarlingCollectorRunner.MaxFetchThrowAttempts; pass++)
+        {
+            await PassAsync(rig, target, token, Alpha);
+            Assert.Equal([1L, 2L], rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
+        }
+
+        Assert.Equal(DarlingCollectorRunner.MaxFetchThrowAttempts, target.AskedPlanIds.Count(static id => id == 50));
+        Assert.DoesNotContain(rig.Log.Lines, static l => l.Level == LogLevel.Warning && l.Text.Contains("dropped", StringComparison.Ordinal));
+        Assert.Single(rig.Log.Lines, static l => l.Level == LogLevel.Information && l.Text.Contains("persistent plan id", StringComparison.Ordinal));
+
+        await PassAsync(rig, target, token, Alpha);
+
+        Assert.Equal(DarlingCollectorRunner.MaxFetchThrowAttempts, target.AskedPlanIds.Count(static id => id == 50));
+        Assert.Equal([1L, 2L], await StoredPlansAsync(rig, Alpha, token));
+        Assert.Empty(rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
+    }
+
+    /// <summary>
+    /// #11334 review: a plan tracked as a qualifying persistent plan that then ranks leaves the tracker, so a pass the time budget cuts counts it once
+    /// in plan_fetch_pending (as carried debt) and not again as a qualifying persistent plan.
+    /// </summary>
+    [Fact]
+    public async Task ATrackedPlanThatThenRanksAndIsCutOnBudget_CountsOnceInPlanFetchPending()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #11334 plan_fetch_pending pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token, topN: 2);
+        rig.Runner.QueryStorePlanFetchBudgetSpan = TimeSpan.FromSeconds(2);
+        var collector = QueryStoreCollector.Instance.Name;
+
+        var now = WholeSecondNow();
+        SeedPersistentPlan(rig, Alpha, 50);
+        var target = new Target { HoldPlanUntilCut = true };
+        target.Rows[Alpha] = [Row(1, now.AddMinutes(-8)), Row(50, now.AddMinutes(-8))];
+
+        await PassAsync(rig, target, token, Alpha);
+
+        Assert.Equal([1L, 50L], rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
+        await using var connection = new NpgsqlConnection(rig.Scratch.ConnectionString);
+        await connection.OpenAsync(token);
+        await using var command = new NpgsqlCommand(
+            "SELECT plan_fetch_pending FROM collection_log WHERE server_id = @s AND collector_name = 'query_store' ORDER BY collection_time DESC, log_id DESC LIMIT 1", connection);
+        command.Parameters.AddWithValue("s", LiveServerId);
+        Assert.Equal(2, Convert.ToInt32(await command.ExecuteScalarAsync(token), System.Globalization.CultureInfo.InvariantCulture));
+    }
+
     /// <summary>
     /// #10225: the plan probe cache counts a confirmation from the plan map row's own stamp, so an entry comes up for probing when
     /// the touch guard lets the row be written again and not a guard window after the pass that read it. Pass one stores plan 1.
@@ -1284,6 +1371,7 @@ public sealed class QueryStoreReadBudgetLiveTests
                 lock (target.RequestedWidths)
                 {
                     target.RequestedWidths.Add((owner.DatabaseName, ids.Length));
+                    target.AskedPlanIds.AddRange(ids);
                 }
 
                 if (target.FailPlanIds.Overlaps(ids))

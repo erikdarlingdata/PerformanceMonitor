@@ -254,6 +254,14 @@ internal static class QueryStoreFetchSelection
         if (persistentPlans is not null)
         {
             var now = nowUtc ?? DateTime.UtcNow;
+
+            /* A plan that ranks now is the ranked fetch's: its owed state is the carried debt, so the tracker stops counting it. Left in, a ranked plan that the
+               budget cut would be counted as pending twice, once in the debt and once as a qualifying persistent plan. */
+            foreach (var plan in plans)
+            {
+                persistentPlans.Forget(plan);
+            }
+
             persistentPlans.Observe(rows.Where(r => r.PlanId > 0 && !plans.Contains(r.PlanId)), now);
             var (qualifying, queryOf) = persistentPlans.Qualifying(now);
             persistentIds = qualifying.Where(id => considered.Contains(id) && !plans.Contains(id)).ToList();
