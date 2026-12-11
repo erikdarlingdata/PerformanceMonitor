@@ -86,6 +86,7 @@ with tempfile.TemporaryDirectory() as root:
     git("update-ref", "refs/remotes/origin/dev", "HEAD")
     write(root, f"{STORAGE}/Retention.cs",
           "namespace S;\npublic static class Retention\n{\n    public static void Purge() { }\n    public static void BrandNewPurgeHelper() { }\n}\n")
+    write(root, f"{STORAGE}/Other.cs", "namespace S;\npublic static class Other\n{\n    public const int Limit = 1;\n}\n")
     write(root, "Darling/Darling.Tests/EditedTests.cs", test_class("EditedTests", "var y = 1;"))
     git("add", "-A")
     git("commit", "-qm", "change")
@@ -118,8 +119,8 @@ with tempfile.TemporaryDirectory() as root:
     check("exit code", code, 0)
     check("the subset in order, the Guard class left out", [(s, c, w) for s, c, w in got], [
         ("darling", "EditedTests", "own file changed"),
-        ("darling", "ExactNameTests", "text pattern"),
         ("darling", "FolderTreeTests", "text pattern"),
+        ("darling", "ExactNameTests", "text pattern"),
         ("darling", "StorageReadTests", "text pattern"),
         ("darling", "RetentionYieldTests", "covers a changed file"),
         ("darling", "SmallCoverTests", "covers a changed file"),
@@ -127,9 +128,10 @@ with tempfile.TemporaryDirectory() as root:
         ("darling", "NamesOnlyTests", "names a changed symbol"),
     ])
     _c, capped, _n = cs.stop_subset(root, "origin/dev", map_path, 2)
-    check("cap 2 keeps the first of the first two groups", [c for _s, c, _w in capped], ["EditedTests", "ExactNameTests"])
-    check("a tree class joins only when the folder it enumerates holds a changed file, the exact name first, then the folder, then the glob",
-          [c for _s, c, w in got if w == "text pattern"], ["ExactNameTests", "FolderTreeTests", "StorageReadTests"])
+    check("cap 2 keeps the first of the first two groups", [c for _s, c, _w in capped], ["EditedTests", "FolderTreeTests"])
+    check("a tree class joins only when the folder it enumerates holds a changed file, ranked by the changed files it reads: the folder "
+          "holds two, the exact name one, the glob none",
+          [c for _s, c, w in got if w == "text pattern"], ["FolderTreeTests", "ExactNameTests", "StorageReadTests"])
     check("the class named for a changed file leads the covering classes though it covers more files",
           [c for _s, c, w in cs.stop_subset(root, "origin/dev", map_path, 3)[1] if w == "covers a changed file"], ["RetentionYieldTests"])
     _c, nomap, _n = cs.stop_subset(root, "origin/dev", None, 10)

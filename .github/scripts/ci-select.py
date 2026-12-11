@@ -3483,27 +3483,28 @@ def stop_subset(root: str, base: str, map_path: "str | None" = None, cap: int = 
               if (s, c) not in named and runnable(s, c)]
     pattern: list[tuple[str, str]] = []
     cover: list[tuple[str, str]] = []
-    folder_read: dict[str, int] = {}  # a tree class -> the segments of the deepest folder it reads that holds a changed file
+    folder_read: set[str] = set()  # the "tree" classes that joined for a folder they read
     notes = [f"stop-subset: merge base {mb[:10]} of {base}, {len(paths)} changed files, cap {cap} per suite"]
     if map_path:
         test_map = load_map(map_path)
         if isinstance(test_map, dict):
             doc_patterns = selection_args(Rules())["doc_patterns"]
             hits = text_pattern_classes(test_map, paths, doc_patterns)
-            # a class that names a changed file exactly reads it on purpose; one with a wider glob (Lite/**) reads a folder. Fewer
-            # patterns come next (a class that reads fewer files is the more specific), then the name.
+            # A class that names changed files exactly reads them on purpose; one with a wider glob (Lite/**) reads a folder. The
+            # more changed files a class reads, the more likely the change is its change: a "tree" class that enumerates only
+            # folders it names (#11389) reads the changed files under them, a class with exact patterns the ones it names. One
+            # that reads the same number sorts exact names first, then fewer patterns (the more specific reader), then the name.
             globs = test_map.get("text_patterns", {})
-            exact = {c for s in hits for c in hits[s] if any(p in paths for p in globs.get(c, ()) if "*" not in p)}
-            # a "tree" class that enumerates only folders it names reads a changed file when one sits under them (#11389): it
-            # comes right after the classes that name a changed file exactly (the one with the deeper folder first), ahead of the wider globs.
+            reach = {c: len({p for p in globs.get(c, ()) if "*" not in p and p in paths}) for s in hits for c in hits[s]}
             live = [f for f in paths if not any(matches(p, f) for p in doc_patterns)]
             for (s, c), folders in tree_class_folders(test_map, root, index).items():
-                deepest = max((d.count("/") + 1 for d in folders for f in live if f.startswith(d + "/")), default=0)
-                if deepest:
+                under = {f for d in folders for f in live if f.startswith(d + "/")}
+                if under:
                     hits.setdefault(s, set()).add(c)
-                    folder_read[c] = deepest
+                    reach[c] = len(under)
+                    folder_read.add(c)
             pattern = [(s, c) for s in sorted(hits)
-                       for c in sorted(hits[s], key=lambda c: (c not in exact, -folder_read.get(c, 0), len(globs.get(c, ())), c))
+                       for c in sorted(hits[s], key=lambda c: (-reach[c], c in folder_read, len(globs.get(c, ())), c))
                        if runnable(s, c)]
             covers = _cover_rows(test_map, paths, doc_patterns)
             cover = [(s, c) for s in sorted(covers) for _n, c in covers[s] if runnable(s, c)]
