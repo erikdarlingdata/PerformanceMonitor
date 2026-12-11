@@ -130,6 +130,24 @@ public sealed class CollectionCaveatsTests
     }
 
     [Fact]
+    public void ACaveatBesideAFailure_IsCarriedAsItIs_AndOnlyTheFailureIsAnUnreadFamily()
+    {
+        /* #11347: the family's failure read timed out, and its cost read answered with a caveat. Only the first is unread. */
+        var context = new AnalysisContext { ServerId = 1, ServerName = "s" };
+        context.RecordCollectionFailure("write", "CollectWriteFactsAsync", CollectionFailureOutcome.Timeout, new TimeoutException());
+        context.RecordCollectionCaveat("plan_regression", "CollectPlanRegressionFactsAsync", "Some intervals were counted late.");
+
+        var sentence = CollectionCaveats.Describe(context.CollectionFailures, 16);
+        Assert.StartsWith("1 of 16 fact families could not be read (write (timeout))", sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("plan_regression", sentence, StringComparison.Ordinal);
+        Assert.EndsWith("Some intervals were counted late.", sentence, StringComparison.Ordinal);
+
+        var block = JsonSerializer.SerializeToNode(CollectionCaveats.ToPayload(context.CollectionFailures, 16))!.AsObject();
+        Assert.Equal(1, block["families_failed"]!.GetValue<int>());
+        Assert.Equal(2, block["entries"]!.AsArray().Count);
+    }
+
+    [Fact]
     public void ACleanPass_HasNoSentence_NoBlock_AndTheVerySamePayloadObject()
     {
         var context = new AnalysisContext();

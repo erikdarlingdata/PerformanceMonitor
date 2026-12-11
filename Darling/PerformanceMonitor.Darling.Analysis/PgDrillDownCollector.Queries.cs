@@ -702,6 +702,86 @@ WHERE digest = ANY($1)";
             : bounded;
     }
 
+    /// <summary>The columns the anchored table reads take from the late set (#11347): what the table twin's <c>plan_pairs</c> and the daily twin's live half read.</summary>
+    private static readonly string[] s_regressedLateColumns =
+    [
+        "database_name", "query_id", "replica_role", "query_plan_hash", "plan_id", "query_hash", "query_text", "execution_count",
+        "avg_cpu_time_us", "avg_duration_us", "last_execution_time", "first_execution_time"
+    ];
+
+    /// <summary>
+    /// #11347: <paramref name="sql"/> (<see cref="RegressedQueriesTableSql"/>, or <see cref="RegressedQueriesDailySql"/> when
+    /// <paramref name="days"/>) for a pass anchored at an instant, with the interval table's rows stored after the window's end
+    /// ($4) read as raw's newest snapshot of the interval at or before it (<see cref="QueryStoreAsOfSplit"/>), as the fact it follows
+    /// reads them (<c>PgFactCollector.PlanRegressionTableAsOfSql</c>). The rows stored at or before the end are bounded by
+    /// <see cref="EndingAtTheWindow"/>, which the caller applies after this. Throws when the statement has no interval table half to split.
+    /// </summary>
+    internal static string SplittingAtTheWindow(string sql, bool days) =>
+        days ? WithLateLookups(SplitTableHalves(sql, true)) : SplitTableHalves(sql, false);
+
+    /// <summary>
+    /// The daily twin's text and statement-hash lookups of the output rows read the interval table for the latest plan's group (the table twin's
+    /// tail reads the text table instead, so it has none and is not passed here). A group whose rows were all
+    /// stored after the end reads as raw's snapshot at the end (the late set), presented as stored at the end, so the bound that ends those
+    /// lookups at the window keeps it. Throws when no lookup matches, as <see cref="SplitTableHalves"/> does for a missing anchor: a lookup that
+    /// stopped matching would leave the late rows out of the text and the statement hash without a sign.
+    /// </summary>
+    private static string WithLateLookups(string sql)
+    {
+        var late = string.Join(", ", s_regressedLateColumns.Select(c => "l." + c));
+        var table = string.Join(", ", s_regressedLateColumns.Select(c => "q0." + c));
+        var withLookups = System.Text.RegularExpressions.Regex.Replace(
+            sql,
+            @"FROM query_store_interval_latest AS q(\r?\n\s+WHERE q\.server_id = \$1::integer\r?\n\s+AND   q\.database_name = t\.database_name)",
+            m => "FROM (SELECT " + table + ", q0.server_id, q0.collection_time FROM query_store_interval_latest AS q0 UNION ALL SELECT " + late + ", $1::integer, $4::timestamp FROM late AS l) AS q" + m.Groups[1].Value,
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        return string.Equals(withLookups, sql, StringComparison.Ordinal)
+            ? throw new InvalidOperationException("The regressed-queries statement has no text or statement-hash lookup to read the late set.")
+            : withLookups;
+    }
+
+    private static string SplitTableHalves(string sql, bool days)
+    {
+        var cols = s_regressedLateColumns;
+        var text = sql.Replace("\r\n", "\n", StringComparison.Ordinal);
+
+        static string Required(string statement, string old, string replacement)
+        {
+            var next = statement.Replace(old, replacement, StringComparison.Ordinal);
+            return next == statement
+                ? throw new InvalidOperationException("The regressed-queries statement has no interval table half to split at the window.")
+                : next;
+        }
+
+        string Branch(string alias, string indent, string where) =>
+            "SELECT " + string.Join(", ", cols.Select(c => alias + "." + c)) + "\n" + indent + "FROM query_store_interval_latest AS " + alias + "\n" + where;
+
+        if (!days)
+        {
+            var late = QueryStoreAsOfSplit.LateCte(
+                "v_query_store_stats", "query_store_interval_latest", cols, false, "$1", "$4",
+                "last_execution_time >= $2 AND first_execution_time >= $7 AND ($5::text[] IS NULL OR (database_name = ANY($5::text[]) AND query_id = ANY($6::bigint[])))",
+                "s.execution_type_desc = 'Regular' AND s.last_execution_time >= $2 AND s.collection_time >= $7");
+            var withLate = Required(text, "plan_pairs AS\n(\n    -- #3953: the table twin.", late + ",\nplan_pairs AS\n(\n    -- #3953: the table twin.");
+            return Required(withLate,
+                "    FROM query_store_interval_latest\n    WHERE server_id = $1\n    AND   last_execution_time >= $2\n    AND   collection_time >= $7\n    AND   first_execution_time >= $7\n",
+                "    FROM\n    (\n        " + Branch("t", "        ",
+                    "        WHERE server_id = $1\n        AND   last_execution_time >= $2\n        AND   collection_time >= $7\n        AND   first_execution_time >= $7\n")
+                + "        UNION ALL\n        SELECT " + string.Join(", ", cols) + "\n        FROM late\n    ) AS q\n    WHERE TRUE\n");
+        }
+
+        var lateDays = QueryStoreAsOfSplit.LateCte(
+            "v_query_store_stats", "query_store_interval_latest", cols, false, "$1", "$4",
+            "last_execution_time >= $2::timestamp AND first_execution_time >= $9::timestamp AND (database_name, query_id) IN (SELECT database_name, query_id FROM offender)",
+            "s.execution_type_desc = 'Regular' AND s.last_execution_time >= $2::timestamp AND s.collection_time >= $7::timestamp");
+        var daysWithLate = Required(text, "plan_pairs AS\n(\n    -- #5794: built days", lateDays + ",\nplan_pairs AS\n(\n    -- #5794: built days");
+        return Required(daysWithLate,
+            "            SELECT q.*\n            FROM query_store_interval_latest AS q\n            WHERE q.server_id = $1::integer\n            AND   q.database_name = o.database_name\n            AND   q.query_id = o.query_id\n            AND   q.last_execution_time >= $2::timestamp\n            AND   q.collection_time >= $7::timestamp\n            AND   q.first_execution_time >= $9::timestamp\n",
+            "            SELECT q.*\n            FROM\n            (\n                " + Branch("q", "                ",
+                "                WHERE q.server_id = $1::integer\n                AND   q.database_name = o.database_name\n                AND   q.query_id = o.query_id\n                AND   q.last_execution_time >= $2::timestamp\n                AND   q.collection_time >= $7::timestamp\n                AND   q.first_execution_time >= $9::timestamp\n")
+            + "                UNION ALL\n                SELECT " + string.Join(", ", cols.Select(c => "l." + c)) + "\n                FROM late AS l\n                WHERE l.database_name = o.database_name\n                AND   l.query_id = o.query_id\n            ) AS q\n");
+    }
+
     /// <summary>
     /// The regressed-queries read over the latest-snapshot interval table (#3953): <see cref="RegressedQueriesSql"/>
     /// with its <c>deduped</c> CTE, <c>ROW_NUMBER</c> and <c>rn = 1</c> gone and <c>plan_dedup</c> reading
@@ -1543,7 +1623,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             readsDays ? RegressedQueriesDailySql : readsTable ? RegressedQueriesTableSql : RegressedQueriesSql, context.CancellationToken);
         if (anchored)
         {
-            regressedSql = EndingAtTheWindow(regressedSql);
+            /* #11347: the table halves first (the split reads the statement as written), then the bound on the rows stored at or before the end. */
+            regressedSql = EndingAtTheWindow(readsTable ? SplittingAtTheWindow(regressedSql, readsDays) : regressedSql);
         }
 
         using var cmd = new NpgsqlCommand(

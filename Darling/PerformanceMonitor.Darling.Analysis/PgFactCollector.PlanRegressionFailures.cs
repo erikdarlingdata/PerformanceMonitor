@@ -109,11 +109,45 @@ public sealed partial class PgFactCollector
     /// <summary>The failure read over the raw rows: the same, with $6 the collection bound.</summary>
     internal static readonly string PlanRegressionFailureRawSql = FailureRawHead("") + s_failureTail;
 
+    private static readonly string[] s_failureLateColumns = ["database_name", "query_id", "execution_type_desc", "execution_count", "last_execution_time"];
+
+    /// <summary>The wide table's rows the failure read takes, as the statement's own table half bounds them ($2 the window start).</summary>
+    private static readonly string s_failureWideFilter =
+        $"{QueryStoreRegressionBaseline.NonRegularPredicate} AND first_execution_time >= $2 - {QueryStoreIntervalWide.PurgeEdgeMarginSql} AND last_execution_time >= $2";
+
     /// <summary>
     /// <see cref="PlanRegressionFailureWideSql"/> for a pass anchored at an instant: $6 is the window's end. The table holds one
-    /// snapshot of each interval, the newest, so an interval whose snapshot was stored after the window's end is left out whole.
+    /// snapshot of each interval, the newest, so a row stored after the window's end is read as raw's newest snapshot of that interval at or
+    /// before the end (#11347, <see cref="QueryStoreAsOfSplit"/>), and the rows stored at or before it stand as they are.
     /// </summary>
-    internal static readonly string PlanRegressionFailureWideAsOfSql = FailureHead(" AND collection_time <= $6") + s_failureTail;
+    internal static readonly string PlanRegressionFailureWideAsOfSql = "WITH "
+        + QueryStoreAsOfSplit.LateCte("query_store_stats", "query_store_interval_wide", s_failureLateColumns, true,
+            "$1", "$6", s_failureWideFilter, "s.last_execution_time >= $2")
+        + $$"""
+        ,
+        src AS (
+            SELECT {{string.Join(", ", s_failureLateColumns)}}
+            FROM (
+                SELECT {{string.Join(", ", s_failureLateColumns)}}
+                FROM query_store_interval_wide
+                WHERE server_id = $1
+                AND   {{s_failureWideFilter}}
+                AND   collection_time <= $6
+                UNION ALL
+                SELECT {{string.Join(", ", s_failureLateColumns)}}
+                FROM late
+            ) AS w
+            WHERE TRUE
+            {{PgSecondaryReplicaScope.Marker}}
+        ),
+        """ + s_failureTail;
+
+    /// <summary>The caveat read's first half (#11347): whether raw holds a snapshot in the margin before the window's end ($1 server, $2 end).</summary>
+    internal static readonly string PlanRegressionFailureRawReachesTheEndSql = "SELECT " + QueryStoreAsOfSplit.ReachesTheEnd("query_store_stats", "$1", "$2");
+
+    /// <summary>The caveat read's second half (#11347): whether the wide table holds a row stored after the window's end that the late set carries ($1 server, $2 window start, $3 end).</summary>
+    internal static readonly string PlanRegressionFailureLateRowsSql = QueryStoreAsOfSplit.LateRowsExist(
+        "query_store_interval_wide", "$1", "$3", s_failureWideFilter);
 
     /// <summary>
     /// <see cref="PlanRegressionFailureRawSql"/> for a pass anchored at an instant: $7 is the window's end, so each interval
@@ -166,6 +200,14 @@ public sealed partial class PgFactCollector
         }
 
         PgSecondaryReplicaScope.Apply(cmd, context, "PLAN_REGRESSION", "database_name");
+
+        /* #11347: the caveat where a row stored after the end stands for want of a raw snapshot. */
+        if (anchored && useWide)
+        {
+            await RecordLateSnapshotCaveatAsync(
+                connection, context, PlanRegressionFailureRawReachesTheEndSql, PlanRegressionFailureLateRowsSql,
+                windowStart, null, nameof(ReadPlanRegressionFailuresAsync));
+        }
 
         var rows = new List<PlanRegressionFailureRule.Failure>();
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
