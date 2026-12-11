@@ -75,6 +75,12 @@ with tempfile.TemporaryDirectory() as root:
     write(root, "Darling/Darling.Tests/NamesOnlyTests.cs", test_class("NamesOnlyTests", "Retention.BrandNewPurgeHelper();"))
     write(root, "Darling/Darling.Tests/GuardCoverTests.cs", test_class("GuardCoverTests", attr='[Trait("Stage", "Guard")]\n'))
     write(root, "Darling/Darling.Tests/EditedTests.cs", test_class("EditedTests"))
+    # "tree" classes (#11389): one enumerates the folder that holds the changed files, one a folder that holds none, one the repo root
+    walk = 'foreach (var f in Directory.EnumerateFiles({dir}, "*.cs", SearchOption.AllDirectories)) { }'
+    write(root, "Darling/Darling.Tests/FolderTreeTests.cs", test_class("FolderTreeTests", 'var dir = Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Storage"); ' + walk.replace("{dir}", "dir")))
+    write(root, "Darling/Darling.Tests/ElsewhereTreeTests.cs", test_class("ElsewhereTreeTests", walk.replace("{dir}", 'Path.Combine(RepoRoot(), "Lite", "Controls")')))
+    write(root, "Darling/Darling.Tests/RootTreeTests.cs", test_class("RootTreeTests", walk.replace("{dir}", "RepoRoot()")))
+    write(root, "Darling/Darling.Tests/ExactNameTests.cs", test_class("ExactNameTests"))
     git("add", "-A")
     git("commit", "-qm", "base")
     git("update-ref", "refs/remotes/origin/dev", "HEAD")
@@ -96,8 +102,13 @@ with tempfile.TemporaryDirectory() as root:
             "GuardCoverTests": {"own": [], "files": [0], "seconds": 1.0},
             "EditedTests": {"own": [], "files": [], "seconds": 1.0},
             "NamesOnlyTests": {"own": [], "files": [], "seconds": 1.0},
+            "FolderTreeTests": {"own": [], "files": [], "seconds": 1.0},
+            "ElsewhereTreeTests": {"own": [], "files": [], "seconds": 1.0},
+            "RootTreeTests": {"own": [], "files": [], "seconds": 1.0},
+            "ExactNameTests": {"own": [], "files": [], "seconds": 1.0},
         }, "lite": {}},
-        "text_patterns": {"StorageReadTests": [f"{STORAGE}/**"]},
+        "text_patterns": {"StorageReadTests": [f"{STORAGE}/**"], "FolderTreeTests": "tree", "ElsewhereTreeTests": "tree",
+                          "RootTreeTests": "tree", "ExactNameTests": [f"{STORAGE}/Retention.cs"]},
     }
     map_path = os.path.join(root, "test-map.json")
     with open(map_path, "w", encoding="utf-8") as fh:
@@ -107,6 +118,8 @@ with tempfile.TemporaryDirectory() as root:
     check("exit code", code, 0)
     check("the subset in order, the Guard class left out", [(s, c, w) for s, c, w in got], [
         ("darling", "EditedTests", "own file changed"),
+        ("darling", "ExactNameTests", "text pattern"),
+        ("darling", "FolderTreeTests", "text pattern"),
         ("darling", "StorageReadTests", "text pattern"),
         ("darling", "RetentionYieldTests", "covers a changed file"),
         ("darling", "SmallCoverTests", "covers a changed file"),
@@ -114,11 +127,23 @@ with tempfile.TemporaryDirectory() as root:
         ("darling", "NamesOnlyTests", "names a changed symbol"),
     ])
     _c, capped, _n = cs.stop_subset(root, "origin/dev", map_path, 2)
-    check("cap 2 keeps the first of the first two groups", [c for _s, c, _w in capped], ["EditedTests", "StorageReadTests"])
+    check("cap 2 keeps the first of the first two groups", [c for _s, c, _w in capped], ["EditedTests", "ExactNameTests"])
+    check("a tree class joins only when the folder it enumerates holds a changed file, the exact name first, then the folder, then the glob",
+          [c for _s, c, w in got if w == "text pattern"], ["ExactNameTests", "FolderTreeTests", "StorageReadTests"])
     check("the class named for a changed file leads the covering classes though it covers more files",
           [c for _s, c, w in cs.stop_subset(root, "origin/dev", map_path, 3)[1] if w == "covers a changed file"], ["RetentionYieldTests"])
     _c, nomap, _n = cs.stop_subset(root, "origin/dev", None, 10)
     check("without a map only the test file's and the symbol's classes", [c for _s, c, _w in nomap], ["EditedTests", "NamesOnlyTests"])
+
+# --- name affinity among the covering classes (#11389) -----------------------------------------------------------------------
+# DarlingRollupBackfill.cs: "darling" is generic, so a class that carries only it has no affinity (a class that covers one file
+# used to lead because the word is rare in a small map). A class that carries both distinctive words leads one that carries one.
+cover_map = {"files": [f"{STORAGE}/DarlingRollupBackfill.cs", f"{STORAGE}/A.cs", f"{STORAGE}/B.cs"], "classes": {"darling": {
+    "DarlingSmallTests": {"own": [], "files": [0]}, "BackfillOnlyTests": {"own": [], "files": [0, 1]},
+    "RollupBackfillWideTests": {"own": [], "files": [0, 1, 2]}, "UnrelatedTests": {"own": [], "files": [0]}}}}
+check("covering classes: more of the file's words first, a generic word is none, then the fewest covered files",
+      [c for _n, c in cs._cover_rows(cover_map, [f"{STORAGE}/DarlingRollupBackfill.cs"], ())["darling"]],
+      ["RollupBackfillWideTests", "BackfillOnlyTests", "DarlingSmallTests", "UnrelatedTests"])
 
 if failures:
     print("\n".join("FAIL " + f for f in failures))

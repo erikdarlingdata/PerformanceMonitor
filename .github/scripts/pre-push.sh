@@ -46,8 +46,9 @@
 # used for a diff of more than tests and documents (#11366); the Guard stage still ran, and a red in it wins over the stop.
 # A whole-suite STOP (over PRE_PUSH_MAX_CLASSES or FULL, not the no-map stop) still runs a capped subset of the most specific classes
 # before it stops (#11389): ci-select.py stop-subset gives, per suite and in this order, the classes of a changed test file, the
-# map's classes whose text patterns match a changed file, the map's classes that cover a changed product file (the fewest covered
-# files first), then the classes that name a changed symbol (local-classes order). A class is taken once, at most
+# map's classes whose text patterns match a changed file (a class that names one exactly first, then a "tree" class that enumerates
+# only a folder holding one), the map's classes that cover a changed product file (a class whose name carries the distinctive words
+# of a changed file's name first, then the fewest covered files), then the classes that name a changed symbol (local-classes order). A class is taken once, at most
 # PRE_PUSH_STOP_SUBSET_CAP per suite (default 25, 0 turns the subset off), and Stage=Guard classes are left out (stage 2 ran them).
 # A failed class in the subset is a GATE RED. A green subset still ends in GATE STOP, after one line that names the subset size per
 # suite and the cap. Three classes CI ran first because the stop ran none: StorageCommandTimeoutTests and
