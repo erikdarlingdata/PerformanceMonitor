@@ -21,6 +21,7 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: each fact mints a scratch database, because it materializes a continuous aggregate. */
 /// <summary>
 /// #11213, rung V357: the high-impact sample lookup reads the pick rollup (<see cref="PickHourlyRollup"/>) for the span's whole hours below its ceiling.
 /// <see cref="DarlingFinOpsHighImpactReader.HighImpactSampleLookupSql"/> (the raw statement) is the oracle. Over one seed, seeded through the real
