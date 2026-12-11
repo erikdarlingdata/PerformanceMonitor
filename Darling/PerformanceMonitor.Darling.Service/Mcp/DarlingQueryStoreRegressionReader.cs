@@ -474,7 +474,8 @@ internal static class DarlingQueryStoreRegressionReader
         await transaction.SaveAsync(savepoint, cancellationToken);
         try
         {
-            await using var command = new NpgsqlCommand(WithMeasuredMargin(QueryStoreRegressionBaseline.AsOfAfterEndCountSql, edgeMargin), connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
+            var countSql = WithMeasuredMargin(QueryStoreRegressionBaseline.AsOfAfterEndCountSql, edgeMargin);
+            await using var command = new NpgsqlCommand(countSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
             command.Parameters.Add(databases.Parameter());
