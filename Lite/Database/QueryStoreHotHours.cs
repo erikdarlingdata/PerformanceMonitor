@@ -23,14 +23,24 @@ namespace PerformanceMonitorLite.Database;
 /// </summary>
 internal static class QueryStoreHotHours
 {
-    /// <summary>The rows and the newest collection id of one hour (the hour is the key, in hours since the epoch).</summary>
-    internal static async Task<Dictionary<long, (long Count, long MaxId)>> ReadAsync(DuckDBConnection connection, int serverId, CancellationToken token)
+    /// <summary>
+    /// The rows and the newest collection id of each hour (the key, in hours since the epoch) from <paramref name="firstHour"/> to
+    /// <paramref name="lastHour"/> (both included): a hold reads only the hours it checks or stamps, so no hold scans every hot hour of
+    /// the server. An hour with no row is absent from the result.
+    /// </summary>
+    internal static async Task<Dictionary<long, (long Count, long MaxId)>> ReadRangeAsync(
+        DuckDBConnection connection, int serverId, long firstHour, long lastHour, CancellationToken token)
     {
         var hours = new Dictionary<long, (long Count, long MaxId)>();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = @"SELECT CAST(floor(epoch(first_execution_time) / 3600.0) AS BIGINT) AS b, count(*)::BIGINT, max(collection_id)::BIGINT
-FROM query_store_stats WHERE server_id = $1 AND first_execution_time IS NOT NULL GROUP BY b";
+FROM query_store_stats
+WHERE server_id = $1 AND first_execution_time >= $2 AND first_execution_time < $3
+GROUP BY b";
         cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+        var epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
+        cmd.Parameters.Add(new DuckDBParameter { Value = epoch.AddHours(firstHour) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = epoch.AddHours(lastHour + 1) });
         using var reader = await cmd.ExecuteReaderAsync(token);
         while (await reader.ReadAsync(token))
         {

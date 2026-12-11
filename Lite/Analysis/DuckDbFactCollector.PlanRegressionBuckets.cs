@@ -35,7 +35,10 @@ namespace PerformanceMonitorLite.Analysis;
 /// one build hold reads answers through the keyed read, and the build that follows takes the rest in holds of its own. No hold of a
 /// build reads more raw rows than the compare's hold target allows at the measured rate: a day of more rows is built as its hours, which
 /// pack across holds by the same budget (an hour over the budget on its own is read alone), and the counts that price a build or the
-/// final read stop once they pass their cap. A build runs under a token that the store's reset and close cancel, and each waits for it.
+/// final read stop once they pass their cap, and a compare whose edge count stopped at its cap (a floor, not an estimate) is answered through
+/// the keyed read. Every hold runs its statements in one read transaction on its own connection, and a hold after the first checks the store's
+/// generation (a reset or the archive restore bumps it) and the hot stamps of the pieces it merges before it merges them. A build runs under a
+/// token that the store's reset and close cancel, and each waits for it.
 /// </summary>
 public partial class DuckDbFactCollector
 {
@@ -89,6 +92,15 @@ public partial class DuckDbFactCollector
 
     /// <summary>Called as each hold of a bucket read or build ends its work, while it still has the compare gate (a build's) and the store's read lock: a test's look at what the hold has kept.</summary>
     internal Action? BucketHoldEndingForTests { get; set; }
+
+    /// <summary>
+    /// A test's gate ahead of each hold of a compare (a bucket read that is no build), with the hold's number in the compare (1 for hold 1),
+    /// before the compare takes the gate and the store's read lock: the store can change between two holds.
+    /// </summary>
+    internal Func<int, CancellationToken, Task>? BucketCompareBetweenHoldsForTests { get; set; }
+
+    /// <summary>Called in a build hold after the hot table's counts are read and before the bucket's rows are: a test's write between the two.</summary>
+    internal Action? BucketHoldStampedForTests { get; set; }
 
     /// <summary>Called as each group of buckets is planned into a build hold, with the bucket width in hours, the buckets' indexes, the raw rows the hold takes and the rows its budget allows.</summary>
     internal Action<int, IReadOnlyList<long>, long, long>? BucketBuildHoldPlannedForTests { get; set; }
@@ -219,6 +231,13 @@ public partial class DuckDbFactCollector
         /// <summary>False keeps a pass and an answered compare on this store from starting a build (a test's switch, read under the state's lock).</summary>
         internal bool BuildsStart = true;
 
+        /// <summary>
+        /// The store's generation: bumped when a stop begins (a reset or the archive restore, ahead of its write lock) and when the builds
+        /// resume (after the store's files were replaced). A compare reads it with its server and checks it at the top of every hold.
+        /// Guarded by the state's lock.
+        /// </summary>
+        internal long Generation;
+
         /// <summary>The strings of the store's partial rows (database name, role, query hash, plan hash), one instance for each distinct value. Guarded by its own lock.</summary>
         internal readonly Dictionary<string, string> Strings = new(StringComparer.Ordinal);
 
@@ -240,6 +259,19 @@ public partial class DuckDbFactCollector
                 if (!state.Servers.TryGetValue((serverId, secondaries), out var server)) state.Servers[(serverId, secondaries)] = server = new BucketServer();
                 return server;
             }
+        }
+
+        /// <summary>The server and the store's generation, read together under the state's lock: a reset either came before both or after.</summary>
+        internal static (BucketServer Server, long Generation) ServerAtGeneration(DuckDbInitializer store, int serverId, string secondaries)
+        {
+            var state = State(store);
+            lock (state) return (Server(store, serverId, secondaries), state.Generation);
+        }
+
+        /// <summary>The store's generation now.</summary>
+        internal static long GenerationOf(BucketStoreState state)
+        {
+            lock (state) return state.Generation;
         }
 
         /// <summary>True when the server has any bucket kept.</summary>
@@ -327,7 +359,12 @@ public partial class DuckDbFactCollector
         {
             var state = State(store);
             CancellationTokenSource stop;
-            lock (state) stop = state.Stop;
+            lock (state)
+            {
+                stop = state.Stop;
+                state.Generation++;
+            }
+
             stop.Cancel();
             lock (state) return EndedOf(state);
         }
@@ -339,6 +376,7 @@ public partial class DuckDbFactCollector
             lock (state)
             {
                 if (!state.Stop.IsCancellationRequested) return;
+                state.Generation++;
                 state.Servers.Clear();
                 state.Dropped.RemoveAll(s => s.BuildTask.IsCompleted);
                 state.Stop = new CancellationTokenSource();
@@ -610,10 +648,12 @@ GROUP BY b";
     private void StartBucketBuild(AnalysisContext firstSource, TimeSpan firstShift, AnalysisContext secondSource, TimeSpan secondShift)
     {
         var state = BucketCache.State(_duckDb);
-        var server = BucketCache.Server(_duckDb, firstSource.ServerId, SecondariesOf(firstSource));
         lock (state)
         {
             if (!state.BuildsStart || state.Stop.IsCancellationRequested) return;
+            /* The server is resolved (or created) under the same lock that checks the stop and sets the build's task, so a reset or a
+               removal either comes before it, and no build starts, or after it, and the stop finds the task. */
+            var server = BucketCache.Server(_duckDb, firstSource.ServerId, SecondariesOf(firstSource));
             if (Interlocked.CompareExchange(ref server.Building, 1, 0) != 0) return;
             var link = CancellationTokenSource.CreateLinkedTokenSource(state.Stop.Token, firstSource.ShutdownToken);
             var first = BuildContextOf(firstSource, firstShift, link.Token);
@@ -670,8 +710,12 @@ GROUP BY b";
         const int hours = BucketHours;
         var token = context.CancellationToken;
         var time = default(PlanRegressionStatementTime);
-        var server = BucketCache.Server(duckDb, context.ServerId, SecondariesOf(context));
+        /* The server and the store's generation are read together: a reset that comes after replaces the files under the kept buckets, and
+           every hold checks the generation at its top. */
+        var (server, generation) = BucketCache.ServerAtGeneration(duckDb, context.ServerId, SecondariesOf(context));
         var strings = BucketCache.State(duckDb);
+        var abandoned = false;
+        var compareHolds = 0;
         var windows = new[] { firstScan, secondScan };
         var bLo = BucketOf(both.ScanStart, hours) + 1;
         var bHi = BucketOf(both.ScanEnd, hours);
@@ -687,10 +731,15 @@ GROUP BY b";
         var buildGate = buildOnly ? s_pairReadGates.GetValue(duckDb, static _ => new SemaphoreSlim(1, 1)) : null;
 
         /* One hold of the store's read lock and one connection. The body returns the rows it read, for the sizing. A build takes the
-           compare gate for the hold only, so a compare that arrives waits for one hold at most. */
+           compare gate for the hold only, so a compare that arrives waits for one hold at most. The hold owns its connection, and all
+           its statements run in one read transaction on it: the Query Store backfill writes the hot table under the read lock, so
+           without it a write could commit between two statements of the hold and leave them describing two states of the table. A hold
+           that finds the store's generation changed since the read began (a reset or a restore replaced the files) runs no body and
+           sets abandoned: the caller answers through the keyed read. */
         async Task<TimeSpan> HoldAsync(Func<DuckDBConnection, Task<long>> body)
         {
             if (buildOnly && BucketBuildBetweenHoldsForTests is { } between) await between(token);
+            if (!buildOnly && BucketCompareBetweenHoldsForTests is { } compareBetween) await compareBetween(++compareHolds, token);
             /* A cancelled token (a stop of the store, the host's) starts no hold, and ends the wait for the gate and the lock. */
             token.ThrowIfCancellationRequested();
             if (buildGate is not null) await buildGate.WaitAsync(token);
@@ -701,11 +750,48 @@ GROUP BY b";
                 var heldFrom = Stopwatch.GetTimestamp();
                 holdStartedAt = heldFrom;
                 wait += Stopwatch.GetElapsedTime(waitFrom, heldFrom);
+                if (BucketCache.GenerationOf(strings) != generation)
+                {
+                    abandoned = true;
+                    return TimeSpan.Zero;
+                }
+
                 if (!buildOnly) InPlanRegressionComparePairHoldForTests?.Invoke();
                 else InBucketBuildHoldForTests?.Invoke();
                 using var connection = duckDb.CreateConnection();
                 await connection.OpenAsync(token);
-                var rows = await body(connection);
+                var began = false;
+                var committed = false;
+                long rows;
+                try
+                {
+                    using (var begin = connection.CreateCommand())
+                    {
+                        begin.CommandText = "BEGIN TRANSACTION";
+                        await begin.ExecuteNonQueryAsync(token);
+                    }
+
+                    began = true;
+                    rows = await body(connection);
+                    using (var commit = connection.CreateCommand())
+                    {
+                        commit.CommandText = "COMMIT";
+                        await commit.ExecuteNonQueryAsync(token);
+                    }
+
+                    committed = true;
+                }
+                finally
+                {
+                    /* A fault or a cancel ends the transaction by rolling it back, which no token interrupts. */
+                    if (began && !committed)
+                    {
+                        using var rollback = connection.CreateCommand();
+                        rollback.CommandText = "ROLLBACK";
+                        rollback.ExecuteNonQuery();
+                    }
+                }
+
                 BucketHoldEndingForTests?.Invoke();
                 var held = Stopwatch.GetElapsedTime(heldFrom);
                 statement += held;
@@ -741,6 +827,10 @@ GROUP BY b";
         var result = new List<WindowedPlanRegression>();
         var done = false;
 
+        /* The kept entries the compare's closed pieces were taken from, with the dictionary and key each is kept under. Every hold after
+           the one that took them checks them again before it reads or merges anything. */
+        var takenPieces = new List<(Dictionary<long, BucketEntry> Target, long Key, int Width, BucketEntry Entry)>();
+
         /* What window wi takes from the kept buckets: the time ranges of its closed buckets and their partial rows, merged by the
            statement's plan_agg key. */
         (List<(DateTime From, DateTime To)> Ranges, List<BucketPartial> Rows) ClosedPiecesOf(int wi)
@@ -755,6 +845,7 @@ GROUP BY b";
                     if (server.Buckets.TryGetValue(b, out var dayEntry) && dayEntry.ClosedFor(w.ScanStart, w.ScanEnd))
                     {
                         pieces.Add((b, hours));
+                        takenPieces.Add((server.Buckets, b, hours, dayEntry));
                         rows.AddRange(dayEntry.Rows);
                         server.Touch(dayEntry);
                         continue;
@@ -764,6 +855,7 @@ GROUP BY b";
                     {
                         if (!server.HourBuckets.TryGetValue(h, out var hourEntry) || !hourEntry.ClosedFor(w.ScanStart, w.ScanEnd)) continue;
                         pieces.Add((h, 1));
+                        takenPieces.Add((server.HourBuckets, h, 1, hourEntry));
                         rows.AddRange(hourEntry.Rows);
                         server.Touch(hourEntry);
                     }
@@ -846,9 +938,12 @@ GROUP BY b";
         /* The raw rows an edge count reads before it stops: the final read's limit in intervals, never fewer than the floor. */
         long EdgeCountCapRows() => Math.Max(BucketEdgeCountFloorRows, (long)Math.Min(int.MaxValue, LimitMicros() / MicrosPerInterval()));
 
+        /* True once an edge count stopped at its cap: that count is a floor, not an estimate, so its price says nothing of the rows the
+           edge holds and the compare is answered through the keyed read. */
+        var edgeCapped = false;
+
         /* The count of the intervals window win's edge read returns: the edge statement's raw rows, read up to the cap and grouped by the
-           interval's key. An edge of more raw rows than the cap is counted as one interval past the cap, which prices the final read
-           over its limit, so the count stops at the cap and the final read takes more holds. */
+           interval's key. An edge of more raw rows than the cap is counted as one interval past the cap and sets edgeCapped. */
         async Task<long> CountEdgeAsync(DuckDBConnection connection, int win)
         {
             var values = new SqlParams();
@@ -872,6 +967,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
                 var intervals = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
                 var rowsRead = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
                 BucketCappedCountForTests?.Invoke(rowsRead, cap + 1);
+                if (rowsRead > cap) edgeCapped = true;
                 return rowsRead > cap ? cap + 1 : intervals;
             }
         }
@@ -901,8 +997,9 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
         /* In the hold that holds the kept buckets: the closed pieces are taken, the edge is counted exactly, and the final read is priced
            from the count and the time the hold has used. A read priced under the limit runs in this hold; else the hold ends with the
            count and the final read takes the fewest holds its price allows. */
-        async Task<long> ExactDecideAsync(DuckDBConnection connection)
+        async Task<long> ExactDecideAsync(DuckDBConnection connection, bool recheck)
         {
+            takenPieces.Clear();
             for (var wi = 0; wi < 2; wi++)
             {
                 var closed = ClosedPiecesOf(wi);
@@ -910,7 +1007,22 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
                 closedRows[wi] = closed.Rows;
             }
 
+            /* A hold after hold 1 checks what it takes against its own snapshot; hold 1's own check ran in the same snapshot. */
+            if (recheck && await TakenPiecesChangedAsync(connection))
+            {
+                abandoned = true;
+                return 0L;
+            }
+
             for (var wi = 0; wi < 2; wi++) exactEdge[wi] = await CountEdgeAsync(connection, wi);
+            if (edgeCapped)
+            {
+                abandoned = true;
+                AppLogger.Info("DuckDbFactCollector", string.Create(CultureInfo.InvariantCulture,
+                    $"Plan regression bucket read for server {context.ServerId}: an edge count stopped at its cap, a floor and not an estimate, so the compare is answered through the keyed read"));
+                return 0L;
+            }
+
             exactCounted = true;
             lock (server) server.LastExactEdgeForTests = [exactEdge[0], exactEdge[1]];
             var exactTotal = exactEdge[0] + exactEdge[1];
@@ -927,7 +1039,42 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
             return await FinalAsync(connection, edgeIntervals);
         }
 
-        /* The final read of a split: the two edge reads and the merge, packed into holds by their priced time under the limit. */
+        /* The check hold 1 makes of the kept buckets, made again in the hold that merges them, inside its snapshot: the archive's files,
+           and the hot stamps of every hour the taken pieces cover. A piece whose stamp differs, or that the archive check dropped, is
+           removed from the kept buckets and the compare gives up its bucket answer (the keyed read answers it), so no piece that failed
+           the check is merged. */
+        async Task<bool> TakenPiecesChangedAsync(DuckDBConnection connection)
+        {
+            if (takenPieces.Count == 0) return false;
+            await ValidateArchiveAsync(connection, ArchiveFilesOf(duckDb));
+            var firstHour = takenPieces.Min(p => p.Key * p.Width);
+            var lastHour = takenPieces.Max(p => (p.Key + 1) * p.Width - 1);
+            var hot = await QueryStoreHotHours.ReadRangeAsync(connection, context.ServerId, firstHour, lastHour, token);
+            var changed = false;
+            lock (server)
+            {
+                foreach (var (target, key, width, entry) in takenPieces)
+                {
+                    long count = 0, max = 0;
+                    for (var h = key * width; h < (key + 1) * width; h++)
+                    {
+                        if (!hot.TryGetValue(h, out var x)) continue;
+                        count += x.Count;
+                        if (x.MaxId > max) max = x.MaxId;
+                    }
+
+                    var kept = target.TryGetValue(key, out var current) && ReferenceEquals(current, entry);
+                    if (kept && count == entry.HotCount && max == entry.HotMaxId) continue;
+                    if (kept) target.Remove(key);
+                    changed = true;
+                }
+            }
+
+            return changed;
+        }
+
+        /* The final read of a split: the two edge reads and the merge, packed into holds by their priced time under the limit. Each
+           hold checks the pieces it merges against its own snapshot first. */
         async Task RunPackedAsync()
         {
             var items = new List<(double Micros, Func<DuckDBConnection, Task<long>> Run)>();
@@ -957,8 +1104,15 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
             groups.Add(current);
             foreach (var group in groups)
             {
+                if (abandoned) return;
                 await HoldAsync(async connection =>
                 {
+                    if (await TakenPiecesChangedAsync(connection))
+                    {
+                        abandoned = true;
+                        return 0L;
+                    }
+
                     long rows = 0;
                     foreach (var run in group) rows += await run(connection);
                     return rows;
@@ -1010,10 +1164,16 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
         List<long> missingHours = [];
         var buildTooLarge = false;
         var countsComplete = true;
+        /* The days and hours this read can take or build: the scan's days, and the days a build keeps per hour. Hold 1 checks the hot
+           stamps of the kept buckets in this range only, so it never scans every hot hour of the server. */
+        var scanFirstDay = BucketOf(both.ScanStart, hours);
+        var scanLastDay = Math.Max(bBuildHi, hourKept.Union(lookahead).DefaultIfEmpty(bBuildHi).Max());
+        var scanFirstHour = scanFirstDay * hours;
+        var scanLastHour = (scanLastDay + 1) * hours - 1;
         await HoldAsync(async connection =>
         {
             var archiveFiles = ArchiveFilesOf(duckDb);
-            var hotHours = await QueryStoreHotHours.ReadAsync(connection, context.ServerId, token);
+            var hotHours = await QueryStoreHotHours.ReadRangeAsync(connection, context.ServerId, scanFirstHour, scanLastHour, token);
 
             (long Count, long MaxId) HotOfDay(long b)
             {
@@ -1034,12 +1194,14 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
             {
                 foreach (var (b, entry) in server.Buckets.ToList())
                 {
+                    if (b < scanFirstDay || b > scanLastDay) continue;
                     var now = HotOfDay(b);
                     if (now.Count != entry.HotCount || now.MaxId != entry.HotMaxId) server.Buckets.Remove(b);
                 }
 
                 foreach (var (h, entry) in server.HourBuckets.ToList())
                 {
+                    if (h < scanFirstHour || h > scanLastHour) continue;
                     var now = hotHours.TryGetValue(h, out var x) ? x : (0, 0);
                     if (now.Item1 != entry.HotCount || now.Item2 != entry.HotMaxId) server.HourBuckets.Remove(h);
                 }
@@ -1070,7 +1232,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
             {
                 if (buildOnly) return 0L;
                 /* Everything is kept: the exact count of the edge prices the final read, one hold or several. */
-                return await ExactDecideAsync(connection);
+                return await ExactDecideAsync(connection, recheck: false);
             }
 
             /* The count of the missing buckets' raw rows stops once it has read more than one build hold's budget: the rows it reads are
@@ -1102,14 +1264,21 @@ GROUP BY b", countValues);
             return 0L;
         });
 
-        if (buildTooLarge)
+        /* The answer is the keyed read's when the missing buckets are more than one build hold reads, when an edge count stopped at its
+           cap, when a hold found a kept piece changed, and when the store's files were replaced between holds. The caller then starts the
+           build that keeps the buckets for the next compare. */
+        (List<WindowedPlanRegression> Rows, PlanRegressionStatementTime Time) KeyedReadInstead()
         {
+            result.Clear();
             time.Wait = wait;
             time.Statement = statement;
             time.Held = longest;
             time.BuildTooLarge = true;
             return (result, time);
         }
+
+        if (buildTooLarge || (abandoned && !buildOnly)) return KeyedReadInstead();
+        if (abandoned) return (result, time);
 
         var lazyCounts = new Dictionary<(int Width, long Index), long>();
 
@@ -1169,15 +1338,16 @@ LIMIT {budget + 1})", values);
         {
             var nextIndex = 0;
             var target = width == hours ? server.Buckets : server.HourBuckets;
-            while (nextIndex < missing.Count)
+            while (nextIndex < missing.Count && !abandoned)
             {
                 var budget = BuildHoldBudgetRows();
                 var take = new List<long>();
                 long taken = 0;
-                while (nextIndex < missing.Count)
+                while (nextIndex < missing.Count && !abandoned)
                 {
                     var b = missing[nextIndex];
                     var rows = await RawOfAsync(b, width);
+                    if (abandoned) break;
                     if (width == hours && rows > budget)
                     {
                         SplitDayIntoHours(b);
@@ -1193,7 +1363,7 @@ LIMIT {budget + 1})", values);
                     nextIndex++;
                 }
 
-                if (take.Count == 0) continue;
+                if (take.Count == 0 || abandoned) continue;
                 BucketBuildHoldPlannedForTests?.Invoke(width, take, taken, budget);
                 var ranges = RangesOf(take.Select(t => (t, width)));
                 var computed = new List<(long Bucket, long Intervals, DateTime? MinLet, bool NullLet, DateTime? MaxCt)>();
@@ -1201,6 +1371,12 @@ LIMIT {budget + 1})", values);
                 long intervalsRead = 0;
                 await HoldAsync(async connection =>
                 {
+                    /* The hot table's counts of the hours this hold reads, and the archive's files, are read before the rows are: a write
+                       that lands after them (the hold's transaction keeps the rows from showing it) is a stamp mismatch at the next
+                       compare, never rows stamped as seen. The counts cover only the hours of this hold's buckets. */
+                    var holdHot = await QueryStoreHotHours.ReadRangeAsync(connection, context.ServerId, take.Min() * width, (take.Max() + 1) * width - 1, token);
+                    await ValidateArchiveAsync(connection, ArchiveFilesOf(duckDb));
+                    BucketHoldStampedForTests?.Invoke();
                     var computeValues = new SqlParams();
                     var (cmd, sql) = Prepare(connection, IvSql(RangePredicate(ranges, computeValues), width, ""), computeValues);
                     using (cmd) { cmd.CommandText = sql; await cmd.ExecuteNonQueryAsync(token); }
@@ -1227,11 +1403,8 @@ LIMIT {budget + 1})", values);
 
                     await Exec(connection, "DROP TABLE IF EXISTS e2iv");
 
-                    /* The entries are written in the hold that read their content, stamped with the hot table's counts read in that same
-                       hold, and the hold gives up the gate only after they are kept. The archive's files are listed in this hold too: a
-                       change since the entries kept so far were checked drops what it touches, as the first hold's check does. */
-                    var holdHot = await QueryStoreHotHours.ReadAsync(connection, context.ServerId, token);
-                    await ValidateArchiveAsync(connection, ArchiveFilesOf(duckDb));
+                    /* The entries are written in the hold that read their content, stamped with the hot table's counts read at the top of
+                       that same hold, and the hold gives up the gate only after they are kept. */
                     var byBucket = partials.GroupBy(p => p.Bucket).ToDictionary(g => g.Key, g => g.Select(x => x.Row).ToList());
                     lock (server)
                     {
@@ -1266,6 +1439,7 @@ LIMIT {budget + 1})", values);
                     return taken;
                 });
 
+                if (abandoned) return;
                 if (intervalsRead > 0 && taken > 0) fitRows.Add((intervalsRead, holdRows[^1].Held));
                 var fitNow = PlanRegressionHoldFit.From(fitRows);
                 var rowFit = PlanRegressionHoldFit.From(holdRows.Where(h => h.Rows > 0).ToList());
@@ -1287,14 +1461,16 @@ LIMIT {budget + 1})", values);
         }
 
         await BuildAsync(missingDays, hours);
-        await BuildAsync(missingHours, 1);
+        if (!abandoned) await BuildAsync(missingHours, 1);
 
-        if (!done && !buildOnly)
+        if (!done && !buildOnly && !abandoned)
         {
             /* The buckets were built in holds after hold 1: the exact count of the edge and the price of the final read come in a hold of their own. */
-            if (!exactCounted) await HoldAsync(connection => ExactDecideAsync(connection));
-            if (!done) await RunPackedAsync();
+            if (!exactCounted) await HoldAsync(connection => ExactDecideAsync(connection, recheck: true));
+            if (!done && !abandoned) await RunPackedAsync();
         }
+
+        if (abandoned && !buildOnly) return KeyedReadInstead();
 
         time.Wait = wait;
         time.Statement = statement;

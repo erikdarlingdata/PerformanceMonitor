@@ -729,11 +729,28 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
     [Fact]
     public async Task AResetOfTheStore_EndsABuildBetweenTwoHolds_BeforeItReturns_AndTheNextReadIsTheKeyedReads()
     {
-        var build = await AHeldBuildAsync(holdPastTheCancel: false);
+        /* The build is held past the cancel, so only the reset's wait keeps the reset from its write lock: a reset that reaches the file
+           deletion (which runs synchronously once the wait is gone) while the build is held did not wait. */
+        var build = await AHeldBuildAsync(holdPastTheCancel: true);
         var startedBefore = Volatile.Read(ref _buildHolds);
+        var reachedTheFiles = false;
+        DuckDbInitializer.AfterDatabaseFilesDeletedForTests = () => reachedTheFiles = true;
+        Task resetting;
+        try
+        {
+            resetting = _duckDb.ResetDatabaseAsync();
+            Assert.False(reachedTheFiles, "the reset waits for the held build before it takes its write lock");
+            Assert.False(resetting.IsCompleted);
+            Assert.False(build.IsCompleted);
+            _buildRelease.TrySetResult();
+            await resetting.WaitAsync(HangGuard);
+        }
+        finally
+        {
+            DuckDbInitializer.AfterDatabaseFilesDeletedForTests = null;
+        }
 
-        await _duckDb.ResetDatabaseAsync().WaitAsync(HangGuard);
-
+        Assert.True(reachedTheFiles, "the reset ran once the build ended");
         Assert.True(build.IsCompleted, "the reset returned only once the build had ended");
         Assert.False(build.IsFaulted);
         Assert.Equal(startedBefore, Volatile.Read(ref _buildHolds));
@@ -839,7 +856,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
     }
 
     [Fact]
-    public async Task AnEdgeOfMoreRawRowsThanTheCap_IsCountedAtTheCap_AndTheFinalReadTakesMoreThanOneHold()
+    public async Task AnEdgeOfMoreRawRowsThanTheCap_IsAFloorAndNotAnEstimate_SoTheCompareAnswersThroughTheKeyedRead_AndStartsABuild()
     {
         SeedAll();
         /* The second window's edge gains 300 intervals of query 1's costly plan: 600 raw rows, past the 500-row floor of the count's cap. */
@@ -857,16 +874,26 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         var counts = new List<(long Read, long Limit)>();
         _collector.BucketCappedCountForTests = (read, limit) => counts.Add((read, limit));
         _holds = 0;
-        var viaBuckets = await ThroughBucketsAsync(c);
-        var holds = _holds;
+        PinBuildPrice(0.001);
+        var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
         _collector.BucketCappedCountForTests = null;
-        var keyed = await KeyedAsync(c);
 
-        Assert.Equal(keyed, viaBuckets);
         var capped = Assert.Single(counts, x => x.Read >= x.Limit);
         Assert.Equal(capped.Limit, capped.Read);
-        Assert.Equal(new long[] { 3, capped.Limit }, LastExactEdge());
-        Assert.True(holds > 1, "an edge counted at its cap is priced over the final read's limit, so the final read takes more than one hold");
+        Assert.True(time.BuildTooLarge, "a capped edge count is a floor, so the compare is answered through the keyed read");
+        Assert.Empty(rows);
+        Assert.Equal(1, _holds);
+
+        /* The compare itself: the keyed read answers it, and the build it starts keeps the buckets for the next one. */
+        DuckDbFactCollector.SetBucketBuildsStartForTests(_duckDb, true);
+        _collector.InBucketBuildHoldForTests = () => Interlocked.Increment(ref _buildHolds);
+        Assert.Equal(0, _collector.KeyPassReadsForTests);
+        var answered = await _collector.ReadPlanRegressionCostForBothAsync(c.First, c.Second);
+
+        Assert.True(answered);
+        Assert.True(_collector.KeyPassReadsForTests > 0, "the keyed read answered the compare");
+        await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
+        Assert.True(Volatile.Read(ref _buildHolds) > 0, "the compare started a build");
     }
 
     [Fact]
@@ -1168,5 +1195,149 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
 
         Assert.Equal(keyed, viaBuckets);
         Assert.NotSame(stale, Days()[rebuiltDay]);
+    }
+
+    /// <summary>Runs <paramref name="statements"/> on a connection of its own with no lock taken: a write of the Query Store backfill, which runs under the read lock a hold already has.</summary>
+    private void ExecuteUnlocked(params string[] statements)
+    {
+        using var connection = _duckDb.CreateConnection();
+        connection.Open();
+        foreach (var sql in statements)
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    [Fact]
+    public async Task ABackfillBetweenABuildHoldsHotStampAndItsRowRead_IsAStampMismatchAtTheNextCompare_AndTheNextAnswerIsTheKeyedReads()
+    {
+        SeedAll();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        var inserted = false;
+        /* The hold has read the hot counts and not yet the rows when the backfill commits Mar 5 rows dated to the day being built. */
+        _collector.BucketHoldStampedForTests = () =>
+        {
+            if (inserted) return;
+            inserted = true;
+            ExecuteUnlocked(Interval("Db1", 1, 11, "0xCHEAP11", At(3, 5, 14), 80_000));
+        };
+
+        await BuildAsync(c);
+
+        _collector.BucketHoldStampedForTests = null;
+        Assert.True(inserted, "a build hold read the hot counts");
+        var day = DayOf(At(3, 5, 0));
+        var kept = Days()[day];
+        var keyed = await KeyedAsync(c);
+
+        var viaBuckets = await ThroughBucketsAsync(c);
+
+        AssertAnswerIsNotVacuous(keyed);
+        Assert.Equal(keyed, viaBuckets);
+        Assert.NotSame(kept, Days()[day]);
+    }
+
+    /// <summary>
+    /// A compare with Mar 5 stale (a decide hold follows its inline build hold) or with the final read priced to pack into holds (a packed
+    /// hold follows the one that counted), whose store changes before hold number 3: the backfill adds an interval dated to Mar 8, a day
+    /// the compare keeps closed, or removes one.
+    /// </summary>
+    private async Task<(List<DuckDbFactCollector.WindowedPlanRegression> Rows, DuckDbFactCollector.PlanRegressionStatementTime Time, Compare Compare, DuckDbFactCollector.BucketEntry KeptBefore, int Holds)> AChangeToAKeptDayBeforeHold3Async(bool packed, bool delete)
+    {
+        SeedAll();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        await BuildAsync(c);
+        var keptDay = DayOf(At(3, 8, 0));
+        var keptBefore = Days()[keptDay];
+        PinBuildPrice(0.001);
+        if (packed)
+        {
+            var server = Server();
+            lock (server)
+            {
+                server.FitFixedMicros = 1.0;
+                server.FitMicrosPerInterval = FinalReadLimitMicros;
+            }
+        }
+        else
+        {
+            Execute(Interval("Db1", 1, 11, "0xCHEAP11", At(3, 5, 14), 80_000));
+        }
+
+        var holdsSeen = 0;
+        _collector.BucketCompareBetweenHoldsForTests = (hold, _) =>
+        {
+            holdsSeen = hold;
+            if (hold != 3) return Task.CompletedTask;
+            if (delete) Execute($"DELETE FROM query_store_stats WHERE server_id = {ServerId} AND query_id = 1 AND first_execution_time = {Ts(At(3, 8, 10))}");
+            else Execute(Interval("Db1", 1, 11, "0xCHEAP11", At(3, 8, 14), 70_000));
+            return Task.CompletedTask;
+        };
+
+        var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
+
+        _collector.BucketCompareBetweenHoldsForTests = null;
+        return (rows, time, c, keptBefore, holdsSeen);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AKeptDayThatChangesBeforeALaterHold_IsNeverMerged_TheCompareAnswersThroughTheKeyedRead_AndTheNextAnswerIsCurrent(bool packed, bool delete)
+    {
+        var (rows, time, c, keptBefore, holds) = await AChangeToAKeptDayBeforeHold3Async(packed, delete);
+
+        Assert.True(holds >= 3, "the compare took the hold the store changed before");
+        Assert.True(time.BuildTooLarge, "a kept day that changed was not merged: the compare is answered through the keyed read");
+        Assert.Empty(rows);
+        var keptDay = DayOf(At(3, 8, 0));
+        Assert.False(Days().TryGetValue(keptDay, out var kept) && ReferenceEquals(kept, keptBefore), "the changed day is no longer kept as it was");
+        var keyed = await KeyedAsync(c);
+
+        var viaBuckets = await ThroughBucketsAsync(c);
+
+        AssertAnswerIsNotVacuous(keyed);
+        Assert.Equal(keyed, viaBuckets);
+    }
+
+    [Fact]
+    public async Task AResetBetweenTwoHoldsOfACompare_AbandonsTheBucketAnswer_AndTheNextAnswerIsTheKeyedReadOfTheStoreAfterIt()
+    {
+        SeedAll();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        await BuildAsync(c);
+        /* Mar 5 is stale, so the compare builds it in a hold of its own after hold 1. */
+        Execute(Interval("Db1", 1, 11, "0xCHEAP11", At(3, 5, 14), 80_000));
+        PinBuildPrice(0.001);
+        var generation = DuckDbFactCollector.BucketCache.GenerationOf(DuckDbFactCollector.BucketCache.State(_duckDb));
+        _collector.BucketCompareBetweenHoldsForTests = async (hold, _) =>
+        {
+            if (hold != 2) return;
+            await _duckDb.ResetDatabaseAsync();
+            global::Lite.Tests.RawQueryStoreReads.Mark(_duckDb);
+            /* The ids start again, so the store after the reset holds the rows the first one held and every hot stamp of a kept piece
+               still matches: only the store's generation tells the reset from no change. */
+            _nextId = 1;
+            _nextInterval = 1;
+            SeedAll();
+        };
+
+        var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
+
+        _collector.BucketCompareBetweenHoldsForTests = null;
+        Assert.True(DuckDbFactCollector.BucketCache.GenerationOf(DuckDbFactCollector.BucketCache.State(_duckDb)) > generation, "the reset bumped the store's generation");
+        Assert.True(time.BuildTooLarge, "the store was replaced between holds, so the compare is answered through the keyed read");
+        Assert.Empty(rows);
+        var c2 = await CompareOfAsync(TimeSpan.Zero);
+        var keyed = await KeyedAsync(c2);
+
+        var viaBuckets = await ThroughBucketsAsync(c2);
+
+        AssertAnswerIsNotVacuous(keyed);
+        Assert.Equal(keyed, viaBuckets);
     }
 }
