@@ -471,11 +471,15 @@ LIMIT $3";
         Assert.Equal(0, SubPlanEvaluations(await ExplainAsync(dataSource, DarlingFinOpsHighImpactReader.HighImpactQueriesSql, cutoff, topN: 2, grantSpanStart: cutoff)));
 
         /* #11292: the grant lookup is a LATERAL, a nested loop and not a SubPlan, so the count above cannot see it. Its Limit node runs once
-           per row that reaches it. A window of 24 hours or less has a row in the span for every hash, so the lookup never runs. A longer window
-           has none in the span here, so it runs for the kept rows only: PostgreSQL applies the outer rank filter below the nested loop. The
-           statement before #11267 probed every hash in the window (HashCount of them), more than the rows it returned. */
+           per row that reaches the nested loop, and PostgreSQL applies the outer rank filter below it, so that is the returned rows and never
+           every hash of the window. The statement before #11267 probed every hash (HashCount of them), more than the rows it returned. The
+           lookup's own filter (r.newest IS NULL) is per row, so it still loops for each returned row on the 24-hour-or-less path, and finds
+           nothing there: every hash has a row in the span. */
         var shortSpan = DarlingFinOpsHighImpactReader.SpanStart(cutoff, ReaderNow);
-        Assert.Equal(0, GrantLookupLoops(await ExplainAsync(dataSource, DarlingFinOpsHighImpactReader.HighImpactQueriesSql, cutoff, topN: 2, grantSpanStart: shortSpan)).Loops);
+        var (shortLookups, shortReturned) = GrantLookupLoops(await ExplainAsync(dataSource, DarlingFinOpsHighImpactReader.HighImpactQueriesSql, cutoff, topN: 2, grantSpanStart: shortSpan));
+        Assert.InRange(shortReturned, 2, HashCount / 2);
+        Assert.True(shortLookups <= shortReturned, $"the grant lookup ran {shortLookups} times for {shortReturned} returned rows, 24 hours or less");
+        /* A window over 24 hours has no row in the span here, so every returned row probes its last hour. */
         var longSpan = DarlingFinOpsHighImpactReader.SpanStart(cutoff, ReaderNow.AddHours(DarlingFinOpsHighImpactReader.GrantSpanHours + 1));
         var (lookups, returned) = GrantLookupLoops(await ExplainAsync(dataSource, DarlingFinOpsHighImpactReader.HighImpactQueriesSql, cutoff, topN: 2, grantSpanStart: longSpan));
         Assert.InRange(returned, 2, HashCount / 2);
