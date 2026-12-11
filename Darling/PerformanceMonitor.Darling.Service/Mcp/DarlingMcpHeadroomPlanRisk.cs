@@ -53,7 +53,8 @@ internal static class DarlingMcpHeadroomPlanRisk
     /// stall it.</summary>
     internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforePlanParse = new();
 
-    /// <summary>Test seam (#11039): runs just before the plan read with the section's token, so a test can hold it.</summary>
+    /// <summary>Test seam (#11039): runs just before the plan read, so a test can hold it. It gets the plan read's token, linked to the
+    /// section's and also cancelled when the line read fails while the plan read runs (#11320).</summary>
     internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforePlansRead = new();
 
     /// <summary>Test seam (#11039): runs at the start of the spills read with its own token, so a test can hold it.</summary>
