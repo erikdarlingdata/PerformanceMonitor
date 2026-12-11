@@ -55,7 +55,7 @@ public sealed class Explore11220Temp
         await Exec(connection, TimescaleSupport.EnableCompressionSql("query_store_stats"), ct);
         await using (var c = new NpgsqlCommand("SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('query_store_stats'::regclass, older_than => @cut) AS c", connection) { CommandTimeout = 900 })
         {
-            c.Parameters.Add(new NpgsqlParameter { ParameterName = "cut", NpgsqlDbType = NpgsqlDbType.Timestamp, Value = U(end.Date) });
+            c.Parameters.Add(new NpgsqlParameter { ParameterName = "cut", NpgsqlDbType = NpgsqlDbType.Timestamp, Value = U(end.Date.AddDays(-1)) });
             await c.ExecuteNonQueryAsync(ct);
         }
 
@@ -80,7 +80,7 @@ public sealed class Explore11220Temp
         }
 
         var sb = new StringBuilder();
-        sb.AppendLine("open groups: " + string.Join(",", open));
+        sb.AppendLine("open groups: " + string.Join(",", open)); await using (var vc = new NpgsqlCommand("SELECT version() || ' ts ' || (SELECT extversion FROM pg_extension WHERE extname='timescaledb')", connection)) { sb.AppendLine("VERSION " + (string?)await vc.ExecuteScalarAsync(ct)); }
         var oDbs = open.Select(_ => "dbA").ToArray();
         var oQs = open.ToArray();
 
