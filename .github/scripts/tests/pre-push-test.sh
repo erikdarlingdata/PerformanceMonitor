@@ -153,7 +153,7 @@ check dryres "the dry run prints no class counts and asks for no XML" $([ $rc -e
 # 2g. #11349: PRE_PUSH_SHOW_CLASSES (an extended regex) prints the matching class-counts lines on standard output, so a caller whose
 # log folder is on another machine can show its classes ran. The class lines come right after the summary line. norm drops the
 # log folder from the summary line, which differs per run, so two runs compare
-norm() { printf '%s\n' "$1" | sed 's/^class counts: .* (\([0-9]* classes\)/class counts: FILE (\1/'; }
+norm() { printf '%s\n' "$1" | sed -e 's/^class counts: .* (\([0-9]* classes\)/class counts: FILE (\1/' -e 's/pre-push\.[A-Za-z0-9]\{6\}/pre-push.X/g'; }
 printf '%s\n' 'darling Darling.Tests.AlphaTests Pass 5' 'darling Darling.Tests.AlphaTests Fail 1' 'darling Darling.Tests.AlphaTests Skip 2' \
   'darling Darling.Tests.Outer+NestedTests Pass 3' 'lite Lite.Tests.BetaTests Pass 2' > "$work/results-show.txt"
 FAKE_RESULTS="$work/results-show.txt" FAKE_CLASS_RC=1 run_gate showoff "$sel_small" "$list_d" "$list_l" --skip-build
