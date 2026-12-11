@@ -298,6 +298,9 @@ ON CONFLICT (server_id) DO UPDATE SET filled_since = EXCLUDED.filled_since, appl
             sql = QueryStoreIntervalWide.WithEdgeMargin(sql, QueryStoreIntervalWide.EdgeMarginSqlFor(margin));
         }
 
+        /* #11220: the live arms' floor is the longest interval, as the reads write it. */
+        sql = QueryStoreRegressionBaseline.WithLiveFloor(sql, QueryStoreRegressionBaseline.LiveFloorFor(TimeSpan.FromMinutes(s.IntervalMinutes)));
+
         var command = new NpgsqlCommand(prefix + sql, connection) { CommandTimeout = 300 };
         DarlingQueryStoreRegressionReader.AddParameters(command, ServerId, s.Start, s.Now, DatabaseFilter.All, 5000, s.BaselineStart, raised);
         return command;
