@@ -893,6 +893,19 @@ SELECT EXISTS
         $"interval '{(long)Math.Ceiling(FirstExecUpperSlack.TotalMinutes)} minutes'";
 
     /// <summary>
+    /// The clock slack of an as_of read's raw probe (#11340, #11347): how far before an interval's <c>first_execution_time</c> a snapshot of it
+    /// can be stamped. The service stores both stamps as UTC (<c>DateTimeOffset.UtcDateTime</c>), so a monitored server set to local time is
+    /// already normalised, and this covers only a monitored host's clock running ahead of the service's plus the collection cycle's lag, which a
+    /// read across a test fleet measured in seconds. An hour keeps each probe in the newest raw chunk, where <see cref="FirstExecUpperSlack"/>'s
+    /// twelve hours made a cold first call read two older raw chunks for every probed row. The trade: on a host whose clock runs more than an
+    /// hour ahead of the service's, an interval open at as_of drops out of the as_of answer.
+    /// </summary>
+    public static readonly TimeSpan AsOfProbeClockSlack = TimeSpan.FromHours(1);
+
+    /// <summary><see cref="AsOfProbeClockSlack"/> as a Postgres interval literal.</summary>
+    public const string AsOfProbeClockSlackSql = "interval '60 minutes'";
+
+    /// <summary>
     /// The slack either side of a window placed by <c>interval_start_time_utc</c> (#5523, the duration trend's arm 1).
     /// Both columns are the monitored server's own clock, so unlike <see cref="FirstExecUpperSlack"/> against
     /// <c>collection_time</c> no cross-clock skew or collection cycle is involved, and an hour is enough. The floor

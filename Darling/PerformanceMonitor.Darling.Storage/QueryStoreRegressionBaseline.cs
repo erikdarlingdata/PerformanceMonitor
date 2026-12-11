@@ -994,14 +994,15 @@ public static class QueryStoreRegressionBaseline
     /// left out, as the raw read leaves it out. <c>from_after_end</c> marks the table rows that stand, which the read's note counts.
     /// Only intervals that began inside the margin before the end can be here (a table row's <c>first_execution_time</c> is within the
     /// margin of its own <c>collection_time</c>, which is after the end). The probe of raw is bounded below by that same margin
-    /// (<c>end - margin - FirstExecUpperSlack</c>), not by the baseline start: a snapshot is not collected before its interval's first
-    /// execution by more than <see cref="QueryStoreIntervalWide.FirstExecUpperSlack"/> (the cycle stamps <c>collection_time</c> once, at its start, by the service's
-    /// clock, while <c>first_execution_time</c> is the monitored server's clock, which can run hours ahead, and a later database of the cycle is read
-    /// minutes after the stamp), and the late set requires
+    /// (<c>end - margin - AsOfProbeClockSlack</c>), not by the baseline start: a snapshot is not collected before its interval's first
+    /// execution by more than <see cref="QueryStoreIntervalWide.AsOfProbeClockSlack"/> (the cycle stamps <c>collection_time</c> once, at its start, by the service's
+    /// clock, while <c>first_execution_time</c> is the monitored server's clock, and a later database of the cycle is read minutes after the stamp.
+    /// Both are stored as UTC, so the slack is one hour, not the wide gate's twelve, which made a cold first call read two older raw chunks per probed row),
+    /// and the late set requires
     /// <c>first_execution_time &gt;= end - margin</c>, so no snapshot below that bound can be the one asked for. Bounded by the baseline start the probe
     /// of a row raw holds nothing for walked every raw chunk back to it (a field read took over a minute, #11340). Rows that began after
     /// the end by more than that slack cannot have a snapshot collected by the end, so they are dropped before the probe. The probe also
-    /// carries a per-row floor, <c>s.collection_time &gt;= w.first_execution_time - FirstExecUpperSlack</c>, for the same reason. It is an
+    /// carries a per-row floor, <c>s.collection_time &gt;= w.first_execution_time - AsOfProbeClockSlack</c>, for the same reason. It is an
     /// outer-row parameter, so the planner excludes raw chunks at run time and each probe reads the newest chunk only, where the literal
     /// floor alone still reached every chunk of the margin for a row raw holds nothing for. The three
     /// arguments are the SQL text of the server, the end and the database filter.
@@ -1035,8 +1036,8 @@ public static class QueryStoreRegressionBaseline
                 AND   s.first_execution_time IS NOT DISTINCT FROM w.first_execution_time
                 AND   s.execution_type_desc IS NOT DISTINCT FROM w.execution_type_desc
                 AND   s.replica_role IS NOT DISTINCT FROM w.replica_role
-                AND   s.collection_time >= {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}} - {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
-                AND   s.collection_time >= w.first_execution_time - {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
+                AND   s.collection_time >= {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}} - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
+                AND   s.collection_time >= w.first_execution_time - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
                 AND   s.collection_time <= {{end}}
                 ORDER BY s.collection_time DESC, s.execution_count DESC
                 LIMIT 1
@@ -1044,7 +1045,7 @@ public static class QueryStoreRegressionBaseline
             WHERE w.server_id = {{server}}
             AND   w.collection_time > {{end}}
             AND   w.first_execution_time >= {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
-            AND   w.first_execution_time <= {{end}} + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
+            AND   w.first_execution_time <= {{end}} + {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
             AND   ({{databases}}::text[] IS NULL OR w.database_name = ANY({{databases}}))
             AND   (r.found OR (NOT c.covers AND w.first_execution_time <= {{end}}))
 """;
