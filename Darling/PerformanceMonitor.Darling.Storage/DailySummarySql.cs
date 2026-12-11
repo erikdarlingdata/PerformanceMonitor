@@ -651,14 +651,42 @@ public static class DailySummarySql
             $"server_id = $1 AND collection_time >= $2 AND collection_time < $3 AND collection_time >= COALESCE((SELECT raw_from FROM queries_ceiling), $2){rawTailGate}";
 
         /* #8549: the rollup half's (day, query_hash) pairs. With a daily to read, the closed days it holds come from it. */
+        var held = heldDaily is null
+            ? (Ctes: string.Empty, Pairs: string.Empty, StoredCounts: (string?)null)
+            : HeldDailyPairs($"collect.{relation}", heldDaily, boundary: null);
+
+        /* #11247: the daily tier over the plain io daily (no held daily, the relation is the io daily itself) counts its days from the stored and live
+           per-day counts too, and the first member of queries reads them in place of the whole window's (day, query_hash) pairs. Every other relation
+           (the other dailies and every hourly) keeps the pairs. */
+        var ioDailyCounts = heldDaily is null && string.Equals(relation, TimescaleSupport.QueryStatsIoDailyView, StringComparison.Ordinal);
         var rollupPairs = heldDaily is null
             ? $"""
                 SELECT DISTINCT date_trunc('day', bucket) AS d, query_hash
                         FROM collect.{relation}
                         WHERE server_id = $1 AND bucket >= $2 AND bucket < $3
                 """
-            : HeldDailyPairs($"collect.{relation}", heldDaily, boundary: null).Pairs;
-        var dailyCtes = heldDaily is null ? string.Empty : HeldDailyPairs($"collect.{relation}", heldDaily, boundary: null).Ctes;
+            : held.Pairs;
+        var dailyCtes = ioDailyCounts
+            ? IoDailyCountCte($"collect.{relation}", boundary: null, dailyTier: true) + "\n        "
+            : held.Ctes;
+        var firstMember = ioDailyCounts
+            ? "SELECT d, c FROM queries_daily_cnt"
+            : $"""
+            SELECT x.d, COUNT(x.query_hash) AS c
+            FROM (
+                {rollupPairs}
+            ) AS x
+            GROUP BY x.d
+            """;
+
+        /* #11247: the plain io daily's stored and live per-day counts (HeldDailyPairs), one more arm beside the pairs' count. */
+        var storedCountArm = held.StoredCounts is null
+            ? string.Empty
+            : $"""
+
+            UNION ALL
+            {held.StoredCounts}
+            """;
 
         return $"""
         /* #7505: last_day is the newest day the rollup holds a bucket for. raw_from is the first day the rollup
@@ -679,11 +707,7 @@ public static class DailySummarySql
                (retention), raw's when the rollup has not caught up (#7505). */
             SELECT u.d, MAX(u.c) AS c
             FROM (
-            SELECT x.d, COUNT(x.query_hash) AS c
-            FROM (
-                {rollupPairs}
-            ) AS x
-            GROUP BY x.d
+            {firstMember}{storedCountArm}
             UNION ALL
             SELECT x.d, COUNT(x.query_hash) AS c
             FROM (
@@ -738,19 +762,60 @@ public static class DailySummarySql
     /// cuts a day, a hole in the middle and a day the daily has not reached all read the hourly, which gives that day exactly the pairs it gave
     /// before.</para>
     ///
-    /// <para><b>Shape.</b> One range read of the daily over the window gives every held day's pairs at once (the closed days are all one range, so a
-    /// probe per day would scan the daily's chunk once a day, as a first attempt did: 215 ms of a 275 ms month read on a test store). The days that
+    /// <para><b>Shape, every daily but the plain io daily.</b> One range read of the daily over the window gives every held day's pairs at once (the
+    /// closed days are all one range, so the read does not probe the daily once a day). The days that
     /// range holds are the held days, a small list. The day list over the window, with those days taken out, drives one lateral read of the hourly
     /// per remaining day, clamped to the window, with <c>OFFSET 0</c> so the planner keeps the list as it is. <paramref name="boundary"/> (a
     /// day-aligned timestamp literal) keeps the stitched successor half to the days from the stitch boundary on, as its hourly read already was.
     /// The bucket's upper bound is written <c>bucket &lt;= $3 - 1 day</c>, the same test as the bucket plus a day ending inside the window, so the
     /// store's index serves it.</para>
+    ///
+    /// <para><b>Shape, the plain io daily (#11247).</b> The per-day unique-query count (<c>queries_daily_cnt</c>, <see cref="IoDailyCountCte"/>) has three
+    /// arms. A day older than <see cref="QueryStatsIoDailyCount.ReadBoundarySql"/> with a row in <c>collect.query_stats_io_daily_cnt</c> takes that stored
+    /// count and reads nothing from the io daily. The days from the boundary on are one range read of the io daily from <c>GREATEST($2, boundary)</c> to the
+    /// window end, grouped by (bucket, query_hash) and counted per day. An older day with no stored row is probed once, from the day of the server's oldest
+    /// io daily row in the window up to the day before the boundary, so a day before any io daily row costs nothing. The probe's day spine carries
+    /// <c>OFFSET 0</c> so the planner keeps it as a list. <c>queries_daily_days</c> lists the stored days too, so the hourly read skips them. The third
+    /// element of the result is the stored-count member the callers add to the unique-query count. The stitched daily (the interval daily below its
+    /// literal) is not the plain io daily and takes the range read above.</para>
     /// </summary>
-    private static (string Ctes, string Pairs) HeldDailyPairs(string hourlyFrom, string dailyFrom, string? boundary)
+    private static (string Ctes, string Pairs, string? StoredCounts) HeldDailyPairs(string hourlyFrom, string dailyFrom, string? boundary)
     {
         var dayStart = boundary is null ? "$2::timestamp" : $"GREATEST($2::timestamp, {boundary})";
         var bucketBound = boundary is null ? string.Empty : $" AND bucket >= {boundary}";
         var hourlyBound = boundary is null ? string.Empty : $" AND h.bucket >= {boundary}";
+
+        /* #11247: a daily read from the plain io daily takes a day's unique-query count from collect.query_stats_io_daily_cnt when the day is older than
+           the stored-count boundary and has a row there. The newest days are one live range read of the io daily, and an older day with no stored row is one
+           probe of it. queries_daily_days holds the stored days too, so the hourly read below skips them. The stitched daily (the interval daily below its
+           literal) is not the plain io daily and keeps its pair form whole. */
+        if (IsPlainIoDaily(dailyFrom))
+        {
+            var storedCtes = $"""
+            {IoDailyCountCte(dailyFrom, boundary, dailyTier: false)}
+            queries_daily_days AS (
+                SELECT d FROM queries_daily_cnt
+            ),
+
+            """;
+
+            var hourlyPairs = $"""
+                SELECT r.d, r.query_hash
+                        FROM (
+                            SELECT g.d
+                            FROM generate_series(date_trunc('day', {dayStart}), $3::timestamp - INTERVAL '1 microsecond', INTERVAL '1 day') AS g(d)
+                            WHERE NOT EXISTS (SELECT 1 FROM queries_daily_days AS k WHERE k.d = g.d)
+                            OFFSET 0
+                        ) AS p
+                        CROSS JOIN LATERAL (
+                            SELECT DISTINCT p.d AS d, h.query_hash
+                            FROM {hourlyFrom} AS h
+                            WHERE h.server_id = $1 AND h.bucket >= GREATEST(p.d, $2) AND h.bucket < LEAST(p.d + INTERVAL '1 day', $3){hourlyBound}
+                        ) AS r
+                """;
+
+            return (storedCtes, hourlyPairs, "SELECT d, c FROM queries_daily_cnt");
+        }
 
         var ctes = $"""
         /* #8549: the closed days the daily holds, as (day, query_hash) pairs, and the days they cover. See HeldDailyPairs. */
@@ -782,7 +847,70 @@ public static class DailySummarySql
                         ) AS r
                 """;
 
-        return (ctes, pairs);
+        return (ctes, pairs, null);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="dailyFrom"/> is the plain io daily, the one relation whose days read a stored unique-query count (#11247).
+    /// </summary>
+    private static bool IsPlainIoDaily(string dailyFrom)
+        => string.Equals(dailyFrom, $"collect.{TimescaleSupport.QueryStatsIoDailyView}", StringComparison.Ordinal);
+
+    /// <summary>
+    /// The <c>queries_daily_cnt</c> CTE (day, count of distinct query_hash) over the plain io daily (#11247), with the trailing comma. Three arms: the stored
+    /// arm for days older than <see cref="QueryStatsIoDailyCount.ReadBoundarySql"/>, one live range read from <c>GREATEST($2, boundary)</c> to the window end
+    /// grouped by (bucket, query_hash), and a per-day probe of the older days that have no stored row, from the server's first io daily day in the window.
+    /// <paramref name="dailyTier"/> selects the window end: the daily tier counts the days below <c>$3</c>, the hourly tier the days that end inside the window
+    /// (<c>$3 - 1 day</c>). <paramref name="boundary"/> (a day-aligned timestamp literal) keeps the stored arm, the live arm and the probe to the days from it.
+    /// </summary>
+    private static string IoDailyCountCte(string dailyFrom, string? boundary, bool dailyTier)
+    {
+        var readBoundary = QueryStatsIoDailyCount.ReadBoundarySql();
+        var countTable = $"collect.{QueryStatsIoDailyCount.Table}";
+        var dayStart = boundary is null ? "$2::timestamp" : $"GREATEST($2::timestamp, {boundary})";
+        var bucketBound = boundary is null ? string.Empty : $" AND bucket >= {boundary}";
+        var spineBound = boundary is null ? string.Empty : $" AND g.d >= {boundary}";
+        var storedBound = boundary is null ? string.Empty : $" AND c.bucket >= {boundary}";
+        var storedEnd = dailyTier ? "c.bucket < $3" : "c.bucket <= $3 - INTERVAL '1 day'";
+        var liveEnd = dailyTier ? "bucket < $3" : "bucket <= $3 - INTERVAL '1 day'";
+        var spineEnd = dailyTier ? "$3::timestamp - INTERVAL '1 microsecond'" : "$3::timestamp - INTERVAL '1 day'";
+
+        return $"""
+            /* #11247: the days' unique-query counts. Stored for the closed days older than the read boundary, one live range read from the boundary on, and one
+               probe per older day with no stored row, from the server's first io daily day in the window. See HeldDailyPairs. */
+            queries_daily_cnt AS (
+                SELECT c.bucket AS d, c.unique_hashes::bigint AS c
+                FROM {countTable} AS c
+                WHERE c.server_id = $1 AND c.bucket >= $2 AND {storedEnd} AND c.bucket < {readBoundary}{storedBound}
+                UNION ALL
+                SELECT p.d, COUNT(p.query_hash) AS c
+                FROM (
+                    SELECT bucket AS d, query_hash
+                    FROM {dailyFrom}
+                    WHERE server_id = $1 AND bucket >= GREATEST($2, {readBoundary}){bucketBound} AND {liveEnd}
+                    GROUP BY bucket, query_hash
+                ) AS p
+                GROUP BY p.d
+                UNION ALL
+                SELECT s.d, COUNT(p.query_hash) AS c
+                FROM (
+                    SELECT g.d
+                    FROM generate_series(
+                        GREATEST(date_trunc('day', {dayStart}), COALESCE((SELECT date_trunc('day', min(bucket)) FROM {dailyFrom} WHERE server_id = $1 AND bucket >= $2 AND bucket < {readBoundary}{bucketBound}), {readBoundary})),
+                        LEAST({readBoundary} - INTERVAL '1 day', {spineEnd}),
+                        INTERVAL '1 day') AS g(d)
+                    WHERE g.d >= $2{spineBound}
+                      AND NOT EXISTS (SELECT 1 FROM {countTable} AS c WHERE c.server_id = $1 AND c.bucket = g.d)
+                    OFFSET 0
+                ) AS s
+                CROSS JOIN LATERAL (
+                    SELECT DISTINCT d2.query_hash
+                    FROM {dailyFrom} AS d2
+                    WHERE d2.server_id = $1 AND d2.bucket = s.d
+                ) AS p
+                GROUP BY s.d
+            ),
+            """;
     }
 
     /// <summary>
@@ -1037,14 +1165,26 @@ public static class DailySummarySql
 
         /* #8549: the successor half's (day, query_hash) pairs. The legacy half keeps its hourly read: the successor daily is built from the
            successor hourly and the legacy daily from the legacy one, and only the successor's count leaves out a restart row (#8651). */
+        var held = successorDaily is null
+            ? (Ctes: string.Empty, Pairs: string.Empty, StoredCounts: (string?)null)
+            : HeldDailyPairs(successorRelation, successorDaily, boundary);
         var successorPairs = successorDaily is null
             ? $"""
                 SELECT DISTINCT date_trunc('day', bucket) AS d, query_hash
                         FROM {successorFrom}
                         WHERE server_id = $1 AND bucket >= $2 AND bucket < $3 AND bucket >= {boundary}
                 """
-            : HeldDailyPairs(successorRelation, successorDaily, boundary).Pairs;
-        var dailyCtes = successorDaily is null ? string.Empty : HeldDailyPairs(successorRelation, successorDaily, boundary).Ctes;
+            : held.Pairs;
+        var dailyCtes = held.Ctes;
+
+        /* #11247: the plain io daily's stored and live per-day counts (HeldDailyPairs), one more arm beside the pairs' count. */
+        var storedCountArm = held.StoredCounts is null
+            ? string.Empty
+            : $"""
+
+            UNION ALL
+            {held.StoredCounts}
+            """;
 
         /* #11247: the ceiling over the stitched successor is two ordered probes, one per relation. max(bucket) over the UNION ALL subquery does not
            match the planner's ordered min/max path and decompresses every row of the server. GREATEST skips a NULL probe as max skips no rows.
@@ -1105,7 +1245,7 @@ public static class DailySummarySql
             ) AS x
             GROUP BY x.d
             UNION ALL
-            {successorArm}
+            {successorArm}{storedCountArm}
             UNION ALL
             SELECT x.d, COUNT(x.query_hash) AS c
             FROM (

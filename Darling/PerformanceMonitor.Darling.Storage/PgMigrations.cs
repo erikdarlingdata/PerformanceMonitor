@@ -4295,6 +4295,10 @@ END $$;";
         /* V357 (#11213): collect.query_stats_pick_hourly, a continuous aggregate over query_stats (each hash's best text pick and best plan pick per server and hour, as sortable strings), created
            WITH NO DATA where query_stats is a hypertable and nothing elsewhere. The ensure sweep adds its refresh policy and retention. An older build never reads it, so no rollback line. */
         new Migration(PickHourlyRollup.Version, "pick-hourly-rollup", PickHourlyRollup.MigrationSql),
+        /* V358 (#11247): collect.query_stats_io_daily_cnt, a plain table of the stored count of distinct query hashes of each closed io daily day, created empty on every store. The hourly
+           store-maintenance pass fills it. An older build never reads it, so a rollback reads nothing differently. A manual refresh run on the older build can leave a stale count the newer build's
+           verify sweep corrects: docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
+        new Migration(QueryStatsIoDailyCount.Version, "query-stats-io-daily-count", QueryStatsIoDailyCount.MigrationSql),
     };
 
     /// <summary>
