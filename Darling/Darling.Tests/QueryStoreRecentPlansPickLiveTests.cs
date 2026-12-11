@@ -200,6 +200,11 @@ public sealed class QueryStoreRecentPlansPickLiveTests
             return;
         }
 
+        await using (var enable = new NpgsqlCommand(TimescaleSupport.EnableCompressionSql("query_store_stats"), connection))
+        {
+            await enable.ExecuteNonQueryAsync(ct);
+        }
+
         await using var compress = new NpgsqlCommand(
             "SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('query_store_stats'::regclass, older_than => @cut) AS c", connection)
         { CommandTimeout = 600 };
