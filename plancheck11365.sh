@@ -40,10 +40,10 @@ FROM (
 ) AS s
 WHERE s.intervals >= 2
 ORDER BY s.database_name, s.plan_id, s.start_time;
-\o /tmp/plan11365.txt
+\o plan11365.out
 EXPLAIN (ANALYZE, BUFFERS) EXECUTE seed(1, (now() at time zone 'utc') - interval '25 hours', (now() at time zone 'utc') - interval '24 hours');
 EXPLAIN (ANALYZE, BUFFERS) EXECUTE seed(1, (now() at time zone 'utc') - interval '25 hours', (now() at time zone 'utc') - interval '24 hours');
 EXPLAIN (ANALYZE, BUFFERS) EXECUTE seed(1, (now() at time zone 'utc') - interval '25 hours', (now() at time zone 'utc') - interval '24 hours');
 SQL
-grep -E "Execution Time" /tmp/plan11365.txt | sed 's/^/KEEP: /'
-awk '/QUERY PLAN/{n++} n==3' /tmp/plan11365.txt | cut -c1-190 | sed 's/^/KEEP: /'
+grep -E "Execution Time" plan11365.out | sed 's/^/KEEP: /'
+awk '/QUERY PLAN/{n++} n==3' plan11365.out | cut -c1-190 | sed 's/^/KEEP: /'
