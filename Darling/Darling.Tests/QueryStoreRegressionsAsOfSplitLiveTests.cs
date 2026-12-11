@@ -173,7 +173,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         var table = await DarlingQueryStoreRegressionReader.TryGetQueryStoreRegressionsFromTableAsync(
             store.Postgres, ServerId, store.Start, store.AsOf, DatabaseFilter.One(Db), 50, store.BaselineStart, ct);
         /* Null is the gate sending the read to raw, which is what a literal end before applied_through did before #11340. */
-        Assert.NotNull(table);
+        Assert.True(table is not null, DarlingQueryStoreRegressionReader.DebugWhy);
         Assert.Equal(raw.Rows.Select(Describe).ToList(), table.Select(Describe).ToList());
 
         var served = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(

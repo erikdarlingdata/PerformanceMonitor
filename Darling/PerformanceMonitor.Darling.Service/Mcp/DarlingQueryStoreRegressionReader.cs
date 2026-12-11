@@ -374,7 +374,7 @@ internal static class DarlingQueryStoreRegressionReader
     {
         if (!DarlingDataReader.QueryStoreTopMayReadTable(baselineStartUtc, endUtc))
         {
-            System.IO.File.AppendAllText("C:/runner/dbg11340.txt", "DBG mayread false\n"); return null;
+            DebugWhy += ("DBG mayread false\n"); return null;
         }
 
         var gateDecided = false;
@@ -390,7 +390,7 @@ internal static class DarlingQueryStoreRegressionReader
                 splitAtLiteralEnd: true);
             if (!wide.UseTable)
             {
-                System.IO.File.AppendAllText("C:/runner/dbg11340.txt", "DBG gate " + wide + " failed=" + wide.DecisionFailed + "\n");
+                DebugWhy += ("DBG gate " + wide + " failed=" + wide.DecisionFailed + "\n");
                 if (wide.DecisionFailed)
                 {
                     ReadScope.Note(ReadFallback.GateFailed);
@@ -490,9 +490,10 @@ internal static class DarlingQueryStoreRegressionReader
     /// so a store that faults on every call does not write a Warning per call. With no logger the Trace line unscoped
     /// callers have always had is written, and the once flag is left for the first call that has a logger.
     /// </summary>
+    internal static string DebugWhy = "";
     internal static void LogTableFault(ILogger? logger, Exception ex)
     {
-        System.IO.File.AppendAllText("C:/runner/dbg11340.txt", "DBG11340 " + ex.ToString().Replace("\n", " ") + "\n");
+        DebugWhy += ("DBG11340 " + ex.ToString().Replace("\n", " ") + "\n");
         if (logger is null)
         {
             System.Diagnostics.Trace.TraceWarning($"#5809 Query Store regressions table read fell back to raw: {ex.GetType().Name}");
