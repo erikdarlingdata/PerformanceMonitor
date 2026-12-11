@@ -716,7 +716,25 @@ WHERE digest = ANY($1)";
     /// reads them (<c>PgFactCollector.PlanRegressionTableAsOfSql</c>). The rows stored at or before the end are bounded by
     /// <see cref="EndingAtTheWindow"/>, which the caller applies after this. Throws when the statement has no interval table half to split.
     /// </summary>
-    internal static string SplittingAtTheWindow(string sql, bool days)
+    internal static string SplittingAtTheWindow(string sql, bool days) => WithLateLookups(SplitTableHalves(sql, days));
+
+    /// <summary>
+    /// The text and statement-hash lookups of the output rows read the interval table for the latest plan's group. A group whose rows were all
+    /// stored after the end reads as raw's snapshot at the end (the late set), presented as stored at the end, so the bound that ends those
+    /// lookups at the window keeps it.
+    /// </summary>
+    private static string WithLateLookups(string sql)
+    {
+        var late = string.Join(", ", s_regressedLateColumns.Select(c => "l." + c));
+        var table = string.Join(", ", s_regressedLateColumns.Select(c => "q0." + c));
+        return System.Text.RegularExpressions.Regex.Replace(
+            sql,
+            @"FROM query_store_interval_latest AS q(\r?\n\s+WHERE q\.server_id = \$1::integer\r?\n\s+AND   q\.database_name = t\.database_name)",
+            m => "FROM (SELECT " + table + ", q0.server_id, q0.collection_time FROM query_store_interval_latest AS q0 UNION ALL SELECT " + late + ", $1::integer, $4::timestamp FROM late AS l) AS q" + m.Groups[1].Value,
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    }
+
+    private static string SplitTableHalves(string sql, bool days)
     {
         var cols = s_regressedLateColumns;
         var text = sql.Replace("\r\n", "\n", StringComparison.Ordinal);
