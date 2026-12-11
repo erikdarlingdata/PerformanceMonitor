@@ -1012,6 +1012,14 @@ public static class PgTableTuning
         "ALTER TABLE collect.fleet_sweep_server_verdicts SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         "ALTER TABLE collect.procedure_stats_totals SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         "ALTER TABLE collect.collection_log_hourly SET (fillfactor = 80, autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
+        /* #11220: query_store_self_keys is read once per regressions call by an index-only NOT EXISTS over its primary key. Its churn is
+           delete and insert only (the self-key refresh replaces keys, retention removes them), and at the stock scale factors an
+           autovacuum fires days apart on a table this small. In between, the visibility map is mostly unset, so the index-only scan
+           fetches the heap page for most keys, and on a busy store those fetches are a large share of the statement's first run (the
+           figures are in #11220). 0.01 on both scale factors plus a 1000
+           row floor starts a vacuum (dead rows) and an insert vacuum (new rows, which is what sets the map) after about 1% of the table
+           moves, and the table is small enough that the extra passes cost little. */
+        "ALTER TABLE collect.query_store_self_keys SET (autovacuum_vacuum_scale_factor = 0.01, autovacuum_vacuum_insert_scale_factor = 0.01, autovacuum_vacuum_threshold = 1000)",
         /* #3934: the store-metrics latest read (DarlingStoreMetricsReader.StoreMetricsLatestSql) took each
            object's newest row with DISTINCT ON (object_kind, object_name) ... ORDER BY object_kind,
            object_name, metric_time DESC over the WHOLE table — the only index was idx_store_metrics_time
