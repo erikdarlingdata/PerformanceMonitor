@@ -186,7 +186,8 @@ public sealed class QueryStorePersistentPlansTests
         const int plans = 37;
         var tracker = new QueryStorePersistentPlans();
 
-        /* Plan p was first seen p hours back from the newest, so first-seen order is the reverse of plan id order. Each is in six consecutive intervals. */
+        /* Plan p was first seen 20 - (p % 15) hours back, so plans 1, 16 and 31 tie and the first-seen order is not plan id order (ties go to the lower plan id).
+           The assertions compare against the order the tracker reports, not a hand-written one. Each plan is in six consecutive intervals. */
         for (var plan = 1; plan <= plans; plan++)
         {
             for (var i = 0; i < QueryStoreFetchSelection.PersistentMinIntervals; i++)
