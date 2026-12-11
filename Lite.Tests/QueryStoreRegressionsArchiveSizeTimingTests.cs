@@ -123,6 +123,38 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
         report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"archive: {files.Length} query_store_stats files, {files.Sum(f => new FileInfo(f).Length) / 1024 / 1024} MB"));
     }
 
+    /// <summary>
+    /// The seed's plans of one query differ by under 2x, so the plan-regression cost read finds no candidate in it. This adds one more
+    /// archive file (a month part file, which the archive's views and the derived files take like any other) holding 60 queries of two
+    /// plans each: the cheap plan ran five days ago and the plan six times as costly in the last hours. A kept store keeps the file.
+    /// </summary>
+    private async Task EnsureCostRegressionFileAsync(int serverId, StringBuilder report)
+    {
+        var file = Path.Combine(_archiveDir, DateTime.UtcNow.ToString("yyyyMM", CultureInfo.InvariantCulture) + "_query_store_stats_pt001.parquet").Replace('\\', '/');
+        if (File.Exists(file)) return;
+        using (var readLock = _duckDb!.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            var now = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            await ExecuteAsync(connection, $@"INSERT INTO query_store_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
+     first_execution_time, last_execution_time, interval_end_time_utc, runtime_stats_interval_id, query_text, query_hash,
+     execution_count, avg_cpu_time_us, avg_duration_us, avg_logical_io_reads, query_plan_hash, is_forced_plan, force_failure_count)
+SELECT CAST(9000000000000 AS BIGINT) + q * 100 + v * 10 + c, last_exec + to_minutes(1), {serverId}, '{ServerName}', 'Db0', 900001 + q, 900001 + q * 2 + v, 'Regular',
+       date_trunc('hour', last_exec), last_exec, date_trunc('hour', last_exec) + INTERVAL 1 HOUR,
+       CAST(epoch(date_trunc('hour', last_exec)) // 3600 AS BIGINT), 'SELECT 1 /* cost regression ' || q || ' */', '0xCQH' || q,
+       40, CASE WHEN v = 0 THEN 1000 ELSE 6000 END, 2000, 100, '0xCPLAN' || (q * 2 + v), false, 0
+FROM (SELECT q, v, c, CASE WHEN v = 0 THEN TIMESTAMP '{now}' - INTERVAL 5 DAY + to_minutes(c) ELSE TIMESTAMP '{now}' - INTERVAL 3 HOUR - to_minutes(c) END AS last_exec
+      FROM range(0, 60) AS qq(q) CROSS JOIN range(0, 2) AS vv(v) CROSS JOIN range(0, 4) AS cc(c)) s");
+            await ExecuteAsync(connection, $"COPY (SELECT * FROM {LiteTextDimensions.HotSource("query_store_stats")} WHERE query_id > 900000) TO '{file}' ({ParquetCompaction.ArchiveCopyOptions})");
+            await ExecuteAsync(connection, "DELETE FROM query_store_stats WHERE query_id > 900000");
+        }
+
+        await _duckDb.CreateArchiveViewsAsync();
+        report.AppendLine("seed: added the cost regression file " + Path.GetFileName(file));
+    }
+
     private const int PlanPool = 15_000;
 
     private static async Task ExecuteAsync(DuckDBConnection connection, string sql)
@@ -324,6 +356,7 @@ FROM ({source}) s";
         serverManager.AddServer(server);
         var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
         await SeedArchiveAsync(serverId, EnvInt("PM_QS_DAYS", 10), EnvInt("PM_QS_ROWS", 3000), report);
+        await EnsureCostRegressionFileAsync(serverId, report);
         var service = new LocalDataService(_duckDb!);
         const int hoursBack = 168;
 
