@@ -144,7 +144,33 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         ("dbC", 3, 321),    /* nothing in the slice, the plan is in the compressed history only */
         ("dbC", 4, 334),    /* a tie on last_execution_time between the slice and the older chunk: the higher plan_id (the slice's) wins */
         ("dbC", 5, 342),    /* the same tie with the higher plan_id in the older chunk */
+        /* #11220: the inline plan text. Mapped and unmapped groups, with and without text, so the batched text read must name each one. */
+        ("dbD", 1, 401),    /* mapped: the map's plan answers, and the inline text on its snapshot is ignored */
+        ("dbD", 2, 411),    /* unmapped, no snapshot holds text: the inline text is null */
+        ("dbD", 3, 421),    /* unmapped, text on two compressed snapshots and none on the newest: the newest snapshot holding text wins */
+        ("dbD", 4, 432),    /* unmapped without text, while the group's older plan 431 holds text: another plan's text must not leak in */
+        ("dbD", 5, 441),    /* unmapped, text on the uncompressed snapshot only */
+        /* #11333: unmapped plans with text before and after a bound at end - 20 h (the second test), the newest snapshot of each holding none */
+        ("dbF", 1, 601),
+        ("dbF", 2, 611),
+        ("dbE", 1, 501), ("dbE", 2, 502), ("dbE", 3, 503), ("dbE", 4, 504), ("dbE", 5, 505), ("dbE", 6, 506), ("dbE", 7, 507),
+                            /* unmapped without text in compressed history: the measured shape, where the per-group read found nothing for every group */
     ];
+
+    /// <summary>The inline text the pick must return for a plan: the planted text of the group's newest snapshot holding any, else empty.</summary>
+    private static string ExpectedText(long plan) => plan switch
+    {
+        42 or 401 or 411 or 432 => "",
+        421 => "new-421",
+        >= 501 and <= 507 => "",
+        _ => "plan-text-" + plan,
+    };
+
+    /// <summary>The plan XML the pick must return for a plan: only the mapped plan 401 has a dimension row.</summary>
+    private static string ExpectedXml(long plan) => plan == 401 ? Plan401Xml : "";
+
+    private const string Plan401Xml = "<ShowPlanXML id=\"401\"/>";
+    private const string DefaultText = "\0default";
 
     [Fact]
     public async Task TheShippedPick_IsTheOldPick_ForEveryGroup()
@@ -154,38 +180,146 @@ public sealed class QueryStoreRecentPlansPickLiveTests
 
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
-        var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
         var end = LiveClock.AnchoredEnd();
         var start = end.AddHours(-168);
+        await using var connection = await OpenSeededAsync(scratch, start, end, ct);
 
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, null, ct);
-        if (scratch.TimescaleEnabled)
-        {
-            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
-        /* The service's own order: the tuning list creates idx_query_store_stats_server_db_query_plan_time, the index the pair filter reads. */
-        await PgTableTuning.ApplyAsync(connection, null, ct);
-        await SeedAsync(connection, start, end, ct);
-        await CompressOlderChunksAsync(connection, scratch.TimescaleEnabled, end, ct);
+        /* #11333: the bound sits at the window end, so every seeded text row is before it and the shipped read answers as the old one. */
+        await SetInlineTextBoundAsync(connection, end, ct);
 
         var databases = Groups.Select(g => g.Database).Append("dbA").ToArray();
         var queries = Groups.Select(g => g.QueryId).Append(1L).ToArray();
 
-        var shipped = await RunAsync(connection, DarlingStoredPlanReader.QueryStoreRecentPlansSql, databases, queries, start, end, ct);
+        var bound = await ReadBoundAsync(scratch, ct);
+        Assert.True(bound is { } at && Math.Abs((at - end.AddHours(1)).TotalMilliseconds) < 1, "the bound is the stamp plus one hour");
+        var shipped = await RunAsync(connection, DarlingStoredPlanReader.QueryStoreRecentPlansSql, databases, queries, start, end, ct, shipped: true, inlineTextBound: bound);
         var before = await RunAsync(connection, OldRecentPlansSql, databases, queries, start, end, ct);
         var withFilters = await RunAsync(connection, FiltersOnlyRecentPlansSql, databases, queries, start, end, ct);
 
         var expected = Groups.Where(g => g.Plan is not null)
-            .Select(g => $"{g.Database}|{g.QueryId}|{g.Plan}|{(g.Plan == 42 ? "" : "plan-text-" + g.Plan)}")
+            .Select(g => $"{g.Database}|{g.QueryId}|{g.Plan}|{ExpectedText(g.Plan!.Value)}|{ExpectedXml(g.Plan.Value)}")
             .OrderBy(x => x, StringComparer.Ordinal).ToList();
         Assert.Equal(expected, before);
         Assert.Equal(before, withFilters);
         Assert.Equal(before, shipped);
+    }
+
+    /// <summary>
+    /// #11333: the inline text read stops at the stamp of the rung that first ran with the plan map, plus an hour. A row collected before
+    /// the bound still answers (dbF 2, an older snapshot of an unmapped plan). A row collected after it does not (dbF 1). Such a row cannot
+    /// exist in a store, because no build that applied the rung writes inline text, so the second half pins the bound, not a field shape.
+    /// The picks (plan and XML) do not depend on the bound.
+    /// </summary>
+    [Fact]
+    public async Task TheInlineTextRead_StopsAtTheRungsStamp()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var end = LiveClock.AnchoredEnd();
+        var start = end.AddHours(-168);
+        await using var connection = await OpenSeededAsync(scratch, start, end, ct);
+
+        /* The stamp is end - 21 h, so the bound is end - 20 h: dbF 2's text (end - 50 h) is before it, dbF 1's (end - 10 h) after it. */
+        await SetInlineTextBoundAsync(connection, end.AddHours(-21), ct);
+
+        var databases = Groups.Select(g => g.Database).Append("dbA").ToArray();
+        var queries = Groups.Select(g => g.QueryId).Append(1L).ToArray();
+        var shipped = await RunAsync(
+            connection, DarlingStoredPlanReader.QueryStoreRecentPlansSql, databases, queries, start, end, ct, shipped: true, inlineTextBound: await ReadBoundAsync(scratch, ct));
+        var before = await RunAsync(connection, OldRecentPlansSql, databases, queries, start, end, ct);
+
+        Assert.Contains("dbF|2|611|plan-text-611|", shipped);
+        Assert.Contains("dbF|1|601||", shipped);
+        Assert.Equal(before.Select(Picked).ToList(), shipped.Select(Picked).ToList());
+
+        static string Picked(string row)
+        {
+            var cells = row.Split('|');
+            return $"{cells[0]}|{cells[1]}|{cells[2]}|{cells[4]}";
+        }
+    }
+
+    /// <summary>
+    /// #11333: a store with no stamp for the rung has NO bound, never a bound that drops every row. The read answers as the unbounded one,
+    /// including the row after where a stamp would have cut it.
+    /// </summary>
+    [Fact]
+    public async Task TheInlineTextRead_WithNoStampForTheRung_HasNoBound()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var end = LiveClock.AnchoredEnd();
+        var start = end.AddHours(-168);
+        await using var connection = await OpenSeededAsync(scratch, start, end, ct);
+
+        await using (var delete = new NpgsqlCommand("DELETE FROM darling_schema_version WHERE version = $1", connection))
+        {
+            delete.Parameters.Add(new NpgsqlParameter<int> { TypedValue = DarlingStoredPlanReader.InlineTextLastRung });
+            Assert.Equal(1, await delete.ExecuteNonQueryAsync(ct));
+        }
+
+        var bound = await ReadBoundAsync(scratch, ct);
+        Assert.Null(bound);
+
+        var databases = Groups.Select(g => g.Database).Append("dbA").ToArray();
+        var queries = Groups.Select(g => g.QueryId).Append(1L).ToArray();
+        var shipped = await RunAsync(connection, DarlingStoredPlanReader.QueryStoreRecentPlansSql, databases, queries, start, end, ct, shipped: true, inlineTextBound: bound);
+        var before = await RunAsync(connection, OldRecentPlansSql, databases, queries, start, end, ct);
+
+        Assert.Contains("dbF|1|601|plan-text-601|", shipped);
+        Assert.Equal(before, shipped);
+    }
+
+    /// <summary>The bound the product reads before the statement, through its own reader on a data source over the scratch store.</summary>
+    private static async Task<DateTime?> ReadBoundAsync(ScratchPostgres scratch, CancellationToken ct)
+    {
+        var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
+        await using var dataSource = NpgsqlDataSource.Create(connectionString);
+        return await DarlingStoredPlanReader.ReadInlineTextBoundAsync(dataSource, ct);
+    }
+
+    /// <summary>Opens a connection on the scratch store, migrates and tunes it as the service does, seeds it and compresses the older chunks.</summary>
+    private static async Task<NpgsqlConnection> OpenSeededAsync(ScratchPostgres scratch, DateTime start, DateTime end, CancellationToken ct)
+    {
+        var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
+        var connection = new NpgsqlConnection(connectionString);
+        try
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, null, ct);
+            if (scratch.TimescaleEnabled)
+            {
+                await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+                await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
+                await stop.ExecuteNonQueryAsync(ct);
+            }
+
+            /* The service's own order: the tuning list creates idx_query_store_stats_server_db_query_plan_time, the index the pair filter reads. */
+            await PgTableTuning.ApplyAsync(connection, null, ct);
+            await SeedAsync(connection, start, end, ct);
+            await CompressOlderChunksAsync(connection, scratch.TimescaleEnabled, end, ct);
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>#11333: stamps the rung the inline text read bounds on. The scratch store applied it when it was built, long before the seeded window.</summary>
+    private static async Task SetInlineTextBoundAsync(NpgsqlConnection connection, DateTime appliedAt, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("UPDATE darling_schema_version SET applied_at = $1 WHERE version = $2", connection);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(appliedAt, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = DarlingStoredPlanReader.InlineTextLastRung });
+        Assert.Equal(1, await command.ExecuteNonQueryAsync(ct));
     }
 
     /// <summary>
@@ -218,7 +352,8 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         StringComparison.Ordinal);
 
     private static async Task<List<string>> RunAsync(
-        NpgsqlConnection connection, string sql, string[] databases, long[] queries, DateTime start, DateTime end, CancellationToken ct)
+        NpgsqlConnection connection, string sql, string[] databases, long[] queries, DateTime start, DateTime end, CancellationToken ct,
+        bool shipped = false, DateTime? inlineTextBound = null)
     {
         NpgsqlCommand Command(string text)
         {
@@ -228,6 +363,16 @@ public sealed class QueryStoreRecentPlansPickLiveTests
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = queries });
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
+            if (shipped)
+            {
+                /* #11333: the shipped statement's $6, the bound the product read before it (null: no bound). */
+                command.Parameters.Add(new NpgsqlParameter
+                {
+                    NpgsqlDbType = NpgsqlDbType.Timestamp,
+                    Value = inlineTextBound is { } b ? DateTime.SpecifyKind(b, DateTimeKind.Unspecified) : (object)DBNull.Value,
+                });
+            }
+
             return command;
         }
 
@@ -237,7 +382,7 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         {
             while (await reader.ReadAsync(ct))
             {
-                rows.Add($"{reader.GetString(0)}|{reader.GetInt64(1)}|{reader.GetInt64(2)}|{(reader.IsDBNull(5) ? "" : reader.GetString(5))}");
+                rows.Add($"{reader.GetString(0)}|{reader.GetInt64(1)}|{reader.GetInt64(2)}|{(reader.IsDBNull(5) ? "" : reader.GetString(5))}|{(reader.IsDBNull(3) ? "" : reader.GetString(3))}");
             }
         }
 
@@ -265,8 +410,10 @@ public sealed class QueryStoreRecentPlansPickLiveTests
               VALUES (@a, 'recent-plans-a', 'recent-plans-a', TRUE, 16, @t, @t), (@b, 'recent-plans-b', 'recent-plans-b', TRUE, 16, @t, @t)",
             ("a", ServerId), ("b", OtherServerId), ("t", U(end)));
 
-        var raw = new List<(int Server, string Db, long Q, long? P, DateTime Collected, DateTime Last)>();
-        void Row(string db, long q, long? p, DateTime collected, DateTime last, int server = ServerId) => raw.Add((server, db, q, p, collected, last));
+        var raw = new List<(int Server, string Db, long Q, long? P, DateTime Collected, DateTime Last, string? Text)>();
+        /* The inline text defaults to 'plan-text-<plan_id>' (null for a NULL plan); pass null for a snapshot that carries none. */
+        void Row(string db, long q, long? p, DateTime collected, DateTime last, int server = ServerId, string? text = DefaultText)
+            => raw.Add((server, db, q, p, collected, last, text == DefaultText ? (p is null ? null : "plan-text-" + p) : text));
 
         Row("dbA", 1, 11, end.AddHours(-30), end.AddHours(-30));
         Row("dbA", 1, 12, end.AddHours(-2), end.AddHours(-2));
@@ -292,10 +439,29 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         Row("dbC", 5, 341, end.AddHours(-2), end.AddHours(-25.5));
         Row("dbC", 5, 342, end.AddHours(-25), end.AddHours(-25.5));
 
+        /* #11220: the inline text of groups with and without a map row. The older snapshots sit in compressed chunks. */
+        Row("dbD", 1, 401, end.AddHours(-3), end.AddHours(-3));
+        Row("dbD", 2, 411, end.AddHours(-3), end.AddHours(-3), text: null);
+        Row("dbD", 2, 411, end.AddHours(-70), end.AddHours(-70), text: null);
+        Row("dbD", 3, 421, end.AddHours(-100), end.AddHours(-100), text: "old-421");
+        Row("dbD", 3, 421, end.AddHours(-60), end.AddHours(-60), text: "new-421");
+        Row("dbD", 3, 421, end.AddHours(-3), end.AddHours(-3), text: null);
+        Row("dbD", 4, 431, end.AddHours(-50), end.AddHours(-50));
+        Row("dbD", 4, 432, end.AddHours(-2), end.AddHours(-2), text: null);
+        Row("dbD", 5, 441, end.AddHours(-1), end.AddHours(-1));
+        Row("dbF", 1, 601, end.AddHours(-10), end.AddHours(-10));
+        Row("dbF", 1, 601, end.AddHours(-2), end.AddHours(-2), text: null);
+        Row("dbF", 2, 611, end.AddHours(-50), end.AddHours(-50));
+        Row("dbF", 2, 611, end.AddHours(-3), end.AddHours(-3), text: null);
+        for (var q = 1; q <= 7; q++)
+        {
+            Row("dbE", q, 500 + q, end.AddHours(-80), end.AddHours(-80), text: null);
+        }
+
         await using (var insert = new NpgsqlCommand(
             @"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, query_hash, query_plan_hash, query_text, query_plan_text, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time)
-              SELECT 700000000 + t.n, t.at, t.s, 'recent-plans', t.db, t.q, t.p, '0xQ' || t.q, '0xP' || coalesce(t.p, 0), 'SELECT 1', CASE WHEN t.p IS NULL THEN NULL ELSE 'plan-text-' || t.p END, 10, 1000, 800, t.lt
-              FROM unnest($1::timestamp[], $2::int[], $3::text[], $4::bigint[], $5::bigint[], $6::timestamp[]) WITH ORDINALITY AS t(at, s, db, q, p, lt, n)", connection))
+              SELECT 700000000 + t.n, t.at, t.s, 'recent-plans', t.db, t.q, t.p, '0xQ' || t.q, '0xP' || coalesce(t.p, 0), 'SELECT 1', t.txt, 10, 1000, 800, t.lt
+              FROM unnest($1::timestamp[], $2::int[], $3::text[], $4::bigint[], $5::bigint[], $6::timestamp[], $7::text[]) WITH ORDINALITY AS t(at, s, db, q, p, lt, txt, n)", connection))
         {
             insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = raw.Select(r => U(r.Collected)).ToArray() });
             insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = raw.Select(r => r.Server).ToArray() });
@@ -303,7 +469,27 @@ public sealed class QueryStoreRecentPlansPickLiveTests
             insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = raw.Select(r => r.Q).ToArray() });
             insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = raw.Select(r => r.P).ToArray() });
             insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = raw.Select(r => U(r.Last)).ToArray() });
+            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = raw.Select(r => r.Text).ToArray() });
             await insert.ExecuteNonQueryAsync(ct);
+        }
+
+        /* The map and dimension rows of the mapped plan (dbD 1, plan 401) only: every other plan has no map row, the shape of an older store. */
+        var digest = PayloadDimensions.Digest(Plan401Xml);
+        await using (var dim = new NpgsqlCommand("INSERT INTO query_plan_dim (digest, query_plan_xml, last_seen) VALUES ($1, $2, $3)", connection))
+        {
+            dim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = digest });
+            dim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = Plan401Xml });
+            dim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = U(end) });
+            await dim.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var map = new NpgsqlCommand(
+            "INSERT INTO collect.query_store_plan_map (server_id, database_name, plan_id, digest, plan_hash, last_seen) VALUES ($1, 'dbD', 401, $2, '0x401', $3)", connection))
+        {
+            map.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
+            map.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = digest });
+            map.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = U(end) });
+            await map.ExecuteNonQueryAsync(ct);
         }
 
         /* The noise: other queries of the same server across the whole window, the rows the old statement read and threw away. */

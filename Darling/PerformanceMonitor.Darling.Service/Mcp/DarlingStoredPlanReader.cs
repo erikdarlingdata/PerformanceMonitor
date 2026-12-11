@@ -326,6 +326,39 @@ internal static class DarlingStoredPlanReader
     public const string RecentSliceClockSlackSql = "interval '1 hour'";
 
     /// <summary>
+    /// #11333: the first store migration a build containing #2210 applies (the Query Store plan map, V72, merged 2026-08-14 in 53878d000).
+    /// #2210 moved plan XML out of <c>query_store_stats.query_plan_text</c>, so a snapshot collected by a build that applied this rung
+    /// carries no inline text. The inline text read stops at this rung's <c>darling_schema_version.applied_at</c> plus
+    /// <see cref="RecentSliceClockSlackSql"/>: a build that applies the rung already contains #2210, so the stamp is never before the
+    /// time the store stopped receiving inline text, and a store installed later has no inline row at all.
+    /// <para>Every rung writes its own <c>darling_schema_version</c> row, with the time it was applied, in the rung's own transaction
+    /// (<c>PgMigrations.MigrateAsync</c>, the <c>INSERT INTO darling_schema_version</c> after <c>apply.ExecuteNonQueryAsync</c>). There is no
+    /// baseline script that stamps rungs it did not apply, so a store built fresh has a real <c>applied_at</c> for this rung too (its install
+    /// time). When the row is missing anyway, <see cref="InlineTextBoundSql"/> answers no row and the read runs with NO bound, as it did before.</para>
+    /// <para>No guard stops an older build from running against a newer store: <c>PgMigrations.WarnIfStoreNewerThanBuild</c> (#5773) only logs
+    /// a warning, because refusing would break the documented rollback. So a rollback to a build older than this rung could write inline
+    /// text again after the stamp, and the bound would not read it. The plan map rows such a build never writes make that text the only
+    /// copy of its plans, so rolling back past this rung loses those plans from this read.</para>
+    /// </summary>
+    public const int InlineTextLastRung = 72;
+
+    /// <summary>
+    /// #11333: the upper bound of the <c>inline_text</c> read, read once before the statement and passed as its $6: the stamp of
+    /// <see cref="InlineTextLastRung"/> plus <see cref="RecentSliceClockSlackSql"/> (the store's clock against the collectors'). Both columns are
+    /// naive UTC <c>timestamp</c>. No row means no bound.
+    /// </summary>
+    public static readonly string InlineTextBoundSql =
+        $"SELECT applied_at + {RecentSliceClockSlackSql} FROM darling_schema_version WHERE version = {InlineTextLastRung}";
+
+    /// <summary>#11333: the bound <see cref="InlineTextBoundSql"/> reads, or null when this store has no stamp for the rung (no bound).</summary>
+    public static async Task<DateTime?> ReadInlineTextBoundAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand(InlineTextBoundSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime at ? at : null;
+    }
+
+    /// <summary>
     /// #10842: the plan each of a page of (database, query_id) groups ran under LAST in the recent window, with its stored text, in ONE
     /// statement (get_query_store_regressions reads this for every row it returns, so a read per row would grow with the page). The
     /// recent plan of a group is the plan_id of its newest <c>last_execution_time</c> at or after the window start, among snapshots
@@ -349,6 +382,14 @@ internal static class DarlingStoredPlanReader
     /// be null, which reads as "the plan has no parameter list". The interval pick keeps the read's own first/last execution bounds
     /// (<see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> before the start, <see cref="QueryStoreIntervalWide.FirstExecUpperSlackSql"/>
     /// after the end) so it stays on the table's first_execution_time index.
+    /// The inline text of the groups with no map row is ONE set-based read (#11220), not a subquery per group: a correlated
+    /// lookup walked every compressed chunk once per unmapped group and found nothing for most of them. The <c>inline_text</c> read joins
+    /// the unmapped groups to the window's snapshots on (database, query_id, plan_id), carries the same two <c>= ANY</c> filters as the
+    /// pick, and takes the newest snapshot holding text for each plan. An EXISTS gate on the unmapped groups means a page whose groups all
+    /// have a map row reads no snapshot. A mapped group's <c>inline_plan_text</c> stays NULL, as before.
+    /// The <c>inline_text</c> read is also bounded above by $6 (#11333), the stamp of <see cref="InlineTextLastRung"/> read by
+    /// <see cref="ReadInlineTextBoundAsync"/>: no snapshot collected after the store began running a build with the plan map carries inline
+    /// text, so a bound before the window start reads no snapshot at all. NULL ($6 of a store with no stamp for that rung) means no bound.
     /// The interval pick is gated on an uncorrelated EXISTS (some wanted group has no raw row), so PostgreSQL evaluates it once as a
     /// one-time filter and the default path, where raw answers every group, never reads the interval table (#10861 item B).
     /// </para>
@@ -455,6 +496,38 @@ internal static class DarlingStoredPlanReader
             SELECT database_name, query_id, plan_id FROM picked_raw
             UNION ALL
             SELECT database_name, query_id, plan_id FROM picked_interval
+        ),
+        unmapped AS
+        (
+            SELECT p.database_name, p.query_id, p.plan_id
+            FROM picked AS p
+            WHERE NOT EXISTS
+                  (
+                      SELECT 1
+                      FROM collect.query_store_plan_map AS m2
+                      WHERE m2.server_id = $1
+                      AND   m2.database_name = p.database_name
+                      AND   m2.plan_id = p.plan_id
+                  )
+        ),
+        inline_text AS
+        (
+            SELECT DISTINCT ON (t.database_name, t.query_id, t.plan_id)
+                t.database_name, t.query_id, t.plan_id, t.query_plan_text
+            FROM query_store_stats AS t
+            JOIN unmapped AS u
+              ON  u.database_name = t.database_name
+              AND u.query_id = t.query_id
+              AND u.plan_id = t.plan_id
+            WHERE t.server_id = $1
+            AND   t.collection_time >= $4
+            AND   t.collection_time <= $5
+            AND   t.collection_time <= COALESCE($6::timestamp, 'infinity'::timestamp)
+            AND   t.query_plan_text IS NOT NULL
+            AND   t.query_id = ANY($3::bigint[])
+            AND   t.database_name = ANY($2::text[])
+            AND   EXISTS (SELECT 1 FROM unmapped)
+            ORDER BY t.database_name, t.query_id, t.plan_id, t.collection_time DESC
         )
         SELECT
             p.database_name,
@@ -462,20 +535,7 @@ internal static class DarlingStoredPlanReader
             p.plan_id,
             d.query_plan_xml,
             d.query_plan_gz,
-            CASE WHEN m.plan_id IS NULL THEN
-            (
-                SELECT t.query_plan_text
-                FROM query_store_stats AS t
-                WHERE t.server_id = $1
-                AND   t.database_name = p.database_name
-                AND   t.query_id = p.query_id
-                AND   t.plan_id = p.plan_id
-                AND   t.collection_time >= $4
-                AND   t.collection_time <= $5
-                AND   t.query_plan_text IS NOT NULL
-                ORDER BY t.collection_time DESC
-                LIMIT 1
-            ) END AS inline_plan_text
+            it.query_plan_text AS inline_plan_text
         FROM picked AS p
         LEFT JOIN collect.query_store_plan_map AS m
           ON  m.server_id = $1
@@ -483,6 +543,10 @@ internal static class DarlingStoredPlanReader
           AND m.plan_id = p.plan_id
         LEFT JOIN query_plan_dim AS d
           ON d.digest = m.digest
+        LEFT JOIN inline_text AS it
+          ON  it.database_name = p.database_name
+          AND it.query_id = p.query_id
+          AND it.plan_id = p.plan_id
         """;
 
     /// <summary>
@@ -863,6 +927,7 @@ internal static class DarlingStoredPlanReader
             return found;
         }
 
+        var inlineTextBound = await ReadInlineTextBoundAsync(postgres, cancellationToken);
         await using var command = postgres.CreateCommand(QueryStoreRecentPlansSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
@@ -870,6 +935,7 @@ internal static class DarlingStoredPlanReader
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = groups.Select(g => g.QueryId).ToArray() });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = inlineTextBound is { } b ? DateTime.SpecifyKind(b, DateTimeKind.Unspecified) : (object)DBNull.Value });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
