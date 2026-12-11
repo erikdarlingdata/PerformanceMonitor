@@ -164,16 +164,10 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         var rawRow = Assert.Single(raw.Rows);
         Assert.Equal(24, rawRow.RecentExecCount);
 
-        await using (var dbg = await store.Postgres.OpenConnectionAsync(ct))
-        {
-            var gate = await QueryStoreIntervalWide.ResolveReadAsync(dbg, ServerId, store.BaselineStart, store.AsOf, store.AsOf, DarlingDataReader.QueryStoreTopMinWindow, 60, null, QueryStoreIntervalWide.LegacyRows.Allow, ct, splitAtLiteralEnd: true);
-            Assert.True(gate.UseTable && gate.SplitAtEnd, $"gate {gate} may={DarlingDataReader.QueryStoreTopMayReadTable(store.BaselineStart, store.AsOf)}");
-        }
-
         var table = await DarlingQueryStoreRegressionReader.TryGetQueryStoreRegressionsFromTableAsync(
             store.Postgres, ServerId, store.Start, store.AsOf, DatabaseFilter.One(Db), 50, store.BaselineStart, ct);
         /* Null is the gate sending the read to raw, which is what a literal end before applied_through did before #11340. */
-        Assert.True(table is not null, DarlingQueryStoreRegressionReader.DebugWhy);
+        Assert.NotNull(table);
         Assert.Equal(raw.Rows.Select(Describe).ToList(), table.Select(Describe).ToList());
 
         var served = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(

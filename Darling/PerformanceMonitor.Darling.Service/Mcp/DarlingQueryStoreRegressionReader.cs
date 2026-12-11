@@ -374,7 +374,7 @@ internal static class DarlingQueryStoreRegressionReader
     {
         if (!DarlingDataReader.QueryStoreTopMayReadTable(baselineStartUtc, endUtc))
         {
-            DebugWhy += ("DBG mayread false\n"); return null;
+            return null;
         }
 
         var gateDecided = false;
@@ -390,7 +390,6 @@ internal static class DarlingQueryStoreRegressionReader
                 splitAtLiteralEnd: true);
             if (!wide.UseTable)
             {
-                DebugWhy += ("DBG gate " + wide + " failed=" + wide.DecisionFailed + "\n");
                 if (wide.DecisionFailed)
                 {
                     ReadScope.Note(ReadFallback.GateFailed);
@@ -433,6 +432,8 @@ internal static class DarlingQueryStoreRegressionReader
                run day's midnight, so that day's rows are not read only to be dropped. */
             plan = QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, edgeMargin);
 
+            /* #11340: counted before the read's own reader opens: one command at a time on the connection. */
+            var afterEnd = wide.SplitAtEnd ? await CountAsOfAfterEndAsync(connection, transaction, serverId, endUtc, spans.RegularStart, databases, cancellationToken) : 0;
             await using (var workMem = new NpgsqlCommand(TableReadWorkMemSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
             {
                 await workMem.ExecuteNonQueryAsync(cancellationToken);
@@ -443,7 +444,6 @@ internal static class DarlingQueryStoreRegressionReader
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             var rows = await ReadRowsAsync(reader, cancellationToken);
             ReadScope.NoteSource(ReadScope.SourceIntervalTable);
-            var afterEnd = wide.SplitAtEnd ? await CountAsOfAfterEndAsync(connection, transaction, serverId, endUtc, spans.RegularStart, databases, cancellationToken) : 0;
             var clamp = DateTime.SpecifyKind(wide.ClampedStart, DateTimeKind.Unspecified);
             var belowRawFloor = spans.RegularStart < clamp || spans.FailureStart < clamp;
             return new RegressionRead(rows, ReadScope.SourceIntervalTable, new RegressionSpans(
@@ -490,10 +490,8 @@ internal static class DarlingQueryStoreRegressionReader
     /// so a store that faults on every call does not write a Warning per call. With no logger the Trace line unscoped
     /// callers have always had is written, and the once flag is left for the first call that has a logger.
     /// </summary>
-    internal static string DebugWhy = "";
     internal static void LogTableFault(ILogger? logger, Exception ex)
     {
-        DebugWhy += ("DBG11340 " + ex.ToString().Replace("\n", " ") + "\n");
         if (logger is null)
         {
             System.Diagnostics.Trace.TraceWarning($"#5809 Query Store regressions table read fell back to raw: {ex.GetType().Name}");
