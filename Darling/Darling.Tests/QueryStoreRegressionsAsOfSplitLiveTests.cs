@@ -41,7 +41,16 @@ public sealed class QueryStoreRegressionsAsOfSplitLiveTests
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private sealed record Store(ScratchPostgres Scratch, NpgsqlConnection Connection, NpgsqlDataSource Postgres, DateTime Start, DateTime BaselineStart, DateTime End, DateTime AsOf);
+    /// <summary>The seeded store. Disposing it drops the scratch database (the handle shape the scratch database disposal check reads).</summary>
+    private sealed record Store(ScratchPostgres Scratch, NpgsqlConnection Connection, NpgsqlDataSource Postgres, DateTime Start, DateTime BaselineStart, DateTime End, DateTime AsOf) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            await Postgres.DisposeAsync();
+            await Connection.DisposeAsync();
+            await Scratch.DisposeAsync();
+        }
+    }
 
     private static async Task<Store> SeedAsync(string baseCs, CancellationToken ct, bool regularFromLatest = false)
     {
@@ -143,13 +152,6 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         return new Store(scratch, connection, postgres, start, baselineStart, end, asOf);
     }
 
-    private static async Task DisposeAsync(Store store)
-    {
-        await store.Postgres.DisposeAsync();
-        await store.Connection.DisposeAsync();
-        await store.Scratch.DisposeAsync();
-    }
-
     private static string Describe(DarlingQueryStoreRegressionReader.RegressionRow r) => string.Join("|",
         r.DatabaseName, r.QueryId, Math.Round(r.BaselineDurationMs, 6), Math.Round(r.RecentDurationMs, 6), Math.Round(r.BaselineCpuMs, 6),
         Math.Round(r.RecentCpuMs, 6), Math.Round(r.AdditionalDurationMs, 6),
@@ -173,8 +175,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11340 live tests.");
         var ct = TestContext.Current.CancellationToken;
-        var store = await SeedAsync(baseCs!, ct, regularFromLatest);
-        await using var _ = new AsyncDisposeAction(() => DisposeAsync(store));
+        await using var store = await SeedAsync(baseCs!, ct, regularFromLatest);
 
         /* The raw read of that end, where raw holds the whole window: the answer an as-of read must give. */
         var raw = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
@@ -207,8 +208,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11340 live tests.");
         var ct = TestContext.Current.CancellationToken;
-        var store = await SeedAsync(baseCs!, ct);
-        await using var _ = new AsyncDisposeAction(() => DisposeAsync(store));
+        await using var store = await SeedAsync(baseCs!, ct);
 
         /* Raw drops whole chunks from the oldest: here every snapshot collected up to the end is gone, and the one collected after it stays. */
         await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(store.Connection,
@@ -285,11 +285,5 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         var cost = Assert.Single(split.GetProperty("regressions").EnumerateArray(), r => r.GetProperty("query_id").GetInt64() == QueryStoreRegressionsPerArmStartLiveTests.CostQuery);
         Assert.Equal("cost", cost.GetProperty("regression_reason").GetString());
         Assert.InRange(cost.GetProperty("baseline_cpu_ms").GetDouble(), 0.99, 1.01);
-    }
-
-    /// <summary>Runs an async action when disposed, so a test's store is dropped on every exit.</summary>
-    private sealed class AsyncDisposeAction(Func<Task> action) : IAsyncDisposable
-    {
-        public async ValueTask DisposeAsync() => await action();
     }
 }
