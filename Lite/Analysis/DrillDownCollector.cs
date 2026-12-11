@@ -54,8 +54,14 @@ public partial class DrillDownCollector
     /// </summary>
     public async Task EnrichFindingsAsync(List<AnalysisFinding> findings, AnalysisContext context)
     {
+        /* #11246: each enricher call is timed under its own name and the result it served, so a slow drill-down names what it
+           spent the time on (Debug per call, one Information line naming the three slowest when the phase passes 2 s). */
+        var timer = new DrillDownPassTimer(context.ServerName, context.ServerId);
+
         foreach (var finding in findings)
         {
+            Task Time(string enricher, Func<Task> enrich) => timer.RunAsync($"{enricher} [{finding.RootFactKey}]", enrich);
+
             /* #2443: between findings is the natural abandon point — the per-finding catch below
                deliberately does NOT swallow an abandonment, so this throw (and any residue from a
                drill-down mid-read) unwinds the pass to the service's single Information line. */
@@ -76,7 +82,7 @@ public partial class DrillDownCollector
                    0.5 display gate. (Lite is advise/copy-paste only — no Apply — but still
                    needs the config drill-down to render the recommendation.) */
                 if (pathKeys.Contains("DB_CONFIG"))
-                    await CollectConfigIssues(finding, context);
+                    await Time("CollectConfigIssues", () => CollectConfigIssues(finding, context));
 
                 /* WS3: the percent-autogrowth drill-down is a single cheap config-table read
                    and is required to render the copy-paste MODIFY FILE fix for a
@@ -84,19 +90,19 @@ public partial class DrillDownCollector
                    regardless of the 0.5 display gate, like the config drill-down above. (Lite
                    is advise/copy-paste only — the fix lives in this drill-down, not an Apply.) */
                 if (pathKeys.Contains("FILE_AUTOGROWTH_PERCENT"))
-                    await CollectAutogrowthPercentFiles(finding, context);
+                    await Time("CollectAutogrowthPercentFiles", () => CollectAutogrowthPercentFiles(finding, context));
 
                 /* #8883: the tempdb file list is one cheap read of the newest collection and renders the TEMPDB_FILE_SETUP
                    finding, which scores 0.3 (advisory). Collect it regardless of the 0.5 display gate. */
                 if (pathKeys.Contains("TEMPDB_FILE_SETUP"))
-                    await CollectTempDbSetupFiles(finding, context);
+                    await Time("CollectTempDbSetupFiles", () => CollectTempDbSetupFiles(finding, context));
 
                 /* WS4: re-parse the top collected query plans to render the specific missing
                    indexes / warnings for a MISSING_INDEX or PLAN_WARNING finding, which scores 0.4
                    (advisory). Run regardless of the 0.5 display gate, like the config drill-downs
                    above — the fact carries only counts, so the strings live here. */
                 if (pathKeys.Contains("MISSING_INDEX") || pathKeys.Contains("PLAN_WARNING"))
-                    await CollectPlanAdvisoryDetail(finding, context, pathKeys);
+                    await Time("CollectPlanAdvisoryDetail", () => CollectPlanAdvisoryDetail(finding, context, pathKeys));
 
                 // Below the 0.5 display gate, only the cheap config drill-down above runs;
                 // the expensive collectors (plan fetches, multi-row reads) are skipped.
@@ -108,40 +114,40 @@ public partial class DrillDownCollector
                 }
 
                 if (pathKeys.Contains("DEADLOCKS"))
-                    await CollectTopDeadlocks(finding, context);
+                    await Time("CollectTopDeadlocks", () => CollectTopDeadlocks(finding, context));
 
                 if (pathKeys.Contains("BLOCKING_EVENTS"))
-                    await CollectTopBlockingChains(finding, context);
+                    await Time("CollectTopBlockingChains", () => CollectTopBlockingChains(finding, context));
 
                 if (pathKeys.Contains("BLOCKING_CHAIN"))
-                    await CollectReconstructedBlockingChains(finding, context);
+                    await Time("CollectReconstructedBlockingChains", () => CollectReconstructedBlockingChains(finding, context));
 
                 if (pathKeys.Contains("CPU_SPIKE"))
-                    await CollectQueriesAtSpike(finding, context);
+                    await Time("CollectQueriesAtSpike", () => CollectQueriesAtSpike(finding, context));
 
                 if (pathKeys.Contains("CPU_SQL_PERCENT") || pathKeys.Contains("CPU_SPIKE"))
-                    await CollectTopCpuQueries(finding, context);
+                    await Time("CollectTopCpuQueries", () => CollectTopCpuQueries(finding, context));
 
                 if (pathKeys.Contains("QUERY_SPILLS"))
-                    await CollectTopSpillingQueries(finding, context);
+                    await Time("CollectTopSpillingQueries", () => CollectTopSpillingQueries(finding, context));
 
                 if (pathKeys.Contains("IO_READ_LATENCY_MS") || pathKeys.Contains("IO_WRITE_LATENCY_MS"))
-                    await CollectFileLatencyBreakdown(finding, context);
+                    await Time("CollectFileLatencyBreakdown", () => CollectFileLatencyBreakdown(finding, context));
 
                 if (pathKeys.Contains("LCK") || pathKeys.Contains("LCK_M_S") || pathKeys.Contains("LCK_M_IS"))
-                    await CollectLockModeBreakdown(finding, context);
+                    await Time("CollectLockModeBreakdown", () => CollectLockModeBreakdown(finding, context));
 
                 if (pathKeys.Contains("TEMPDB_USAGE") || pathKeys.Contains("TEMPDB_LOG_USAGE"))
-                    await CollectTempDbBreakdown(finding, context, byLogUsage: string.Equals(finding.RootFactKey, "TEMPDB_LOG_USAGE", StringComparison.Ordinal));
+                    await Time("CollectTempDbBreakdown", () => CollectTempDbBreakdown(finding, context, byLogUsage: string.Equals(finding.RootFactKey, "TEMPDB_LOG_USAGE", StringComparison.Ordinal)));
 
                 if (pathKeys.Contains("MEMORY_GRANT_PENDING"))
-                    await CollectPendingGrants(finding, context);
+                    await Time("CollectPendingGrants", () => CollectPendingGrants(finding, context));
 
                 if (pathKeys.Any(k => k.StartsWith("BAD_ACTOR_", StringComparison.OrdinalIgnoreCase)))
-                    await CollectBadActorDetail(finding, context);
+                    await Time("CollectBadActorDetail", () => CollectBadActorDetail(finding, context));
 
                 if (pathKeys.Contains("PARAMETER_SENSITIVITY"))
-                    await CollectParameterSensitiveQueries(finding, context);
+                    await Time("CollectParameterSensitiveQueries", () => CollectParameterSensitiveQueries(finding, context));
 
                 if (pathKeys.Contains("PLAN_REGRESSION"))
                 {
@@ -149,11 +155,11 @@ public partial class DrillDownCollector
                        failures alone has no cost offender to list. */
                     PlanRegressionFailureRule.AddDrillDown(finding.DrillDown!, context);
                     if (!PlanRegressionFailureRule.RaisedByFailuresAlone(context))
-                        await CollectRegressedQueries(finding, context);
+                        await Time("CollectRegressedQueries", () => CollectRegressedQueries(finding, context));
                 }
 
                 // Plan analysis: for findings with top queries, analyze their cached plans
-                await CollectPlanAnalysis(finding, context);
+                await Time("CollectPlanAnalysis", () => CollectPlanAnalysis(finding, context));
 
                 // Remove empty drill-down dictionaries
                 if (finding.DrillDown.Count == 0)
@@ -166,6 +172,8 @@ public partial class DrillDownCollector
                 // Don't null out — keep whatever was collected before the error
             }
         }
+
+        timer.Finish();
     }
 
     private static void CollectPlanNodes(PlanNode node, List<PlanNode> nodes)
