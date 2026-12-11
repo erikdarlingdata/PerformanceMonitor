@@ -351,10 +351,13 @@ public static class QueryStoreRegressionBaseline
     /// The high live range's start raised from the last run day's midnight to the next midnight minus
     /// <paramref name="edgeMargin"/> (#5506), on the latest form only. A row of the high range has its last execution on a
     /// day after the run, so at or after that next midnight, and its first execution is within one interval before its last
-    /// (both inside one Query Store interval, on the monitored server's clock). The measured margin
-    /// (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/>) is at least the server's longest interval, so no row of
-    /// the high range starts below the raised bound. Never below today's bound, so the full 26-hour margin leaves it as it
-    /// is. Not applied to the wide form: measured on a production store, the narrower range flipped the wide table's plan
+    /// (both inside one Query Store interval, on the monitored server's clock). The callers pass <see cref="LiveFloorFor"/>
+    /// (#11220): the server's longest interval itself. That is enough because a row of the high range starts no further below
+    /// the next midnight than one interval, so no row starts below the raised bound. A read placed by <c>collection_time</c>
+    /// needs more (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/>: the interval plus the collector's catch-up,
+    /// look-back and cadence), and this one does not, since it places the range by <c>last_execution_time</c>. Any margin at or
+    /// above the longest interval returns the same rows, and a wider one only reads more of them. Never below today's bound, so
+    /// the full 27 hour 10 minute margin leaves it as it is. Not applied to the wide form: measured on a production store, the narrower range flipped the wide table's plan
     /// from a bitmap scan to a slower plain index scan, while on latest it cut the last run day's node from about 116 MB to
     /// 12 MB read cold, the plan unchanged.
     /// </summary>
@@ -394,6 +397,42 @@ public static class QueryStoreRegressionBaseline
 
         return plan;
     }
+
+    /// <summary>
+    /// #11220: the <c>first_execution_time</c> floor of the live arms (the baseline's low arm, the recent arm and the failure arm, and
+    /// the recent days' text probe), written as seconds so it is text of its own. <see cref="QueryStoreIntervalWide.WithEdgeMargin"/>
+    /// rewrites <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> and leaves this alone, and <see cref="WithLiveFloor"/> rewrites
+    /// this and nothing else. Unrewritten it is the same 27 hours and 10 minutes as <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>,
+    /// so a statement that never meets <see cref="WithLiveFloor"/> reads what it read before.
+    /// </summary>
+    public static readonly string LiveFloorMarginSql =
+        $"interval '{(long)Math.Ceiling(QueryStoreIntervalWide.PurgeEdgeMargin.TotalMinutes) * 60} seconds'";
+
+    /// <summary>
+    /// #11220: how far below an edge the live arms read <c>first_execution_time</c>, from the server's longest interval
+    /// (<paramref name="longestSpan"/>, <see cref="QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync"/>'s second answer: a
+    /// day wherever the length cannot be trusted). Every live arm keeps a row by its <c>last_execution_time</c> (at or after the
+    /// edge) and floors <c>first_execution_time</c> below the edge. A row's first and last execution lie inside one Query Store
+    /// interval, so they are no further apart than that interval is long, and a row whose last execution is at or after the edge
+    /// has a first execution at or after the edge less the longest interval. That argument holds for any length (one that does not
+    /// divide a day too), for any offset of the server's clock (the two stamps are of one clock, stored as UTC, and only their
+    /// difference counts), and for a length that changed inside the window (the longest length any capture reports over the read's window is the one used, and a server whose captures do not reach
+    /// back a day before it, or have a database with none, gets the day). It does not
+    /// rely on where intervals start. <see cref="QueryStoreIntervalWide.EdgeMarginFor"/> adds the collector's catch-up, replica
+    /// look-back and a cadence to that, for reads that place their window by <c>collection_time</c>. These arms place it by
+    /// <c>last_execution_time</c>, so the addition read about three hours more than any row could need. A span of a day or more
+    /// keeps the full <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>.
+    /// </summary>
+    public static TimeSpan LiveFloorFor(TimeSpan longestSpan) =>
+        longestSpan < QueryStoreIntervalWide.IntervalSpanMargin ? longestSpan : QueryStoreIntervalWide.PurgeEdgeMargin;
+
+    /// <summary>#11220: <paramref name="sql"/> with the live arms' floor (<see cref="LiveFloorMarginSql"/>) written as <paramref name="floor"/>
+    /// (<see cref="LiveFloorFor"/>), rounded up to whole minutes so it is never shorter than the span. A floor at or above
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> leaves the text as it is. The as-of probe's margin is not touched.</summary>
+    public static string WithLiveFloor(string sql, TimeSpan floor) =>
+        floor < QueryStoreIntervalWide.PurgeEdgeMargin
+            ? sql.Replace(LiveFloorMarginSql, QueryStoreIntervalWide.EdgeMarginSqlFor(floor), StringComparison.Ordinal)
+            : sql;
 
     /// <summary>The plan that reads nothing from the daily totals: the whole baseline is live.</summary>
     public static Plan AllLive(DateTime windowStart) =>
@@ -977,7 +1016,7 @@ public static class QueryStoreRegressionBaseline
             WHERE server_id = $1
             AND   collection_time >= @@B
             AND   collection_time <= $3
-            AND   first_execution_time >= $2 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+            AND   first_execution_time >= $2 - {{LiveFloorMarginSql}}
             AND   first_execution_time < @@RLOW
             AND   last_execution_time >= $2
             AND   {{RecentNotInTotalsSql}}
@@ -1146,7 +1185,7 @@ public static class QueryStoreRegressionBaseline
                    SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us
             FROM {{regular}}
             WHERE server_id = $1{{onlyRegular}}
-            AND   first_execution_time >= @@B - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+            AND   first_execution_time >= @@B - {{LiveFloorMarginSql}}
             AND   first_execution_time < @@LOW
             AND   @@LOW > @@B
             AND   last_execution_time >= @@B
@@ -1177,7 +1216,7 @@ public static class QueryStoreRegressionBaseline
             WHERE server_id = $1{{onlyRegular}}
             AND   collection_time >= @@B
             AND   collection_time <= $3
-            AND   first_execution_time >= $2 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+            AND   first_execution_time >= $2 - {{LiveFloorMarginSql}}
             AND   first_execution_time <= $3 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
             AND   last_execution_time >= $2
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
@@ -1193,7 +1232,7 @@ public static class QueryStoreRegressionBaseline
             FROM query_store_interval_wide
             WHERE server_id = $1
             AND   {{NonRegularPredicate}}
-            AND   first_execution_time >= @@BF - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+            AND   first_execution_time >= @@BF - {{LiveFloorMarginSql}}
             AND   first_execution_time <= $3 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
             AND   last_execution_time >= @@BF
             AND   {{nonRegularEnd}}
@@ -1419,7 +1458,7 @@ public static class QueryStoreRegressionBaseline
     /// first_execution_time)</c> index.</summary>
     private static string RecentDaysTextProbe(string alias) =>
         $"(SELECT MAX(l.query_text) FROM {QueryStoreIntervalLatest.TableName} AS l WHERE l.server_id = $1 AND l.database_name = {alias}.database_name AND l.query_id = {alias}.query_id"
-        + $" AND l.first_execution_time >= $2 - {QueryStoreIntervalWide.PurgeEdgeMarginSql} AND l.first_execution_time <= $3 + {QueryStoreIntervalWide.FirstExecUpperSlackSql}"
+        + $" AND l.first_execution_time >= $2 - {LiveFloorMarginSql} AND l.first_execution_time <= $3 + {QueryStoreIntervalWide.FirstExecUpperSlackSql}"
         + " AND CAST(l.last_execution_time AS date) = ANY(@@RDAYS) AND l.last_execution_time >= $2"
         + " AND l.collection_time >= @@B AND l.collection_time <= $3)";
 
