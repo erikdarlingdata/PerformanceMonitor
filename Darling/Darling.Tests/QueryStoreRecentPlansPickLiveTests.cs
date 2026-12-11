@@ -263,7 +263,7 @@ public sealed class QueryStoreRecentPlansPickLiveTests
               FROM generate_series(0, 671) AS k
               CROSS JOIN LATERAL (SELECT @s + interval '15 minutes' * k AS ts) AS t
               CROSS JOIN generate_series(0, 9999) AS g
-              WHERE (g + k) % 5 = 0 OR g < 30", connection) { CommandTimeout = 1800 })
+              WHERE ((g + k) % 5 = 0 AND NOT (g BETWEEN 35 AND 39 AND k >= 300)) OR g < 30", connection) { CommandTimeout = 1800 })
         {
             bulk.Parameters.AddWithValue("server", ServerId);
             bulk.Parameters.AddWithValue("s", DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
@@ -276,25 +276,82 @@ public sealed class QueryStoreRecentPlansPickLiveTests
             await analyze.ExecuteNonQueryAsync(ct);
         }
 
-        var pageDatabases = string.Join(",", Enumerable.Range(0, 30).Select(g => "bulk" + (g / 500)));
-        var pageQueries = string.Join(",", Enumerable.Range(0, 30).Select(g => (g % 500) + 1));
-        string Script(string sql) =>
-            "PREPARE p(int, text[], bigint[], timestamp, timestamp) AS\n" + sql + ";\n" +
-            $"EXPLAIN (ANALYZE, BUFFERS) EXECUTE p({ServerId}, '{{{pageDatabases}}}', '{{{pageQueries}}}', '{start:yyyy-MM-dd HH:mm:ss}', '{end:yyyy-MM-dd HH:mm:ss}');\n";
+        string pgCtl = Environment.GetEnvironmentVariable("DARLING_COLD_PGCTL") ?? "";
+        string pgData = Environment.GetEnvironmentVariable("DARLING_COLD_PGDATA") ?? "";
+        await connection.CloseAsync();
 
+        async Task RestartAsync()
+        {
+            NpgsqlConnection.ClearAllPools();
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(pgCtl, $"restart -w -m fast -D \"{pgData}\" -l \"{pgData}.restart.log\"") { UseShellExecute = false })!;
+            await process.WaitForExitAsync(ct);
+            Assert.Equal(0, process.ExitCode);
+        }
+
+        async Task<string[]> ExplainAsync(string sql, int[] groups)
+        {
+            var dbs = string.Join(",", groups.Select(g => "bulk" + (g / 500)));
+            var qs = string.Join(",", groups.Select(g => (g % 500) + 1));
+            await using var c = new NpgsqlConnection(connectionString);
+            await c.OpenAsync(ct);
+            await using (var prepare = new NpgsqlCommand("PREPARE p(int, text[], bigint[], timestamp, timestamp) AS\n" + sql, c))
+            {
+                await prepare.ExecuteNonQueryAsync(ct);
+            }
+
+            var rows = new List<string>();
+            await using var explain = new NpgsqlCommand(
+                $"EXPLAIN (ANALYZE, BUFFERS) EXECUTE p({ServerId}, '{{{dbs}}}', '{{{qs}}}', '{start:yyyy-MM-dd HH:mm:ss}', '{end:yyyy-MM-dd HH:mm:ss}')", c) { CommandTimeout = 300 };
+            await using var reader = await explain.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                rows.Add(reader.GetString(0));
+            }
+
+            return rows.ToArray();
+        }
+
+        var report = new List<string>();
+        var pages = new (string Name, int[] Groups)[]
+        {
+            ("page30", Enumerable.Range(0, 30).ToArray()),
+            ("mixed35", Enumerable.Range(0, 30).Concat(Enumerable.Range(35, 5)).ToArray()),
+        };
+        var statements = new (string Name, string Sql)[]
+        {
+            ("before", OldRecentPlansSql),
+            ("filters", FiltersOnlyRecentPlansSql),
+            ("slice", DarlingStoredPlanReader.QueryStoreRecentPlansSql),
+        };
         Directory.CreateDirectory(outFolder!);
-        await File.WriteAllTextAsync(Path.Combine(outFolder!, "before.sql"), Script(OldRecentPlansSql), ct);
-        await File.WriteAllTextAsync(Path.Combine(outFolder!, "filters.sql"), Script(FiltersOnlyRecentPlansSql), ct);
-        await File.WriteAllTextAsync(Path.Combine(outFolder!, "slice.sql"), Script(DarlingStoredPlanReader.QueryStoreRecentPlansSql), ct);
-        await File.WriteAllTextAsync(Path.Combine(outFolder!, "db.txt"), new NpgsqlConnectionStringBuilder(scratch.ConnectionString).Database ?? "", ct);
+        foreach (var (pageName, groups) in pages)
+        {
+            foreach (var (name, sql) in statements)
+            {
+                await RestartAsync();
+                var cold = await ExplainAsync(sql, groups);
+                var warm = await ExplainAsync(sql, groups);
+                await File.WriteAllLinesAsync(Path.Combine(outFolder!, $"{pageName}-{name}-cold.txt"), cold, ct);
+                string Sum(string[] plan) =>
+                    plan.FirstOrDefault(l => l.Contains("Buffers:"))?.Trim() + " | " + plan.FirstOrDefault(l => l.Contains("Execution Time"))?.Trim() + " | decompress nodes " + plan.Count(l => l.Contains("Decompress"));
+                report.Add($"KEEP: {pageName} {name} cold {Sum(cold)}");
+                report.Add($"KEEP: {pageName} {name} warm {Sum(warm)}");
+            }
+        }
 
-        /* The old and the new statement agree on the busy page. */
-        var databases = Enumerable.Range(0, 30).Select(g => "bulk" + (g / 500)).ToArray();
-        var queries = Enumerable.Range(0, 30).Select(g => (long)((g % 500) + 1)).ToArray();
-        var shipped = await RunAsync(connection, DarlingStoredPlanReader.QueryStoreRecentPlansSql, databases, queries, start, end, ct);
-        var before = await RunAsync(connection, OldRecentPlansSql, databases, queries, start, end, ct);
-        Assert.Equal(30, before.Count);
-        Assert.Equal(before, shipped);
+        await File.WriteAllLinesAsync(Path.Combine(outFolder!, "report.txt"), report, ct);
+
+        /* The old and the new statement agree on the busy page and the mixed one. */
+        await using var check = new NpgsqlConnection(connectionString);
+        await check.OpenAsync(ct);
+        foreach (var (_, groups) in pages)
+        {
+            var databases = groups.Select(g => "bulk" + (g / 500)).ToArray();
+            var queries = groups.Select(g => (long)((g % 500) + 1)).ToArray();
+            var shipped = await RunAsync(check, DarlingStoredPlanReader.QueryStoreRecentPlansSql, databases, queries, start, end, ct);
+            var before = await RunAsync(check, OldRecentPlansSql, databases, queries, start, end, ct);
+            Assert.Equal(before, shipped);
+        }
     }
 
     private static async Task<List<string>> RunAsync(
