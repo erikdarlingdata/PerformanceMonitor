@@ -837,7 +837,7 @@ public static class QueryStoreRegressionBaseline
 
     /// <summary>#11340: the as-of read's note count, as a last column of the statement's own projection. It is computed from <c>asof_late</c>, the
     /// materialized late set the arms already read, so counting the intervals served from a table row collected after the end costs no second
-    /// read of it (a separate statement rebuilt the set: 287 to 356 ms on a field-size store on top of a 332 ms read). The value is the one
+    /// read of it (a separate statement rebuilt the materialized set a second time). The value is the one
     /// <c>AsOfAfterEndCountSql</c> gives: distinct (database, interval) of the late rows that stand on their table row. The column is on every
     /// row of the answer, so an answer with no rows carries no count.</summary>
     private const string AsOfAfterEndColumn =
