@@ -388,7 +388,7 @@ FROM ({source}) s";
 
         async Task<string> ReadOnceAsync(List<long> into)
         {
-            (List<QueryStoreRegressionRow> Rows, bool HasBaseline, bool HasRecent) result = default;
+            var result = (Rows: new List<QueryStoreRegressionRow>(), HasBaseline: false, HasRecent: false);
             into.Add(await TimeAsync(async () => result = await service.GetQueryStoreRegressionsWithCoverageAsync(
                 serverId, hoursBack, 31, null, asOfUtc: end, excludedDatabases: dropped, dataStartUtc: dataStart)));
             return AnswerOf(Math.Max(result.Rows[0].TotalCount, result.Rows.Count), result.Rows.Take(30).Select(r => (r.DatabaseName, r.QueryId)));
