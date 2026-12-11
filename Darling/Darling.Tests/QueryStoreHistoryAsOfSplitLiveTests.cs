@@ -41,7 +41,16 @@ public sealed class QueryStoreHistoryAsOfSplitLiveTests
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private sealed record Store(ScratchPostgres Scratch, NpgsqlConnection Connection, NpgsqlDataSource Postgres, DateTime Start, DateTime AsOf);
+    /// <summary>A seeded store. Disposing it drops the scratch database.</summary>
+    private sealed record Store(ScratchPostgres Scratch, NpgsqlConnection Connection, NpgsqlDataSource Postgres, DateTime Start, DateTime AsOf) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            await Postgres.DisposeAsync();
+            await Connection.DisposeAsync();
+            await Scratch.DisposeAsync();
+        }
+    }
 
     private static async Task<Store> SeedAsync(string baseCs, CancellationToken ct)
     {
@@ -120,13 +129,6 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         return new Store(scratch, connection, postgres, start, start.AddHours(10).AddMinutes(35));
     }
 
-    private static async Task DisposeAsync(Store store)
-    {
-        await store.Postgres.DisposeAsync();
-        await store.Connection.DisposeAsync();
-        await store.Scratch.DisposeAsync();
-    }
-
     private static string AsOfText(DateTime asOf) => DateTime.SpecifyKind(asOf, DateTimeKind.Utc).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
 
     /// <summary>The raw read of the end: <see cref="DarlingMcpQueryStoreHistoryTools.HistorySql"/> over the same window, the rows an as-of read must give.</summary>
@@ -155,7 +157,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11340 live tests.");
         var ct = TestContext.Current.CancellationToken;
         var store = await SeedAsync(baseCs!, ct);
-        await using var _ = new AsyncDisposeAction(() => DisposeAsync(store));
+        await using var scratchStore = store;
 
         /* Raw holds the whole window: hour 2 (both snapshots), and hour 10 as of its first snapshot. The hour-11 interval is not in it. */
         var raw = await RawRowsAsync(store, ct);
@@ -180,7 +182,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11340 live tests.");
         var ct = TestContext.Current.CancellationToken;
         var store = await SeedAsync(baseCs!, ct);
-        await using var _ = new AsyncDisposeAction(() => DisposeAsync(store));
+        await using var scratchStore = store;
 
         /* Raw drops whole chunks from the oldest: here every snapshot collected up to the end is gone, and the later ones stay. */
         await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(store.Connection,
@@ -198,11 +200,5 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         Assert.Equal(
             "1 interval is counted from a snapshot collected after as_of, because the snapshot as of that time is no longer kept, so its figures can include runs after as_of.",
             root.GetProperty("truncation_note").GetString());
-    }
-
-    /// <summary>Runs an async action when disposed, so a test's store is dropped on every exit.</summary>
-    private sealed class AsyncDisposeAction(Func<Task> action) : IAsyncDisposable
-    {
-        public async ValueTask DisposeAsync() => await action();
     }
 }

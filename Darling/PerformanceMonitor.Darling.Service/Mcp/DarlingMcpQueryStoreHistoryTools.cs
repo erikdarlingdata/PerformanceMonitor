@@ -352,7 +352,8 @@ public sealed class DarlingMcpQueryStoreHistoryTools
             }
 
             gateDecided = true;
-            await using var command = new NpgsqlCommand(plan.SplitAtEnd ? asOfTableSql : tableSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
+            var readSql = plan.SplitAtEnd ? asOfTableSql! : tableSql;
+            await using var command = new NpgsqlCommand(readSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
             command.Parameters.AddWithValue(serverId);
             command.Parameters.AddWithValue(databaseName);
             command.Parameters.AddWithValue(queryId);
