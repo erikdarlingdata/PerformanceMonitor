@@ -86,8 +86,8 @@ public sealed class Explore11220Temp
 
         var variants = new List<(string Name, string Sql, bool B)>();
         variants.Add(("CUR", head + tail + Sel, false));
-        var a = tail.Replace("s.query_id = ANY($3::bigint[])", "s.query_id = ANY((SELECT array_agg(o2.query_id) FROM open_groups AS o2))")
-                    .Replace("s.database_name = ANY($2::text[])", "s.database_name = ANY((SELECT array_agg(o2.database_name) FROM open_groups AS o2))");
+        var a = tail.Replace("s.query_id = ANY($3::bigint[])", "s.query_id = ANY((SELECT array_agg(o2.query_id) FROM open_groups AS o2)::bigint[])")
+                    .Replace("s.database_name = ANY($2::text[])", "s.database_name = ANY((SELECT array_agg(o2.database_name) FROM open_groups AS o2)::text[])");
         variants.Add(("A", head + a + Sel, false));
         var b = tail.Replace("s.query_id = ANY($3::bigint[])", "s.query_id = ANY($8::bigint[])")
                     .Replace("s.database_name = ANY($2::text[])", "s.database_name = ANY($7::text[])")
