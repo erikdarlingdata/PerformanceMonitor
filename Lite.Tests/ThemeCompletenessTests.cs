@@ -25,43 +25,4 @@ namespace PerformanceMonitorLite.Tests;
 /// </summary>
 public sealed class ThemeCompletenessTests
 {
-    private static readonly string[] ThemeRelativePaths =
-    {
-        "Themes/DarkTheme.xaml",
-        "Themes/LightTheme.xaml",
-        "Themes/CoolBreezeTheme.xaml",
-    };
-
-    private static readonly Regex KeyDefinition =
-        new("x:Key=\"([A-Za-z_][A-Za-z0-9_]*)\"", RegexOptions.Compiled);
-
-    private static readonly Regex ResourceReference =
-        new(@"\{(?:Dynamic|Static)Resource\s+([A-Za-z_][A-Za-z0-9_]*)\s*\}", RegexOptions.Compiled);
-
-
-
-    private static HashSet<string> KeysIn(string relativePath)
-    {
-        var path = Path.Combine(LiteDirectory(), relativePath.Replace('/', Path.DirectorySeparatorChar));
-        var text = File.ReadAllText(path);
-        return KeyDefinition.Matches(text).Select(m => m.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
-    }
-
-    /// <summary>True if any whole path segment is a build-output directory (obj/bin). Segment-based, not a
-    /// substring test — a plain Contains("obj") would false-positive on a file such as ObjectBrowser.xaml.</summary>
-    private static bool HasBuildOutputSegment(string path) =>
-        path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-            .Any(seg => seg.Equals("obj", StringComparison.OrdinalIgnoreCase) ||
-                        seg.Equals("bin", StringComparison.OrdinalIgnoreCase));
-
-    /// <summary>The Lite project directory, resolved from this test file's compile-time path (Lite.Tests is a
-    /// sibling of the Lite project).</summary>
-    private static string LiteDirectory([CallerFilePath] string thisFile = "")
-    {
-        var testDir = Path.GetDirectoryName(thisFile)!;
-        return Path.GetFullPath(Path.Combine(testDir, "..", "Lite"));
-    }
-
-    private static string Join(IReadOnlyCollection<string> keys) =>
-        keys.Count == 0 ? "(none)" : string.Join(", ", keys);
 }

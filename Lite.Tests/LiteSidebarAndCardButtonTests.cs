@@ -35,8 +35,6 @@ namespace PerformanceMonitorLite.Tests;
 [Collection("application-theme")]
 public sealed class LiteSidebarAndCardButtonTests
 {
-    private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.NonPublic;
-
     private static readonly (int Width, int Height)[] Sizes = { (1280, 800), (900, 600) };
 
     /* The sidebar's width in MainWindow.xaml, and the width a tab has beside it (or beside its 40 px rail below about 1100 DIPs, #8219). */

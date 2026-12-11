@@ -139,18 +139,6 @@ public sealed class LiteRuntimePrerequisiteDocsTests
             .ToArray();
 
     /// <summary>
-    /// The three places a reader can land on Lite's "what do I install first" answer, each already
-    /// narrowed to the text that is about LITE. Lite's own README and the notice inside the ZIP are
-    /// wholly Lite's; the root README is shared with Darling, so only its Lite section counts.
-    /// </summary>
-    private static IEnumerable<(string Doc, string Text)> LiteRuntimeDocScopes()
-    {
-        yield return (RootReadmePath, SectionOf(RootReadmePath, RootReadmeLiteHeading));
-        yield return (LiteReadmePath, ParitySource.ReadFile(LiteReadmePath));
-        yield return (ShippedNoticePath, ParitySource.ReadFile(ShippedNoticePath));
-    }
-
-    /// <summary>
     /// One markdown section: from <paramref name="heading"/> to the next same-level heading. Taken
     /// from the document's own structure rather than by line number, so re-ordering the README cannot
     /// silently move the window somewhere else.
