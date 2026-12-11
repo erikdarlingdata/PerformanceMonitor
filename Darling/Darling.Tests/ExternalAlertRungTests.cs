@@ -33,8 +33,6 @@ public sealed class ExternalAlertRungTests
 {
     public const string RungName = "external-alerts";
 
-    private const int ProbeOrdinal = 155;
-
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static PgMigrations.Migration Rung => PgMigrations.Scripts.Single(m => m.Name == RungName);

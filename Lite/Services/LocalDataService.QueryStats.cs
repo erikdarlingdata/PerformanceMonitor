@@ -1970,8 +1970,6 @@ ORDER BY 1";
         return await command.ExecuteScalarAsync() is not null and not DBNull;
     }
 
-    private static readonly double[] HeatmapBucketThresholds = { 0, 1, 10, 100, 1000, 10000, 100000, 1000000 };
-
     private static readonly Dictionary<HeatmapMetric, string[]> BucketLabelsMap = new()
     {
         [HeatmapMetric.Duration] = new[] { "0-1ms", "1-10ms", "10-100ms", "100ms-1s", "1-10s", "10-100s", ">100s" },

@@ -205,19 +205,6 @@ public sealed class QueryStoreTextStoreTests
     private static string Normalize(string sql) =>
         string.Join(" ", sql.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
-    private static string ReadViewerSource([System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
-    {
-        var dir = System.IO.Path.GetDirectoryName(thisFile)!;
-        var relative = System.IO.Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        while (dir is not null && !System.IO.File.Exists(System.IO.Path.Combine(dir, relative)))
-        {
-            dir = System.IO.Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return System.IO.File.ReadAllText(System.IO.Path.Combine(dir!, relative));
-    }
-
     private static string ReadRunnerSource([System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
     {
         var dir = System.IO.Path.GetDirectoryName(thisFile)!;

@@ -40,8 +40,6 @@ namespace PerformanceMonitorLite.Tests;
 [Collection("application-theme")]
 public sealed class LitePanelCardsTests
 {
-    private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.NonPublic;
-
     private static readonly (int Width, int Height)[] Sizes = { (1280, 800), (900, 600) };
 
     /* The sidebar beside a tab in MainWindow.xaml: 280 px, or its 40 px rail below about 1100 DIPs (#8219). */

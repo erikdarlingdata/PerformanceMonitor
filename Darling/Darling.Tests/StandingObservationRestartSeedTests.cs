@@ -21,7 +21,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class StandingObservationRestartSeedTests
 {
-    private const string Key = "101";
     private static readonly DateTime T0 = new(2026, 10, 1, 10, 0, 0, DateTimeKind.Utc);
     private static readonly DateTime SeenAt = T0.AddMinutes(-3);
 

@@ -243,8 +243,5 @@ public sealed class CallerPlanXmlTests
 
 
 
-    private static int Count(string source, string token) =>
-        (source.Length - source.Replace(token, "", StringComparison.Ordinal).Length) / token.Length;
-
 
 }

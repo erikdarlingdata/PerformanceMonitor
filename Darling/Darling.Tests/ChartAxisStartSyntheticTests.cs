@@ -32,9 +32,6 @@ public sealed class ChartAxisStartSyntheticTests
     private static List<(double Time, double Value)> ThreeHours() =>
         Enumerable.Range(0, 37).Select(i => (DateTime.UtcNow.AddHours(-3).AddMinutes(i * 5).ToOADate(), 10.0 + i % 7)).ToList();
 
-    private static T Private<T>(object target, string name) =>
-        (T)target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target)!;
-
     /* Invoke needs every parameter: the optional ones the caller leaves off (UpdateLane's #7624 read arguments) are filled with their defaults. */
     private static void Call(object target, string name, params object?[] args)
     {

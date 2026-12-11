@@ -293,16 +293,4 @@ public class CollectorStallProbeStoreTests
             .Where(c => c.Length > 0)
             .ToList();
     }
-
-    private static string ReadSource(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        while (dir is not null && !File.Exists(Path.Combine(dir, relativePath)))
-        {
-            dir = Directory.GetParent(dir)?.FullName;
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir!, relativePath));
-    }
 }

@@ -11,8 +11,6 @@ namespace PerformanceMonitor.Exporter.Tests;
 /// </summary>
 public class OptionalTableRunnerTests
 {
-    private static readonly DateTime Now = new(2026, 9, 26, 12, 0, 0, DateTimeKind.Utc);
-
     [Fact]
     public void Resolve_reports_a_denied_name_as_denied_before_the_registry_lookup()
     {

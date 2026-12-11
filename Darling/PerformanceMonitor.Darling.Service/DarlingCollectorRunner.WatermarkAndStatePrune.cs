@@ -1019,23 +1019,12 @@ RETURNING s.state_key";
     }
 
     /// <summary>
-    /// Drops any cached master-inaccessible verdict for a server that has just reconnected.
-    ///
-    /// Azure SQL DB reports "this login may not read master" and "you cannot reach this server right
-    /// now" with overlapping error numbers, so a verdict formed while a server was failing is not
-    /// trustworthy. The moment it answers again is the moment to discard that verdict and re-probe.
-    /// Without this, a transient outage permanently misfiles a login that CAN read master, and
-    /// database-scoped collection stays degraded until the service restarts (#1506).
+    /// Drops the cached watermarks and the legacy session record for a server that has just reconnected.
+    /// The master-access verdict that used to be dropped here was retired in #11372 because nothing read it.
     /// </summary>
     public void OnServerReconnected(int serverId)
     {
-        if (_azureMasterInaccessibleSince.TryRemove(serverId, out _))
-        {
-            _logger?.LogInformation("[server_id {ServerId}] reconnected — re-probing master for database-scoped collectors.", serverId);
-        }
-
-        /* #4197 part b: drop every cached watermark for this server on reconnect, unconditionally —
-           unlike the master-access verdict above this has no "was anything cached" branch worth logging,
+        /* #4197 part b: drop every cached watermark for this server on reconnect, unconditionally,
            because a reconnect after a connection-level failure (DarlingWorker's own catch-all sets
            server.Runtime = null and schedules a reconnect) is exactly the situation where the store's
            real watermark may have moved by means this cache never saw (a re-add under the same server_id
