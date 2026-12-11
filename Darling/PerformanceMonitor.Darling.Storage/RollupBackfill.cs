@@ -640,7 +640,8 @@ AND   ca.user_view_name = '{view}'";
     /// alternative to waiting is failing a backfill that was going to succeed.</summary>
     public const int ConcurrentRefreshAttempts = 10;
 
-    private static readonly TimeSpan ConcurrentRefreshDelay = TimeSpan.FromSeconds(5);
+    /// <summary>The wait between two attempts that answered <see cref="ConcurrentRefreshSqlState"/>, also the wait between two tries of the io daily count lock (#11247).</summary>
+    internal static readonly TimeSpan ConcurrentRefreshDelay = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// Every slice and repair refresh runs here. For the Query Store corrected daily (#10227) the range is clamped to start no lower
@@ -1025,20 +1026,33 @@ AND   ca.user_view_name = '{view}'";
         /* #11247: the io daily's closed days carry a stored count (QueryStatsIoDailyCount). A refresh is the one path that rewrites a closed day, so it holds
            the count lock exclusively (the writer recounts only under the shared lock and skips its pass while this is held) and deletes the range's count rows
            BEFORE the CALL and again after it. Deleting first keeps a crash between the CALL and the second delete safe: the rows are already gone and the writer
-           recounts the days afterwards. The second delete runs when the CALL throws too, since a refresh cut short may have committed part of the range. */
-        await QueryStatsIoDailyCount.AcquireLockAsync(connection, cancellationToken);
+           recounts the days afterwards. The second delete runs when the CALL throws too, since a refresh cut short may have committed part of the range.
+           A refused lock behaves like a concurrent refresh: the lock is polled with the same attempts, budget and wait the core uses, and the same 55P03 ends it,
+           with nothing deleted before the lock is held. */
+        await QueryStatsIoDailyCount.AcquireLockAsync(connection, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
         try
         {
             await QueryStatsIoDailyCount.DeleteRangeAsync(connection, fromUtc, toUtc, cancellationToken);
+            var refreshed = false;
             try
             {
-                return await RefreshUnclampedCoreAsync(
+                var run = await RefreshUnclampedCoreAsync(
                     connection, view, fromUtc, toUtc, force, disclosure, concurrentRefreshAttempts, budgetLeft, concurrentWait,
                     floorFrom, readPartialDays, knownPartialDays, utcNow, cancellationToken);
+                refreshed = true;
+                return run;
             }
             finally
             {
-                await QueryStatsIoDailyCount.DeleteRangeAsync(connection, fromUtc, toUtc, CancellationToken.None);
+                try
+                {
+                    await QueryStatsIoDailyCount.DeleteRangeAsync(connection, fromUtc, toUtc, CancellationToken.None);
+                }
+                catch (Exception) when (!refreshed)
+                {
+                    /* The CALL already threw, and that exception is the one the caller needs: a dead connection fails this delete too, and a throw from here would
+                       replace it. The state stays safe: the delete before the CALL ran, and a dropped session releases the lock. */
+                }
             }
         }
         finally

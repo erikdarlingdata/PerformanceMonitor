@@ -80,9 +80,9 @@ public sealed class QueryStatsIoDailyCountLiveTests
             Assert.Equal(stored, await ReadStoredAsync(connection, ct));
         });
 
-    /// <summary>A first pass over a long history counts the oldest thirty days with no row, and the next pass the rest, so a lag never leaves a hole in the middle.</summary>
+    /// <summary>A first pass over a long history counts the newest thirty days with no row (the recent days the 7 and 30 day reads cover), and the next pass the rest, so a lag never leaves a hole in the middle.</summary>
     [Fact]
-    public Task ThePass_CountsAtMostThirtyUncountedDays_OldestFirst_AndTheNextPassTheRest() =>
+    public Task ThePass_CountsAtMostThirtyUncountedDays_NewestFirst_AndTheNextPassTheRest() =>
         WithStoreAsync(async (scratch, connection, today, ct) =>
         {
             var days = Enumerable.Range(0, 35).Select(i => today.AddDays(-60 + i)).ToList();
@@ -94,7 +94,7 @@ public sealed class QueryStatsIoDailyCountLiveTests
             await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
             var first = await QueryStatsIoDailyCount.RunPassAsync(source, null, ct);
             Assert.Equal(QueryStatsIoDailyCount.CatchUpDays, first.CaughtUp);
-            Assert.Equal(days.Take(QueryStatsIoDailyCount.CatchUpDays).ToList(), (await ReadStoredAsync(connection, ct)).Select(r => r.Day).ToList());
+            Assert.Equal(days.Skip(35 - QueryStatsIoDailyCount.CatchUpDays).ToList(), (await ReadStoredAsync(connection, ct)).Select(r => r.Day).ToList());
 
             var second = await QueryStatsIoDailyCount.RunPassAsync(source, null, ct);
             Assert.Equal(35 - QueryStatsIoDailyCount.CatchUpDays, second.CaughtUp);
@@ -260,9 +260,9 @@ public sealed class QueryStatsIoDailyCountLiveTests
             await QueryStatsIoDailyCount.RunPassAsync(source, null, ct);
             Assert.Equal(14, (await ReadStoredAsync(connection, ct)).Count);
 
-            /* The setup pass counted fourteen days and then recounted twelve of them, so the sweep's next pass takes the two it did not recount and the ten with the oldest
-               stamp. The eleventh day has the newest stamp of the twelve, so it waits for the pass after. */
-            var changed = days[11];
+            /* The setup pass counted the fourteen days newest first and then recounted the twelve with the oldest stamps, days 13 down to 2. The sweep's next pass takes
+               the two it did not recount (days 1 and 0, stamped before the recount) and the ten oldest recounts, days 13 down to 4. Day 3 waits for the pass after. */
+            var changed = days[3];
             await SeedIoHourlyAsync(connection, ServerA, changed.AddHours(5), "0xH2", ct);
             await RefreshWithoutTheHookAsync(connection, changed, changed.AddDays(1), ct);
             Assert.Equal(1, (await ReadStoredAsync(connection, ct)).Single(r => r.Day == changed).Count);
@@ -377,15 +377,41 @@ public sealed class QueryStatsIoDailyCountLiveTests
         Assert.Equal(1, await seed.ExecuteNonQueryAsync(ct));
     }
 
-    /// <summary>Mints a scratch TimescaleDB store with the continuous aggregates, and runs the body with today's UTC date.</summary>
+    /// <summary>
+    /// Mints a scratch TimescaleDB store with the continuous aggregates, and runs the body with today's UTC date. The product reads the store's own <c>now()</c>
+    /// for its boundary, so a body seeded at the boundary day fails when 00:00 UTC passes between its seed and the product's read (#10403). The body that fails with
+    /// the store's UTC date changed since it started runs once more on a fresh store with fresh seeds, and midnight cannot pass twice in one body. A body that fails
+    /// on the same date fails once.
+    /// </summary>
     internal static async Task WithStoreAsync(Func<ScratchPostgres, NpgsqlConnection, DateTime, CancellationToken, Task> body)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
             "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #11247 io daily count tests.");
+
+        var midnight = new MidnightWatch();
+        try
+        {
+            await RunOnceAsync(baseConnectionString!, body, midnight);
+        }
+        catch when (midnight.Crossed)
+        {
+            midnight.Crossed = false;
+            await RunOnceAsync(baseConnectionString!, body, midnight);
+        }
+    }
+
+    private sealed class MidnightWatch
+    {
+        public bool Crossed { get; set; }
+    }
+
+    private static async Task RunOnceAsync(
+        string baseConnectionString, Func<ScratchPostgres, NpgsqlConnection, DateTime, CancellationToken, Task> body, MidnightWatch midnight)
+    {
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
@@ -414,6 +440,20 @@ public sealed class QueryStatsIoDailyCountLiveTests
         {
             await body(scratch, connection, today, ct);
             bodySucceeded = true;
+        }
+        catch
+        {
+            try
+            {
+                await using var clock = new NpgsqlCommand("SELECT (now() AT TIME ZONE 'UTC')::date::timestamp", connection);
+                midnight.Crossed = (DateTime)(await clock.ExecuteScalarAsync(CancellationToken.None))! != today;
+            }
+            catch (Exception)
+            {
+                /* The body's exception is the one reported: a connection it broke cannot say whether midnight passed. */
+            }
+
+            throw;
         }
         finally
         {

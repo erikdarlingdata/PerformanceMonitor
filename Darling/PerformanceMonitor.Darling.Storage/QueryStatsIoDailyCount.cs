@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
@@ -37,7 +38,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// is refused, so it never counts a day while a refresh of that day is in flight.</para>
 ///
 /// <para><b>The pass</b> (<see cref="RunPassAsync"/>, the hourly store-maintenance tick): delete rows at or after the boundary, recount up to
-/// <see cref="CatchUpDays"/> days with no row at all, oldest first, then recount the <see cref="VerifyDays"/> stored days with the oldest <c>counted_at</c>.
+/// <see cref="CatchUpDays"/> days with no row at all, newest first (the recent days the 7 and 30 day reads cover come before an old backlog), then recount the <see cref="VerifyDays"/> stored days with the oldest <c>counted_at</c>.
 /// The verify sweep bounds a refresh run by hand with TimescaleDB's own call, a restore, and a rollback to an older build followed by a re-upgrade.
 /// At twelve days an hour the sweep returns to a day after one hour for each twelve days stored (a year of history is 31 hours).</para>
 ///
@@ -174,13 +175,46 @@ END";
         }
     }
 
-    /// <summary>Takes <see cref="LockKey"/> as a session lock, exclusive, waiting for a pass that holds it shared. A refresh of the io daily holds it from before the
-    /// count rows are deleted until after the last delete.</summary>
-    public static async Task AcquireLockAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    /// <summary>
+    /// Takes <see cref="LockKey"/> as a session lock, exclusive. A refresh of the io daily holds it from before the count rows are deleted until after the last delete.
+    ///
+    /// <para>The lock is polled with <c>pg_try_advisory_lock</c>, never taken with the blocking <c>pg_advisory_lock</c>, whose wait would end on the connection's command
+    /// timeout (#11247, and see <c>StartupFailureTriage</c> for why the repo avoids the blocking form). A refused try behaves like TimescaleDB's concurrent-refresh
+    /// error does in <c>RollupBackfill</c>: wait <see cref="RollupBackfill.ConcurrentRefreshDelay"/> and try again, up to <paramref name="attempts"/> tries and while
+    /// <paramref name="budgetLeft"/> (when given) exceeds the delay, telling <paramref name="concurrentWait"/> the time of each refused try plus its wait. Out of tries or
+    /// budget it throws a <see cref="PostgresException"/> with <see cref="RollupBackfill.ConcurrentRefreshSqlState"/>, the exception the refresh's own retry ends with.</para>
+    /// </summary>
+    public static async Task AcquireLockAsync(
+        NpgsqlConnection connection, CancellationToken cancellationToken, int attempts = RollupBackfill.ConcurrentRefreshAttempts,
+        Func<TimeSpan>? budgetLeft = null, Action<TimeSpan>? concurrentWait = null)
     {
-        using var command = new NpgsqlCommand("SELECT pg_advisory_lock($1)", connection);
-        command.Parameters.AddWithValue(LockKey);
-        await command.ExecuteScalarAsync(cancellationToken);
+        for (var attempt = 1; ; attempt++)
+        {
+            var attemptClock = Stopwatch.StartNew();
+            using (var command = new NpgsqlCommand("SELECT pg_try_advisory_lock($1)", connection) { CommandTimeout = CommandTimeoutSeconds })
+            {
+                command.Parameters.AddWithValue(LockKey);
+                if (await command.ExecuteScalarAsync(cancellationToken) is true)
+                {
+                    return;
+                }
+            }
+
+            if (attempt >= attempts || (budgetLeft is not null && budgetLeft() <= RollupBackfill.ConcurrentRefreshDelay))
+            {
+                throw new PostgresException(
+                    "the io daily count lock is held by another refresh or by a count pass", "ERROR", "ERROR", RollupBackfill.ConcurrentRefreshSqlState);
+            }
+
+            try
+            {
+                await Task.Delay(RollupBackfill.ConcurrentRefreshDelay, cancellationToken);
+            }
+            finally
+            {
+                concurrentWait?.Invoke(attemptClock.Elapsed);
+            }
+        }
     }
 
     /// <summary>Releases <see cref="LockKey"/>. A broken connection has dropped the session lock already, so a failure here is not an error.</summary>
@@ -188,7 +222,7 @@ END";
     {
         try
         {
-            using var command = new NpgsqlCommand("SELECT pg_advisory_unlock($1)", connection);
+            using var command = new NpgsqlCommand("SELECT pg_advisory_unlock($1)", connection) { CommandTimeout = CommandTimeoutSeconds };
             command.Parameters.AddWithValue(LockKey);
             await command.ExecuteScalarAsync(CancellationToken.None);
         }
@@ -238,14 +272,14 @@ GROUP BY d.server_id, d.bucket", connection, transaction) { CommandTimeout = Com
 
     /// <summary>
     /// The days the catch-up counts: from the io daily's oldest chunk up to the boundary, with no count row for any server and at least one io daily row,
-    /// oldest first. $1 the oldest chunk's day, $2 the cap.
+    /// newest first, so the recent days the 7 and 30 day windows read are counted by the first pass. $1 the oldest chunk's day, $2 the cap.
     /// </summary>
     public static string CatchUpDaysSql(string boundarySql) => $@"
 SELECT g.d
 FROM generate_series(date_trunc('day', $1::timestamp), {boundarySql} - INTERVAL '1 day', INTERVAL '1 day') AS g(d)
 WHERE NOT EXISTS (SELECT 1 FROM collect.{Table} AS c WHERE c.bucket = g.d)
   AND EXISTS (SELECT 1 FROM collect.{SourceView} AS d WHERE d.bucket = g.d)
-ORDER BY g.d
+ORDER BY g.d DESC
 LIMIT $2";
 
     /// <summary>The days the verify sweep recounts: the stored days below the boundary whose oldest row is the oldest, oldest first. $1 the cap.</summary>

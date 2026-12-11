@@ -750,13 +750,19 @@ public static class DailySummarySql
     /// cuts a day, a hole in the middle and a day the daily has not reached all read the hourly, which gives that day exactly the pairs it gave
     /// before.</para>
     ///
-    /// <para><b>Shape.</b> One range read of the daily over the window gives every held day's pairs at once (the closed days are all one range, so a
-    /// probe per day would scan the daily's chunk once a day, as a first attempt did: 215 ms of a 275 ms month read on a test store). The days that
+    /// <para><b>Shape, every daily but the plain io daily.</b> One range read of the daily over the window gives every held day's pairs at once (the
+    /// closed days are all one range, so the read does not probe the daily once a day). The days that
     /// range holds are the held days, a small list. The day list over the window, with those days taken out, drives one lateral read of the hourly
     /// per remaining day, clamped to the window, with <c>OFFSET 0</c> so the planner keeps the list as it is. <paramref name="boundary"/> (a
     /// day-aligned timestamp literal) keeps the stitched successor half to the days from the stitch boundary on, as its hourly read already was.
     /// The bucket's upper bound is written <c>bucket &lt;= $3 - 1 day</c>, the same test as the bucket plus a day ending inside the window, so the
     /// store's index serves it.</para>
+    ///
+    /// <para><b>Shape, the plain io daily (#11247).</b> A day older than <see cref="QueryStatsIoDailyCount.ReadBoundarySql"/> with a row in
+    /// <c>collect.query_stats_io_daily_cnt</c> takes that stored count and reads nothing from the io daily. The newest days and any older day with no
+    /// stored row are counted live: a day spine over the window drives one probe of the io daily per such day. <c>queries_daily_days</c> lists the stored
+    /// days too, so the hourly read skips them. The third element of the result is the stored-count member the callers add to the unique-query count.
+    /// The stitched daily (the interval daily below its literal) is not the plain io daily and takes the range read above.</para>
     /// </summary>
     private static (string Ctes, string Pairs, string? StoredCounts) HeldDailyPairs(string hourlyFrom, string dailyFrom, string? boundary)
     {
