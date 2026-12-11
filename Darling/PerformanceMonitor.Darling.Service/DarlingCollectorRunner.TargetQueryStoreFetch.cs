@@ -620,6 +620,46 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
     }
 
     /// <summary>
+    /// #11334: stamps the pending set of the plan fetch on the item's context, which the run's collection_log row sums. Pending is the carried ranked debt (<paramref name="debt"/>,
+    /// the ids the pass leaves owed) plus the persistent plans that qualify and were not fetched. The age of the oldest is from first seen: a debt id carries the time this pass
+    /// or an earlier one first found it owed, a persistent plan the start of its first interval in the window. The left-out count is the tracked plans that do not yet qualify.
+    /// </summary>
+    private void StampPlanFetchPending(
+        CollectorContext context,
+        (int ServerId, string Database, string Collector) carryKey,
+        QueryStorePersistentPlans persistentPlans,
+        IReadOnlyCollection<long> debt)
+    {
+        var now = context.CollectionTime;
+        var previous = _planFetchOwedSince.TryGetValue(carryKey, out var known) ? known : null;
+        var since = new Dictionary<long, DateTime>(debt.Count);
+        foreach (var id in debt)
+        {
+            since[id] = previous is not null && previous.TryGetValue(id, out var first) ? first : now;
+        }
+
+        if (since.Count == 0)
+        {
+            _planFetchOwedSince.TryRemove(carryKey, out _);
+        }
+        else
+        {
+            _planFetchOwedSince[carryKey] = since;
+        }
+
+        var summary = persistentPlans.Summarize(now);
+        var oldest = since.Count > 0 ? since.Values.Min() : (DateTime?)null;
+        if (summary.OldestFirstSeen is { } persistentOldest && (oldest is null || persistentOldest < oldest))
+        {
+            oldest = persistentOldest;
+        }
+
+        context.PerItemPlanFetchPending = since.Count + summary.Qualifying;
+        context.PerItemPlanFetchOldestSeconds = oldest is { } o ? (int)Math.Clamp((now - o).TotalSeconds, 0, int.MaxValue) : 0;
+        context.PerItemPlanFetchLeftOut = summary.LeftOut;
+    }
+
+    /// <summary>
     /// Zeroes the plan-fetch and text-fetch readings on a context that is reused from one database to the next.
     /// Called before each database is read, by both the enumerated per-item read and the Azure per-database loop,
     /// so a database whose fetch is skipped or faults early cannot hand the previous database's split to the log
@@ -642,6 +682,9 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
         context.PerItemPlanChunks = 0;
         context.PerItemPlanIdsAttempted = 0;
         context.PerItemPlanProbeIds = 0;
+        context.PerItemPlanFetchPending = null;
+        context.PerItemPlanFetchOldestSeconds = null;
+        context.PerItemPlanFetchLeftOut = null;
         context.PerItemTextProbeMs = 0;
         context.PerItemTextTargetMs = 0;
         context.PerItemTextWriteMs = 0;
@@ -808,6 +851,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                    free, not because its one real cost went unattributed. */
                 context.PerItemPlanProbeMs = probeWatch.ElapsedMilliseconds;
                 ClearPlanFetchBackoff(carryKey);
+                StampPlanFetchPending(context, carryKey, persistentPlans, []);
                 return;
             }
 
@@ -939,7 +983,14 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
             context.PerItemPlanProbeMs = probeWatch.ElapsedMilliseconds;
             probeStamped = true;
 
-            if (missing.Count == 0 && persistentCandidates.Count == 0)
+            /* #11334: the qualifying ids the probe reports missing, computed BEFORE the quiet return. persistentCandidates holds every unranked plan the probe reports
+               missing, qualifying or not, and a busy target leaves thousands of one-interval ones unmapped on every run, so testing the candidates would skip the
+               completed-pass bookkeeping below on nearly every database. Only an id the tracker has seen in enough intervals can owe a fetch. */
+            var persistentOrdered = fetchSelection?.PersistentPlanIds is { } persistentIds
+                ? persistentIds.Where(persistentCandidates.Contains).ToList()
+                : new List<long>();
+
+            if (missing.Count == 0 && persistentOrdered.Count == 0)
             {
                 /* The probe round-tripped the store and came back with nothing owed — a stronger proof of
                    store health than the quiet cycle above, since this one actually wrote touch timestamps.
@@ -947,6 +998,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                 _planFetchCarryover.TryRemove(carryKey, out _);
                 _planFetchThrowAttempts.TryRemove(carryKey, out _);
                 ClearPlanFetchBackoff(carryKey);
+                StampPlanFetchPending(context, carryKey, persistentPlans, []);
                 return;
             }
 
@@ -984,9 +1036,6 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
             /* #11334: the carried debt first (it is carried in the order it was owed), then this run's ranked plans in ascending id order so
                the budget's in-SQL cut and the cross-chunk break are deterministic, then the persistent adds. The adds take only the room the cap
                has left and at most QueryStoreFetchSelection.MaxPersistentPerRun, oldest first-seen first. */
-            var persistentOrdered = fetchSelection?.PersistentPlanIds is { } persistentIds
-                ? persistentIds.Where(persistentCandidates.Contains).ToList()
-                : new List<long>();
             fetchOrder = QueryStoreFetchSelection.OrderForFetch(
                 hasCarryover ? carriedIds! : [], missing, persistentOrdered, cap);
             attempt = fetchOrder.Attempt;
@@ -1203,6 +1252,9 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
             }
 
             PruneThrowAttempts(carryKey, missing, attempt.Take(issued), _planFetchThrowAttempts);
+
+            /* #11334: what this run leaves owed, for the run's collection_log row. The debt just written, plus the qualifying persistent plans still not fetched. */
+            StampPlanFetchPending(context, carryKey, persistentPlans, missing);
 
             /* #2776: the pass completed — restore full width. Recorded HERE rather than inside Learn
                because Learn runs before the store write, so a pass that threw would otherwise clear its own

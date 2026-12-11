@@ -150,6 +150,57 @@ internal sealed class QueryStorePersistentPlans
         return (ordered.Select(q => q.PlanId).ToList(), ordered.ToDictionary(q => q.PlanId, q => q.QueryId));
     }
 
+    /// <summary>
+    /// #11334: the pending set at <paramref name="nowUtc"/>. <c>Qualifying</c> counts the live plans seen in enough distinct intervals, <c>OldestFirstSeen</c> is the earliest
+    /// first-seen among them (null when none), and <c>LeftOut</c> counts the live plans that do not qualify yet (they may, as more intervals are seen, or age out of the window).
+    /// </summary>
+    internal (int Qualifying, DateTime? OldestFirstSeen, int LeftOut) Summarize(DateTime nowUtc)
+    {
+        var floor = nowUtc - QueryStoreFetchSelection.PersistentWindow;
+        var qualifying = 0;
+        var leftOut = 0;
+        DateTime? oldest = null;
+        lock (_gate)
+        {
+            foreach (var entry in _plans.Values)
+            {
+                if (entry.Done)
+                {
+                    continue;
+                }
+
+                var inWindow = 0;
+                var first = DateTime.MaxValue;
+                foreach (var start in entry.Intervals.Values)
+                {
+                    if (start >= floor)
+                    {
+                        inWindow++;
+                        if (start < first)
+                        {
+                            first = start;
+                        }
+                    }
+                }
+
+                if (inWindow >= QueryStoreFetchSelection.PersistentMinIntervals)
+                {
+                    qualifying++;
+                    if (oldest is null || first < oldest)
+                    {
+                        oldest = first;
+                    }
+                }
+                else if (inWindow > 0)
+                {
+                    leftOut++;
+                }
+            }
+        }
+
+        return (qualifying, oldest, leftOut);
+    }
+
     /// <summary>The plan is fetched, marked or already stored: it stops counting, and a later row of it does not start a new count.</summary>
     internal void Forget(long planId)
     {
