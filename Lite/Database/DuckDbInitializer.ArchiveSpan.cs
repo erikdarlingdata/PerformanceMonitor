@@ -20,6 +20,10 @@ namespace PerformanceMonitorLite.Database;
 /// archive holds no files, or no rows.</summary>
 internal readonly record struct ArchiveSpan(DateTime? Oldest, DateTime? Newest);
 
+/// <summary>One archive file of a table (#9994): its name, its full path in DuckDB form, its length and its last write in UTC ticks.
+/// A file is unchanged when its stamp is equal.</summary>
+internal readonly record struct ArchiveFileStamp(string Name, string Path, long Length, long LastWriteTicks);
+
 /// <summary>One table a statement reads, the column its window filters on, and the earliest instant the statement reads from.
 /// Pass the earliest instant of every lookback, not the window start alone.</summary>
 internal readonly record struct ArchiveWindow(string Table, string TimeColumn, DateTime StartUtc);
@@ -154,6 +158,33 @@ public partial class DuckDbInitializer
         var exact = new EnumerationOptions { MatchType = MatchType.Simple, MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0 };
         return new[] { $"*_{table}.parquet", $"*_{table}_pt???.parquet" }
             .Sum(pattern => Directory.EnumerateFiles(_archivePath, pattern, exact).Count());
+    }
+
+    /// <summary>
+    /// The files <paramref name="table"/>'s archive view reads right now, over the two name shapes <see cref="ArchiveParquetGlobs"/> reads and
+    /// nothing else: the archive folder's own files, not the derived or preserve subfolders and not another table's files. Each file is its
+    /// name, full path, length and last write, read from the directory listing itself, so a file that leaves after the listing is still
+    /// described and none throws here. An unreadable entry is skipped, and a folder that does not exist has no files.
+    /// </summary>
+    internal List<ArchiveFileStamp> ArchiveParquetFiles(string table)
+    {
+        var files = new List<ArchiveFileStamp>();
+        if (!Directory.Exists(_archivePath))
+        {
+            return files;
+        }
+
+        var exact = new EnumerationOptions { MatchType = MatchType.Simple, MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0, IgnoreInaccessible = true };
+        var folder = new DirectoryInfo(_archivePath);
+        foreach (var pattern in new[] { $"*_{table}.parquet", $"*_{table}_pt???.parquet" })
+        {
+            foreach (var file in folder.EnumerateFiles(pattern, exact))
+            {
+                files.Add(new ArchiveFileStamp(file.Name, file.FullName.Replace("\\", "/"), file.Length, file.LastWriteTimeUtc.Ticks));
+            }
+        }
+
+        return files;
     }
 
     private async Task<LockedConnection> OpenSpanConnectionAsync(CancellationToken cancellationToken)

@@ -28,8 +28,11 @@ namespace PerformanceMonitorLite.Analysis;
 /// The kept rows of a window are merged by the statement's plan_agg key before the final read. The buckets are built ahead of the call:
 /// by the scheduled pass after its own reads, and by the build a compare with nothing kept starts after it has answered through the
 /// keyed read. Each build hold reads one group of buckets sized to the measured cost of a row, and the store's read lock is let go
-/// between holds. Kept in memory per process: no table, no schema. A bucket is dropped when the archive's files, the bucket width or
-/// the hot table's rows of the bucket change.
+/// between holds. Kept in memory per process: no table, no schema. A bucket is dropped when a file the view reads from the archive
+/// (the archive folder's own query_store_stats files, signed one by one) left or changed, when an added archive file's first_execution_time
+/// range covers it, or when the hot table's rows of the bucket change. Archival moves rows between the hot table and a new archive file
+/// and leaves the view's rows as they were, so it drops only the buckets of the hours it moved. A compare that finds more missing than
+/// one build hold reads answers through the keyed read, and the build that follows takes the rest in holds of its own.
 /// </summary>
 public partial class DuckDbFactCollector
 {
@@ -99,11 +102,16 @@ public partial class DuckDbFactCollector
 
     internal sealed class BucketServer
     {
-        internal string ArchiveSignature = "";
+        /// <summary>The files of the view's archive (the two name shapes of query_store_stats, the archive folder's own files) the kept buckets were last checked against, by name.</summary>
+        internal Dictionary<string, ArchiveFileStamp> ArchiveFiles = new(StringComparer.OrdinalIgnoreCase);
         internal readonly Dictionary<long, BucketEntry> Buckets = new();
         internal readonly Dictionary<long, BucketEntry> HourBuckets = new();
         internal double FitFixedMicros;
         internal double FitMicrosPerInterval;
+
+        /// <summary>The floor and the time per raw row of a build hold, as the last build's holds measured them; both 0 until a build has measured them.</summary>
+        internal double BuildFixedMicros;
+        internal double BuildMicrosPerRow;
 
         /// <summary>1 while a build of this server's buckets is running, so a second pass or compare starts none beside it.</summary>
         internal int Building;
@@ -155,23 +163,40 @@ public partial class DuckDbFactCollector
         }
     }
 
-    private static string ArchiveSignatureOf(DuckDbInitializer store)
+    /// <summary>The files the view <c>v_query_store_stats</c> reads from the archive, by name: the only files whose change can change a bucket.</summary>
+    private static Dictionary<string, ArchiveFileStamp> ArchiveFilesOf(DuckDbInitializer store)
     {
-        try
-        {
-            var sb = new StringBuilder();
-            foreach (var file in Directory.GetFiles(store.ArchivePath, "*.parquet", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
-            {
-                var info = new FileInfo(file);
-                sb.Append(info.Name).Append(':').Append(info.Length).Append(':').Append(info.LastWriteTimeUtc.Ticks).Append('|');
-            }
+        var files = new Dictionary<string, ArchiveFileStamp>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in store.ArchiveParquetFiles("query_store_stats")) files[file.Name] = file;
+        return files;
+    }
 
-            return sb.ToString();
-        }
-        catch (Exception)
+    /// <summary>
+    /// How the archive's files now differ from the ones the kept buckets were checked against: <c>Replaced</c> when a file left or
+    /// changed (a retention purge, a compaction, a reset that rewrites files, so any bucket may differ), else the files that were only
+    /// added, whose rows can touch only the buckets their first_execution_time range covers.
+    /// </summary>
+    private static (bool Replaced, List<ArchiveFileStamp> Added) ArchiveDiff(Dictionary<string, ArchiveFileStamp> kept, Dictionary<string, ArchiveFileStamp> now)
+    {
+        foreach (var (name, stamp) in kept)
         {
-            return "?" + Guid.NewGuid();
+            if (!now.TryGetValue(name, out var current) || current != stamp) return (true, []);
         }
+
+        return (false, now.Where(f => !kept.ContainsKey(f.Key)).Select(f => f.Value).ToList());
+    }
+
+    /// <summary>
+    /// The first_execution_time range of the rows of the added files, one <c>read_parquet</c> over them (DuckDB answers MIN and MAX from the
+    /// row-group statistics), or null when they hold no row with a first_execution_time. A row with none is in no bucket.
+    /// </summary>
+    private static async Task<(DateTime Min, DateTime Max)?> AddedFilesSpanAsync(DuckDBConnection connection, List<ArchiveFileStamp> added, CancellationToken token)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"SELECT min(first_execution_time), max(first_execution_time) FROM read_parquet({DuckDbInitializer.ParquetSourceSql(added.Select(f => f.Path).ToList())}, union_by_name=true)";
+        using var reader = await cmd.ExecuteReaderAsync(token);
+        if (!await reader.ReadAsync(token) || reader.IsDBNull(0) || reader.IsDBNull(1)) return null;
+        return (Convert.ToDateTime(reader.GetValue(0), CultureInfo.InvariantCulture), Convert.ToDateTime(reader.GetValue(1), CultureInfo.InvariantCulture));
     }
 
     private static string RangePredicate(List<(DateTime From, DateTime To)> ranges, SqlParams values) =>
@@ -399,7 +424,9 @@ GROUP BY b";
             }
             catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, first.CancellationToken))
             {
-                AppLogger.Warn("DuckDbFactCollector", $"Plan regression bucket build for {first.ServerName} (server {first.ServerId}) failed: {ex.Message}");
+                /* A build has no answer to put a caveat on: record: false logs the failure with its exception, and the buckets built so
+                   far stay kept. */
+                ReportCollectionFailure(ex, first, "PlanRegressionBucketBuild", record: false);
             }
             finally
             {
@@ -621,6 +648,26 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
         double MergeRowsPriced() => closedRows[0].Count + closedRows[1].Count + BucketEdgePartialShare * (exactEdge[0] + exactEdge[1]);
         double LimitMicros() => PlanRegressionOneHoldCeiling.TotalMicroseconds * BucketFinalReadCeilingShare;
 
+        /* The raw rows one build hold reads, the budget a group of buckets is packed to. The holds of this read measure it first (a fit
+           over them, else the last hold), then the fit the server's last build measured, and before any is measured a fixed number of rows. */
+        long BuildHoldBudgetRows()
+        {
+            long RowsOf(PlanRegressionHoldFit f) => Math.Max(1, (long)((PlanRegressionOneHoldCeiling.TotalMicroseconds * 0.8 - f.FixedMicros) / (f.MicrosPerRow * 1.2)));
+            if (PlanRegressionHoldFit.From(holdRows.Where(h => h.Rows > 0).ToList()) is { } measured && measured.MicrosPerRow > 0) return RowsOf(measured);
+            if (holdRows.Count > 0)
+            {
+                var last = holdRows[^1];
+                return Math.Max(1, (long)(last.Rows * (PlanRegressionOneHoldCeiling.TotalSeconds * 0.7 / Math.Max(0.001, last.Held.TotalSeconds))));
+            }
+
+            lock (server)
+            {
+                if (server.BuildMicrosPerRow > 0) return RowsOf(new PlanRegressionHoldFit(server.BuildFixedMicros, server.BuildMicrosPerRow));
+            }
+
+            return 600_000;
+        }
+
         /* In the hold that holds the kept buckets: the closed pieces are taken, the edge is counted exactly, and the final read is priced
            from the count and the time the hold has used. A read priced under the limit runs in this hold; else the hold ends with the
            count and the final read takes the fewest holds its price allows. */
@@ -689,12 +736,14 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
             }
         }
 
-        /* Hold 1: the archive and hot signatures, the buckets they invalidate, and the narrow count of the buckets to build. */
-        var archiveSig = ArchiveSignatureOf(duckDb);
+        /* Hold 1: the archive and hot signatures, the buckets they invalidate, and the narrow count of the buckets to build. The archive's
+           files are listed before the hold, so a file that arrives after the listing is checked by the next read. */
+        var archiveFiles = ArchiveFilesOf(duckDb);
         var hotHours = new Dictionary<long, (long Count, long MaxId)>();
         var rawCounts = new Dictionary<long, long>();
         List<long> missingDays = [];
         List<long> missingHours = [];
+        var buildTooLarge = false;
         await HoldAsync(async connection =>
         {
             using (var cmd = connection.CreateCommand())
@@ -722,14 +771,38 @@ FROM query_store_stats WHERE server_id = $1 AND first_execution_time IS NOT NULL
                 return (count, max);
             }
 
+            /* The archive's files against the ones the kept buckets were checked against. A file that left or changed drops every bucket. Files
+               that were only added drop the day and hour buckets their first_execution_time range covers, and nothing is read for them when
+               no bucket is kept. */
+            (bool Replaced, List<ArchiveFileStamp> Added) archiveDiff;
+            bool anyKept;
             lock (server)
             {
-                if (server.ArchiveSignature != archiveSig)
+                archiveDiff = ArchiveDiff(server.ArchiveFiles, archiveFiles);
+                anyKept = server.Buckets.Count + server.HourBuckets.Count > 0;
+            }
+
+            (DateTime Min, DateTime Max)? addedSpan = null;
+            if (!archiveDiff.Replaced && archiveDiff.Added.Count > 0 && anyKept) addedSpan = await AddedFilesSpanAsync(connection, archiveDiff.Added, token);
+
+            lock (server)
+            {
+                if (archiveDiff.Replaced)
                 {
                     server.Buckets.Clear();
                     server.HourBuckets.Clear();
-                    server.ArchiveSignature = archiveSig;
                 }
+                else if (addedSpan is { } span)
+                {
+                    var firstDay = BucketOf(span.Min, hours);
+                    var lastDay = BucketOf(span.Max, hours);
+                    foreach (var day in server.Buckets.Keys.Where(k => k >= firstDay && k <= lastDay).ToList()) server.Buckets.Remove(day);
+                    var spanFirstHour = HourOf(span.Min);
+                    var spanLastHour = HourOf(span.Max);
+                    foreach (var hour in server.HourBuckets.Keys.Where(k => k >= spanFirstHour && k <= spanLastHour).ToList()) server.HourBuckets.Remove(hour);
+                }
+
+                server.ArchiveFiles = archiveFiles;
 
                 foreach (var (b, entry) in server.Buckets.ToList())
                 {
@@ -785,8 +858,20 @@ GROUP BY b", countValues);
                 while (await reader.ReadAsync(token)) rawCounts[Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture)] = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
             }
 
+            /* A compare never builds more than one hold's rows under its gate: missing buckets that take more answer this compare through the
+               keyed read, and the build that follows it takes the rest in holds of their own. */
+            buildTooLarge = !buildOnly && rawCounts.Values.Sum() > BuildHoldBudgetRows();
             return 0L;
         });
+
+        if (buildTooLarge)
+        {
+            time.Wait = wait;
+            time.Statement = statement;
+            time.Held = longest;
+            time.BuildTooLarge = true;
+            return (result, time);
+        }
 
         long RawOf(long index, int width)
         {
@@ -802,19 +887,7 @@ GROUP BY b", countValues);
             var target = width == hours ? server.Buckets : server.HourBuckets;
             while (nextIndex < missing.Count)
             {
-                long budget = 600_000;
-                var fit = PlanRegressionHoldFit.From(holdRows.Where(h => h.Rows > 0).ToList());
-                if (fit is { } f && f.MicrosPerRow > 0)
-                {
-                    var room = PlanRegressionOneHoldCeiling.TotalMicroseconds * 0.8 - f.FixedMicros;
-                    budget = Math.Max(1, (long)(room / (f.MicrosPerRow * 1.2)));
-                }
-                else if (holdRows.Count > 0)
-                {
-                    var last = holdRows[^1];
-                    budget = Math.Max(1, (long)(last.Rows * (PlanRegressionOneHoldCeiling.TotalSeconds * 0.7 / Math.Max(0.001, last.Held.TotalSeconds))));
-                }
-
+                var budget = BuildHoldBudgetRows();
                 var take = new List<long>();
                 long taken = 0;
                 while (nextIndex < missing.Count)
@@ -863,8 +936,15 @@ GROUP BY b", countValues);
 
                 if (intervalsRead > 0 && taken > 0) fitRows.Add((intervalsRead, holdRows[^1].Held));
                 var fitNow = PlanRegressionHoldFit.From(fitRows);
+                var rowFit = PlanRegressionHoldFit.From(holdRows.Where(h => h.Rows > 0).ToList());
                 lock (server)
                 {
+                    if (rowFit is { } rf && rf.MicrosPerRow > 0)
+                    {
+                        server.BuildFixedMicros = rf.FixedMicros;
+                        server.BuildMicrosPerRow = rf.MicrosPerRow;
+                    }
+
                     if (fitNow is { } fn && fn.MicrosPerRow > 0)
                     {
                         server.FitFixedMicros = fn.FixedMicros;

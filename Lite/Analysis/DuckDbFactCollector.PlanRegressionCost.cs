@@ -2282,16 +2282,20 @@ HAVING bool_or(two_plans)";
 
             Interlocked.Increment(ref _planRegressionCostStatementRuns);
             ComparePairReadInFlightForTests?.Invoke();
-            /* A server with buckets kept answers from them (PlanRegressionBuckets). A compare that finds none answers through the keyed
-               read below and starts the build of its buckets once it has answered, so the next compare finds them (#9994). */
-            var bucketsKept = PlanRegressionBucketsKept(first);
-            List<WindowedPlanRegression> rows;
-            PlanRegressionStatementTime time;
-            if (bucketsKept)
+            /* A server with buckets kept answers from them (PlanRegressionBuckets). A compare that finds none, or finds more missing than
+               one build hold reads, answers through the keyed read below and starts the build of its buckets once it has answered, so the
+               next compare finds them (#9994). */
+            var answeredFromBuckets = false;
+            List<WindowedPlanRegression> rows = [];
+            PlanRegressionStatementTime time = default;
+            if (PlanRegressionBucketsKept(first))
             {
                 (rows, time) = await ReadPlanRegressionPairByBucketsAsync(first, plan, both, firstScan, secondScan);
+                /* More missing than one build hold reads: the read returned no rows, and this compare answers through the keyed read. */
+                answeredFromBuckets = !time.BuildTooLarge;
             }
-            else
+
+            if (!answeredFromBuckets)
             {
                 /* The two-plan keys, read once in the first hold and kept for this read alone (PlanRegressionKeyPass). */
                 var keyPass = new PlanRegressionKeyPass(firstScan, secondScan);
@@ -2325,7 +2329,7 @@ HAVING bool_or(two_plans)";
                         $"longest single read lock hold {Ms(time.Held)} ms{DescribeFirstBatch(time.FirstBatch)}"));
             }
 
-            if (!bucketsKept) StartPlanRegressionBucketBuildAfterAnswer(first, second);
+            if (!answeredFromBuckets) StartPlanRegressionBucketBuildAfterAnswer(first, second);
             return true;
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, first.CancellationToken))

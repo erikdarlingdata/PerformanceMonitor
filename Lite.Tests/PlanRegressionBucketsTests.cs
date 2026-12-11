@@ -187,11 +187,54 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
     /// <summary>The build a pass or an answered compare starts: the buckets of the two windows and the day after the scan, no answer.</summary>
     private Task BuildAsync(Compare c) => _collector.BuildPlanRegressionBucketsAsync(c.First, c.Second);
 
-    /// <summary>The compare's read of both windows through the buckets, building what is missing first.</summary>
+    /// <summary>
+    /// Sets the floor and the time per raw row the server's last build measured, which prices what a read finds missing. A read builds
+    /// inline only when its missing buckets fit one build hold's rows at this price.
+    /// </summary>
+    private void PinBuildPrice(double microsPerRow)
+    {
+        var server = Server();
+        lock (server)
+        {
+            server.BuildFixedMicros = 1.0;
+            server.BuildMicrosPerRow = microsPerRow;
+        }
+    }
+
+    /// <summary>The compare's read of both windows through the buckets, building what is missing first (a build priced to fit one hold).</summary>
     private async Task<List<DuckDbFactCollector.WindowedPlanRegression>> ThroughBucketsAsync(Compare c)
     {
-        var (rows, _) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
+        PinBuildPrice(0.001);
+        var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
+        Assert.False(time.BuildTooLarge, "the read built what was missing inline, so it answered");
         return InOrder(rows);
+    }
+
+    private string ArchiveFilePath(string fileName) => Path.Combine(_tempDir, "archive", fileName).Replace("\\", "/");
+
+    /// <summary>
+    /// An interval of query 1's cheap plan, first run at <paramref name="first"/>, that lives in the archive file <paramref name="fileName"/>
+    /// only: it is written to the hot table, copied to the file and deleted from the hot table, so the hot table is as it was and the
+    /// view reads one interval more.
+    /// </summary>
+    private async Task AddAnArchiveFileOfAnIntervalAsync(string fileName, DateTime first, double cpu)
+    {
+        Execute(Interval("Db1", 1, 11, "0xCHEAP11", first, cpu));
+        var onlyIt = $"first_execution_time = {Ts(first)}";
+        Execute(
+            $"COPY (SELECT * FROM query_store_stats WHERE {onlyIt}) TO '{DuckDbInitializer.EscapeSqlPath(ArchiveFilePath(fileName))}' (FORMAT PARQUET)",
+            $"DELETE FROM query_store_stats WHERE {onlyIt}");
+        await _duckDb.CreateArchiveViewsAsync();
+    }
+
+    private static void AssertSameEntries(Dictionary<long, DuckDbFactCollector.BucketEntry> before, Dictionary<long, DuckDbFactCollector.BucketEntry> after, params long[] exceptKeys)
+    {
+        Assert.Equal(before.Count, after.Count);
+        foreach (var (key, entry) in before)
+        {
+            if (exceptKeys.Contains(key)) Assert.NotSame(entry, after[key]);
+            else Assert.Same(entry, after[key]);
+        }
     }
 
     /// <summary>The oracle: the compare's keyed read of both windows, which keeps and reads no bucket.</summary>
@@ -319,17 +362,19 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
     }
 
     [Fact]
-    public async Task AChangeOfTheArchivesFiles_DropsEveryBucket_AndTheNextReadReturnsTheKeyedReadsRows()
+    public async Task AnArchiveFileThatTakesADayFromTheHotTable_DropsOnlyThatDay_AndTheNextReadReturnsTheKeyedReadsRows()
     {
         SeedAll();
         var c = await CompareOfAsync(TimeSpan.Zero);
         await BuildAsync(c);
-        var keptDay = DayOf(At(3, 8, 0));
-        var before = Days();
-        var signatureBefore = Server().ArchiveSignature;
+        var movedDay = DayOf(At(3, 5, 0));
+        var daysBefore = Days();
+        var hoursBefore = Hours();
+        var keyedBefore = await KeyedAsync(c);
 
-        /* The archiver moves Mar 5 from the hot table to a Parquet file: the file set changes, and every bucket is signed by it. */
-        var path = Path.Combine(_tempDir, "archive", "20260101_000000_query_store_stats.parquet").Replace("\\", "/");
+        /* The archiver moves Mar 5 from the hot table to a Parquet file: the view's rows are the same, the hot table loses the day's rows
+           and the archive gains a file whose rows are all Mar 5's. Only Mar 5's bucket is stale. */
+        var path = ArchiveFilePath("20260101_000000_query_store_stats.parquet");
         var from = Ts(At(3, 5, 0));
         var to = Ts(At(3, 6, 0));
         Execute(
@@ -342,10 +387,177 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         var keyed = await KeyedAsync(c);
 
         AssertAnswerIsNotVacuous(keyed);
+        Assert.Equal(keyedBefore, keyed);
         Assert.Equal(keyed, viaBuckets);
-        Assert.NotEqual(signatureBefore, Server().ArchiveSignature);
-        /* Mar 8's rows are in the hot table still, unchanged: its bucket is a new one only because the file set changed. */
-        Assert.NotSame(before[keptDay], Days()[keptDay]);
+        AssertSameEntries(daysBefore, Days(), movedDay);
+        AssertSameEntries(hoursBefore, Hours());
+    }
+
+    [Fact]
+    public async Task AddingAnArchiveFileWhoseRowsFallOutsideEveryKeptDay_LeavesEveryBucketKept()
+    {
+        SeedAll();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        await BuildAsync(c);
+        var daysBefore = Days();
+        var hoursBefore = Hours();
+
+        /* An archive file of one interval that first ran on Feb 10, days before the scan's first day. */
+        await AddAnArchiveFileOfAnIntervalAsync("20260101_000000_query_store_stats.parquet", At(2, 10, 8), 80_000);
+        c = await CompareOfAsync(TimeSpan.Zero);
+        _holds = 0;
+
+        var viaBuckets = await ThroughBucketsAsync(c);
+        var keyed = await KeyedAsync(c);
+
+        AssertAnswerIsNotVacuous(keyed);
+        Assert.Equal(keyed, viaBuckets);
+        AssertSameEntries(daysBefore, Days());
+        AssertSameEntries(hoursBefore, Hours());
+        Assert.Equal(1, _holds);
+        var server = Server();
+        lock (server) Assert.Contains("20260101_000000_query_store_stats.parquet", server.ArchiveFiles.Keys);
+    }
+
+    [Fact]
+    public async Task AddingAnArchiveFileWhoseRowsFallInOneKeptDay_DropsThatDayOnly_AndTheNextReadReturnsTheKeyedReadsRows()
+    {
+        SeedAll();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        await BuildAsync(c);
+        var addedDay = DayOf(At(3, 5, 0));
+        var daysBefore = Days();
+        var hoursBefore = Hours();
+        var keyedBefore = await KeyedAsync(c);
+
+        /* An archive file of one dearer interval that first ran on Mar 5. The hot table is as it was, so only the file's rows can have
+           changed the day: the row is in the view now and in no kept bucket. */
+        await AddAnArchiveFileOfAnIntervalAsync("20260101_000000_query_store_stats.parquet", At(3, 5, 14), 80_000);
+        c = await CompareOfAsync(TimeSpan.Zero);
+        var keyed = await KeyedAsync(c);
+        Assert.NotEqual(keyedBefore, keyed);
+
+        var viaBuckets = await ThroughBucketsAsync(c);
+
+        AssertAnswerIsNotVacuous(keyed);
+        Assert.Equal(keyed, viaBuckets);
+        AssertSameEntries(daysBefore, Days(), addedDay);
+        AssertSameEntries(hoursBefore, Hours());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnArchiveFileThatIsRemovedOrRewritten_DropsEveryBucket_AndTheNextReadReturnsTheKeyedReadsRows(bool rewrite)
+    {
+        SeedAll();
+        const string fileName = "20260101_000000_query_store_stats.parquet";
+        await AddAnArchiveFileOfAnIntervalAsync(fileName, At(2, 10, 8), 80_000);
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        await BuildAsync(c);
+        var daysBefore = Days();
+        var hoursBefore = Hours();
+        Assert.NotEmpty(daysBefore);
+        Assert.NotEmpty(hoursBefore);
+
+        /* A retention purge removes the file, or a reset rewrites it: a file the buckets were checked against is gone or changed, so any
+           bucket may differ. */
+        File.Delete(ArchiveFilePath(fileName));
+        if (rewrite) await AddAnArchiveFileOfAnIntervalAsync(fileName, At(2, 11, 8), 90_000);
+        else await _duckDb.CreateArchiveViewsAsync();
+        c = await CompareOfAsync(TimeSpan.Zero);
+
+        var viaBuckets = await ThroughBucketsAsync(c);
+        var keyed = await KeyedAsync(c);
+
+        AssertAnswerIsNotVacuous(keyed);
+        Assert.Equal(keyed, viaBuckets);
+        var daysAfter = Days();
+        var hoursAfter = Hours();
+        AssertSameEntries(daysBefore, daysAfter, [.. daysBefore.Keys]);
+        AssertSameEntries(hoursBefore, hoursAfter, [.. hoursBefore.Keys]);
+    }
+
+    [Fact]
+    public async Task AParquetFileOfAnotherTable_OrOneInASubfolder_ChangesNothing()
+    {
+        SeedAll();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        await BuildAsync(c);
+        var daysBefore = Days();
+        var hoursBefore = Hours();
+
+        /* A wait_stats archive file in the archive folder, and a query_store_stats file of Mar 5's rows in a subfolder: the view reads
+           neither, so neither can change a bucket. */
+        Directory.CreateDirectory(Path.Combine(_tempDir, "archive", "derived"));
+        var from = Ts(At(3, 5, 0));
+        var to = Ts(At(3, 6, 0));
+        Execute(
+            $"COPY (SELECT * FROM wait_stats) TO '{DuckDbInitializer.EscapeSqlPath(ArchiveFilePath("20260101_000000_wait_stats.parquet"))}' (FORMAT PARQUET)",
+            $"COPY (SELECT * FROM query_store_stats WHERE first_execution_time >= {from} AND first_execution_time < {to}) TO '{DuckDbInitializer.EscapeSqlPath(ArchiveFilePath("derived/20260101_000000_query_store_stats.parquet"))}' (FORMAT PARQUET)");
+        _holds = 0;
+
+        var viaBuckets = await ThroughBucketsAsync(c);
+        var keyed = await KeyedAsync(c);
+
+        AssertAnswerIsNotVacuous(keyed);
+        Assert.Equal(keyed, viaBuckets);
+        AssertSameEntries(daysBefore, Days());
+        AssertSameEntries(hoursBefore, Hours());
+        Assert.Equal(1, _holds);
+        var server = Server();
+        lock (server) Assert.Empty(server.ArchiveFiles);
+    }
+
+    /// <summary>A kept day goes stale (a row of it is added to the hot table) and the build's price is over one build hold.</summary>
+    private async Task<(Compare Compare, long StaleDay)> ACompareWithAStaleDayAndAnOverpricedBuildAsync()
+    {
+        SeedAll();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        await BuildAsync(c);
+        Execute(Interval("Db1", 1, 11, "0xCHEAP11", At(3, 5, 14), 80_000));
+        PinBuildPrice(DuckDbFactCollector.PlanRegressionOneHoldCeiling.TotalMicroseconds);
+        return (c, DayOf(At(3, 5, 0)));
+    }
+
+    [Fact]
+    public async Task AReadThatFindsMoreMissingThanOneBuildHold_ReturnsNoRows_AndBuildsNothingInline()
+    {
+        var (c, staleDay) = await ACompareWithAStaleDayAndAnOverpricedBuildAsync();
+        var daysBefore = Days();
+        _holds = 0;
+
+        var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
+
+        Assert.True(time.BuildTooLarge);
+        Assert.Empty(rows);
+        /* One hold, the one that found the stale day: no bucket was built under the compare's gate, and the stale day is not kept. */
+        Assert.Equal(1, _holds);
+        var daysAfter = Days();
+        Assert.False(daysAfter.ContainsKey(staleDay));
+        foreach (var (day, entry) in daysAfter) Assert.Same(daysBefore[day], entry);
+    }
+
+    [Fact]
+    public async Task ACompareThatFindsMoreMissingThanOneBuildHold_AnswersThroughTheKeyedRead_AndStartsABackgroundBuild()
+    {
+        var (c, staleDay) = await ACompareWithAStaleDayAndAnOverpricedBuildAsync();
+        var keyed = await KeyedAsync(c);
+        DuckDbFactCollector.BucketBuildsStartForTests = true;
+        Assert.Equal(0, _collector.KeyPassReadsForTests);
+
+        var answered = await _collector.ReadPlanRegressionCostForBothAsync(c.First, c.Second);
+
+        /* The keyed read answered: it ran its key pass, and no read through the buckets counted an edge. */
+        Assert.True(answered);
+        Assert.True(_collector.KeyPassReadsForTests > 0);
+        Assert.Equal(new long[] { -1, -1 }, LastExactEdge());
+        await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb);
+        /* The build the compare started kept the stale day, and the next read through the buckets is the keyed read's answer. */
+        Assert.True(Days().ContainsKey(staleDay));
+        var viaBuckets = await ThroughBucketsAsync(c);
+        Assert.Equal(keyed, viaBuckets);
+        Assert.DoesNotContain(-1L, LastExactEdge());
     }
 
     [Fact]

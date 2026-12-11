@@ -416,6 +416,9 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         /// <summary>#9888: true when the rows came from the kept result of an earlier read, so no statement ran.</summary>
         public bool FromKeep;
 
+        /// <summary>#9994: true when a read through the kept buckets found more to build than one build hold reads and returned no rows: the compare answers through the keyed read.</summary>
+        public bool BuildTooLarge;
+
         /// <summary>#9957: on a read that ran the statement, how many reads the keep answered since the previous statement was stored (the hit rate, since a keep answer is too fast to log).</summary>
         public int KeepHitsSincePreviousStatement;
 
