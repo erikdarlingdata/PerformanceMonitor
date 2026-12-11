@@ -792,7 +792,7 @@ public partial class RemoteCollectorService
             var waitStarted = clock.GetTimestamp();
             TimeSpan lockWait;
             TimeSpan hold;
-            using (var checkpointLock = _duckDb.AcquireWriteLock(timeout: writeLockBudget))
+            using (var checkpointLock = _duckDb.AcquireCheckpointLock(writeLockBudget))
             {
                 var acquired = clock.GetTimestamp();
                 lockWait = clock.GetElapsedTime(waitStarted, acquired);
