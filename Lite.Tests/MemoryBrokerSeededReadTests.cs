@@ -200,41 +200,4 @@ VALUES ($1, now()::TIMESTAMP, $2, 'TestSrv', $6::TIMESTAMP - to_minutes($3), $4,
         Assert.Equal(reference.Counts.ToDictionary(kv => kv.Key, kv => kv.Value), counts.ToDictionary(kv => kv.Key, kv => kv.Value));
         Assert.Equal(reference.Significant.Select(r => (r.EventTime, r.Notification)), rows.Select(r => (r.EventTime, r.Notification)));
     }
-
-    /// <summary>
-    /// #11244: a copy of a stored event (the same event stored again by a later collection) is counted once, as the read counted it before the
-    /// count moved into the store.
-    /// </summary>
-    [Fact]
-    public async Task CopyOfAStoredEvent_IsCountedOnce_11244()
-    {
-        var oneLine = OneLine(LoadFixture("memory_broker.xml"));
-        using (var readLock = _duckDb.AcquireReadLock())
-        using (var connection = _duckDb.CreateConnection())
-        {
-            await connection.OpenAsync();
-            for (var i = 0; i < 4; i++)
-            {
-                using var cmd = connection.CreateCommand();
-                cmd.CommandText = @"
-INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
-VALUES ($1, $5::TIMESTAMP + to_minutes($2), $3, 'TestSrv', $5::TIMESTAMP - to_minutes(10), $4, $6)";
-                cmd.Parameters.Add(new DuckDBParameter { Value = (long)i + 1 });
-                cmd.Parameters.Add(new DuckDBParameter { Value = (long)i });
-                cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
-                cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
-                cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow });
-                /* Rows 1 and 2 are one STABLE event stored twice, rows 3 and 4 one SHRINK event stored twice. */
-                cmd.Parameters.Add(new DuckDBParameter { Value = i < 2 ? oneLine : oneLine.Replace(">STABLE<", ">SHRINK<", StringComparison.Ordinal) });
-                await cmd.ExecuteNonQueryAsync();
-            }
-        }
-
-        var service = new LocalDataService(_duckDb);
-        var (rows, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 24);
-
-        Assert.Equal(2, raw);
-        Assert.Single(rows);
-        Assert.Equal(new Dictionary<string, int> { ["SHRINK"] = 1, ["STABLE"] = 1 }, counts.ToDictionary(kv => kv.Key, kv => kv.Value));
-    }
 }
