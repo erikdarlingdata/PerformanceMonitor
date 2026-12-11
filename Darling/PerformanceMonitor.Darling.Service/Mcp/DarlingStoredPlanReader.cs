@@ -401,7 +401,7 @@ internal static class DarlingStoredPlanReader
             AND   s.plan_id IS NOT NULL
             AND   s.query_id = ANY($3::bigint[])
             AND   s.database_name = ANY($2::text[])
-            AND   FALSE
+            AND   EXISTS (SELECT 1 FROM open_groups)
         ),
         picked_raw AS
         (
