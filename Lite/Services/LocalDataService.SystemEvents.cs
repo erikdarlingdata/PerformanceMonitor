@@ -514,7 +514,7 @@ ORDER BY event_time DESC";
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
-        var events = "(SELECT * FROM v_system_health_events WHERE server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL)";
+        var events = StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL");
         command.CommandText = $@"
 WITH c AS MATERIALIZED
 (
