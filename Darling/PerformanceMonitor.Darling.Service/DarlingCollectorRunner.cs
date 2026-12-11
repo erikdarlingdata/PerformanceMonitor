@@ -551,9 +551,8 @@ public sealed partial class DarlingCollectorRunner
     /* Azure SQL DB logins without master access fall back to single-database mode, throttled per
        server so master isn't retried every cycle (#857 — mirrors Lite).
 
-       Stores WHEN the verdict was formed, not just that it was: it expires after
-       AzureMasterRecheckInterval, and OnServerReconnected drops it outright. Both escape hatches
-       exist because this used to latch until the process was restarted, so a transient Azure error
+       Stores WHEN the verdict was formed, not just that it was, and OnServerReconnected drops it outright.
+       That reset exists because this used to latch until the process was restarted, so a transient Azure error
        could permanently demote a healthy server to single-database collection (#1506). */
     private readonly ConcurrentDictionary<int, DateTime> _azureMasterInaccessibleSince = new();
 
@@ -1181,8 +1180,6 @@ public sealed partial class DarlingCollectorRunner
     /// <summary>Ids per IN-list statement for the text fetch. Larger than the plan side because
     /// DATALENGTH(query_sql_text) is cheap — no decompression — so the only cost is statement size.</summary>
     private const int TextFetchIdsPerStatement = 1000;
-
-    private static readonly TimeSpan AzureMasterRecheckInterval = TimeSpan.FromMinutes(15);
 
     public const int CommandTimeoutSeconds = 60;
 

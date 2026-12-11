@@ -32,29 +32,4 @@ namespace Lite.Tests;
 /// </summary>
 public sealed class ServiceBuildSurfaceTests
 {
-
-    /* ---------------- helpers ---------------- */
-
-    private static string ReadSource(string relative)
-    {
-        var path = Path.Combine(RepoRoot(), relative);
-
-        Assert.True(File.Exists(path), $"#3453 scan target not found: {path}");
-
-        return File.ReadAllText(path);
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null
-               && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln"))
-               && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
 }

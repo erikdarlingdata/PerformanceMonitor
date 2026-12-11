@@ -26,7 +26,6 @@ public partial class DrillDownCollector
 {
     private readonly DuckDbInitializer _duckDb;
     private readonly IPlanFetcher? _planFetcher;
-    private const int TextLimit = 500;
 
     /// <summary>
     /// The cadence each collector runs at on a server, for the latest-value lookbacks (#3896) — the fact

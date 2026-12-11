@@ -1157,8 +1157,6 @@ public partial class ServerTab : UserControl
 
     // ── Deadlock Slicer ──
 
-    private List<TimeSliceBucket>? _deadlockSlicerData;
-
     private async System.Threading.Tasks.Task LoadDeadlockSlicerAsync()
     {
         try
@@ -1166,7 +1164,6 @@ public partial class ServerTab : UserControl
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
 
             var data = await Task.Run(() => _dataService.GetDeadlockSlicerDataAsync(_serverId, hoursBack, fromDate, toDate));
-            _deadlockSlicerData = data;
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
                 DeadlockSlicer.ShowEmpty("No deadlocks in the selected time window.");

@@ -51,11 +51,6 @@ public static class DimensionTableExporter
         public bool QueryStoreTextResolved { get; set; }
     }
 
-    // Key columns other than the hash (which the key queries filter to NOT NULL) can be NULL in the store: a
-    // query with no database context has a NULL database_name. NULL is a key value of its own, not an error.
-    private static string? NullableString(NpgsqlDataReader reader, int ordinal) =>
-        reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
-
     public static Task<IReadOnlyList<ManifestTableEntry>> ExportPlanShapeAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder, QueryStoreRawWindowCache rawWindowCache,
         QueryStatsWindowCache queryStatsWindowCache, ExportOptions options, CancellationToken ct) =>
@@ -962,7 +957,8 @@ public static class DimensionTableExporter
         }
     }
 
-    /// <summary>Same NULL handling as <see cref="NullableString"/>, for a DuckDB reader.</summary>
+    /// <summary>Key columns other than the hash (which the key queries filter to NOT NULL) can be NULL in the store: a query with no
+    /// database context has a NULL database_name. NULL is a key value of its own, not an error.</summary>
     private static string? NullableDuckString(DuckDBDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
 
@@ -1058,8 +1054,6 @@ public static class DimensionTableExporter
         var hash = SHA256.HashData(stream);
         return Convert.ToHexStringLower(hash);
     }
-
-    private static string QuoteDuckIdentifier(string identifier) => "\"" + identifier.Replace("\"", "\"\"") + "\"";
 }
 
 /// <summary>

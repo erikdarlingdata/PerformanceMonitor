@@ -317,26 +317,6 @@ public sealed partial class DarlingCollectorRunner
             server.ConnectionString, applyExclusions ? server.Config.ExcludedDatabases : null, databaseScope);
 
     /// <summary>
-    /// True while a recent master-inaccessible verdict still stands. It expires so a server whose
-    /// access was restored recovers on its own rather than staying degraded until restart (#1506).
-    /// </summary>
-    private bool IsMasterProbeThrottled(int serverId)
-    {
-        if (!_azureMasterInaccessibleSince.TryGetValue(serverId, out var deniedAt))
-        {
-            return false;
-        }
-
-        if (!CollectorCadence.IntervalElapsed(deniedAt, DateTime.UtcNow, AzureMasterRecheckInterval))
-        {
-            return true;
-        }
-
-        _azureMasterInaccessibleSince.TryRemove(serverId, out _);
-        return false;
-    }
-
-    /// <summary>
     /// The database list to use when master cannot be enumerated: the connection's own catalog.
     ///
     /// When there isn't one, database-scoped collectors have nowhere to read from. That used to be a

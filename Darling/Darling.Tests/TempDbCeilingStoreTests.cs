@@ -341,21 +341,4 @@ public sealed class TempDbCeilingStoreTests
             $"DELETE FROM tempdb_stats WHERE server_id = {TestServerId};", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
-
-    private static string ReadViewerSource() =>
-        System.IO.File.ReadAllText(System.IO.Path.Combine(
-            RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs"));
-
-    private static string RepoRoot([System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
-    {
-        for (var dir = new System.IO.DirectoryInfo(System.IO.Path.GetDirectoryName(thisFile)!); dir is not null; dir = dir.Parent)
-        {
-            if (System.IO.Directory.Exists(System.IO.Path.Combine(dir.FullName, "PerformanceMonitor.Common")))
-            {
-                return dir.FullName;
-            }
-        }
-
-        throw new System.IO.DirectoryNotFoundException($"Could not locate the repo root walking up from {thisFile}");
-    }
 }

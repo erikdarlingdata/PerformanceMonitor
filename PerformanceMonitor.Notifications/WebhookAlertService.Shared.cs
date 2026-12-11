@@ -254,9 +254,10 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Posts a JSON payload to a webhook URL, giving up after <see cref="WebhookPostTimeout"/>. Returns null on
+    /// Posts a JSON payload to a webhook URL, giving up after <paramref name="postTimeout"/>. Returns null on
     /// success, error message on failure; a timeout is an error message, and a cancelled
-    /// <paramref name="cancellationToken"/> is not one — it propagates as the cancellation it is.
+    /// <paramref name="cancellationToken"/> is not one — it propagates as the cancellation it is. A test can hang
+    /// an endpoint and wait 200 ms for the answer instead of <see cref="WebhookPostTimeout"/>.
     /// </summary>
     /// <param name="headers">
     /// The generic channel's operator-authored request headers. <c>null</c> — what Teams/Slack pass — sends
@@ -265,21 +266,6 @@ public partial class WebhookAlertService
     /// <param name="cancellationToken">
     /// #4752: the caller's token, so a service that is stopping can end a post in flight.
     /// </param>
-    private static Task<string?> PostWebhookAsync(
-        string webhookUrl,
-        string jsonPayload,
-        string? proxyAddress,
-        IReadOnlyDictionary<string, string>? headers = null,
-        ILogger? bodyLog = null,
-        bool bodyInResult = false,
-        CancellationToken cancellationToken = default) =>
-        PostWebhookAsync(
-            webhookUrl, jsonPayload, proxyAddress, headers, WebhookPostTimeout, signing: null, cancellationToken, bodyLog, bodyInResult);
-
-    /// <summary>
-    /// The post with its timeout stated, so a test can hang an endpoint and wait 200 ms for the answer instead
-    /// of <see cref="WebhookPostTimeout"/>. Everything else is the private overload's contract.
-    /// </summary>
     internal static Task<string?> PostWebhookAsync(
         string webhookUrl,
         string jsonPayload,

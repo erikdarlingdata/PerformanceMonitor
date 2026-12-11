@@ -534,8 +534,6 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         Assert.Contains("timeouts", doc.RootElement.GetProperty("gate").GetString(), StringComparison.Ordinal);
     }
 
-    private static System.Text.Json.JsonValueKind JsonValueKind(System.Text.Json.JsonElement row, string name) => row.GetProperty(name).ValueKind;
-
     [Fact]
     public async Task TheReadGivesTheSameRows_WithAndWithoutThePartialIndex_AndTheBuilderCreatesIt()
     {

@@ -514,7 +514,6 @@ public sealed class MeasurementContractCensusTests
 
     /* ---------------- rule 3: epoch change → ClearServer + marker ---------------- */
 
-    private const string ComparatorFile = "PerformanceMonitor.Collectors/ServerEpoch.cs";
     private const string LiteHostLoop = "Lite/Services/RemoteCollectorService.cs";
     private const string DarlingHostLoop = "Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs";
     private const string DarlingRunner = "Darling/PerformanceMonitor.Darling.Service/DarlingCollectorRunner.cs";
