@@ -374,7 +374,7 @@ internal static class DarlingQueryStoreRegressionReader
     {
         if (!DarlingDataReader.QueryStoreTopMayReadTable(baselineStartUtc, endUtc))
         {
-            return null;
+            System.IO.File.AppendAllText("C:/runner/dbg11340.txt", "DBG mayread false\n"); return null;
         }
 
         var gateDecided = false;
@@ -390,6 +390,7 @@ internal static class DarlingQueryStoreRegressionReader
                 splitAtLiteralEnd: true);
             if (!wide.UseTable)
             {
+                System.IO.File.AppendAllText("C:/runner/dbg11340.txt", "DBG gate " + wide + " failed=" + wide.DecisionFailed + "\n");
                 if (wide.DecisionFailed)
                 {
                     ReadScope.Note(ReadFallback.GateFailed);
