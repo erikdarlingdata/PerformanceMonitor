@@ -1203,8 +1203,8 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
                         var rematchLeft = planCacheBudget.Milliseconds - (long)elapsed().TotalMilliseconds;
                         if (rematchLeft > 0)
                         {
-                            await using (var arm = new NpgsqlCommand(
-                                "SET LOCAL statement_timeout = " + rematchLeft.ToString(CultureInfo.InvariantCulture), connection, transaction) { CommandTimeout = McpCommandDeadlines.ReadSeconds })
+                            var rematchArmSql = "SET LOCAL statement_timeout = " + rematchLeft.ToString(CultureInfo.InvariantCulture);
+                            await using (var arm = new NpgsqlCommand(rematchArmSql, connection, transaction) { CommandTimeout = McpCommandDeadlines.ReadSeconds })
                             {
                                 await arm.ExecuteNonQueryAsync(ct);
                             }
