@@ -222,6 +222,7 @@ VALUES ($1, now()::TIMESTAMP, $2, 'TestSrv', $6::TIMESTAMP - to_minutes($3), $4,
         {
             await connection.OpenAsync();
             long id = 0;
+            var now = DateTime.UtcNow;
             for (var i = 0; i < events.Length; i++)
             {
                 /* The first copy, then each later copy a minute after the one before it, as a re-read stores it. */
@@ -236,7 +237,7 @@ VALUES ($1, $6::TIMESTAMP + to_minutes($3), $2, 'TestSrv', $6::TIMESTAMP - to_ho
                     cmd.Parameters.Add(new DuckDBParameter { Value = (long)copy });
                     cmd.Parameters.Add(new DuckDBParameter { Value = (long)i + 1 });
                     cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
-                    cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = now });
                     cmd.Parameters.Add(new DuckDBParameter { Value = events[i].Xml });
                     await cmd.ExecuteNonQueryAsync();
                 }
