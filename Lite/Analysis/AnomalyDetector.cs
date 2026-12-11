@@ -154,21 +154,95 @@ public class AnomalyDetector
             plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken,
                 [.. WindowReadTables.Select(t => new ArchiveWindow(t, "collection_time", context.TimeRangeStart))]));
 
-        // Existing detection methods (upgraded to time-bucketed baselines)
-        await timer.RunAsync(nameof(DetectCpuAnomalies), () => DetectCpuAnomalies(context, anomalies, plan));
-        await timer.RunAsync(nameof(DetectWaitAnomalies), () => DetectWaitAnomalies(context, anomalies, plan));
-        await timer.RunAsync(nameof(DetectBlockingAnomalies), () => DetectBlockingAnomalies(context, anomalies, plan));
-        await timer.RunAsync(nameof(DetectIoAnomalies), () => DetectIoAnomalies(context, anomalies, plan));
+        (string Name, Func<List<Fact>, Task> Detect)[] detectors =
+        [
+            // Existing detection methods (upgraded to time-bucketed baselines)
+            (nameof(DetectCpuAnomalies), found => DetectCpuAnomalies(context, found, plan)),
+            (nameof(DetectWaitAnomalies), found => DetectWaitAnomalies(context, found, plan)),
+            (nameof(DetectBlockingAnomalies), found => DetectBlockingAnomalies(context, found, plan)),
+            (nameof(DetectIoAnomalies), found => DetectIoAnomalies(context, found, plan)),
 
-        // New detection methods
-        await timer.RunAsync(nameof(DetectBatchRequestAnomalies), () => DetectBatchRequestAnomalies(context, anomalies, plan));
-        await timer.RunAsync(nameof(DetectSessionAnomalies), () => DetectSessionAnomalies(context, anomalies, plan));
-        await timer.RunAsync(nameof(DetectQueryDurationAnomalies), () => DetectQueryDurationAnomalies(context, anomalies, plan));
-        await timer.RunAsync(nameof(DetectMemoryAnomalies), () => DetectMemoryAnomalies(context, anomalies, plan));
-        await timer.RunAsync(nameof(DetectObjectStatsAnomalies), () => DetectObjectStatsAnomalies(context, anomalies));
+            // New detection methods
+            (nameof(DetectBatchRequestAnomalies), found => DetectBatchRequestAnomalies(context, found, plan)),
+            (nameof(DetectSessionAnomalies), found => DetectSessionAnomalies(context, found, plan)),
+            (nameof(DetectQueryDurationAnomalies), found => DetectQueryDurationAnomalies(context, found, plan)),
+            (nameof(DetectMemoryAnomalies), found => DetectMemoryAnomalies(context, found, plan)),
+            (nameof(DetectObjectStatsAnomalies), found => DetectObjectStatsAnomalies(context, found))
+        ];
+
+        if (context.DetectorParallelism > 1)
+        {
+            /* #11246: an on-demand pass runs the detectors beside each other, each into a list of its own that is put in place in the
+               serial order. Every detector reads its own baseline (a cold one is a 30-day scan) and its own window, and writes only its
+               own facts, so the answer is the serial pass's. */
+            await RunDetectorsBesideEachOtherAsync(context, timer, detectors, anomalies);
+        }
+        else
+        {
+            foreach (var (name, detect) in detectors)
+                await timer.RunAsync(name, () => detect(anomalies));
+        }
 
         timer.Finish();
         return anomalies;
+    }
+
+    /// <summary>The most detectors an on-demand pass runs at once (#11246). Their reads share DuckDB's thread pool.</summary>
+    internal const int MaxDetectorParallelism = 4;
+
+    /// <summary>A test seam: runs as each detector of a pass starts, with its name. Null in production.</summary>
+    internal Action<string>? DetectorStartedForTests { get; set; }
+
+    private async Task RunDetectorsBesideEachOtherAsync(
+        AnalysisContext context, CollectorPassTimer timer,
+        (string Name, Func<List<Fact>, Task> Detect)[] detectors, List<Fact> anomalies)
+    {
+        var lists = new List<Fact>?[detectors.Length];
+        var tasks = new Task[detectors.Length];
+        var stopStarting = 0;
+        using var gate = new SemaphoreSlim(Math.Min(context.DetectorParallelism, MaxDetectorParallelism));
+
+        for (var i = 0; i < detectors.Length; i++)
+            tasks[i] = RunOne(i);
+
+        await Task.WhenAll(tasks).ContinueWith(static _ => { }, TaskScheduler.Default);
+
+        var firstFailed = Array.FindIndex(tasks, t => t.IsFaulted || t.IsCanceled);
+        var merged = firstFailed < 0 ? detectors.Length : firstFailed;
+        for (var i = 0; i < merged; i++)
+        {
+            if (lists[i] is { } own) anomalies.AddRange(own);
+        }
+
+        if (firstFailed >= 0)
+            await tasks[firstFailed];
+
+        async Task RunOne(int index)
+        {
+            await gate.WaitAsync(CancellationToken.None);
+            var finished = false;
+            try
+            {
+                if (Volatile.Read(ref stopStarting) != 0)
+                {
+                    finished = true;
+                    return;
+                }
+
+                context.CancellationToken.ThrowIfCancellationRequested();
+                var (name, detect) = detectors[index];
+                lists[index] = [];
+                DetectorStartedForTests?.Invoke(name);
+                await timer.RunAsync(name, () => detect(lists[index]!));
+                finished = true;
+            }
+            finally
+            {
+                if (!finished)
+                    Volatile.Write(ref stopStarting, 1);
+                gate.Release();
+            }
+        }
     }
 
     /// <summary>The newest two distinct <c>index_object_stats</c> collection times before the window's end for the server.</summary>

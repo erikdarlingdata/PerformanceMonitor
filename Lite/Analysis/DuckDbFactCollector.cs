@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
@@ -203,46 +204,160 @@ public partial class DuckDbFactCollector : IFactCollector
         await RunCollectorAsync(CollectWaitStatsFactsAsync);
         FactCollectorHelpers.GroupGeneralLockWaits(facts, context);
         FactCollectorHelpers.GroupParallelismWaits(facts, context);
-        await RunCollectorAsync(CollectBlockingFactsAsync);
-        await RunCollectorAsync(CollectBlockingChainFactsAsync);
-        await RunCollectorAsync(CollectDeadlockFactsAsync);
-        await RunCollectorAsync(CollectServerConfigFactsAsync);
-        await RunCollectorAsync(CollectMemoryFactsAsync);
-        await RunCollectorAsync(CollectDatabaseSizeFactAsync);
-        await RunCollectorAsync(CollectServerMetadataFactsAsync);
-        await RunCollectorAsync(CollectCpuUtilizationFactsAsync);
-        await RunCollectorAsync(CollectRunnableTaskFactsAsync);
-        await RunCollectorAsync(CollectIoLatencyFactsAsync);
-        await RunCollectorAsync(CollectTempDbFactsAsync);
-        await RunCollectorAsync(CollectMemoryGrantFactsAsync);
-        await RunCollectorAsync(CollectQueryStatsFactsAsync);
-        await RunCollectorAsync(CollectParameterSensitivityFactsAsync);
-        if (overlap is null)
+        if (overlap is null && context.FamilyParallelism > 1)
         {
-            await RunCollectorAsync(CollectPlanRegressionFactsAsync);
-            await RunCollectorsAfterPlanRegressionAsync();
+            /* #11246: an on-demand read runs the collectors after the waits beside each other, as the PostgreSQL collector runs its families
+               (#9149). The scheduled pass and a compare keep the serial order below. */
+            await RunCollectorsBesideEachOtherAsync(context, facts, timer,
+            [
+            (nameof(CollectBlockingFactsAsync), CollectBlockingFactsAsync),
+            (nameof(CollectBlockingChainFactsAsync), CollectBlockingChainFactsAsync),
+            (nameof(CollectDeadlockFactsAsync), CollectDeadlockFactsAsync),
+            (nameof(CollectServerConfigFactsAsync), CollectServerConfigFactsAsync),
+            (nameof(CollectMemoryFactsAsync), CollectMemoryFactsAsync),
+            (nameof(CollectDatabaseSizeFactAsync), CollectDatabaseSizeFactAsync),
+            (nameof(CollectServerMetadataFactsAsync), CollectServerMetadataFactsAsync),
+            (nameof(CollectCpuUtilizationFactsAsync), CollectCpuUtilizationFactsAsync),
+            (nameof(CollectRunnableTaskFactsAsync), CollectRunnableTaskFactsAsync),
+            (nameof(CollectIoLatencyFactsAsync), CollectIoLatencyFactsAsync),
+            (nameof(CollectTempDbFactsAsync), CollectTempDbFactsAsync),
+            (nameof(CollectMemoryGrantFactsAsync), CollectMemoryGrantFactsAsync),
+            (nameof(CollectQueryStatsFactsAsync), CollectQueryStatsFactsAsync),
+            (nameof(CollectParameterSensitivityFactsAsync), CollectParameterSensitivityFactsAsync),
+            (nameof(CollectPlanRegressionFactsAsync), CollectPlanRegressionFactsAsync),
+            (nameof(CollectBadActorFactsAsync), CollectBadActorFactsAsync),
+            (nameof(CollectPerfmonFactsAsync), CollectPerfmonFactsAsync),
+            (nameof(CollectMemoryClerkFactsAsync), CollectMemoryClerkFactsAsync),
+            (nameof(CollectPlanCacheFactsAsync), CollectPlanCacheFactsAsync),
+            (nameof(CollectMemoryPressureEventFactsAsync), CollectMemoryPressureEventFactsAsync),
+            (nameof(CollectDatabaseConfigFactsAsync), CollectDatabaseConfigFactsAsync),
+            (nameof(CollectFileAutogrowthFactsAsync), CollectFileAutogrowthFactsAsync),
+            (nameof(CollectTempDbFileSetupFactsAsync), CollectTempDbFileSetupFactsAsync),
+            (nameof(CollectProcedureStatsFactsAsync), CollectProcedureStatsFactsAsync),
+            (nameof(CollectActiveQueryFactsAsync), CollectActiveQueryFactsAsync),
+            (nameof(CollectRunningJobFactsAsync), CollectRunningJobFactsAsync),
+            (nameof(CollectSessionFactsAsync), CollectSessionFactsAsync),
+            (nameof(CollectTraceFlagFactsAsync), CollectTraceFlagFactsAsync),
+            (nameof(CollectServerPropertiesFactsAsync), CollectServerPropertiesFactsAsync),
+            (nameof(CollectDiskSpaceFactsAsync), CollectDiskSpaceFactsAsync),
+            (nameof(CollectPlanAdvisoryFactsAsync), CollectPlanAdvisoryFactsAsync)
+            ]);
         }
         else
         {
-            /* #9994: the plan regression collector waits for the compare's two-window cost read, so it runs beside the collectors
-               that follow it, on a thread of its own, and they do not wait with it. It writes its own fact list and its own
-               failure list, and both go in where the serial pass puts them: after the collectors that ran before it. No other
-               collector reads what it stamps on the context. */
-            context.CancellationToken.ThrowIfCancellationRequested();
-            var planRegressionAt = facts.Count;
-            var planRegressionFailuresAt = context.CollectionFailures.Count;
-            var planRegression = Task.Run(() => RunPlanRegressionBesideAsync(context, timer));
-            var rest = RunCollectorsAfterPlanRegressionAsync();
-            await SettleAsync(planRegression, rest);
-            /* Awaited in the pass's order, so a pass that ends in an exception ends in the one the serial pass threw. */
-            var beside = await planRegression;
-            await rest;
-            facts.InsertRange(planRegressionAt, beside.Facts);
-            context.CollectionFailures.InsertRange(planRegressionFailuresAt, beside.Failures);
+            await RunCollectorAsync(CollectBlockingFactsAsync);
+            await RunCollectorAsync(CollectBlockingChainFactsAsync);
+            await RunCollectorAsync(CollectDeadlockFactsAsync);
+            await RunCollectorAsync(CollectServerConfigFactsAsync);
+            await RunCollectorAsync(CollectMemoryFactsAsync);
+            await RunCollectorAsync(CollectDatabaseSizeFactAsync);
+            await RunCollectorAsync(CollectServerMetadataFactsAsync);
+            await RunCollectorAsync(CollectCpuUtilizationFactsAsync);
+            await RunCollectorAsync(CollectRunnableTaskFactsAsync);
+            await RunCollectorAsync(CollectIoLatencyFactsAsync);
+            await RunCollectorAsync(CollectTempDbFactsAsync);
+            await RunCollectorAsync(CollectMemoryGrantFactsAsync);
+            await RunCollectorAsync(CollectQueryStatsFactsAsync);
+            await RunCollectorAsync(CollectParameterSensitivityFactsAsync);
+            if (overlap is null)
+            {
+                await RunCollectorAsync(CollectPlanRegressionFactsAsync);
+                await RunCollectorsAfterPlanRegressionAsync();
+            }
+            else
+            {
+                /* #9994: the plan regression collector waits for the compare's two-window cost read, so it runs beside the collectors
+                   that follow it, on a thread of its own, and they do not wait with it. It writes its own fact list and its own
+                   failure list, and both go in where the serial pass puts them: after the collectors that ran before it. No other
+                   collector reads what it stamps on the context. */
+                context.CancellationToken.ThrowIfCancellationRequested();
+                var planRegressionAt = facts.Count;
+                var planRegressionFailuresAt = context.CollectionFailures.Count;
+                var planRegression = Task.Run(() => RunPlanRegressionBesideAsync(context, timer));
+                var rest = RunCollectorsAfterPlanRegressionAsync();
+                await SettleAsync(planRegression, rest);
+                /* Awaited in the pass's order, so a pass that ends in an exception ends in the one the serial pass threw. */
+                var beside = await planRegression;
+                await rest;
+                facts.InsertRange(planRegressionAt, beside.Facts);
+                context.CollectionFailures.InsertRange(planRegressionFailuresAt, beside.Failures);
+            }
         }
 
         timer.Finish();
         return facts;
+    }
+
+    /// <summary>The most collectors an on-demand pass runs at once (#11246). The store's own readers share DuckDB's thread pool, so a higher
+    /// figure would queue behind it rather than finish sooner.</summary>
+    internal const int MaxFamilyParallelism = 4;
+
+    /// <summary>A test seam: runs as each collector of a pass starts, with the pass's context and the collector's name. Null in production.</summary>
+    internal Action<AnalysisContext, string>? CollectorStartedForTests { get; set; }
+
+    /// <summary>
+    /// #11246: the collectors after the wait statistics, run up to <see cref="MaxFamilyParallelism"/> at a time, the way the PostgreSQL
+    /// collector runs its families (#9149). Each writes its facts and its collection failures to lists of its own, and they are put
+    /// in the collectors' order once every one has ended, so the pass returns the facts and the failures the serial pass does, in the
+    /// serial pass's order. A collector reads the coverage and the latest-value bounds stamped before this runs and no state another of
+    /// them writes. When one ends in an exception (the pass's own cancellation), the collectors before it keep their results and the
+    /// first exception in collector order is thrown, as the serial pass would throw it.
+    /// </summary>
+    private async Task RunCollectorsBesideEachOtherAsync(
+        AnalysisContext context, List<Fact> facts, CollectorPassTimer timer,
+        (string Name, Func<AnalysisContext, List<Fact>, Task> Collect)[] collectors)
+    {
+        var lists = new List<Fact>?[collectors.Length];
+        var failures = new List<CollectionFailure>?[collectors.Length];
+        var tasks = new Task[collectors.Length];
+        var stopStarting = 0;
+        using var gate = new SemaphoreSlim(Math.Min(context.FamilyParallelism, MaxFamilyParallelism));
+
+        for (var i = 0; i < collectors.Length; i++)
+            tasks[i] = RunOne(i);
+
+        await Task.WhenAll(tasks).ContinueWith(static _ => { }, TaskScheduler.Default);
+
+        var firstFailed = Array.FindIndex(tasks, t => t.IsFaulted || t.IsCanceled);
+        var merged = firstFailed < 0 ? collectors.Length : firstFailed;
+        for (var i = 0; i < merged; i++)
+        {
+            if (lists[i] is not { } own) continue; /* never started: a collector after a failed one */
+            facts.AddRange(own);
+            context.CollectionFailures.AddRange(failures[i]!);
+        }
+
+        if (firstFailed >= 0)
+            await tasks[firstFailed];
+
+        async Task RunOne(int index)
+        {
+            await gate.WaitAsync(CancellationToken.None);
+            var finished = false;
+            try
+            {
+                if (Volatile.Read(ref stopStarting) != 0)
+                {
+                    finished = true;
+                    return;
+                }
+
+                context.CancellationToken.ThrowIfCancellationRequested();
+                var (name, collect) = collectors[index];
+                lists[index] = [];
+                failures[index] = context.BufferCollectionFailuresForThisFlow();
+                CollectorStartedForTests?.Invoke(context, name);
+                await timer.RunAsync(name, () => collect(context, lists[index]!));
+                CollectorFinishedForTests?.Invoke(context, name);
+                finished = true;
+            }
+            finally
+            {
+                if (!finished)
+                    Volatile.Write(ref stopStarting, 1);
+                gate.Release();
+            }
+        }
     }
 
     /// <summary>
