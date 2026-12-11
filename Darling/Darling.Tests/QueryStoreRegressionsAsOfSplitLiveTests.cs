@@ -54,7 +54,8 @@ INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major
 VALUES (@server_id, 'qsasof', 'qsasof', TRUE, 16, now(), now())
 ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
 
-        var start = LiveClock.Now().AddHours(-24);
+        /* #6374: the seed never sits in the product's future, so an override ahead of the real clock reads the same store. */
+        var start = LiveClock.NowNotAfterReal().AddHours(-24);
         start = start.AddTicks(-(start.Ticks % TimeSpan.TicksPerSecond));
         var baselineStart = start.AddDays(-DarlingQueryStoreRegressionReader.BaselineLookbackDays);
 
@@ -125,8 +126,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         /* The seed's writer stamps applied_through with the real clock (#6374), so the coverage row ends at the real now: a literal end
            in the past is before it, which is the case under test. */
         var realNow = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
-        var end = LiveClock.Now();
-        end = end > realNow ? end : realNow;
+        var end = realNow;
         end = end.AddTicks(-(end.Ticks % TimeSpan.TicksPerSecond)).AddSeconds(1);
         await QueryStoreIntervalWideBelowFloorLiveTests.SeedQueryStoreLogAsync(connection, ServerId, baselineStart.AddDays(-5), end, null, null, ct);
         await QueryStoreIntervalWideBelowFloorLiveTests.ForceFilledSinceAsync(connection, baselineStart.AddDays(-3), ct);
