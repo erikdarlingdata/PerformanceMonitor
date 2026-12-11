@@ -1,0 +1,167 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #11334: a plan that never ranks in the top N but runs in many intervals is fetched anyway, a few per run, behind the debt already owed.
+/// Pure selection and ordering (no store, no SQL Server): the live behaviour is in <see cref="QueryStoreTopNFetchLiveTests"/>.
+/// </summary>
+public sealed class QueryStorePersistentPlansTests
+{
+    private static readonly DateTime s_now = new(2026, 12, 9, 12, 0, 0, DateTimeKind.Utc);
+
+    /// <summary>One row of <paramref name="plan"/> in the interval that started <paramref name="hoursAgo"/> hours before <see cref="s_now"/> (interval id = hours since the epoch of the test).</summary>
+    private static QueryStoreCollector.Row Row(long plan, int hoursAgo, long executions = 1) => new()
+    {
+        DatabaseName = "db",
+        PlanId = plan,
+        QueryId = plan + 1000,
+        RuntimeStatsIntervalId = 100_000 - hoursAgo,
+        IntervalStartTimeUtc = s_now.AddHours(-hoursAgo),
+        ExecutionTypeDesc = "Regular",
+        ExecutionCount = executions,
+        AvgCpuTimeUs = executions,
+        AvgDurationUs = executions,
+    };
+
+    /// <summary>One run: a heavy plan that always ranks (plan 9999) plus the given cheap plans, all in the interval <paramref name="hoursAgo"/>.</summary>
+    private static QueryStoreFetchSelection.Selection Run(QueryStorePersistentPlans tracker, int hoursAgo, DateTime now, params long[] cheapPlans)
+    {
+        var rows = new List<QueryStoreCollector.Row> { Row(9999, hoursAgo, executions: 1_000_000) };
+        rows.AddRange(cheapPlans.Select(p => Row(p, hoursAgo)));
+        return QueryStoreFetchSelection.Select(rows, topN: 1, persistentPlans: tracker, nowUtc: now);
+    }
+
+    [Fact]
+    public void APlanBelowTopNOnEveryMetric_SeenInSixIntervals_IsOffered_AndOneSeenInFiveIsNot()
+    {
+        var tracker = new QueryStorePersistentPlans();
+        QueryStoreFetchSelection.Selection last = null!;
+        for (var hoursAgo = 5; hoursAgo >= 0; hoursAgo--)
+        {
+            /* Plan 1 runs in all six intervals, plan 2 in the newest five. Plan 9999 outranks both on every metric. */
+            last = hoursAgo == 5 ? Run(tracker, hoursAgo, s_now, 1) : Run(tracker, hoursAgo, s_now, 1, 2);
+            if (hoursAgo > 0)
+            {
+                Assert.Empty(last.PersistentPlanIds!);
+            }
+        }
+
+        Assert.Equal(new long[] { 9999 }, last.PlanIds.ToArray());
+        Assert.Equal(new long[] { 1 }, last.PersistentPlanIds!.ToArray());
+        Assert.DoesNotContain(2L, last.PersistentPlanIds!);
+    }
+
+    [Fact]
+    public void IntervalsOlderThan24Hours_DoNotCount()
+    {
+        var tracker = new QueryStorePersistentPlans();
+
+        /* Three intervals inside the day and three that started 25 to 27 hours ago: six in all, three in the window. */
+        foreach (var hoursAgo in new[] { 27, 26, 25, 2, 1, 0 })
+        {
+            Run(tracker, hoursAgo, s_now, 1);
+        }
+
+        var selection = Run(tracker, 0, s_now, 1);
+        Assert.Empty(selection.PersistentPlanIds!);
+
+        /* Six intervals that were all in the window an hour ago leave it as the clock moves on: the next run counts only the newest. */
+        var other = new QueryStorePersistentPlans();
+        foreach (var hoursAgo in new[] { 23, 22, 21, 20, 19, 18 })
+        {
+            Run(other, hoursAgo, s_now.AddHours(-18), 1);
+        }
+
+        Assert.Equal(new long[] { 1 }, Run(other, 18, s_now.AddHours(-18), 1).PersistentPlanIds!.ToArray());
+        Assert.Empty(Run(other, 0, s_now.AddHours(7), 1).PersistentPlanIds!);
+    }
+
+    [Fact]
+    public void ANewRunTakesAtMostTenPersistentPlans_OldestFirstSeenFirst()
+    {
+        var tracker = new QueryStorePersistentPlans();
+
+        /* 25 cheap plans, each seen in six consecutive intervals. Plans 21 to 25 were first seen 18 hours ago, plans 11 to 20 twelve hours ago and
+           plans 1 to 10 six hours ago, so first-seen order is not plan id order. */
+        static int FirstSeenHoursAgo(long plan) => plan >= 21 ? 18 : plan >= 11 ? 12 : 6;
+        for (var hoursAgo = 18; hoursAgo >= 0; hoursAgo--)
+        {
+            var plans = Enumerable.Range(1, 25).Select(p => (long)p)
+                .Where(p => hoursAgo <= FirstSeenHoursAgo(p) && hoursAgo >= FirstSeenHoursAgo(p) - 5)
+                .ToArray();
+            if (plans.Length > 0)
+            {
+                Run(tracker, hoursAgo, s_now, plans);
+            }
+        }
+
+        var persistent = tracker.Qualifying(s_now).PlanIds;
+        Assert.Equal(25, persistent.Count);
+        Assert.Equal(Enumerable.Range(21, 5).Concat(Enumerable.Range(11, 10)).Concat(Enumerable.Range(1, 10)).Select(p => (long)p).ToArray(), persistent.ToArray());
+
+        var order = QueryStoreFetchSelection.OrderForFetch([], new SortedSet<long>(), persistent, cap: 100);
+        Assert.Equal(QueryStoreFetchSelection.MaxPersistentPerRun, order.PersistentAdmitted.Count);
+        Assert.Equal(new long[] { 21, 22, 23, 24, 25, 11, 12, 13, 14, 15 }, order.PersistentAdmitted.ToArray());
+        Assert.Equal(order.PersistentAdmitted.ToArray(), order.Attempt.ToArray());
+    }
+
+    [Fact]
+    public void CarriedDebtIsFetchedFirst_ThenThisRunsRankedPlans_ThenThePersistentAdds_WithinTheCap()
+    {
+        /* Debt carried in the order it was owed (50 before 40, which is not id order), this run's ranked plans 3 and 7 (and 40, already owed). */
+        var carried = new long[] { 50, 40, 11 };
+        var owed = new SortedSet<long> { 3, 7, 11, 40, 50 };
+        var persistent = new long[] { 900, 800, 700 };
+
+        var wide = QueryStoreFetchSelection.OrderForFetch(carried, owed, persistent, cap: 100);
+        Assert.Equal(new long[] { 50, 40, 11, 3, 7, 900, 800, 700 }, wide.Attempt.ToArray());
+        Assert.Equal(new long[] { 900, 800, 700 }, wide.PersistentAdmitted.ToArray());
+        Assert.Equal(new long[] { 50, 40, 11, 3, 7 }, wide.Owed.ToArray());
+
+        /* The cap leaves room for one persistent plan after the five owed: the debt and the ranked plans are never pushed out for them. */
+        var tight = QueryStoreFetchSelection.OrderForFetch(carried, owed, persistent, cap: 6);
+        Assert.Equal(new long[] { 50, 40, 11, 3, 7, 900 }, tight.Attempt.ToArray());
+
+        /* A cap the owed set already fills takes none, and a cap below it cuts the ranked plans from the end, never the debt. */
+        var full = QueryStoreFetchSelection.OrderForFetch(carried, owed, persistent, cap: 5);
+        Assert.Equal(new long[] { 50, 40, 11, 3, 7 }, full.Attempt.ToArray());
+        Assert.Empty(full.PersistentAdmitted);
+        Assert.Equal(new long[] { 50, 40, 11, 3 }, QueryStoreFetchSelection.OrderForFetch(carried, owed, persistent, cap: 4).Attempt.ToArray());
+    }
+
+    [Fact]
+    public void AForgottenPlan_StopsCounting_AndAPlanThatRanksIsNeverTracked()
+    {
+        var tracker = new QueryStorePersistentPlans();
+        for (var hoursAgo = 5; hoursAgo >= 0; hoursAgo--)
+        {
+            Run(tracker, hoursAgo, s_now, 1);
+        }
+
+        Assert.Equal(new long[] { 1 }, tracker.Qualifying(s_now).PlanIds.ToArray());
+        tracker.Forget(1);
+        Assert.Empty(tracker.Qualifying(s_now).PlanIds);
+
+        /* Seen again in later intervals, it does not start a new count. Plan 9999 ranks every run, so it is not in the tracker at all. */
+        for (var hoursAgo = 5; hoursAgo >= 0; hoursAgo--)
+        {
+            Run(tracker, hoursAgo, s_now, 1);
+        }
+
+        Assert.Empty(tracker.Qualifying(s_now).PlanIds);
+    }
+}

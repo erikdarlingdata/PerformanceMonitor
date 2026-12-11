@@ -33,6 +33,9 @@ namespace PerformanceMonitor.Darling.Tests;
 public sealed class QueryStatsCollectionCoveringIndexLiveTests
 {
     private const int RungVersion = 355;
+
+    /// <summary>The rewind deletes the journal rows from this rung up, so the next migrate re-runs this rung and every rung above it. Naming the top here would break each time a rung is added.</summary>
+    private static int RungsToRerun => StorageVersion.SchemaVersion - RungVersion + 1;
     private const int FirstServer = -1127501;
     private const int Servers = 6;
     private const string StandinHourly = "collect.query_stats_hourly_standin";
@@ -68,7 +71,7 @@ public sealed class QueryStatsCollectionCoveringIndexLiveTests
             var before = await ReadAllAsync(c, end, ct);
             Assert.All(before, r => Assert.NotEqual(string.Empty, r));
 
-            Assert.Equal(1, await PgMigrations.MigrateAsync(c, ct));
+            Assert.Equal(RungsToRerun, await PgMigrations.MigrateAsync(c, ct));
 
             Assert.Equal("true|true|3|7|server_id,collection_time,database_name,n,sum_elapsed,sum_exec,max_interval", await IndexShapeAsync(c, ct));
             Assert.Equal("ix_query_stats_collection_time,ux_query_stats_collection", await ScalarAsync<string>(c,
@@ -99,7 +102,7 @@ public sealed class QueryStatsCollectionCoveringIndexLiveTests
                 Assert.Contains(nodes, n => !n.NodeType.StartsWith("Index Only Scan", StringComparison.Ordinal));
             }
 
-            Assert.Equal(1, await PgMigrations.MigrateAsync(c, ct));
+            Assert.Equal(RungsToRerun, await PgMigrations.MigrateAsync(c, ct));
             await ExecAsync(c, ct, $"VACUUM (ANALYZE) {Summary}");
 
             foreach (var read in Reads(end))
@@ -192,13 +195,13 @@ public sealed class QueryStatsCollectionCoveringIndexLiveTests
         {
             await PgMigrations.MigrateAsync(c, ct);
             Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(c, ct));
-            Assert.Equal(RungVersion, StorageVersion.SchemaVersion);
+            Assert.True(RungVersion <= StorageVersion.SchemaVersion, "the rung is on the ladder");
 
             await RewindAsync(c, ct);
             Assert.Equal(RungVersion - 1, await ProbedVersionAsync(c, ct));
 
-            Assert.Equal(1, await PgMigrations.MigrateAsync(c, ct));
-            Assert.Equal(RungVersion, await ProbedVersionAsync(c, ct));
+            Assert.Equal(RungsToRerun, await PgMigrations.MigrateAsync(c, ct));
+            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(c, ct));
             bodySucceeded = true;
         }
         finally

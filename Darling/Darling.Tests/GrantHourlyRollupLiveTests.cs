@@ -225,7 +225,7 @@ public sealed class GrantHourlyRollupLiveTests
 
     /// <summary>
     /// #11213: a store that has the timescaledb extension but a plain <c>query_stats</c> (never converted) builds no aggregate, because the rung builds it only
-    /// on a hypertable. The viewer's V354 sentinel reads done for that shape, so the store does not read as V353 forever. The sentinel is the probe's second column from the end (V355's follows it).
+    /// on a hypertable. The viewer's V354 sentinel reads done for that shape, so the store does not read as V353 forever. The sentinel is found by its distance from the probe's last column, one column per rung above it.
     /// </summary>
     [Fact]
     public async Task AStoreWithTheExtensionAndAPlainQueryStats_ReadsV354AsDone_AndAHypertableWithoutTheAggregateDoesNot()
@@ -266,7 +266,8 @@ public sealed class GrantHourlyRollupLiveTests
         await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, c);
         await using var reader = await command.ExecuteReaderAsync(ct);
         Assert.True(await reader.ReadAsync(ct));
-        return reader.GetBoolean(reader.FieldCount - 2);
+        /* The probe's sentinels run in rung order, so this rung's is found by its distance from the newest: each rung added above it moves it one column in. */
+        return reader.GetBoolean(reader.FieldCount - 1 - (StorageVersion.SchemaVersion - RungVersion));
     }
 
     /// <summary>A TimescaleDB store the ensure sweep has built every aggregate on, with the background workers stopped so only the test refreshes.</summary>

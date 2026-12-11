@@ -4289,6 +4289,9 @@ END $$;";
            index-only. The new index is built under another name, the old one dropped and the new one renamed, in this rung's transaction, so a unique index with the same key exists at every
            moment and the collector's ON CONFLICT on the key columns keeps working. V348's lock timeout. Same rows through the same key: no rollback line. */
         new Migration(QueryStatsCollectionCoveringIndex.Version, "query-stats-collection-covering-index", QueryStatsCollectionCoveringIndex.MigrationSql),
+        /* V356 (#11334): the Query Store plan fetch's pending set on collect.collection_log (pending, the oldest one's age, the plans the fetch rule leaves out), nullable integers with no
+           default and no backfill, then the passthrough view refresh. An older build never names the columns, so no rollback line. */
+        new Migration(PlanFetchPending.Version, "plan-fetch-pending", PlanFetchPending.MigrationSql),
     };
 
     /// <summary>

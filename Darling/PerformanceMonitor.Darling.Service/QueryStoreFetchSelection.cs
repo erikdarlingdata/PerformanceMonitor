@@ -38,6 +38,12 @@ namespace PerformanceMonitor.Darling.Service;
 /// <para><b>Nothing to carry.</b> A plan that does not rank is still "not stored yet" to the next run, so a plan that ranks later
 /// (its interval grew, or a later hour) is fetched then. Only selected plans enter the fetch's debt, so the candidate list is bounded by
 /// 7 x N plans per database-hour plus the always-fetched sets, and an unranked plan never grows it.</para>
+///
+/// <para><b>Persistent plans (#11334).</b> A cheap plan that runs every hour never ranks on a database with thousands of peers, so under the
+/// rule above it would never be fetched at all. A plan seen in <see cref="PersistentMinIntervals"/> distinct intervals within
+/// <see cref="PersistentWindow"/> is offered to the fetch anyway (<see cref="QueryStorePersistentPlans"/> counts them in memory), a few per run
+/// (<see cref="MaxPersistentPerRun"/>). After this change a plan with no map row is either pending (it ranked, or it qualifies as persistent)
+/// or left out by the rule (unranked and seen in fewer than <see cref="PersistentMinIntervals"/> intervals).</para>
 /// </summary>
 internal static class QueryStoreFetchSelection
 {
@@ -53,8 +59,65 @@ internal static class QueryStoreFetchSelection
         "CPU", "duration", "physical reads", "writes", "memory grant", "tempdb", "executions",
     };
 
-    /// <summary>What a run selected: the plan ids to fetch the XML of, and the query ids to fetch the text of.</summary>
-    internal sealed record Selection(HashSet<long> PlanIds, HashSet<long> QueryIds, int RankedPlans, int ConsideredPlans);
+    /// <summary>#11334: a plan seen in at least this many distinct runtime-stats intervals within <see cref="PersistentWindow"/> joins the fetch set though it never ranks.</summary>
+    internal const int PersistentMinIntervals = 6;
+
+    /// <summary>#11334: the look-back the persistent count runs over.</summary>
+    internal static readonly TimeSpan PersistentWindow = TimeSpan.FromHours(24);
+
+    /// <summary>
+    /// #11334: the most persistent plans one run adds, and only into the room the run's fetch cap has left after the owed and ranked plans.
+    /// One busy target qualifies about 3,500 plans on its first day. At 10 per run and about 12 runs an hour that backlog drains in about 30 hours,
+    /// where an uncapped add would pile it all into one run's plan fetch.
+    /// </summary>
+    internal const int MaxPersistentPerRun = 10;
+
+    /// <summary>
+    /// What a run selected: the plan ids to fetch the XML of, and the query ids to fetch the text of.
+    /// <paramref name="PersistentPlanIds"/> (#11334) are the unranked plans of this batch that qualify as persistent, oldest first-seen first, and
+    /// are NOT in <paramref name="PlanIds"/>: the plan fetch admits them under <see cref="MaxPersistentPerRun"/> (<see cref="OrderForFetch"/>).
+    /// <paramref name="PersistentQueryIds"/> maps each to its query so the text of an admitted plan is fetched with it.
+    /// </summary>
+    internal sealed record Selection(
+        HashSet<long> PlanIds,
+        HashSet<long> QueryIds,
+        int RankedPlans,
+        int ConsideredPlans,
+        IReadOnlyList<long>? PersistentPlanIds = null,
+        IReadOnlyDictionary<long, long>? PersistentQueryIds = null);
+
+    /// <summary>The order one run fetches in (<c>Attempt</c>), the persistent plans it admitted, and the whole owed set in priority order (<c>Owed</c>, which is what is carried on).</summary>
+    internal sealed record FetchOrder(List<long> Attempt, List<long> PersistentAdmitted, List<long> Owed);
+
+    /// <summary>
+    /// #11334: the order a plan fetch takes its ids in, cut at <paramref name="cap"/>: the debt carried from earlier runs first (in the order it
+    /// was carried), then this run's ranked plans (ascending plan id), then the persistent adds. The persistent adds take only the room the cap
+    /// has left and never more than <see cref="MaxPersistentPerRun"/>. <paramref name="owed"/> is the carried debt plus this run's ranked plans.
+    /// </summary>
+    internal static FetchOrder OrderForFetch(
+        IReadOnlyList<long> carried, IReadOnlySet<long> owed, IReadOnlyList<long> persistent, int cap)
+    {
+        var head = new List<long>(owed.Count);
+        var carriedSet = new HashSet<long>();
+        foreach (var id in carried)
+        {
+            if (owed.Contains(id) && carriedSet.Add(id))
+            {
+                head.Add(id);
+            }
+        }
+
+        foreach (var id in owed.Where(id => !carriedSet.Contains(id)).OrderBy(id => id))
+        {
+            head.Add(id);
+        }
+
+        var attempt = head.Take(Math.Max(0, cap)).ToList();
+        var room = Math.Max(0, cap - head.Count);
+        var admitted = persistent.Take(Math.Min(MaxPersistentPerRun, room)).ToList();
+        attempt.AddRange(admitted);
+        return new FetchOrder(attempt, admitted, head);
+    }
 
     /// <summary>
     /// Picks the plans of <paramref name="rows"/> (one database's batch) to fetch. <paramref name="topN"/> at or below zero selects every plan.
@@ -66,7 +129,9 @@ internal static class QueryStoreFetchSelection
         int topN,
         IReadOnlySet<long>? alwaysPlanIds = null,
         IReadOnlySet<long>? alwaysQueryIds = null,
-        IReadOnlyList<QueryStoreCollector.Row>? alreadyStored = null)
+        IReadOnlyList<QueryStoreCollector.Row>? alreadyStored = null,
+        QueryStorePersistentPlans? persistentPlans = null,
+        DateTime? nowUtc = null)
     {
         var plans = new HashSet<long>();
         var queries = new HashSet<long>();
@@ -182,7 +247,28 @@ internal static class QueryStoreFetchSelection
             }
         }
 
-        return new Selection(plans, queries, plans.Count, considered.Count);
+        /* #11334: the plans that did not rank are counted per interval, and one seen in enough intervals is offered to the fetch. The
+           candidates stay out of PlanIds: the plan fetch knows the carried debt and the cap, so it decides how many it takes. */
+        IReadOnlyList<long>? persistentIds = null;
+        IReadOnlyDictionary<long, long>? persistentQueries = null;
+        if (persistentPlans is not null)
+        {
+            var now = nowUtc ?? DateTime.UtcNow;
+
+            /* A plan that ranks now is the ranked fetch's: its owed state is the carried debt, so the tracker stops counting it. Left in, a ranked plan that the
+               budget cut would be counted as pending twice, once in the debt and once as a qualifying persistent plan. */
+            foreach (var plan in plans)
+            {
+                persistentPlans.Forget(plan);
+            }
+
+            persistentPlans.Observe(rows.Where(r => r.PlanId > 0 && !plans.Contains(r.PlanId)), now);
+            var (qualifying, queryOf) = persistentPlans.Qualifying(now);
+            persistentIds = qualifying.Where(id => considered.Contains(id) && !plans.Contains(id)).ToList();
+            persistentQueries = queryOf;
+        }
+
+        return new Selection(plans, queries, plans.Count, considered.Count, persistentIds, persistentQueries);
     }
 
     private static (string Database, long Interval, long PlanId, string ExecutionType, string Replica) KeyOf(QueryStoreCollector.Row row) =>
@@ -205,7 +291,7 @@ internal static class QueryStoreFetchSelection
     /// <summary>
     /// The Query Store interval a row belongs to: its runtime-stats interval id, else its interval start, else the hour of its last execution.
     /// </summary>
-    private static long IntervalOf(QueryStoreCollector.Row row)
+    internal static long IntervalOf(QueryStoreCollector.Row row)
     {
         if (row.RuntimeStatsIntervalId is long id)
         {

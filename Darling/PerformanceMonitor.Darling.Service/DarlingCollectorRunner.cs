@@ -257,7 +257,15 @@ public readonly record struct FetchPhaseSums(int ProbeMs, int TargetMs, int Writ
 /// half it is all-or-nothing — the <see cref="FetchPhaseSums"/> and <see cref="FanoutCost"/> discipline, where
 /// a target time without its id count is the half-answer that cannot be turned into the rate it exists for.</para>
 /// </summary>
-public readonly record struct FetchPhaseCost(FetchPhaseSums? Plan, FetchPhaseSums? Text);
+/// <param name="PlanPending">The Query Store plan fetch's pending set (V356, #11334), summed across the fan-out, or null when no database reported one. It is independent of
+/// <paramref name="Plan"/>: a run whose every database found nothing to fetch ran no fetch, but it still owes a count, and zero is the answer.</param>
+public readonly record struct FetchPhaseCost(FetchPhaseSums? Plan, FetchPhaseSums? Text, PlanFetchPending? PlanPending = null);
+
+/// <summary>
+/// What the plan fetch leaves owed after a run (V356, #11334): <paramref name="Pending"/> plans that qualify for a fetch and were not fetched, the age in seconds of the oldest
+/// of them from first seen, and the <paramref name="LeftOut"/> unranked plans tracked that do not yet qualify. Counts sum across a run's databases, the age is the largest.
+/// </summary>
+public readonly record struct PlanFetchPending(int Pending, int OldestSeconds, int LeftOut);
 
 /// <summary>
 /// Accumulates a fan-out's PER-DATABASE fetch splits into one <see cref="FetchPhaseCost"/> of sums (V110,
@@ -291,6 +299,10 @@ public sealed class FetchPhaseCostAccumulator
        zero, while a 0 ms fetch is a fetch that found nothing to do. */
     private bool _planRan, _textRan;
 
+    /* #11334: the pending set, folded from every item that reports one and gated on that report alone, so a run of quiet databases says 0 and not nothing. */
+    private bool _pendingKnown;
+    private long _pending, _pendingOldest, _leftOut;
+
     /// <summary>
     /// Folds one completed item's per-database split into the run's totals. Reads the context's
     /// <c>PerItem*</c> members, which are live at this point: they are cleared at the START of the next
@@ -310,6 +322,14 @@ public sealed class FetchPhaseCostAccumulator
             _planProbeIds += context.PerItemPlanProbeIds;
         }
 
+        if (context.PerItemPlanFetchPending is int pending)
+        {
+            _pendingKnown = true;
+            _pending += pending;
+            _pendingOldest = Math.Max(_pendingOldest, context.PerItemPlanFetchOldestSeconds ?? 0);
+            _leftOut += context.PerItemPlanFetchLeftOut ?? 0;
+        }
+
         if (context.PerItemTextFetchMs > 0)
         {
             _textRan = true;
@@ -327,10 +347,14 @@ public sealed class FetchPhaseCostAccumulator
     /// say "this run performed no deferred fetch", which is not the claim "its fetch was free".
     /// </summary>
     public FetchPhaseCost? Result =>
-        _planRan || _textRan
+        _planRan || _textRan || _pendingKnown
             ? new FetchPhaseCost(
                 _planRan ? Narrow(_planProbeMs, _planTargetMs, _planWriteMs, _planIds, _planProbeIds) : null,
-                _textRan ? Narrow(_textProbeMs, _textTargetMs, _textWriteMs, _textIds, _textProbeIds) : null)
+                _textRan ? Narrow(_textProbeMs, _textTargetMs, _textWriteMs, _textIds, _textProbeIds) : null,
+                _pendingKnown
+                    ? new PlanFetchPending(
+                        (int)Math.Min(_pending, int.MaxValue), (int)Math.Min(_pendingOldest, int.MaxValue), (int)Math.Min(_leftOut, int.MaxValue))
+                    : null)
             : null;
 
     private static FetchPhaseSums Narrow(long probeMs, long targetMs, long writeMs, long ids, long probeIds) =>
@@ -984,6 +1008,20 @@ public sealed partial class DarlingCollectorRunner
     /// </summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), long[]> _planFetchCarryover = new();
 
+    /* #11334: when each id in the plan fetch carryover was first found owed, so the oldest pending plan's age survives the passes it waits through. Rewritten whole at the end of every
+       pass that completes, so it holds only the ids the carryover still holds. */
+    private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), Dictionary<long, DateTime>> _planFetchOwedSince = new();
+
+    /// <summary>
+    /// #11334: per (server, database), the plans that never ranked in the top-N fetch and the distinct intervals each was seen in. In memory
+    /// only: a restart empties it and a steady plan qualifies again about six hours later (see <see cref="QueryStorePersistentPlans"/>).
+    /// </summary>
+    private readonly ConcurrentDictionary<(int ServerId, string Database), QueryStorePersistentPlans> _persistentPlans = new();
+
+    /// <summary>#11334: one database's persistent-plan counts. A test seeds earlier intervals through it, because a live Query Store takes hours to make six.</summary>
+    internal QueryStorePersistentPlans PersistentPlansFor(int serverId, string databaseName) =>
+        _persistentPlans.GetOrAdd((serverId, databaseName), static _ => new QueryStorePersistentPlans());
+
     /// <summary>Text twin of <see cref="_planFetchCarryover"/> — same deferral contract, keyed by query_id.</summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), long[]> _textFetchCarryover = new();
 
@@ -997,6 +1035,12 @@ public sealed partial class DarlingCollectorRunner
     /// have an entry, and a pass that completes prunes it to the ids still owed.
     /// </summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), Dictionary<long, int>> _planFetchThrowAttempts = new();
+
+    /// <summary>
+    /// #11334: <see cref="_planFetchThrowAttempts"/> for the persistent plans a pass admitted. They are never in the carryover, so their count is kept apart. An id that
+    /// reaches <see cref="MaxFetchThrowAttempts"/> is forgotten by the persistent tracker and its entry goes.
+    /// </summary>
+    private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), Dictionary<long, int>> _planFetchPersistentThrowAttempts = new();
 
     /// <summary>Text twin of <see cref="_planFetchThrowAttempts"/>, keyed by query_id.</summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), Dictionary<long, int>> _textFetchThrowAttempts = new();

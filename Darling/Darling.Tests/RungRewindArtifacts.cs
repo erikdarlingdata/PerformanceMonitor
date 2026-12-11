@@ -1177,6 +1177,10 @@ CREATE OR REPLACE VIEW collect.v_query_snapshots AS SELECT * FROM collect.query_
         // has no summary or whose index has none), so a re-run of V355 builds the covering one again.
         new(355, "hasQueryStatsCollectionCoveringIndex",
             @"DO $$ BEGIN IF to_regclass('collect.query_stats_collection') IS NOT NULL AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid = to_regclass('collect.ux_query_stats_collection') AND i.indnatts > i.indnkeyatts) THEN DROP INDEX collect.ux_query_stats_collection; CREATE UNIQUE INDEX ux_query_stats_collection ON collect.query_stats_collection (server_id, collection_time, database_name) NULLS NOT DISTINCT; END IF; END $$;"),
+        // V356 (#11334): the plan fetch's pending columns on collection_log, the probe's sentinel. The rewind drops them and refreshes the view, so a re-run of V356 adds them again, NULL on every row.
+        new(356, "hasPlanFetchPending", @"DROP VIEW IF EXISTS collect.v_collection_log;
+ALTER TABLE IF EXISTS collect.collection_log DROP COLUMN IF EXISTS plan_fetch_pending, DROP COLUMN IF EXISTS plan_fetch_pending_oldest_s, DROP COLUMN IF EXISTS plan_fetch_left_out;
+DO $$ BEGIN IF to_regclass('collect.collection_log') IS NOT NULL THEN CREATE OR REPLACE VIEW collect.v_collection_log AS SELECT * FROM collect.collection_log; END IF; END $$;"),
     ];
 
     /// <summary>
