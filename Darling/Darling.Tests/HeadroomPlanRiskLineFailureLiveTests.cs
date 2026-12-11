@@ -27,7 +27,8 @@ namespace Darling.Tests;
 /// <summary>
 /// #11235: the plan risk read's semaphore and grant cap reads (the line) against a failure. A line read that fails while the plan read
 /// runs beside it ends the plan read and answers failed then. A line read whose store open never finishes ends with the read's deadline,
-/// on the side-by-side path and on the sequential one, not at the connection Timeout.
+/// on the side-by-side path and on the sequential one, not at the connection Timeout. A plan read whose store open never finishes ends
+/// when the line read fails (#11320).
 /// </summary>
 [Collection("live-postgres")]
 public sealed class HeadroomPlanRiskLineFailureLiveTests
@@ -122,6 +123,40 @@ public sealed class HeadroomPlanRiskLineFailureLiveTests
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(AnswerBound, ct));
             /* #11320: the listener's accept loop can be scheduled after the read's deadline on a starved box, so the open is awaited for a
                few seconds, not checked once. */
+            await store.Held.WaitAsync(HeldCeiling, ct);
+        });
+    }
+
+    [Fact]
+    public async Task AStoreOpenThatNeverFinishesOnThePlanConnection_EndsWhenTheLineReadFails()
+    {
+        /* #11320: the plan read's open is the one the listener holds, and the line read fails once that open is held. The plan read
+           waits on an open Npgsql holds to the 60 s connection Timeout whatever the token, so a read that waits for it runs past the
+           20 s wait, and one that stops waiting when the line read fails ends far inside it. The spills read and the line read wait for
+           the held open before they open theirs, so the held open is the plan read's alone. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(HeadroomPlanRiskTestData.GrantAndSpillAsync, async (_, connectionString, ct) =>
+        {
+            await using var store = HoldingStore.Start(connectionString, ct);
+            var through = store.DataSource();
+            Func<CancellationToken, Task> untilHeld = t => store.Held.WaitAsync(t);
+
+            var read = DarlingPlanRiskRead.ComputeAsync(
+                through, BoxId, AsOf, 21, 30, HeadroomPlanRiskTestData.Rollups(RollupAvailability.None), null, ct,
+                beforePlansRead: t =>
+                {
+                    store.HoldNextOpen();
+                    return Task.CompletedTask;
+                },
+                beforeSpillsRead: untilHeld,
+                beforeSemaphoresRead: async t =>
+                {
+                    await untilHeld(t);
+                    throw new InvalidOperationException("the semaphore read failed");
+                },
+                lineBesidePlans: true);
+
+            var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => read.WaitAsync(AnswerBound, ct));
+            Assert.Equal("the semaphore read failed", failure.Message);
             await store.Held.WaitAsync(HeldCeiling, ct);
         });
     }
@@ -270,7 +305,9 @@ public sealed class HeadroomPlanRiskLineFailureLiveTests
         internal void HoldNextOpen() => Volatile.Write(ref _holdNext, 1);
 
         /// <summary>The store through this listener with no pooling, so every command opens a connection of its own, and a connection
-        /// Timeout far past the read's deadline.</summary>
+        /// Timeout far past the read's deadline. GSS encryption is off (#11320): where Windows has no credentials for it, Npgsql opens a
+        /// socket, abandons it with no bytes sent when the GSS step fails, and connects again, so one open is two accepts and the
+        /// held one is the abandoned socket, which the open never waits on. Off, one open is one accept on every machine.</summary>
         internal NpgsqlDataSource DataSource() => _dataSource ??= NpgsqlDataSource.Create(
             new NpgsqlConnectionStringBuilder(_upstream.ConnectionString)
             {
@@ -278,6 +315,7 @@ public sealed class HeadroomPlanRiskLineFailureLiveTests
                 Port = ((IPEndPoint)_listener.LocalEndpoint).Port,
                 Pooling = false,
                 Timeout = StallTimeoutSeconds,
+                GssEncryptionMode = GssEncryptionMode.Disable,
             }.ConnectionString);
 
         private void Track(TcpClient client)
