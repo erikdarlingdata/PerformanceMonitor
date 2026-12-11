@@ -202,6 +202,8 @@ ORDER BY event_time DESC";
         Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
 
         var report = new StringBuilder();
+        try
+        {
         var serverManager = new ServerManager(_configDir);
         var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = ServerName, IsEnabled = true };
         serverManager.AddServer(server);
@@ -235,6 +237,14 @@ ORDER BY event_time DESC";
             await TimeStatementAsync(report, "copies rule, XML not read", $"SELECT length(event_xml) FROM {StoredEventCopies.SystemHealthEvents(where)} AS ev ORDER BY event_time DESC", serverId, start, end, readRows: false);
         }
 
+        {
+            var end = DateTime.UtcNow;
+            var start = end.AddHours(-HoursBack);
+            var where = "server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL";
+            await TimeStatementAsync(report, "plain view count rows", $"SELECT 1 FROM v_system_health_events WHERE {where}", serverId, start, end, readRows: false);
+            await TimeStatementAsync(report, "copies rule count rows", $"SELECT 1 FROM {StoredEventCopies.SystemHealthEvents(where)} AS ev", serverId, start, end, readRows: false);
+        }
+
         /* Alternating rounds: the read before, then the read now, so one busy build machine moves both alike. */
         var reference = await ReferenceAsync(serverId);
         var rounds = EnvInt("PM_BROKER_ROUNDS", 4);
@@ -249,29 +259,32 @@ ORDER BY event_time DESC";
             var old = await OldReadAsync(serverId, start, end);
             oldTotals.Add(timer.ElapsedMilliseconds);
             report.AppendLine($"round {round} before: {timer.ElapsedMilliseconds} ms (store read {Ms(old.Read)} ms, count and shred {Ms(old.Count)} ms)");
-            AssertSame(reference, (old.Significant.Select(r => (r.EventTime, r.BrokerId, r.Notification)).ToList(), old.Counts, old.Raw));
+            AssertSame("before", reference, (old.Significant.Select(r => (r.EventTime, r.BrokerId, r.Notification)).ToList(), old.Counts, old.Raw));
 
             var phases = new ReadPhaseSplit();
             timer.Restart();
             var (rows, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(serverId, HoursBack, asOfUtc: end, phases: phases);
             newTotals.Add(timer.ElapsedMilliseconds);
             report.AppendLine($"round {round} now: {timer.ElapsedMilliseconds} ms, {phases.Describe(phases.Total)}");
-            AssertSame(reference, (rows.Select(r => (r.EventTime, r.BrokerId, r.Notification)).ToList(), counts, raw));
+            AssertSame("now", reference, (rows.Select(r => (r.EventTime, r.BrokerId, r.Notification)).ToList(), counts, raw));
         }
 
         report.AppendLine($"before: median {Median(oldTotals)} ms, range {oldTotals.Min()} to {oldTotals.Max()} ms");
         report.AppendLine($"now: median {Median(newTotals)} ms, range {newTotals.Min()} to {newTotals.Max()} ms");
-
-        foreach (var line in report.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries))
-            _output.WriteLine(line.TrimEnd());
-        if (Environment.GetEnvironmentVariable("PM_TIMING_OUT") is { Length: > 0 } outFile)
-            File.WriteAllText(outFile, report.ToString());
 
         /* Every tool call answered with the rows and the counts the reference has, so a fast wrong answer fails here. */
         foreach (var json in toolAnswers)
         {
             Assert.Equal(reference.Raw.ToString(CultureInfo.InvariantCulture), Between(json, "\"events_in_window\":", ","));
             Assert.Equal(reference.Significant.Count.ToString(CultureInfo.InvariantCulture), Between(json, "\"event_count\":", ","));
+        }
+        }
+        finally
+        {
+            foreach (var line in report.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                _output.WriteLine(line.TrimEnd());
+            if (Environment.GetEnvironmentVariable("PM_TIMING_OUT") is { Length: > 0 } outFile)
+                File.WriteAllText(outFile, report.ToString());
         }
     }
 
@@ -290,11 +303,11 @@ ORDER BY event_time DESC";
         return j < 0 ? text[i..] : text[i..j];
     }
 
-    private static void AssertSame(
+    private static void AssertSame(string label,
         (List<(DateTime? EventTime, long? BrokerId, string? Notification)> Significant, SortedDictionary<string, int> Counts, int Raw) reference,
         (List<(DateTime? EventTime, long? BrokerId, string? Notification)> Significant, SortedDictionary<string, int> Counts, int Raw) actual)
     {
-        Assert.Equal(reference.Raw, actual.Raw);
+        Assert.True(reference.Raw == actual.Raw, $"{label}: raw {actual.Raw}, reference {reference.Raw}");
         Assert.Equal(reference.Counts.ToDictionary(kv => kv.Key, kv => kv.Value), actual.Counts.ToDictionary(kv => kv.Key, kv => kv.Value));
         Assert.Equal(reference.Significant, actual.Significant);
     }
