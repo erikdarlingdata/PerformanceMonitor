@@ -273,7 +273,7 @@ LIMIT $3";
         return command;
     }
 
-    private static async Task<string> ExplainAsync(NpgsqlDataSource dataSource, string sql, DateTime cutoff, int? topN = null, string? arrayParameter = null, string? workMem = null, bool sampleLookup = false, bool grantSpan = false)
+    private static async Task<string> ExplainAsync(NpgsqlDataSource dataSource, string sql, DateTime cutoff, int? topN = null, string? arrayParameter = null, string? workMem = null, bool sampleLookup = false, DateTime? grantSpanStart = null)
     {
         /* Serial, so a node's rows are not averaged over parallel workers. */
         await using var connection = await dataSource.OpenConnectionAsync(TestContext.Current.CancellationToken);
@@ -283,8 +283,8 @@ LIMIT $3";
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(cutoff, DateTimeKind.Unspecified) });
         if (topN is int n) command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = n });
-        /* The raw statement's grant pass start (#11262): the whole window. */
-        if (grantSpan) command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(cutoff, DateTimeKind.Unspecified) });
+        /* The raw statement's grant pass start (#11262), the reader's SpanStart for the window under test. */
+        if (grantSpanStart is DateTime spanStart) command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(spanStart, DateTimeKind.Unspecified) });
         if (arrayParameter is not null) command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = arrayParameter.Split(',') });
         if (sampleLookup)
         {
@@ -307,6 +307,20 @@ LIMIT $3";
             var own = node.TryGetProperty("Parent Relationship", out var rel) && rel.GetString() == "SubPlan"
                 ? node.GetProperty("Actual Loops").GetDouble()
                 : 0.0;
+            return own + (node.TryGetProperty("Plans", out var kids) ? kids.EnumerateArray().Sum(Walk) : 0.0);
+        }
+    }
+
+    /// <summary>#11292: the loops of the statement's one Limit node (the grant lookup's <c>LIMIT 1</c>), and the rows the statement returned.</summary>
+    private static (double Loops, double Returned) GrantLookupLoops(string explainJson)
+    {
+        using var document = JsonDocument.Parse(explainJson);
+        var root = document.RootElement[0].GetProperty("Plan");
+        return (Walk(root), root.GetProperty("Actual Rows").GetDouble());
+
+        static double Walk(JsonElement node)
+        {
+            var own = node.GetProperty("Node Type").GetString() == "Limit" ? node.GetProperty("Actual Loops").GetDouble() : 0.0;
             return own + (node.TryGetProperty("Plans", out var kids) ? kids.EnumerateArray().Sum(Walk) : 0.0);
         }
     }
@@ -454,7 +468,22 @@ LIMIT $3";
         var cutoff = Cutoff;
 
         /* The ranking statement carries no correlated subquery at all. Before the fix it evaluated four per hash: 60 hashes, 240 evaluations. */
-        Assert.Equal(0, SubPlanEvaluations(await ExplainAsync(dataSource, DarlingFinOpsHighImpactReader.HighImpactQueriesSql, cutoff, topN: 2, grantSpan: true)));
+        Assert.Equal(0, SubPlanEvaluations(await ExplainAsync(dataSource, DarlingFinOpsHighImpactReader.HighImpactQueriesSql, cutoff, topN: 2, grantSpanStart: cutoff)));
+
+        /* #11292: the grant lookup is a LATERAL, a nested loop and not a SubPlan, so the count above cannot see it. Its Limit node runs once
+           per row that reaches the nested loop, and PostgreSQL applies the outer rank filter below it, so that is the returned rows and never
+           every hash of the window. The statement before #11267 probed every hash (HashCount of them), more than the rows it returned. The
+           lookup's own filter (r.newest IS NULL) is per row, so it still loops for each returned row on the 24-hour-or-less path, and finds
+           nothing there: every hash has a row in the span. */
+        var shortSpan = DarlingFinOpsHighImpactReader.SpanStart(cutoff, ReaderNow);
+        var (shortLookups, shortReturned) = GrantLookupLoops(await ExplainAsync(dataSource, DarlingFinOpsHighImpactReader.HighImpactQueriesSql, cutoff, topN: 2, grantSpanStart: shortSpan));
+        Assert.InRange(shortReturned, 2, HashCount / 2);
+        Assert.True(shortLookups <= shortReturned, $"the grant lookup ran {shortLookups} times for {shortReturned} returned rows, 24 hours or less");
+        /* A window over 24 hours has no row in the span here, so every returned row probes its last hour. */
+        var longSpan = DarlingFinOpsHighImpactReader.SpanStart(cutoff, ReaderNow.AddHours(DarlingFinOpsHighImpactReader.GrantSpanHours + 1));
+        var (lookups, returned) = GrantLookupLoops(await ExplainAsync(dataSource, DarlingFinOpsHighImpactReader.HighImpactQueriesSql, cutoff, topN: 2, grantSpanStart: longSpan));
+        Assert.InRange(returned, 2, HashCount / 2);
+        Assert.True(lookups > 0 && lookups <= returned, $"the grant lookup ran {lookups} times for {returned} returned rows");
 
         /* The kept rows: the lookup then runs once per kept hash, never once per hash in the window. */
         var kept = (await ReadHighImpactAsync(dataSource, ReaderNow, 2, ct)).Select(q => q.QueryHash).ToArray();
