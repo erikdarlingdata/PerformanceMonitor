@@ -405,6 +405,17 @@
                                     <TextBlock Text="min" VerticalAlignment="Center" Margin="6,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
+                                <!-- #1119: off by default. Pages on a report server execution whose status is not rsSuccess, from the ssrs_execution_log collector
+                                     (also off by default). A failure that ended longer ago than the lookback when it was collected is not announced. -->
+                                <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
+                                    <CheckBox x:Name="AlertReportFailureCheckBox" Content="Report failure (report server execution not rsSuccess), lookback" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource ForegroundBrush}"
+                                              ToolTip="The Report Failure alert fires when a report server (SSRS or Power BI Report Server) execution ends with a status other than rsSuccess. It needs the ssrs_execution_log collector, which is off by default, switched on for the server that holds the report server catalog. One message per server lists the failed reports. Off by default."/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertReportFailureCheckBox}" x:Name="AlertReportFailureLookbackBox" Width="45" Text="60" Margin="6,0,0,0" VerticalAlignment="Center"
+                                             ToolTip="A failure that ended longer ago than this many minutes when it was collected is not announced. Keep it above the ssrs_execution_log collector's interval, or failures are missed. 1 to 1440. Default 60."/>
+                                    <TextBlock Text="min" VerticalAlignment="Center" Margin="6,0,0,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <CheckBox x:Name="AlertTempDbLogSpaceCheckBox" Content="tempdb log used over" VerticalAlignment="Center"
                                               Foreground="{DynamicResource ForegroundBrush}"/>

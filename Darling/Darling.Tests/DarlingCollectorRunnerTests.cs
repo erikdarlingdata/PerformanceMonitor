@@ -1116,13 +1116,15 @@ public class ServerWatermarkDispatchGateTests
     [Fact]
     public void EveryMemberOfTheFamily_SkipsOnAzureSqlDb_WhereThePerDatabaseConnectionLoopOverwritesIt()
     {
-        var family = BothColumnsFamily();
+        /* ssrs_execution_log (#1119) does not apply to Azure SQL DB (no report server catalog there), so the
+           host never dispatches it on that target and no path reads its watermark. */
+        var family = BothColumnsFamily().Where(d => d.AppliesTo(AzureSqlDb)).ToList();
         Assert.NotEmpty(family);
 
         foreach (var definition in family)
         {
-            /* All four declare RunsPerDatabase => target.IsAzureSqlDb, and that loop assigns
-               context.Watermark from GetLastCollectedTimeForDatabaseAsync inside itself. */
+            /* Every member that applies declares RunsPerDatabase => target.IsAzureSqlDb, and that loop
+               assigns context.Watermark from GetLastCollectedTimeForDatabaseAsync inside itself. */
             Assert.True(RunsPerDatabase(definition, AzureSqlDb));
             Assert.True(
                 ShippedGate(definition, AzureSqlDb),

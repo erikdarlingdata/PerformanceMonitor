@@ -560,6 +560,8 @@ public sealed class NotificationRoutingTests
             DarlingSelfAlertEvaluator.CaptureDownMetric, DarlingSelfAlertEvaluator.AgentDownMetric,
             /* #6874: the Agent Alert Gaps state alert, fired through DecideStateAlert with the constant. */
             DarlingSelfAlertEvaluator.AgentAlertSetupMetric,
+            /* #1119: the report server's failed executions, fired through the constant. */
+            DarlingSelfAlertEvaluator.ReportFailureMetric,
             /* #3816: the policy-job self-heal's two new per-family names and its total_failures arm. Listed
                here rather than found by the FireAsync literal scan below because all three fire through a
                band record's field (band.Metric) rather than a quoted string at the call site — the scan

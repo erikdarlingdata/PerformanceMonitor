@@ -967,6 +967,8 @@ public partial class SettingsWindow : Window
         AlertWaitPileupWarningBox.Text = r.WaitPileupWarningRequests.ToString(CultureInfo.InvariantCulture);
         AlertWaitPileupCriticalBox.Text = r.WaitPileupCriticalRequests.ToString(CultureInfo.InvariantCulture);
         AlertWaitPileupWindowBox.Text = r.WaitPileupWindowMinutes.ToString(CultureInfo.InvariantCulture);
+        AlertReportFailureCheckBox.IsChecked = r.ReportFailureEnabled;
+        AlertReportFailureLookbackBox.Text = r.ReportFailureLookbackMinutes.ToString(CultureInfo.InvariantCulture);
         AlertLowDiskCheckBox.IsChecked = r.LowDiskEnabled;
         AlertLowDiskThresholdPercentBox.Text = r.LowDiskThresholdPercent.ToString(CultureInfo.InvariantCulture);
         AlertLowDiskThresholdGbBox.Text = r.LowDiskThresholdGb.ToString(CultureInfo.InvariantCulture);
@@ -1131,6 +1133,7 @@ public partial class SettingsWindow : Window
             MemoryDumpsEnabled = AlertMemoryDumpsCheckBox.IsChecked == true,
             SevereErrorEnabled = AlertSevereErrorCheckBox.IsChecked == true,
             WaitPileupEnabled = AlertWaitPileupCheckBox.IsChecked == true,
+            ReportFailureEnabled = AlertReportFailureCheckBox.IsChecked == true,
             LowDiskEnabled = AlertLowDiskCheckBox.IsChecked == true,
             PvsEnabled = AlertPvsCheckBox.IsChecked == true,
             FileGrowthEnabled = AlertFileGrowthCheckBox.IsChecked == true,
@@ -1226,6 +1229,18 @@ public partial class SettingsWindow : Window
             errors.Add(string.Create(CultureInfo.InvariantCulture,
                 $"Wait pile-up window must be a whole number of minutes from {WaitPileupEvaluator.MinWindowMinutes} to {WaitPileupEvaluator.MaxWindowMinutes}."),
                 AlertWaitPileupWindowBox);
+        }
+        /* #1119: the Report Failure lookback, refused outside the bounds the service reads it with (ReportFailureLookback) rather than clamped. */
+        if (int.TryParse(AlertReportFailureLookbackBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var reportLookback)
+            && reportLookback >= ReportFailureLookback.MinMinutes && reportLookback <= ReportFailureLookback.MaxMinutes)
+        {
+            row.ReportFailureLookbackMinutes = reportLookback;
+        }
+        else
+        {
+            errors.Add(string.Create(CultureInfo.InvariantCulture,
+                $"The Report Failure lookback must be a whole number of minutes from {ReportFailureLookback.MinMinutes} to {ReportFailureLookback.MaxMinutes}."),
+                AlertReportFailureLookbackBox);
         }
         /* #5640: the Client Timeouts bars, the engine's own rule (AttentionEvaluator.ClampBars: Warning at least 1, Critical never
            below Warning), refused rather than clamped, and whatever the checkbox says, for the reason above (the row is built fresh
@@ -1500,6 +1515,7 @@ public partial class SettingsWindow : Window
         AlertWaitPileupWarningBox.Text = WaitPileupEvaluator.DefaultWarningRequests.ToString(CultureInfo.InvariantCulture);
         AlertWaitPileupCriticalBox.Text = WaitPileupEvaluator.DefaultCriticalRequests.ToString(CultureInfo.InvariantCulture);
         AlertWaitPileupWindowBox.Text = WaitPileupEvaluator.DefaultWindowMinutes.ToString(CultureInfo.InvariantCulture);
+        AlertReportFailureLookbackBox.Text = ReportFailureLookback.DefaultMinutes.ToString(CultureInfo.InvariantCulture);
         AlertClientTimeoutsWarningBox.Text = AttentionEvaluator.DefaultWarningPerMinute.ToString(CultureInfo.InvariantCulture);
         AlertClientTimeoutsCriticalBox.Text = AttentionEvaluator.DefaultCriticalPerMinute.ToString(CultureInfo.InvariantCulture);
         AlertClientTimeoutsWarningMultipleBox.Text = AttentionBaselineMath.DefaultWarningMultiple.ToString(CultureInfo.InvariantCulture);
@@ -1715,6 +1731,8 @@ public partial class SettingsWindow : Window
             parts.Add("severe errors");
         if (AlertWaitPileupCheckBox.IsChecked == true)
             parts.Add($"wait pile-up >= {AlertWaitPileupWarningBox.Text}/{AlertWaitPileupCriticalBox.Text} requests for {AlertWaitPileupWindowBox.Text}min");
+        if (AlertReportFailureCheckBox.IsChecked == true)
+            parts.Add($"report failures (last {AlertReportFailureLookbackBox.Text}min)");
         if (AlertAgentAlertGapsCheckBox.IsChecked == true)
             parts.Add("Agent alert setup gaps");
         if (AlertBackupOverdueCheckBox.IsChecked == true)
@@ -1827,6 +1845,8 @@ public partial class SettingsWindow : Window
         AlertWaitPileupWarningBox.IsEnabled = enabled;
         AlertWaitPileupCriticalBox.IsEnabled = enabled;
         AlertWaitPileupWindowBox.IsEnabled = enabled;
+        AlertReportFailureCheckBox.IsEnabled = enabled;
+        AlertReportFailureLookbackBox.IsEnabled = enabled;
         AlertLowDiskCheckBox.IsEnabled = enabled;
         AlertLowDiskThresholdPercentBox.IsEnabled = enabled;
         AlertPvsCheckBox.IsEnabled = enabled;

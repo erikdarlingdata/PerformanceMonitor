@@ -1185,6 +1185,17 @@ public sealed class AlertsConfig
     [JsonPropertyName("waitPileupWindowMinutes")]
     public int WaitPileupWindowMinutes { get; set; } = WaitPileupEvaluator.DefaultWindowMinutes;
 
+    /// <summary>The Report Failure alert (#1119): a report server execution that did not succeed. Off by default, like the other alerts that can
+    /// fire on upgrade. Stored in <c>config_alert_settings.report_failure_enabled</c> (V358).</summary>
+    [JsonPropertyName("reportFailureEnabled")]
+    public bool ReportFailureEnabled { get; set; }
+
+    /// <summary>Report Failure lookback (#1119): a failure that ended longer ago than this when it is first seen is not announced. Shipped 60, read
+    /// through <see cref="ReportFailureAlert.ClampLookback"/>. Keep it above the ssrs_execution_log collector's interval. Store column
+    /// <c>report_failure_lookback_minutes</c> (V358). A per-server threshold override (<c>report_failure.lookback_minutes</c>) replaces it.</summary>
+    [JsonPropertyName("reportFailureLookbackMinutes")]
+    public int ReportFailureLookbackMinutes { get; set; } = ReportFailureAlert.DefaultLookbackMinutes;
+
     [JsonPropertyName("lowDiskEnabled")]
     public bool LowDiskEnabled { get; set; } = true;
 

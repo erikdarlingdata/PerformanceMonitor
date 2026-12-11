@@ -436,10 +436,12 @@ public partial class MuteRuleEditDialog : Window
         /* #1839's "Blocking Wait Time" carries the same blocked-process context as "Blocking Detected",
            so it offers the same database/query-text pattern fields. */
         /* Database State carries the database whose state changed, so a rule from it is scoped to that database. */
-        bool showDatabase = metric is null or "(any)" or "Blocking Detected" or "Blocking Wait Time" or "Deadlocks Detected" or "Long-Running Query" or "Database State" or AlertFamily.ClientTimeoutsMetric;
+        /* #1119: Report Failure is judged per report: the database is the report server catalog and the statement pattern is matched against the
+           report's path, so a pattern mutes one report (its whole path) or a report name in every folder. */
+        bool showDatabase = metric is null or "(any)" or "Blocking Detected" or "Blocking Wait Time" or "Deadlocks Detected" or "Long-Running Query" or "Database State" or "Report Failure" or AlertFamily.ClientTimeoutsMetric;
         /* #10153: Wait Pile-up carries the wait type it fired on (the worst one), the same key the engine mutes on. */
         bool showWaitType = metric is null or "(any)" or "Poison Wait" or "Long-Running Query" or "Wait Pile-up";
-        bool showQueryText = metric is null or "(any)" or "Blocking Detected" or "Blocking Wait Time" or "Long-Running Query";
+        bool showQueryText = metric is null or "(any)" or "Blocking Detected" or "Blocking Wait Time" or "Long-Running Query" or "Report Failure";
         bool showJobName = metric is null or "(any)" or "Long-Running Job" or "Failed Agent Job";
         /* #5640: Client Timeouts offers Database AND Client Application, the two dimensions its alert carries, so the
            same "Mute this alert" click makes the same rule here, in Lite and on the web page. */

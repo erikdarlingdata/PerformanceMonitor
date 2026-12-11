@@ -91,6 +91,8 @@ public static class InvestigationFamily
         ["Memory Dumps"] = Availability,
         /* #8890: a corruption or fatal error is an availability question first. */
         ["Severe Error"] = Availability,
+        /* #1119: a failed report is a report server or report question (its query, its data source, its caller), none of the families above. */
+        ["Report Failure"] = Other,
         /* Not in the draft: a missing backup or CHECKDB is a restorability gap, which sits beside Database State. */
         ["Backup Overdue"] = Availability,
         ["Log Backup Overdue"] = Availability,

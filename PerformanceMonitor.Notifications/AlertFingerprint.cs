@@ -39,6 +39,8 @@ public static class AlertFingerprint
     public const string Job = "job";
     public const string Disk = "disk";
     public const string Database = "database";
+    /// <summary>A report server report (#1119): the natural key is the catalog database and the report's path.</summary>
+    public const string Report = "report";
 
     private static readonly Regex s_whitespace = new(@"\s+", RegexOptions.Compiled);
 

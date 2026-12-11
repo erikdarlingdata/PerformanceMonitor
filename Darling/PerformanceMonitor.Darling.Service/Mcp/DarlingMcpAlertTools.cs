@@ -721,6 +721,13 @@ public sealed partial class DarlingMcpAlertTools
             critical_requests = DarlingMcpThresholdOverrideTools.GlobalValueAsEngineReadsIt(s, "wait_pileup.critical_requests"),
             window_minutes = DarlingMcpThresholdOverrideTools.GlobalValueAsEngineReadsIt(s, "wait_pileup.window_minutes")
         },
+        /* #1119 (V358): the Report Failure alert (a report server execution that did not succeed). Off by default. The lookback is reported the way the
+           engine reads it (ReportFailureAlert.ClampLookback); a threshold override (report_failure.lookback_minutes) replaces it for one server. */
+        report_failure = new
+        {
+            enabled = s.ReportFailureEnabled,
+            lookback_minutes = DarlingMcpThresholdOverrideTools.GlobalValueAsEngineReadsIt(s, DarlingThresholdKeys.ReportFailureLookbackMinutes)
+        },
         /* #2417: the AG family, read out of the store since V35/V37 and emitted to nobody until now -- so
            an agent asked why nothing alerted when a replica fell behind could not see the lag threshold,
            could not see whether AG notification was on at all, and had no way to tell "configured not to
@@ -1520,6 +1527,8 @@ public sealed partial class DarlingMcpAlertTools
         "Critical floor and critical_multiple x baseline, and a server with under a day of capture is graded on the floors alone. The multiples follow the same order rule. " +
         "wait_pileup.enabled switches the Wait Pile-up alert (OFF by default); wait_pileup.warning_requests (at least 1, default 10) and wait_pileup.critical_requests (default 20) are active requests " +
         "waiting on one wait type in EVERY query_snapshots collection of the last wait_pileup.window_minutes (3 to 60, default 5); Critical may never sit below Warning, the same two-bars rule as runnable_queue. " +
+        "report_failure.enabled switches the Report Failure alert (OFF by default), a report server (SSRS / Power BI Report Server) execution whose status is not rsSuccess, read from the ssrs_execution_log collector (also off by default); " +
+        "report_failure.lookback_minutes (1 to 1440, default 60) leaves out a failure that ended longer ago than that when it was collected, so keep it above the collector's interval. " +
         "daily_report is the scheduled Daily Health Report (off by default): enabled, send_at (a local time of day written HH:mm, default 07:00), time_zone (an IANA id the service host knows, for example America/New_York; null is the host's own zone) " +
         "and title (up to 100 characters; null is \"Daily Health Report\"). A bad time, an unknown zone or a blank title is refused and nothing is written. " +
         "analysis.uncorroborated_route is WRITABLE: 'digest' or 'page' (case-insensitive; stored lower-case) writes " +
@@ -3895,6 +3904,21 @@ public sealed partial class DarlingMcpAlertTools
                                 AddInt("wait_pileup_window_minutes", n, "wait_pileup.window_minutes", WaitPileupEvaluator.MinWindowMinutes, WaitPileupEvaluator.MaxWindowMinutes);
                                 break;
                             default: error = $"Unknown field 'wait_pileup.{k}'."; break;
+                        }
+                    });
+                    break;
+
+                /* #1119: the lookback's bounds are ReportFailureAlert.ClampLookback's, so this writer cannot accept a value the engine then rewrites. */
+                case "report_failure":
+                    Group(prop.Value, "report_failure", (k, n) =>
+                    {
+                        switch (k)
+                        {
+                            case "enabled": AddBool("report_failure_enabled", n, "report_failure.enabled"); break;
+                            case "lookback_minutes":
+                                AddInt("report_failure_lookback_minutes", n, DarlingThresholdKeys.ReportFailureLookbackMinutes, ReportFailureAlert.MinLookbackMinutes, ReportFailureAlert.MaxLookbackMinutes);
+                                break;
+                            default: error = $"Unknown field 'report_failure.{k}'."; break;
                         }
                     });
                     break;

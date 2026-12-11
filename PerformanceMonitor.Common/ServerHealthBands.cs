@@ -2193,6 +2193,8 @@ namespace PerformanceMonitor.Common
             "identity_capacity",
             "object_inventory",
             "object_dependencies",
+            // #1119: zero catalogs on a server with user databases is worth the note: the collector is on, and a catalog with another name needs its database list
+            "ssrs_execution_log",
         };
 
         /// <summary>

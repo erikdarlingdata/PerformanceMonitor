@@ -128,6 +128,8 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         ("sys.dm_db_index_usage_stats",
             ["last_user_seek", "last_user_scan", "last_user_lookup", "last_user_update"],
             ClockFrame.ServerLocal, "a DMV shipped verbatim"),
+        ("dbo.ExecutionLog3", ["TimeStart", "TimeEnd"], ClockFrame.ServerLocal,
+            "the report server writes its execution log in the report server's local clock, shipped verbatim; #1119"),
         ("sys.dm_os_sys_info", ["sqlserver_start_time"], ClockFrame.ServerLocal, "a DMV shipped verbatim"),
         ("sys.dm_resource_governor_workload_groups", ["statistics_start_time"], ClockFrame.ServerLocal,
             "a DMV shipped verbatim (#10539, resource_governor_stats)"),

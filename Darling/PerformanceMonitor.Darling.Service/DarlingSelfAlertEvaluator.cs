@@ -80,7 +80,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// <c>notify_connection_changes</c> toggle (Lite's <c>App.NotifyConnectionChanges</c> twin); the
 /// collection-stopped / capture-down / disk-pressure thresholds stay sensible hardcoded defaults.
 /// </summary>
-internal sealed class DarlingSelfAlertEvaluator
+internal sealed partial class DarlingSelfAlertEvaluator
 {
     /* No successful collection within this window (a server that HAS collected before) reads as
        stopped — matches the Dashboard's CollectionStaleThresholdMinutes (NocHealth.cs). The frequent
@@ -1355,9 +1355,14 @@ internal sealed class DarlingSelfAlertEvaluator
         Func<int>? identityCapacityCriticalPercent = null,
         Func<string, string, string?, int, int>? resolveThreshold = null,
         Func<AlertMuteContext, string?>? digestWindowReason = null,
-        Func<StoreGrowthSettings>? storeGrowthSettings = null)
+        Func<StoreGrowthSettings>? storeGrowthSettings = null,
+        Func<bool>? reportFailureEnabled = null,
+        Func<int>? reportFailureLookbackMinutes = null)
     {
         _digestWindowReason = digestWindowReason;
+        /* #1119: unsupplied behaves like a store at its shipped defaults: Report Failure off, a 60-minute lookback. */
+        _reportFailureEnabled = reportFailureEnabled ?? (() => false);
+        _reportFailureLookbackMinutes = reportFailureLookbackMinutes ?? (() => ReportFailureAlert.DefaultLookbackMinutes);
         /* #9000: unsupplied falls back to the V276 column defaults (on, 5 GB for the store, 2 GB for one object). */
         _storeGrowthSettings = storeGrowthSettings ?? (() => new StoreGrowthSettings(true, 5, 2));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
@@ -1727,6 +1732,31 @@ internal sealed class DarlingSelfAlertEvaluator
                 _logger?.LogError(ex, "[{Server}] Identity-capacity self-alert failed after {ElapsedMs} ms: {Message}", serverName, identityReadClock.ElapsedMilliseconds, ex.Message);
                 _readFailures?.RecordReadFailure(Key(serverId), IdentityCapacityReadName, identityReadClock.ElapsedMilliseconds);
             }
+        }
+
+        /* Report Failure (#1119): off by default, so a fleet that never turned it on pays no read here. Only a SQL Server target that holds a report
+           server catalog writes rows (the ssrs_execution_log collector ships off too), so a server with none reads nothing and fires nothing. */
+        if (_reportFailureEnabled() && engine != CollectorTargetEngine.PostgreSql)
+        {
+            var reportReadClock = Stopwatch.StartNew();
+            try
+            {
+                await CheckReportFailuresAsync(postgres, serverId, serverName, cancellationToken, sweepGeneration: generation);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "[{Server}] Report-failure self-alert failed after {ElapsedMs} ms: {Message}", serverName, reportReadClock.ElapsedMilliseconds, ex.Message);
+                _readFailures?.RecordReadFailure(Key(serverId), ReportFailureReadName, reportReadClock.ElapsedMilliseconds);
+            }
+        }
+        else
+        {
+            /* Off: when it is turned on again it starts from the lookback, not from where it stopped. */
+            ForgetReportFailureMark(Key(serverId));
         }
 
         /* Availability Group health (#991). Skipped entirely when the master AG switch is off, so a fleet that
@@ -10715,6 +10745,7 @@ WHERE c.is_enabled";
         _lastAgentAlertGapAlert.TryRemove(key, out _);
         _activeIdentityCapacity.TryRemove(key, out _);
         _lastIdentityCapacityAlert.TryRemove(key, out _);
+        ForgetReportFailures(key);
         _stateRetries.Clear(StateRetryKey(IdentityCapacityMetric, key));
         _stateRetries.Clear(StateRetryKey(CaptureDownMetric, key));
         _stateRetries.Clear(StateRetryKey(AgentDownMetric, key));
@@ -11590,6 +11621,8 @@ ORDER BY ag_name, database_name, replica_server_name";
     internal const string AgentDownMetric = "Agent Not Running";
     internal const string AgentAlertSetupMetric = "Agent Alert Gaps";
     internal const string AgentAlertSetupReadName = "agent-alert-setup self-alert";
+    /// <summary>#1119: the Report Failure read, as the read-failure counter names it.</summary>
+    internal const string ReportFailureReadName = "report-failure self-alert";
     internal const string BackupOverdueMetric = "Backup Overdue";
     internal const string LogBackupOverdueMetric = "Log Backup Overdue";
     internal const string CheckDbOverdueMetric = "CHECKDB Overdue";

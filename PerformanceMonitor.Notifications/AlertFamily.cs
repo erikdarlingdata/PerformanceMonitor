@@ -130,6 +130,8 @@ public static class AlertFamily
         ["Memory Dumps"] = Performance,
         /* #8890: a severe engine error (corruption, a fatal error) is for the on-call. */
         ["Severe Error"] = Performance,
+        /* #1119: a report server execution that failed is for whoever owns the reports, on a channel of its own if the consumer routes on the metric. */
+        ["Report Failure"] = Performance,
 
         /* ---- performance: the PostgreSQL-only alerts ---- */
         ["PostgreSQL Wraparound Risk"] = Performance,

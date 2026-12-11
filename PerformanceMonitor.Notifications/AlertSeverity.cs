@@ -128,6 +128,8 @@ internal static class AlertSeverity
             "Memory Dumps" => ("#D97706", "WARNING", "\U0001F7E0"),
             /* #8890: fires with an explicit severity (Critical on 823, 824 and severity 22 or higher); this arm styles a replay. */
             "Severe Error" => ("#DC2626", "CRITICAL", "\U0001F534"),
+            /* #1119: fires as a Warning (the Failed Agent Job grade); this arm styles a replay. */
+            "Report Failure" => ("#D97706", "WARNING", "\U0001F7E0"),
             "Server Unreachable" => ("#DC2626", "CRITICAL", "\U0001F534"),
             "Server Restored" => ("#16A34A", "RESOLVED", "\U0001F7E2"),
             // Availability Group family (#991). "AG Replica Reconnected" fires with severity null on purpose,
