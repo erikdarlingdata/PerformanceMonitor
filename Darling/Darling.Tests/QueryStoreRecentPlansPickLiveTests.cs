@@ -139,6 +139,11 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         ("dbA", 6, null),   /* no snapshot at all */
         ("dbA", 7, null),   /* its only snapshot is collected after the window end */
         ("dbA", 8, null),   /* its only snapshot ran before the window start */
+        ("dbC", 1, 301),    /* #11220: the slice row is newest, but too close to the slice start to settle the group, so the older chunk is read too */
+        ("dbC", 2, 312),    /* the slice row re-reports an old interval (stale last_execution_time), so the older chunk's plan wins */
+        ("dbC", 3, 321),    /* nothing in the slice, the plan is in the compressed history only */
+        ("dbC", 4, 334),    /* a tie on last_execution_time between the slice and the older chunk: the higher plan_id (the slice's) wins */
+        ("dbC", 5, 342),    /* the same tie with the higher plan_id in the older chunk */
     ];
 
     [Fact]
@@ -166,19 +171,51 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         /* The service's own order: the tuning list creates idx_query_store_stats_server_db_query_plan_time, the index the pair filter reads. */
         await PgTableTuning.ApplyAsync(connection, null, ct);
         await SeedAsync(connection, start, end, ct);
+        await CompressOlderChunksAsync(connection, scratch.TimescaleEnabled, end, ct);
 
         var databases = Groups.Select(g => g.Database).Append("dbA").ToArray();
         var queries = Groups.Select(g => g.QueryId).Append(1L).ToArray();
 
         var shipped = await RunAsync(connection, DarlingStoredPlanReader.QueryStoreRecentPlansSql, databases, queries, start, end, ct);
         var before = await RunAsync(connection, OldRecentPlansSql, databases, queries, start, end, ct);
+        var withFilters = await RunAsync(connection, FiltersOnlyRecentPlansSql, databases, queries, start, end, ct);
 
         var expected = Groups.Where(g => g.Plan is not null)
             .Select(g => $"{g.Database}|{g.QueryId}|{g.Plan}|{(g.Plan == 42 ? "" : "plan-text-" + g.Plan)}")
             .OrderBy(x => x, StringComparer.Ordinal).ToList();
         Assert.Equal(expected, before);
+        Assert.Equal(before, withFilters);
         Assert.Equal(before, shipped);
     }
+
+    /// <summary>
+    /// #11220: the raw chunks older than the end's day compress, as the policy does a day and an hour after a chunk closes, so the older
+    /// step of the pick reads compressed batches. A store without TimescaleDB has no chunks to compress.
+    /// </summary>
+    private static async Task CompressOlderChunksAsync(NpgsqlConnection connection, bool timescale, DateTime end, CancellationToken ct)
+    {
+        if (!timescale)
+        {
+            return;
+        }
+
+        await using (var enable = new NpgsqlCommand(TimescaleSupport.EnableCompressionSql("query_store_stats"), connection))
+        {
+            await enable.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var compress = new NpgsqlCommand(
+            "SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('query_store_stats'::regclass, older_than => @cut) AS c", connection)
+        { CommandTimeout = 600 };
+        compress.Parameters.Add(new NpgsqlParameter { ParameterName = "cut", NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(end.Date, DateTimeKind.Unspecified) });
+        await compress.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>The statement as #11253 shipped it (the old one plus the two <c>= ANY</c> filters on the raw pick), the commit before the slice (#11220).</summary>
+    private static readonly string FiltersOnlyRecentPlansSql = OldRecentPlansSql.Replace(
+        "ORDER BY s.database_name, s.query_id, s.last_execution_time DESC, s.plan_id DESC",
+        "AND   s.query_id = ANY($3::bigint[]) AND s.database_name = ANY($2::text[]) ORDER BY s.database_name, s.query_id, s.last_execution_time DESC, s.plan_id DESC",
+        StringComparison.Ordinal);
 
     private static async Task<List<string>> RunAsync(
         NpgsqlConnection connection, string sql, string[] databases, long[] queries, DateTime start, DateTime end, CancellationToken ct)
@@ -243,6 +280,17 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         Row("dbA", 7, 71, end.AddHours(1), end.AddHours(1));
         Row("dbA", 8, 81, end.AddHours(-9), start.AddHours(-9));
         Row("dbA", 1, 99, end.AddHours(-1), end.AddHours(-1), OtherServerId);
+
+        /* #11220: groups the 24 hour slice does not settle. The slice starts at end - 24 h and settles a group only past start + 1 h. */
+        Row("dbC", 1, 301, end.AddHours(-3), end.AddHours(-23.5));
+        Row("dbC", 1, 302, end.AddHours(-40), end.AddHours(-40));
+        Row("dbC", 2, 311, end.AddHours(-2), end.AddHours(-30));
+        Row("dbC", 2, 312, end.AddHours(-26), end.AddHours(-26));
+        Row("dbC", 3, 321, end.AddHours(-100), end.AddHours(-100));
+        Row("dbC", 4, 334, end.AddHours(-2), end.AddHours(-25.5));
+        Row("dbC", 4, 333, end.AddHours(-25), end.AddHours(-25.5));
+        Row("dbC", 5, 341, end.AddHours(-2), end.AddHours(-25.5));
+        Row("dbC", 5, 342, end.AddHours(-25), end.AddHours(-25.5));
 
         await using (var insert = new NpgsqlCommand(
             @"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, query_hash, query_plan_hash, query_text, query_plan_text, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time)
