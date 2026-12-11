@@ -949,6 +949,15 @@ public static class PgTableTuning
         "ALTER TABLE collect.collector_state SET (fillfactor = 80)",
         "ALTER TABLE collect.query_text_dim SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         "ALTER TABLE collect.pg_statement_text SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
+        /* #11275: query_stats_collection is a plain table that takes inserts only (no updates, no deletes outside retention), so the
+           insert trigger is the only thing that vacuums it, and the stock 0.2 scale factor waits for a fifth of the rows (about four
+           days of inserts on a busy store). The duration trend's week and day reads are Index Only Scans on ux_query_stats_collection,
+           and every page written since the last vacuum is not all-visible, so those scans fetch the heap for the rows on it: about half
+           of a week's rows on a field store. 0.01 + 1000 starts a vacuum after about 1% of the rows are inserted, which keeps the
+           visibility map current to within a few hours. The vacuum skips all-visible pages, so each pass reads only the newest pages.
+           The table is not a hypertable, so the ALTER tunes the table itself and InsertTuningOptions (0.02 + 10000, the hypertable
+           chunks' setting) does not apply to it. */
+        "ALTER TABLE collect.query_stats_collection SET (autovacuum_vacuum_insert_scale_factor = 0.01, autovacuum_vacuum_insert_threshold = 1000)",
         /* #8966: twelve more plain tables with steady DELETE churn. None is a hypertable, and every one is created by a
            migration, so it exists before the first tuning pass. The stock trigger (50 rows + 20% of the table) lets a
            fifth of the rows sit dead before a vacuum starts, and their space is reusable only after that vacuum, so

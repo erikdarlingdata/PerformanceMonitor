@@ -72,6 +72,30 @@ public sealed class QueueTableTuningLiveTests
         });
     }
 
+    /// <summary>
+    /// #11275: the per-collection summary takes inserts only, so its insert-triggered vacuum keeps the visibility map current for the
+    /// duration trend's Index Only Scans. The pass sets the insert scale factor and threshold on the plain table, and a second pass
+    /// leaves them as they are.
+    /// </summary>
+    [Fact]
+    public async Task TheTuningPass_SetsTheInsertVacuumOptionsOnTheCollectionSummary_AndASecondRunKeepsThem()
+    {
+        await RunAsync(async (connection, ct) =>
+        {
+            await PgTableTuning.ApplyAsync(connection, logger: null, ct);
+            var first = await ReadOptionsAsync(connection, ct);
+
+            Assert.True(first.TryGetValue(QueryStatsCollectionSummary.Table, out var actual), QueryStatsCollectionSummary.Table + " holds no reloptions after the pass");
+            Assert.Contains("autovacuum_vacuum_insert_scale_factor=0.01", actual!);
+            Assert.Contains("autovacuum_vacuum_insert_threshold=1000", actual!);
+            Assert.True(await IsPlainTableAsync(connection, QueryStatsCollectionSummary.Table, ct), QueryStatsCollectionSummary.Table + " is a hypertable or partitioned");
+
+            await PgTableTuning.ApplyAsync(connection, logger: null, ct);
+            var second = await ReadOptionsAsync(connection, ct);
+            Assert.Equal(actual!.OrderBy(o => o, StringComparer.Ordinal), second[QueryStatsCollectionSummary.Table].OrderBy(o => o, StringComparer.Ordinal));
+        });
+    }
+
     [Fact]
     public async Task TheTunedFillfactor_LetsMoreOfTheSameUpdatesGoHot_ThanTheStockFillfactor()
     {
