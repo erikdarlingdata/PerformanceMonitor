@@ -1446,10 +1446,12 @@ HAVING bool_or(two_plans)";
     /// <para>
     /// With <paramref name="keyPass"/> (#9994, a compare's read) the first hold runs the key pass in place of the list
     /// (<see cref="PlanRegressionKeyPass"/>): it lists only the databases that hold a query with two plans, so a database with none
-    /// takes no hold, and the statements read their queries from its keys. A read of batches ends that hold with the key pass, which
-    /// holds the lock alone, and the statements' first hold is sized after it from the key pass's time per row times
-    /// <see cref="PlanRegressionStatementReadsPerKeyPassRow"/>, never above the rows the store's stored fit says fit the one-hold
-    /// ceiling, and with no stored fit never above the rows a first hold priced from the list takes (<see cref="FirstBatchRows"/>).
+    /// takes no hold, and the statements read their queries from its keys. A read of batches on a store that holds a stored fit
+    /// (<see cref="PlanRegressionHoldFit.Learned"/>) ends that hold with the key pass, which holds the lock alone, and the statements'
+    /// first hold is sized after it from the key pass's time per row times <see cref="PlanRegressionStatementReadsPerKeyPassRow"/>,
+    /// never above the rows the stored fit says fit the one-hold ceiling. On a store with no stored fit the key pass and the first
+    /// batch share the first hold, the batch priced from the time the hold has spent (<see cref="FirstBatchRows"/>). Every keyed
+    /// statement of either read filters on the keyed query ids of its databases.
     /// Each later hold takes the more rows of what the rate the
     /// hold before it measured allows and of the row price (<see cref="PricedHoldRows"/>), never below the next database (#10689): the
     /// row price lifts the second hold no further than the first hold's rate fits inside <see cref="PlanRegressionOneSampleHoldCeiling"/>,
@@ -1757,13 +1759,15 @@ HAVING bool_or(two_plans)";
                                build, which the holds after this one are sized with as a fixed cost a hold (SizeNextHold). */
                             firstSetupTime = s_firstHoldSetup.Value
                                 ?? (s_holdTime.Value is null ? Stopwatch.GetElapsedTime(heldFrom) - firstKeyPassTime : TimeSpan.Zero);
-                            /* #9994: a read of batches ends its first hold with the key pass, which is a hold of its own. The statement's
-                               first hold is the loop's, sized against the one-hold ceiling from the key pass's time per row times the
-                               statement's reads of a row (about two, and the join), after what a hold spends before its statement. The
-                               rows are never more than the stored fit says fit the ceiling (FitCeilingRows), and with no stored fit never
-                               more than a first hold priced from the list takes (FirstBatchRows), because nothing has timed a statement yet
-                               and a statement can cost more a row than the key pass's rate says. */
-                            if (readBatches)
+                            /* #9994: a read of batches whose store holds a stored fit ends its first hold with the key pass, which is a hold
+                               of its own. The statement's first hold is the loop's, sized against the one-hold ceiling from the key pass's
+                               time per row times the statement's reads of a row (about two, and the join), after what a hold spends before
+                               its statement, and never more rows than the stored fit says fit the ceiling (FitCeilingRows), because a
+                               statement can cost more a row than the key pass's rate says. With no stored fit nothing bounds that first
+                               hold's rows, so the key pass stays in the first hold with the statement's first batch, priced from the
+                               list (FirstBatchRows) from the time the hold has spent: a hold of its own for the key pass costs one more
+                               hold floor, which the rows it frees repay only when the stored fit sizes the statement's hold. */
+                            if (readBatches && FitCeilingRows() is { } fitCeilingRows)
                             {
                                 holdFixedCost = HoldFixedCost(source);
                                 lowestHoldFixedCost = LowestHoldFixedCost(source);
@@ -1772,8 +1776,7 @@ HAVING bool_or(two_plans)";
                                 var roomMicros = PlanRegressionOneHoldCeiling.TotalMicroseconds - firstSetupTime.TotalMicroseconds * PlanRegressionFirstHoldSetupMargin;
                                 var fitsRows = roomMicros > 0 && statementMicrosPerRow > 0 ? roomMicros / statementMicrosPerRow : 0;
                                 var keyPassRows = fitsRows >= long.MaxValue ? long.MaxValue : (long)fitsRows;
-                                var heldAtKeyPassEnd = s_firstHeldBefore.Value ?? Stopwatch.GetElapsedTime(heldFrom);
-                                budget = Math.Min(keyPassRows, FitCeilingRows() ?? FirstBatchRows(listedRows, heldAtKeyPassEnd, target, firstPriceFactor));
+                                budget = Math.Min(keyPassRows, fitCeilingRows);
                                 keyPassOnly = true;
                                 return new List<T>();
                             }
