@@ -15,6 +15,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis;
@@ -1315,7 +1316,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
         @"(?<hits>\d+) answered from an earlier pass, (?<skippedPairs>\d+) skipped after an earlier failure, " +
         @"(?<unverified>\d+) unverified \((?<unreached>\d+) unreached, (?<skipped>\d+) skipped, (?<noPlan>\d+) without a plan to fetch, " +
         @"(?<failed>\d+) fetch failed, (?<uncomparable>\d+) uncomparable, (?<withheld>\d+) withheld by the filter, " +
-        @"(?<threw>\d+) compare threw, (?<text>\d+) text unknown\)",
+        @"(?<threw>\d+) compare threw, (?<text>\d+) text unknown\), " +
+        @"(?<pairs>\d+) pairs judged: fetch wait (?<fetchWait>\d+) ms, plan hash read \d+ ms, compare \d+ ms",
         RegexOptions.CultureInvariant);
 
     private static int Num(Match line, string group) => int.Parse(line.Groups[group].Value, System.Globalization.CultureInfo.InvariantCulture);
@@ -1333,7 +1335,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
         source.AddXml(CostlyPlanId(1), bigPlan);
         source.Behavior = async (planId, token) =>
         {
-            if (planId == CostlyPlanId(1)) await Task.Delay(1_100, token);
+            if (planId == CostlyPlanId(1)) await Task.Delay(DuckDbFactCollector.PlanInputSlowThreshold + TimeSpan.FromMilliseconds(100), token);
         };
 
         /* 2: the filter withheld a statement and its values, so the pair is uncomparable with withheld text. */
@@ -1395,8 +1397,51 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
         Assert.Equal(fact!.Metadata["inputs_unverified_count"], Num(line, "unverified"));
 
         /* The slowest fetch that returned a plan, and the largest plan, for choosing a per-fetch timeout from the logs. */
-        Assert.True(Num(line, "slowest") >= 1_000);
+        Assert.True(Num(line, "slowest") >= DuckDbFactCollector.PlanInputSlowThreshold.TotalMilliseconds);
         Assert.Equal(bigPlan.Length, Num(line, "largest"));
+
+        /* #11246: the line splits the check's own time, and the slow fetch is the pair's wait. */
+        Assert.True(Num(line, "pairs") > 0);
+        Assert.True(Num(line, "fetchWait") >= DuckDbFactCollector.PlanInputSlowThreshold.TotalMilliseconds);
+    }
+
+    /// <summary>
+    /// #11246: a check under the slow threshold logs nothing at Information, and its split at Debug: the pairs judged, and the time
+    /// they waited for their fetches, read the plans' hashes and compared them. A field log of a fast check then says where its time went.
+    /// </summary>
+    [Fact]
+    public async Task AFastCheck_LogsItsSplitAtDebugOnly_NamingTheFetchWaitTheHashReadAndTheCompare()
+    {
+        var source = new FixturePlanSource();
+        await SeedRegressionAsync(1, PlainText, factor: 119, cheapRows: Rows(10), costlyRows: Rows(10));
+        source.Add(CheapPlanId(1), "1");
+        source.Add(CostlyPlanId(1), "2");
+        await SeedRegressionAsync(2, PlainText, factor: 118, cheapRows: Rows(10), costlyRows: Rows(10));
+        source.Add(CheapPlanId(2), "7");
+        source.Add(CostlyPlanId(2), "7");
+
+        var levelBefore = AppLogger.MinimumLevel;
+        AppLogger.SetMinimumLevel(LogLevel.Debug);
+        List<string> lines;
+        try
+        {
+            AppLogger.DrainBufferedLines();
+            await RunSharedAsync(source, new PlanInputOutcomeCache());
+            lines = AppLogger.DrainBufferedLines();
+        }
+        finally
+        {
+            AppLogger.SetMinimumLevel(levelBefore);
+        }
+
+        /* The logger's level and buffer are process-wide, and a pass from a class outside the app-logger-statics collection writes its own
+           "input check took" line into the same buffer, so count only this pass's server (#11246). */
+        var ownCheck = "input check took";
+        var forThisServer = " ms for " + ServerName + " (server " + ServerId + "): ";
+        var checkLines = lines.Where(l => l.Contains(ownCheck, StringComparison.Ordinal) && l.Contains(forThisServer, StringComparison.Ordinal)).ToList();
+        var line = Assert.Single(checkLines);
+        Assert.Matches(@"2 candidates, 4 fetches, 2 pairs judged: fetch wait \d+ ms, plan hash read \d+ ms, compare \d+ ms", line);
+        Assert.DoesNotContain("answered from an earlier pass", line, StringComparison.Ordinal);
     }
 
     [Fact]
