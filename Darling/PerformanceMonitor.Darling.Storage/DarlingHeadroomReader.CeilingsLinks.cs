@@ -218,8 +218,9 @@ ORDER BY n.query_hash, n.collection_time DESC, n.database_name";
     /// pair then reads one hour of raw rows: its newest row in [newest, newest + 1 hour) inside [$3, $4) whose plan resolves, newest first
     /// (w1). The pairs whose newest hour holds no resolving plan are read together in two passes (w2, which runs only for the pairs w1 did
     /// not answer), grouped by hash, database, digest and whether the row holds its own text as the raw read groups them: the first pass
-    /// reads the 6 hours below their oldest newest hour, up to the window's end, and the second reads the rest of the window, down to $3,
-    /// for the pairs the first pass left unanswered, so a pair still finds its next-older resolving row and the server's raw batches are
+    /// reads the 6 hours below their oldest newest hour, up to the window's end, with its floor clamped at the window's start ($3,
+    /// #11315), and the second reads the rest of the window, down to $3, for the pairs the first pass left unanswered, so a pair still
+    /// finds its next-older resolving row and the server's raw batches are
     /// read once for all of them, not once for each. The five output columns and their order are
     /// <see cref="CeilingsNewestPlansSql"/>'s. The interval and io hourlies leave zero-interval (restart baseline) rows out, so two cases
     /// answer differently from the raw read: a database whose only rows for a hash in the rollup's hours are zero-interval rows has no
@@ -267,20 +268,20 @@ a AS MATERIALIZED
     SELECT p.query_hash, p.database_name, p.newest, w1.collection_time, w1.query_plan_xml, w1.query_plan_digest
     FROM pairs AS p
     LEFT JOIN LATERAL
-(
-    SELECT s.collection_time, s.query_plan_xml, s.query_plan_digest
-    FROM collect.query_stats AS s
-    WHERE s.server_id = $1
-    AND   s.query_hash = p.query_hash
-    AND   s.database_name = p.database_name
-    AND   s.collection_time >= p.newest
-    AND   s.collection_time < p.newest + interval '1 hour'
-    AND   s.collection_time >= $3
-    AND   s.collection_time < $4
-    AND   {NewestPlanResolves}
-    ORDER BY s.collection_time DESC
-    LIMIT 1
-) AS w1 ON true
+    (
+        SELECT s.collection_time, s.query_plan_xml, s.query_plan_digest
+        FROM collect.query_stats AS s
+        WHERE s.server_id = $1
+        AND   s.query_hash = p.query_hash
+        AND   s.database_name = p.database_name
+        AND   s.collection_time >= p.newest
+        AND   s.collection_time < p.newest + interval '1 hour'
+        AND   s.collection_time >= $3
+        AND   s.collection_time < $4
+        AND   {NewestPlanResolves}
+        ORDER BY s.collection_time DESC
+        LIMIT 1
+    ) AS w1 ON true
 ),
 missed AS MATERIALIZED
 (
