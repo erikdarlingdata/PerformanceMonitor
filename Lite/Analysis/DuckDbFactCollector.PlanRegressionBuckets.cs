@@ -54,14 +54,29 @@ public partial class DuckDbFactCollector
     /// </summary>
     private const long BucketEdgeCountFloorRows = 500;
 
+    /// <summary>
+    /// The most days one server keeps buckets for. A compare's scan runs from 14 days before its window's start to the window's end, so
+    /// the scan of two windows a day apart covers about 16 days, and with the days the build keeps per hour 32 days hold the buckets of
+    /// two such compares. A day past the cap goes by least recent use, with its hour buckets.
+    /// </summary>
+    internal const int BucketMaxDays = 32;
+
+    /// <summary>The most distinct strings a store's pool holds for its partial rows; a pool that reaches it starts again, which costs only the sharing.</summary>
+    private const int BucketStringPoolMax = 200_000;
+
     /// <summary>Drops every kept bucket of the store (a test's reset).</summary>
     internal static void ClearBucketsForTests(DuckDbInitializer store) => BucketCache.Clear(store);
 
     /// <summary>
-    /// False keeps a pass and an answered compare from starting a build, for a test of the compare gate and its holds: a build takes
-    /// the gate and the store's lock in holds of its own, which such a test counts. A test sets it before it reads and sets it back.
+    /// False keeps a pass and an answered compare on this store from starting a build, for a test of the compare gate and its holds: a
+    /// build takes the gate and the store's lock in holds of its own, which such a test counts. The switch belongs to the store, so a
+    /// build on another store is not stopped by it.
     /// </summary>
-    internal static volatile bool BucketBuildsStartForTests = true;
+    internal static void SetBucketBuildsStartForTests(DuckDbInitializer store, bool start)
+    {
+        var state = BucketCache.State(store);
+        lock (state) state.BuildsStart = start;
+    }
 
     /// <summary>Completes when the builds of the store's buckets that a pass or an answered compare started have ended: a test's wait on the builds' own end.</summary>
     internal static Task BucketBuildsEndedForTests(DuckDbInitializer store) => BucketCache.BuildsEnded(store);
@@ -71,6 +86,9 @@ public partial class DuckDbFactCollector
 
     /// <summary>Called once a build hold has the store's read lock: a test's count of the holds a build takes.</summary>
     internal Action? InBucketBuildHoldForTests { get; set; }
+
+    /// <summary>Called as each hold of a bucket read or build ends its work, while it still has the compare gate (a build's) and the store's read lock: a test's look at what the hold has kept.</summary>
+    internal Action? BucketHoldEndingForTests { get; set; }
 
     /// <summary>Called as each group of buckets is planned into a build hold, with the bucket width in hours, the buckets' indexes, the raw rows the hold takes and the rows its budget allows.</summary>
     internal Action<int, IReadOnlyList<long>, long, long>? BucketBuildHoldPlannedForTests { get; set; }
@@ -116,6 +134,9 @@ public partial class DuckDbFactCollector
         internal long HotMaxId;
         internal List<BucketPartial> Rows = [];
 
+        /// <summary>The server's use clock when the entry was built or last taken by a read: the order the day cap evicts in.</summary>
+        internal long LastUsed;
+
         /// <summary>True when every row of the bucket passes the window: the bucket's partial is then the window's own contribution.</summary>
         internal bool ClosedFor(DateTime start, DateTime end) =>
             Intervals == 0 || (!HasNullLet && MinLet is { } min && min >= start && MaxCt is { } max && max <= end);
@@ -145,6 +166,46 @@ public partial class DuckDbFactCollector
         /// has counted. A test's account of what the kept buckets left the edge to read.
         /// </summary>
         internal long[] LastExactEdgeForTests = [-1, -1];
+
+        /// <summary>The most days this server keeps buckets for.</summary>
+        internal int MaxDays = BucketMaxDays;
+
+        private long _useClock;
+
+        /// <summary>Marks an entry as used now. Called under the server's lock.</summary>
+        internal void Touch(BucketEntry entry) => entry.LastUsed = ++_useClock;
+
+        private static long DayOfHour(long hour) => (long)Math.Floor(hour / (double)BucketHours);
+
+        /// <summary>The use clock of each kept day: the latest use of its day bucket and of its hour buckets. Called under the server's lock.</summary>
+        private Dictionary<long, long> DayUses()
+        {
+            var uses = new Dictionary<long, long>();
+            foreach (var (day, entry) in Buckets) uses[day] = entry.LastUsed;
+            foreach (var (hour, entry) in HourBuckets)
+            {
+                var day = DayOfHour(hour);
+                uses[day] = uses.TryGetValue(day, out var known) ? Math.Max(known, entry.LastUsed) : entry.LastUsed;
+            }
+
+            return uses;
+        }
+
+        /// <summary>The days that have a day bucket or an hour bucket. Called under the server's lock.</summary>
+        internal int DayCount() => DayUses().Count;
+
+        /// <summary>Drops the least recently used days, each with its hour buckets, until no more than <see cref="MaxDays"/> remain. Called under the server's lock.</summary>
+        internal void EvictDaysOverCap()
+        {
+            var uses = DayUses();
+            while (uses.Count > MaxDays)
+            {
+                var victim = uses.MinBy(x => x.Value).Key;
+                uses.Remove(victim);
+                Buckets.Remove(victim);
+                for (var h = victim * BucketHours; h < (victim + 1) * BucketHours; h++) HourBuckets.Remove(h);
+            }
+        }
     }
 
     /// <summary>What one store keeps for its buckets: its servers' entries, and the source that stops its builds when the store is reset or closed.</summary>
@@ -154,6 +215,15 @@ public partial class DuckDbFactCollector
 
         /// <summary>Cancelled while the store is being reset and for good once it is closed; every build runs under a token linked to it.</summary>
         internal CancellationTokenSource Stop = new();
+
+        /// <summary>False keeps a pass and an answered compare on this store from starting a build (a test's switch, read under the state's lock).</summary>
+        internal bool BuildsStart = true;
+
+        /// <summary>The strings of the store's partial rows (database name, role, query hash, plan hash), one instance for each distinct value. Guarded by its own lock.</summary>
+        internal readonly Dictionary<string, string> Strings = new(StringComparer.Ordinal);
+
+        /// <summary>Removed servers whose build was still running when they were dropped, so a stop still waits for it. Guarded by the state's lock.</summary>
+        internal readonly List<BucketServer> Dropped = [];
     }
 
     internal static class BucketCache
@@ -190,6 +260,39 @@ public partial class DuckDbFactCollector
         {
             if (!s_byStore.TryGetValue(store, out var state)) return;
             lock (state) state.Servers.Clear();
+            lock (state.Strings) state.Strings.Clear();
+        }
+
+        /// <summary>
+        /// Drops the buckets of a server the app removed (every replica scope of it). A build still running for it ends on its own and
+        /// writes into an entry nobody reads; a stop of the store still waits for it.
+        /// </summary>
+        internal static void DropServer(DuckDbInitializer store, int serverId)
+        {
+            if (!s_byStore.TryGetValue(store, out var state)) return;
+            lock (state)
+            {
+                state.Dropped.RemoveAll(s => s.BuildTask.IsCompleted);
+                foreach (var key in state.Servers.Keys.Where(k => k.Item1 == serverId).ToList())
+                {
+                    var server = state.Servers[key];
+                    state.Servers.Remove(key);
+                    if (!server.BuildTask.IsCompleted) state.Dropped.Add(server);
+                }
+            }
+        }
+
+        /// <summary>The store's one instance of <paramref name="value"/>: two partial rows with equal strings share it, whichever buckets they are in.</summary>
+        internal static string? Intern(BucketStoreState state, string? value)
+        {
+            if (value is null) return null;
+            lock (state.Strings)
+            {
+                if (state.Strings.TryGetValue(value, out var known)) return known;
+                if (state.Strings.Count >= BucketStringPoolMax) state.Strings.Clear();
+                state.Strings[value] = value;
+                return value;
+            }
         }
 
         /// <summary>Completes when every build of the store's servers that is in flight has ended, however it ended (at once when none runs).</summary>
@@ -200,7 +303,7 @@ public partial class DuckDbFactCollector
         }
 
         /* WhenAny over the combined task: a build that ended abandoned or faulted ends this wait without throwing it. */
-        private static Task<Task> EndedOf(BucketStoreState state) => Task.WhenAny(Task.WhenAll(state.Servers.Values.Select(s => s.BuildTask)));
+        private static Task<Task> EndedOf(BucketStoreState state) => Task.WhenAny(Task.WhenAll(state.Servers.Values.Concat(state.Dropped).Select(s => s.BuildTask)));
 
         /// <summary>
         /// Cancels the store's builds and completes once each has ended. No build starts until <see cref="Resume"/>, so a reset sees none
@@ -237,8 +340,11 @@ public partial class DuckDbFactCollector
             {
                 if (!state.Stop.IsCancellationRequested) return;
                 state.Servers.Clear();
+                state.Dropped.RemoveAll(s => s.BuildTask.IsCompleted);
                 state.Stop = new CancellationTokenSource();
             }
+
+            lock (state.Strings) state.Strings.Clear();
         }
     }
 
@@ -359,13 +465,20 @@ GROUP BY b";
     private static string SecondariesOf(AnalysisContext context) =>
         context.SecondaryReplicaDatabases is { Count: > 0 } set ? string.Join('\u001f', set.OrderBy(d => d, StringComparer.Ordinal)) : "";
 
-    private static BucketPartial ReadPartial(System.Data.Common.DbDataReader r)
+    /// <summary>One partial row of a reader. With a <paramref name="pool"/> the row's strings are the store's shared instances, as a kept row's are.</summary>
+    private static BucketPartial ReadPartial(System.Data.Common.DbDataReader r, BucketStoreState? pool = null)
     {
         static long? L(System.Data.Common.DbDataReader x, int i) => x.IsDBNull(i) ? null : Convert.ToInt64(x.GetValue(i), CultureInfo.InvariantCulture);
         static double? D(System.Data.Common.DbDataReader x, int i) => x.IsDBNull(i) ? null : Convert.ToDouble(x.GetValue(i), CultureInfo.InvariantCulture);
-        static string? S(System.Data.Common.DbDataReader x, int i) => x.IsDBNull(i) ? null : x.GetString(i);
+        string? S(System.Data.Common.DbDataReader x, int i)
+        {
+            if (x.IsDBNull(i)) return null;
+            var text = x.GetString(i);
+            return pool is null ? text : BucketCache.Intern(pool, text);
+        }
+
         return new BucketPartial(
-            r.GetString(1), Convert.ToInt64(r.GetValue(2), CultureInfo.InvariantCulture), S(r, 3), S(r, 4), L(r, 5), S(r, 6),
+            S(r, 1)!, Convert.ToInt64(r.GetValue(2), CultureInfo.InvariantCulture), S(r, 3), S(r, 4), L(r, 5), S(r, 6),
             L(r, 7), D(r, 8), D(r, 9), r.IsDBNull(10) ? null : Convert.ToDateTime(r.GetValue(10), CultureInfo.InvariantCulture), r.IsDBNull(11) ? null : Convert.ToBoolean(r.GetValue(11)),
             L(r, 12), L(r, 13), L(r, 14) ?? 0, L(r, 15) ?? 0, D(r, 16));
     }
@@ -470,12 +583,14 @@ GROUP BY b";
     };
 
     /// <summary>
-    /// The scheduled pass keeps the server's buckets current for the compare, after its own reads: the buckets of the compare of this
-    /// window against the same window a day before. A failure is logged and never reaches the pass.
+    /// The scheduled pass keeps the server's buckets current for the compare, after its own reads have ended without a fault or a cancel:
+    /// the buckets of the compare of this window against the same window a day before. Only a context the scheduler marked
+    /// <see cref="AnalysisContext.ScheduledPass"/> starts one, so the windows of a compare or an on-demand read start none. A failure is
+    /// logged and never reaches the pass.
     /// </summary>
     internal void StartPlanRegressionBucketBuildAfterPass(AnalysisContext context)
     {
-        if (context.AsOfUtc is not null || context.InteractiveRead) return;
+        if (!context.ScheduledPass || context.AsOfUtc is not null || context.InteractiveRead || context.CancellationToken.IsCancellationRequested) return;
         StartBucketBuild(context, TimeSpan.FromHours(24), context, TimeSpan.Zero);
     }
 
@@ -494,12 +609,11 @@ GROUP BY b";
     /// </summary>
     private void StartBucketBuild(AnalysisContext firstSource, TimeSpan firstShift, AnalysisContext secondSource, TimeSpan secondShift)
     {
-        if (!BucketBuildsStartForTests) return;
         var state = BucketCache.State(_duckDb);
         var server = BucketCache.Server(_duckDb, firstSource.ServerId, SecondariesOf(firstSource));
         lock (state)
         {
-            if (state.Stop.IsCancellationRequested) return;
+            if (!state.BuildsStart || state.Stop.IsCancellationRequested) return;
             if (Interlocked.CompareExchange(ref server.Building, 1, 0) != 0) return;
             var link = CancellationTokenSource.CreateLinkedTokenSource(state.Stop.Token, firstSource.ShutdownToken);
             var first = BuildContextOf(firstSource, firstShift, link.Token);
@@ -557,6 +671,7 @@ GROUP BY b";
         var token = context.CancellationToken;
         var time = default(PlanRegressionStatementTime);
         var server = BucketCache.Server(duckDb, context.ServerId, SecondariesOf(context));
+        var strings = BucketCache.State(duckDb);
         var windows = new[] { firstScan, secondScan };
         var bLo = BucketOf(both.ScanStart, hours) + 1;
         var bHi = BucketOf(both.ScanEnd, hours);
@@ -591,6 +706,7 @@ GROUP BY b";
                 using var connection = duckDb.CreateConnection();
                 await connection.OpenAsync(token);
                 var rows = await body(connection);
+                BucketHoldEndingForTests?.Invoke();
                 var held = Stopwatch.GetElapsedTime(heldFrom);
                 statement += held;
                 if (held > longest) longest = held;
@@ -640,6 +756,7 @@ GROUP BY b";
                     {
                         pieces.Add((b, hours));
                         rows.AddRange(dayEntry.Rows);
+                        server.Touch(dayEntry);
                         continue;
                     }
 
@@ -648,6 +765,7 @@ GROUP BY b";
                         if (!server.HourBuckets.TryGetValue(h, out var hourEntry) || !hourEntry.ClosedFor(w.ScanStart, w.ScanEnd)) continue;
                         pieces.Add((h, 1));
                         rows.AddRange(hourEntry.Rows);
+                        server.Touch(hourEntry);
                     }
                 }
             }
@@ -848,35 +966,11 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
             }
         }
 
-        /* Hold 1: the archive and hot signatures, the buckets they invalidate, and the narrow count of the buckets to build. The archive's
-           files are listed before the hold, so a file that arrives after the listing is checked by the next read. */
-        var archiveFiles = ArchiveFilesOf(duckDb);
-        Dictionary<long, (long Count, long MaxId)> hotHours = [];
-        var rawCounts = new Dictionary<long, long>();
-        List<long> missingDays = [];
-        List<long> missingHours = [];
-        var buildTooLarge = false;
-        var countsComplete = true;
-        await HoldAsync(async connection =>
+        /* The archive's files against the ones the kept buckets were checked against, in the hold that listed them. A file that left or
+           changed drops every bucket. Files that were only added drop the day and hour buckets their first_execution_time range covers,
+           and nothing is read for them when no bucket is kept. The kept files are then these. */
+        async Task ValidateArchiveAsync(DuckDBConnection connection, Dictionary<string, ArchiveFileStamp> archiveFiles)
         {
-            hotHours = await QueryStoreHotHours.ReadAsync(connection, context.ServerId, token);
-
-            (long Count, long MaxId) HotOfDay(long b)
-            {
-                long count = 0, max = 0;
-                for (var h = b * hours; h < (b + 1) * hours; h++)
-                {
-                    if (!hotHours.TryGetValue(h, out var x)) continue;
-                    count += x.Count;
-                    if (x.MaxId > max) max = x.MaxId;
-                }
-
-                return (count, max);
-            }
-
-            /* The archive's files against the ones the kept buckets were checked against. A file that left or changed drops every bucket. Files
-               that were only added drop the day and hour buckets their first_execution_time range covers, and nothing is read for them when
-               no bucket is kept. */
             (bool Replaced, List<ArchiveFileStamp> Added) archiveDiff;
             bool anyKept;
             lock (server)
@@ -906,7 +1000,38 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
                 }
 
                 server.ArchiveFiles = archiveFiles;
+            }
+        }
 
+        /* Hold 1: the archive and hot signatures, the buckets they invalidate, and the narrow count of the buckets to build. Both
+           signatures are read inside the hold, under the store's read lock, so they describe the store as the hold's reads see it. */
+        var rawCounts = new Dictionary<long, long>();
+        List<long> missingDays = [];
+        List<long> missingHours = [];
+        var buildTooLarge = false;
+        var countsComplete = true;
+        await HoldAsync(async connection =>
+        {
+            var archiveFiles = ArchiveFilesOf(duckDb);
+            var hotHours = await QueryStoreHotHours.ReadAsync(connection, context.ServerId, token);
+
+            (long Count, long MaxId) HotOfDay(long b)
+            {
+                long count = 0, max = 0;
+                for (var h = b * hours; h < (b + 1) * hours; h++)
+                {
+                    if (!hotHours.TryGetValue(h, out var x)) continue;
+                    count += x.Count;
+                    if (x.MaxId > max) max = x.MaxId;
+                }
+
+                return (count, max);
+            }
+
+            await ValidateArchiveAsync(connection, archiveFiles);
+
+            lock (server)
+            {
                 foreach (var (b, entry) in server.Buckets.ToList())
                 {
                     var now = HotOfDay(b);
@@ -1097,10 +1222,47 @@ LIMIT {budget + 1})", values);
                     {
                         part.CommandText = PartialSelectSql;
                         using var reader = await part.ExecuteReaderAsync(token);
-                        while (await reader.ReadAsync(token)) partials.Add((Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), ReadPartial(reader)));
+                        while (await reader.ReadAsync(token)) partials.Add((Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), ReadPartial(reader, strings)));
                     }
 
                     await Exec(connection, "DROP TABLE IF EXISTS e2iv");
+
+                    /* The entries are written in the hold that read their content, stamped with the hot table's counts read in that same
+                       hold, and the hold gives up the gate only after they are kept. The archive's files are listed in this hold too: a
+                       change since the entries kept so far were checked drops what it touches, as the first hold's check does. */
+                    var holdHot = await QueryStoreHotHours.ReadAsync(connection, context.ServerId, token);
+                    await ValidateArchiveAsync(connection, ArchiveFilesOf(duckDb));
+                    var byBucket = partials.GroupBy(p => p.Bucket).ToDictionary(g => g.Key, g => g.Select(x => x.Row).ToList());
+                    lock (server)
+                    {
+                        foreach (var b in take)
+                        {
+                            var bounds = computed.FirstOrDefault(c => c.Bucket == b);
+                            long hotCount = 0, hotMax = 0;
+                            for (var h = b * width; h < (b + 1) * width; h++)
+                            {
+                                if (!holdHot.TryGetValue(h, out var x)) continue;
+                                hotCount += x.Count;
+                                if (x.MaxId > hotMax) hotMax = x.MaxId;
+                            }
+
+                            var entry = new BucketEntry
+                            {
+                                Intervals = bounds.Intervals,
+                                MinLet = bounds.MinLet,
+                                HasNullLet = bounds.NullLet,
+                                MaxCt = bounds.MaxCt,
+                                HotCount = hotCount,
+                                HotMaxId = hotMax,
+                                Rows = byBucket.TryGetValue(b, out var rows) ? rows : [],
+                            };
+                            server.Touch(entry);
+                            target[b] = entry;
+                        }
+
+                        server.EvictDaysOverCap();
+                    }
+
                     return taken;
                 });
 
@@ -1119,30 +1281,6 @@ LIMIT {budget + 1})", values);
                     {
                         server.FitFixedMicros = fn.FixedMicros;
                         server.FitMicrosPerInterval = fn.MicrosPerRow;
-                    }
-
-                    var byBucket = partials.GroupBy(p => p.Bucket).ToDictionary(g => g.Key, g => g.Select(x => x.Row).ToList());
-                    foreach (var b in take)
-                    {
-                        var bounds = computed.FirstOrDefault(c => c.Bucket == b);
-                        long hotCount = 0, hotMax = 0;
-                        for (var h = b * width; h < (b + 1) * width; h++)
-                        {
-                            if (!hotHours.TryGetValue(h, out var x)) continue;
-                            hotCount += x.Count;
-                            if (x.MaxId > hotMax) hotMax = x.MaxId;
-                        }
-
-                        target[b] = new BucketEntry
-                        {
-                            Intervals = bounds.Intervals,
-                            MinLet = bounds.MinLet,
-                            HasNullLet = bounds.NullLet,
-                            MaxCt = bounds.MaxCt,
-                            HotCount = hotCount,
-                            HotMaxId = hotMax,
-                            Rows = byBucket.TryGetValue(b, out var rows) ? rows : [],
-                        };
                     }
                 }
             }

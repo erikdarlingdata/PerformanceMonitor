@@ -63,12 +63,11 @@ public sealed class PlanRegressionCompareKeyPassTests : IDisposable
         /* Every compare of the class answers through the keyed read: no answered compare starts a bucket build, so a later compare on
            the same server never reads buckets that an earlier compare's build kept while it waited for the compare gate (#9994). The
            class's collection runs alone, so the switch is the class's. */
-        DuckDbFactCollector.BucketBuildsStartForTests = false;
+        DuckDbFactCollector.SetBucketBuildsStartForTests(_duckDb, false);
     }
 
     public void Dispose()
     {
-        DuckDbFactCollector.BucketBuildsStartForTests = true;
         _duckDb.Dispose();
         try { Directory.Delete(_tempDir, recursive: true); } catch { /* best effort */ }
     }

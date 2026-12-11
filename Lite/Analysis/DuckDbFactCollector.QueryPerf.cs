@@ -707,6 +707,12 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             }
 
             facts.Add(fact);
+
+            /* A scheduled pass's own reads have ended without a fault or a cancel: the buckets of the compare of its window against the day
+               before are built or refreshed on a thread of their own, one group of days for each hold, so the pass never waits for them and
+               no hold of theirs passes the one-hold ceiling. A window of a compare, an on-demand read and a pass that faulted or was
+               cancelled start none (PlanRegressionBuckets). */
+            if (!_compareOverlaps.TryGetValue(context, out _)) StartPlanRegressionBucketBuildAfterPass(context);
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
         {
@@ -721,13 +727,6 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             if (_compareOverlaps.TryGetValue(context, out var overlap))
             {
                 overlap.PlanCheckEnded(context);
-            }
-            else
-            {
-                /* A scheduled pass's own reads are done: the buckets of the compare of its window against the day before are built or
-                   refreshed on a thread of their own, one group of days for each hold, so the pass never waits for them and no hold of
-                   theirs passes the one-hold ceiling (PlanRegressionBuckets). */
-                StartPlanRegressionBucketBuildAfterPass(context);
             }
         }
     }

@@ -226,7 +226,7 @@ public class AnalysisService
                         "do that, and the Darling twin keeps the same order so the two stay transplantable.")]
     public async Task<List<AnalysisFinding>> AnalyzeAsync(
         int serverId, string serverName, int hoursBack = 4, CancellationToken cancellationToken = default,
-        DateTime? asOfUtc = null, AnalysisPhaseSplit? phases = null, bool onDemand = false)
+        DateTime? asOfUtc = null, AnalysisPhaseSplit? phases = null, bool onDemand = false, bool scheduledPass = false)
     {
         var timeRangeEnd = asOfUtc ?? UtcNow;
         var timeRangeStart = timeRangeEnd.AddHours(-hoursBack);
@@ -238,6 +238,8 @@ public class AnalysisService
             TimeRangeStart = timeRangeStart,
             TimeRangeEnd = timeRangeEnd,
             AsOfUtc = asOfUtc,
+            /* #9994: only the scheduler's pass names itself, so its plan regression family builds the compare's buckets afterwards. */
+            ScheduledPass = scheduledPass,
             WindowEndsAtClock = asOfUtc is null,
             CancellationToken = cancellationToken,
             /* #11246: an on-demand read (analyze_server) runs its collectors and detectors beside each other, as Darling's does (#9149, #9879).

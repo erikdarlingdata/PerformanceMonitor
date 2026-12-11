@@ -64,14 +64,13 @@ public sealed class PlanRegressionBucketsTests : IDisposable
         _duckDb.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         global::Lite.Tests.RawQueryStoreReads.Mark(_duckDb);
         /* Every build in a test is one the test asks for: no pass or answered compare starts one beside it. */
-        DuckDbFactCollector.BucketBuildsStartForTests = false;
+        DuckDbFactCollector.SetBucketBuildsStartForTests(_duckDb, false);
         _collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
         _collector.InPlanRegressionComparePairHoldForTests = () => Interlocked.Increment(ref _holds);
     }
 
     public void Dispose()
     {
-        DuckDbFactCollector.BucketBuildsStartForTests = true;
         _buildRelease.TrySetResult();
         _duckDb.Dispose();
         try { Directory.Delete(_tempDir, recursive: true); } catch { /* best effort */ }
@@ -95,10 +94,12 @@ public sealed class PlanRegressionBucketsTests : IDisposable
     };
 
     /// <summary>Runs <paramref name="statements"/> against the store, synchronously: the store's lock is thread-affine.</summary>
-    private void Execute(params string[] statements)
+    private void Execute(params string[] statements) => ExecuteOn(_duckDb, statements);
+
+    private static void ExecuteOn(DuckDbInitializer store, params string[] statements)
     {
-        using var readLock = _duckDb.AcquireReadLock();
-        using var connection = _duckDb.CreateConnection();
+        using var readLock = store.AcquireReadLock();
+        using var connection = store.CreateConnection();
         connection.Open();
         foreach (var sql in statements)
         {
@@ -260,11 +261,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
     }
 
     /// <summary>The oracle: the compare's keyed read of both windows, which keeps and reads no bucket.</summary>
-    private async Task<List<DuckDbFactCollector.WindowedPlanRegression>> KeyedAsync(Compare c)
+    private async Task<List<DuckDbFactCollector.WindowedPlanRegression>> KeyedAsync(Compare c, DuckDbInitializer? store = null)
     {
         var keyPass = new DuckDbFactCollector.PlanRegressionKeyPass(c.FirstScan, c.SecondScan);
         var (rows, _) = await DuckDbFactCollector.ReadPlanRegressionByDatabaseAsync(
-            _duckDb, c.First, c.Plan,
+            store ?? _duckDb, c.First, c.Plan,
             (connection, databases, source) => DuckDbFactCollector.ReadRankedPlanRegressionPairAsync(connection, c.First, c.Plan, databases, c.Both, c.FirstScan, c.SecondScan, source, keys: keyPass),
             null, null, DuckDbFactCollector.PlanRegressionComparePairHoldTarget, c.Both,
             [new QueryStoreReducedSource.Window(c.FirstScan.ScanStart, c.FirstScan.ScanEnd), new QueryStoreReducedSource.Window(c.SecondScan.ScanStart, c.SecondScan.ScanEnd)],
@@ -565,7 +566,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
     {
         var (c, staleDay) = await ACompareWithAStaleDayAndAnOverpricedBuildAsync();
         var keyed = await KeyedAsync(c);
-        DuckDbFactCollector.BucketBuildsStartForTests = true;
+        DuckDbFactCollector.SetBucketBuildsStartForTests(_duckDb, true);
         Assert.Equal(0, _collector.KeyPassReadsForTests);
 
         var answered = await _collector.ReadPlanRegressionCostForBothAsync(c.First, c.Second);
@@ -678,7 +679,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
     {
         SeedAll();
         var c = await CompareOfAsync(TimeSpan.Zero);
-        DuckDbFactCollector.BucketBuildsStartForTests = true;
+        DuckDbFactCollector.SetBucketBuildsStartForTests(_duckDb, true);
         /* A budget of nine raw rows, so the build takes many holds. */
         _collector.BucketBuildMicrosPerRowForTests = 130_000;
         _collector.InBucketBuildHoldForTests = () => Interlocked.Increment(ref _buildHolds);
@@ -739,7 +740,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         Assert.False(DuckDbFactCollector.BucketCache.State(_duckDb).Stop.IsCancellationRequested, "builds may start again once the store is reset");
         _collector.BucketBuildBetweenHoldsForTests = null;
         _collector.BucketBuildMicrosPerRowForTests = null;
-        DuckDbFactCollector.BucketBuildsStartForTests = false;
+        DuckDbFactCollector.SetBucketBuildsStartForTests(_duckDb, false);
         global::Lite.Tests.RawQueryStoreReads.Mark(_duckDb);
         SeedAll();
         var c = await CompareOfAsync(TimeSpan.Zero);
@@ -824,7 +825,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         Assert.Equal(count.Limit, count.Read);
         _collector.BucketCappedCountForTests = null;
 
-        DuckDbFactCollector.BucketBuildsStartForTests = true;
+        DuckDbFactCollector.SetBucketBuildsStartForTests(_duckDb, true);
         Assert.Equal(0, _collector.KeyPassReadsForTests);
         var answered = await _collector.ReadPlanRegressionCostForBothAsync(c.First, c.Second);
 
@@ -891,5 +892,281 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
             Assert.NotEmpty(budgets);
             Assert.All(budgets, b => Assert.Equal(expected, b));
         }
+    }
+
+    /// <summary>A second store with the first store's rows (the same ids too), its own collector, and the plan a read of the compare is made over.</summary>
+    private async Task<(DuckDbFactCollector Collector, ArchiveReadPlan Plan)> SeedAnotherStoreWithTheSameRowsAsync(DuckDbInitializer store, Compare c)
+    {
+        await store.InitializeFromTemplateAsync();
+        global::Lite.Tests.RawQueryStoreReads.Mark(store);
+        _nextId = 1;
+        _nextInterval = 1;
+        SeedQuery("Db1", 1);
+        SeedQuery("Db1", 2);
+        SeedQuery("Db2", 3);
+        ExecuteOn(store, [.. _statements]);
+        _statements.Clear();
+        var collector = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
+        var plan = await store.PlanArchiveReadAsync("query_store_stats", "last_execution_time", c.Both.ScanStart, TestContext.Current.CancellationToken);
+        return (collector, plan);
+    }
+
+    [Fact]
+    public async Task BuildsTurnedOffOnOneStore_DoNotStopABuildOnAnotherStore_AndEachAnswerIsTheKeyedReads()
+    {
+        SeedAll();
+        var keyedSource = await CompareOfAsync(TimeSpan.Zero);
+        var otherDir = Path.Combine(_tempDir, "other");
+        Directory.CreateDirectory(Path.Combine(otherDir, "archive"));
+        using var otherDb = new DuckDbInitializer(Path.Combine(otherDir, "other.duckdb"));
+        var (other, otherPlan) = await SeedAnotherStoreWithTheSameRowsAsync(otherDb, keyedSource);
+        var c = keyedSource;
+
+        /* Builds are off on this test's store (the constructor) and on for the other store, which no switch touched. */
+        _collector.StartPlanRegressionBucketBuildAfterAnswer(c.First, c.Second);
+        other.StartPlanRegressionBucketBuildAfterAnswer(c.First, c.Second);
+        await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
+        await DuckDbFactCollector.BucketBuildsEndedForTests(otherDb).WaitAsync(HangGuard);
+
+        Assert.False(_collector.PlanRegressionBucketsKept(c.First), "no build started on the store whose builds are off");
+        Assert.True(other.PlanRegressionBucketsKept(c.First), "a build started on the other store");
+
+        var keyed = await KeyedAsync(c);
+        var keyedOther = await KeyedAsync(c with { Plan = otherPlan }, otherDb);
+        AssertAnswerIsNotVacuous(keyed);
+        Assert.Equal(keyed, keyedOther);
+        Assert.Equal(keyed, await ThroughBucketsAsync(c));
+        var otherServer = DuckDbFactCollector.BucketCache.Server(otherDb, ServerId, "");
+        lock (otherServer)
+        {
+            otherServer.BuildFixedMicros = 1.0;
+            otherServer.BuildMicrosPerRow = 0.001;
+        }
+
+        var (rows, time) = await other.ReadPlanRegressionPairByBucketsAsync(c.First, otherPlan, c.Both, c.FirstScan, c.SecondScan);
+        Assert.False(time.BuildTooLarge);
+        Assert.Equal(keyedOther, InOrder(rows));
+    }
+
+    [Fact]
+    public async Task MoreDistinctWindowsThanTheCap_KeepTheDayCountAtTheCap_EvictTheLeastRecentlyUsedDay_AndEachAnswerIsTheKeyedReads()
+    {
+        SeedAll();
+        var a = await CompareOfAsync(TimeSpan.Zero);
+        await BuildAsync(a);
+        var viaA = await ThroughBucketsAsync(a);
+        AssertAnswerIsNotVacuous(viaA);
+        Assert.Equal(await KeyedAsync(a), viaA);
+
+        /* The cap is the days the first compare kept, so each older window adds days the server must give back. */
+        var server = Server();
+        int cap;
+        lock (server)
+        {
+            cap = server.DayCount();
+            server.MaxDays = cap;
+        }
+
+        /* The use of a day is the latest use of its day bucket and its hour buckets. */
+        var uses = new Dictionary<long, long>();
+        foreach (var (day, entry) in Days()) uses[day] = entry.LastUsed;
+        foreach (var (hour, entry) in Hours()) uses[hour / 24] = uses.TryGetValue(hour / 24, out var known) ? Math.Max(known, entry.LastUsed) : entry.LastUsed;
+        Assert.Equal(cap, uses.Count);
+        var leastRecent = uses.MinBy(x => x.Value).Key;
+        var neverRead = new[] { DayOf(At(3, 15, 0)), DayOf(At(3, 16, 0)) };
+        Assert.Contains(leastRecent, neverRead);
+        var daysBefore = Days();
+
+        /* An older window needs a day more than the cap holds: the least recently used day is the one that goes, and no other day. */
+        var b = await CompareOfAsync(TimeSpan.FromDays(-1));
+        var viaB = await ThroughBucketsAsync(b);
+        var keyedB = await KeyedAsync(b);
+        Assert.NotEmpty(keyedB);
+        Assert.Equal(keyedB, viaB);
+        lock (server) Assert.Equal(cap, server.DayCount());
+        var daysAfterB = Days();
+        Assert.False(daysAfterB.ContainsKey(leastRecent), "the least recently used day was evicted");
+        Assert.True(Hours().Keys.All(h => h / 24 != leastRecent), "an evicted day keeps no hour bucket");
+        foreach (var (day, entry) in daysBefore.Where(x => x.Key != leastRecent)) Assert.Same(entry, daysAfterB[day]);
+
+        /* The next older window evicts the day no read has taken since. */
+        var next = new[] { DayOf(At(3, 15, 0)), DayOf(At(3, 16, 0)) }.Single(d => d != leastRecent);
+        var c = await CompareOfAsync(TimeSpan.FromDays(-2));
+        var viaC = await ThroughBucketsAsync(c);
+        Assert.Equal(await KeyedAsync(c), viaC);
+        lock (server) Assert.Equal(cap, server.DayCount());
+        Assert.False(Days().ContainsKey(next), "the next least recently used day was evicted");
+    }
+
+    [Fact]
+    public async Task TwoPartialRowsWithEqualStrings_ShareOneStringInstance()
+    {
+        SeedAll();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        await BuildAsync(c);
+
+        var rows = Days().Values.Concat(Hours().Values).SelectMany(e => e.Rows).Where(r => r.QueryId == 1 && r.PlanId == 11).ToList();
+
+        Assert.True(rows.Count > 1, "query 1's cheap plan has a partial row in several buckets");
+        Assert.All(rows, r => Assert.Same(rows[0].Db, r.Db));
+        Assert.All(rows, r => Assert.Same(rows[0].QueryHash, r.QueryHash));
+        Assert.All(rows, r => Assert.Same(rows[0].PlanHash, r.PlanHash));
+        var otherDatabase = Days().Values.SelectMany(e => e.Rows).First(r => r.Db == "Db2").Db;
+        Assert.NotSame(rows[0].Db, otherDatabase);
+    }
+
+    [Fact]
+    public async Task ARemovedServer_LeavesNoBucketState_AndTheNextCompareRebuildsItsBuckets()
+    {
+        SeedAll();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        await BuildAsync(c);
+        Assert.True(_collector.PlanRegressionBucketsKept(c.First));
+        var state = DuckDbFactCollector.BucketCache.State(_duckDb);
+        lock (state) Assert.Contains(state.Servers.Keys, k => k.Item1 == ServerId);
+
+        _duckDb.ForgetBucketServer(ServerId);
+
+        Assert.False(_collector.PlanRegressionBucketsKept(c.First));
+        lock (state) Assert.DoesNotContain(state.Servers.Keys, k => k.Item1 == ServerId);
+        Assert.Equal(await KeyedAsync(c), await ThroughBucketsAsync(c));
+        Assert.True(_collector.PlanRegressionBucketsKept(c.First));
+    }
+
+    /// <summary>Seeds the store, turns this store's builds on, runs <paramref name="pass"/> over a context that is marked a scheduled pass or not, and waits for the builds it started to end.</summary>
+    private async Task<Compare> RunAPassAsync(bool marked, Func<AnalysisContext, Task> pass)
+    {
+        SeedAll();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        DuckDbFactCollector.SetBucketBuildsStartForTests(_duckDb, true);
+        var context = Window(Anchor);
+        context.ScheduledPass = marked;
+        await pass(context);
+        await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
+        return c;
+    }
+
+    [Fact]
+    public async Task AScheduledPassThatCompleted_StartsABuild_AndTheSamePassWithoutTheMark_StartsNone()
+    {
+        var c = await RunAPassAsync(marked: false, context => _collector.CollectPlanRegressionFactsAsync(context, new List<Fact>()));
+
+        Assert.False(_collector.PlanRegressionBucketsKept(c.First), "a pass whose context carries no mark (a window of a compare) starts no build");
+        Assert.Empty(Days());
+
+        var scheduled = Window(Anchor);
+        scheduled.ScheduledPass = true;
+        await _collector.CollectPlanRegressionFactsAsync(scheduled, new List<Fact>());
+        await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
+
+        Assert.True(_collector.PlanRegressionBucketsKept(c.First), "a scheduled pass that completed starts a build");
+    }
+
+    [Fact]
+    public async Task AScheduledPassThatFaultedOrWasCancelled_StartsNoBuild()
+    {
+        var c = await RunAPassAsync(marked: true, context =>
+        {
+            _collector.BeforePlanRegressionCostReadForTests = _ => throw new InvalidOperationException("injected read fault");
+            return _collector.CollectPlanRegressionFactsAsync(context, new List<Fact>());
+        });
+        _collector.BeforePlanRegressionCostReadForTests = null;
+        Assert.False(_collector.PlanRegressionBucketsKept(c.First), "a pass whose plan regression read faulted starts no build");
+
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        var cancelled = Window(Anchor);
+        cancelled.ScheduledPass = true;
+        cancelled.CancellationToken = cancel.Token;
+        await Record.ExceptionAsync(() => _collector.CollectPlanRegressionFactsAsync(cancelled, new List<Fact>()));
+        await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
+        Assert.False(_collector.PlanRegressionBucketsKept(c.First), "a pass that was cancelled starts no build");
+    }
+
+    [Fact]
+    public async Task ABuildHold_KeepsItsEntriesBeforeItGivesUpTheGate()
+    {
+        SeedAll();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        var keptAtHoldEnd = new List<int>();
+        _collector.BucketHoldEndingForTests = () => keptAtHoldEnd.Add(Days().Count + Hours().Count);
+
+        await BuildAsync(c);
+
+        _collector.BucketHoldEndingForTests = null;
+        var kept = Days().Count + Hours().Count;
+        Assert.True(keptAtHoldEnd.Count >= 3, "hold 1, a hold of days and a hold of hours");
+        Assert.Equal(0, keptAtHoldEnd[0]);
+        Assert.Equal(kept, keptAtHoldEnd[^1]);
+        Assert.All(keptAtHoldEnd.Zip(keptAtHoldEnd.Skip(1)), pair => Assert.True(pair.Second > pair.First, "each build hold keeps the buckets it read"));
+    }
+
+    [Fact]
+    public async Task TheArchiveSignature_IsReadInsideHold1_SoAFileAddedBeforeTheHoldIsInIt()
+    {
+        SeedAll();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        var calls = 0;
+        var signedAtLaterHolds = new List<bool>();
+        _collector.BucketBuildBetweenHoldsForTests = async _ =>
+        {
+            if (calls++ == 0)
+            {
+                await AddAnArchiveFileOfAnIntervalAsync("20260101_000000_query_store_stats.parquet", At(3, 5, 14), 80_000);
+                return;
+            }
+
+            /* Every hold after hold 1 starts with the file in the signature the kept buckets were checked against. */
+            var inHold = Server();
+            lock (inHold) signedAtLaterHolds.Add(inHold.ArchiveFiles.ContainsKey("20260101_000000_query_store_stats.parquet"));
+        };
+
+        await BuildAsync(c);
+
+        _collector.BucketBuildBetweenHoldsForTests = null;
+        Assert.NotEmpty(signedAtLaterHolds);
+        Assert.All(signedAtLaterHolds, signed => Assert.True(signed, "the archive file added before hold 1 is in the signature hold 1 left"));
+        var movedDay = DayOf(At(3, 5, 0));
+        var before = Days();
+        var keyed = await KeyedAsync(c);
+        var viaBuckets = await ThroughBucketsAsync(c);
+
+        Assert.Equal(keyed, viaBuckets);
+        Assert.Same(before[movedDay], Days()[movedDay]);
+    }
+
+    [Fact]
+    public async Task AnEntry_IsStampedWithTheHotCountsOfItsOwnHold_SoABackfillRemovedAfterTheBuildDropsIt()
+    {
+        SeedAll();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        var calls = 0;
+        long backfilled = 0;
+        /* The first build hold after hold 1 reads Mar 5 with a backfilled interval in the hot table. */
+        _collector.BucketBuildBetweenHoldsForTests = _ =>
+        {
+            if (++calls == 2)
+            {
+                backfilled = _nextInterval;
+                Execute(Interval("Db1", 1, 11, "0xCHEAP11", At(3, 5, 14), 80_000));
+            }
+
+            return Task.CompletedTask;
+        };
+
+        await BuildAsync(c);
+
+        _collector.BucketBuildBetweenHoldsForTests = null;
+        Assert.True(calls >= 2);
+        var rebuiltDay = DayOf(At(3, 5, 0));
+        var stale = Days()[rebuiltDay];
+        /* The backfilled rows are removed again: the hot table is back at the count and newest id hold 1 read. */
+        Execute($"DELETE FROM query_store_stats WHERE server_id = {ServerId} AND runtime_stats_interval_id = {backfilled}");
+        var keyed = await KeyedAsync(c);
+
+        var viaBuckets = await ThroughBucketsAsync(c);
+
+        Assert.Equal(keyed, viaBuckets);
+        Assert.NotSame(stale, Days()[rebuiltDay]);
     }
 }

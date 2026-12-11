@@ -1349,6 +1349,9 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>Lets bucket builds start again after a reset, with the old store's kept buckets dropped. A store that was not stopped is left as it is.</summary>
     internal void ResumeBucketBuilds() => PerformanceMonitorLite.Analysis.DuckDbFactCollector.BucketCache.Resume(this);
 
+    /// <summary>Drops the plan regression buckets kept for a server the app removed (#9994), so a removed server leaves no kept rows behind.</summary>
+    internal void ForgetBucketServer(int serverId) => PerformanceMonitorLite.Analysis.DuckDbFactCollector.BucketCache.DropServer(this, serverId);
+
     /// <summary>
     /// Releases the sentinel without the write lock (#4262 round 1 finding 2) — used when this thread
     /// already holds the read lock, or when the write lock wait timed out. <see cref="Interlocked"/> rather

@@ -50,6 +50,13 @@ public class AnalysisContext
     public bool InteractiveRead { get; set; }
 
     /// <summary>
+    /// #9994: true only on the context of the app's scheduled analysis pass. Lite's plan regression family builds the compare's buckets
+    /// after such a pass has read its own window, and for no other context: not the windows of a compare, not an on-demand read, not
+    /// the Recommendations tab. Darling does not read it.
+    /// </summary>
+    public bool ScheduledPass { get; set; }
+
+    /// <summary>
     /// The live plan fetches an interactive read may make, shared by every context of one call so that
     /// <c>compare_analysis</c>'s two windows together stay inside one allowance (#9195). Created on first use when the caller set none.
     /// </summary>

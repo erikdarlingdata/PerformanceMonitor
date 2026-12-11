@@ -63,12 +63,11 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     public async ValueTask InitializeAsync()
     {
         await NoBucketsAsync();
-        DuckDbFactCollector.BucketBuildsStartForTests = false;
+        DuckDbFactCollector.SetBucketBuildsStartForTests(_duckDb, false);
     }
 
     public async ValueTask DisposeAsync()
     {
-        DuckDbFactCollector.BucketBuildsStartForTests = true;
         await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
     }
 
