@@ -17,6 +17,7 @@ using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -511,5 +512,188 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
                 Assert.Equal(raw, routed);
             }
         });
+    }
+
+    /// <summary>Every seeded hash the raw read and the routed read answer alike (0x0D and 0x0E are the stated differences).</summary>
+    private static readonly string[] EveryAlikeHash =
+        [.. SameRowHashes, "0x31", "0x32", "0x33", "0x41", "0x42", "0x51", "0x52", "0x53", "0x54"];
+
+    /// <summary>
+    /// #11191: the two-statement read answers the raw read's rows, in the raw read's order, over every seeded shape at once: pairs with no
+    /// plan (0x31, 0x07), pairs answered by the first older-plan pass and by the second (0x32, 0x33, 0x51, 0x52, 0x53, 0x54), a pair whose
+    /// only digest has no dimension row (0x41, 0x42), and pairs the first statement answers. Order is compared as returned.
+    /// </summary>
+    [Fact]
+    public async Task TheTwoStatementRead_AnswersTheRawReadsRowsInTheRawReadsOrder_OverEveryShapeAtOnce()
+    {
+        await WithStoreAsync(async (postgres, _, ct) =>
+        {
+            foreach (var start in new[] { StartInsideAnHour, StartBelowTheRawFloor })
+            {
+                var (routed, relation) = await DarlingHeadroomReader.ReadCeilingsNewestPlansAsync(
+                    postgres, BoxId, start, End, EveryAlikeHash, 30, Measured(RollupFloor, RollupCeiling, OldestRaw), ct);
+                var raw = await DarlingHeadroomReader.ReadCeilingsNewestPlansRawAsync(postgres, BoxId, start, End, EveryAlikeHash, 30, ct);
+                Assert.NotNull(relation);
+                Assert.Contains("0x51 Sales 11-27 03:30 r_deep", raw.Select(Label));
+                Assert.Contains("0x33 Sales 11-27 06:00 m_edge", raw.Select(Label));
+                Assert.Equal(raw.Select(Label).ToArray(), routed.Select(Label).ToArray());
+            }
+        });
+    }
+
+    /// <summary>
+    /// #11191: the older-plan statement is sent only when the first one returned a pair with no plan in its newest hour. Counted through the
+    /// seam that runs before each send: 0xA1, 0xB2 and 0xC3 are answered by the first statement and send nothing, and 0x31 sends once.
+    /// </summary>
+    [Fact]
+    public async Task TheOlderPlanStatement_IsNotSent_WhenNoPairIsMissed_AndIsSentOnce_WhenOneIs()
+    {
+        await WithStoreAsync(async (postgres, _, ct) =>
+        {
+            var sends = 0;
+            DarlingHeadroomReader.TestOnlyBeforeOlderPlansRead.Value = _ =>
+            {
+                sends++;
+                return Task.CompletedTask;
+            };
+            try
+            {
+                var answered = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
+                    postgres, BoxId, StartInsideAnHour, End, ["0xA1", "0xB2", "0xC3"], 30, Measured(RollupFloor, RollupCeiling, OldestRaw), ct);
+                Assert.Equal(0, sends);
+                Assert.Equal(0, answered.NotSearched);
+                Assert.Equal(0, answered.WithoutPlan);
+                Assert.All(answered.Links.Values, l => Assert.Single(l));
+
+                var missed = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
+                    postgres, BoxId, StartInsideAnHour, End, ["0xA1", "0x31"], 30, Measured(RollupFloor, RollupCeiling, OldestRaw), ct);
+                Assert.Equal(1, sends);
+                Assert.Equal(0, missed.NotSearched);
+                Assert.Equal(1, missed.WithoutPlan);
+            }
+            finally
+            {
+                DarlingHeadroomReader.TestOnlyBeforeOlderPlansRead.Value = null;
+            }
+        });
+    }
+
+    /// <summary>
+    /// #11191: the older-plan statement fails, or stalls until the read's bound cancels it (a token cancelled after 300 ms, the caller's own
+    /// token untouched). The first statement's links stand: 0xA1's, and 0x32's App link answered in its newest hour. 0x31 and 0x32 are counted
+    /// as not searched, and not as having no stored plan, though 0x31 has none. The links_note sentence carries the count. With the older
+    /// statement allowed, 0x32 also shows its Sales link and 0x31 counts as having no plan.
+    /// </summary>
+    [Fact]
+    public async Task AnOlderPlanStatement_ThatFailsOrRunsPastTheBound_KeepsTheFirstStatementsLinks_AndCountsTheHashesNotSearched()
+    {
+        await WithStoreAsync(async (postgres, _, ct) =>
+        {
+            string[] hashes = ["0xA1", "0x31", "0x32"];
+            var coverage = Measured(RollupFloor, RollupCeiling, OldestRaw);
+            var control = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(postgres, BoxId, StartInsideAnHour, End, hashes, 30, coverage, ct);
+            Assert.Equal(1, control.WithoutPlan);
+            Assert.Equal(0, control.NotSearched);
+            Assert.Equal(2, control.Links["0x32"].Count);
+
+            var seams = new Func<CancellationToken, Task>[]
+            {
+                _ => throw new InvalidOperationException("the older-plan statement fails"),
+                token => Task.Delay(Timeout.Infinite, token),
+            };
+            try
+            {
+                foreach (var seam in seams)
+                {
+                    DarlingHeadroomReader.TestOnlyBeforeOlderPlansRead.Value = seam;
+                    using var bound = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    bound.CancelAfter(TimeSpan.FromMilliseconds(300));
+                    var read = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
+                        postgres, BoxId, StartInsideAnHour, End, hashes, 30, coverage, bound.Token, ct);
+                    Assert.Single(read.Links["0xA1"]);
+                    Assert.Equal("App", Assert.Single(read.Links["0x32"]).DatabaseName);
+                    Assert.Empty(read.Links["0x31"]);
+                    Assert.Equal(2, read.NotSearched);
+                    Assert.Equal(0, read.WithoutPlan);
+                    Assert.StartsWith("2 listed queries were not searched for a stored plan past the hour of their newest sighting", DarlingMcpHeadroomCeilings.NotSearchedNote(read.NotSearched), StringComparison.Ordinal);
+                }
+            }
+            finally
+            {
+                DarlingHeadroomReader.TestOnlyBeforeOlderPlansRead.Value = null;
+            }
+
+            using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            DarlingHeadroomReader.TestOnlyBeforeOlderPlansRead.Value = token =>
+            {
+                cancelled.Cancel();
+                token.ThrowIfCancellationRequested();
+                return Task.CompletedTask;
+            };
+            try
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
+                    postgres, BoxId, StartInsideAnHour, End, hashes, 30, coverage, cancelled.Token, cancelled.Token));
+            }
+            finally
+            {
+                DarlingHeadroomReader.TestOnlyBeforeOlderPlansRead.Value = null;
+            }
+        });
+    }
+
+    /// <summary>
+    /// #11191: the older-plan statement's <c>SET LOCAL</c> settings end with its transaction. On a data source with one pooled connection,
+    /// the connection a send of the statement used reads the store's defaults afterwards, and inside the transaction it reads the settings.
+    /// </summary>
+    [Fact]
+    public async Task TheOlderPlanStatementsSettings_DoNotOutliveTheRead_OnThePooledConnection()
+    {
+        await WithStoreAsync(async (postgres, _, ct) =>
+        {
+            var builder = new NpgsqlConnectionStringBuilder(postgres.ConnectionString) { MaxPoolSize = 1, Pooling = true };
+            await using var one = NpgsqlDataSource.Create(builder.ConnectionString);
+            string defaultIndexScan;
+            string defaultSetupCost;
+            await using (var connection = await one.OpenConnectionAsync(ct))
+            {
+                defaultIndexScan = await ShowAsync(connection, "enable_indexscan", ct);
+                defaultSetupCost = await ShowAsync(connection, "parallel_setup_cost", ct);
+                await using var transaction = await PrefetchingScanRead.BeginAsync(connection, 30, ct);
+                Assert.Equal("off", await ShowAsync(connection, "enable_indexscan", ct, transaction));
+                Assert.Equal("0", await ShowAsync(connection, "parallel_setup_cost", ct, transaction));
+                Assert.Equal("0", await ShowAsync(connection, "min_parallel_table_scan_size", ct, transaction));
+            }
+
+            var sends = 0;
+            DarlingHeadroomReader.TestOnlyBeforeOlderPlansRead.Value = _ =>
+            {
+                sends++;
+                return Task.CompletedTask;
+            };
+            try
+            {
+                var read = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
+                    one, BoxId, StartInsideAnHour, End, ["0x32"], 30, Measured(RollupFloor, RollupCeiling, OldestRaw), ct);
+                Assert.Equal(1, sends);
+                Assert.Equal(2, read.Links["0x32"].Count);
+            }
+            finally
+            {
+                DarlingHeadroomReader.TestOnlyBeforeOlderPlansRead.Value = null;
+            }
+
+            await using var after = await one.OpenConnectionAsync(ct);
+            Assert.Equal(defaultIndexScan, await ShowAsync(after, "enable_indexscan", ct));
+            Assert.Equal(defaultSetupCost, await ShowAsync(after, "parallel_setup_cost", ct));
+            Assert.Equal("on", defaultIndexScan);
+            Assert.NotEqual("0", defaultSetupCost);
+        });
+    }
+
+    private static async Task<string> ShowAsync(NpgsqlConnection connection, string setting, CancellationToken ct, NpgsqlTransaction? transaction = null)
+    {
+        await using var command = new NpgsqlCommand("SHOW " + setting, connection, transaction);
+        return (string)(await command.ExecuteScalarAsync(ct))!;
     }
 }
