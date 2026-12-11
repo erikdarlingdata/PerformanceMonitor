@@ -23,6 +23,10 @@
 #   Guard stage; with some it skips the Guard stage (and so leaves no Guard class out of the selection), builds only the
 #   project that holds a selected class and runs them. With no map it asks ci-select's decide() (guard_run false) the same.
 #   A map older than the newest nightly's is named in the `map:` header line with both run ids.
+#   A run that wanted the map and could not use one (none fetched or cached, or map-select failed) never ends in GATE GREEN
+#   when the diff changes a file that is no test file and no document by CI's own rule: it ends in GATE STOP (exit 3), since the
+#   symbol set misses the callers of a changed file and the file-set sweeps (#11366). When the nightly run list cannot be read
+#   (no gh, no login, offline) the newest cached map under PRE_PUSH_CACHE is used and the `map:` line says so.
 #   The map and the symbol scan both name a class by its simple name; the runner's -class filter matches only the
 #   full name and runs nothing for any other (Total: 0, exit 0), so every name is resolved against the build's own
 #   class listing (-list classes/json), exactly as CI's shard scripts do, and run in batches under the command-line
@@ -32,12 +36,14 @@
 # Environment: PRE_PUSH_CAP (test-file cap of the symbol set, default 250); PRE_PUSH_MAX_CLASSES (the most classes of
 # one project the laptop runs, default 400: above it the selection is the whole suite, a STOP); PRE_PUSH_ARG_BUDGET
 # (the characters of -class arguments per batch, default 30000, as CI's run-darling-pg-shard.ps1); PRE_PUSH_SELECTION
-# (a map-select selection JSON used instead of the nightly map, for replays and the script's tests); PRE_PUSH_CACHE
+# (a map-select selection JSON used instead of the nightly map, for replays and the script's tests); PRE_PUSH_MAP (a test-map
+# file, test-map.json.gz, used instead of fetching one: for a box with no GitHub login, #11366); PRE_PUSH_CACHE
 # (test-map cache, default pre-push-cache in the repository's common .git directory, which every worktree shares and
 # git never commits).
 # Outcomes: GATE GREEN (exit 0). GATE RED (exit 1): a build, a run or a class listing failed, or a run reported
 # Total: 0 (it matched nothing, which the runner does not count as a failure). GATE STOP (exit 3): the selection is
-# the whole suite (over PRE_PUSH_MAX_CLASSES, or CI's map answers FULL), which the laptop never runs; the Guard stage still ran, and a red in it wins over the stop.
+# the whole suite (over PRE_PUSH_MAX_CLASSES, or CI's map answers FULL), which the laptop never runs, or no test map could be
+# used for a diff of more than tests and documents (#11366); the Guard stage still ran, and a red in it wins over the stop.
 # A selected class that ran no test at all (0 passed, 0 failed, 0 skipped) is a GATE RED as well (#11349).
 # Each selected batch also writes the runner's XML results; after the batches the gate writes class-counts.txt in its log
 # folder (one line per class: full name, passed, failed, skipped), prints its path, one line per class with a failure, one per
@@ -88,11 +94,16 @@ echo "diff: $(wc -l < "$SCRATCH/changed.txt" | tr -d ' ') changed files since me
 # Initialised empty: under set -u a declared but unassigned array is unbound, and an empty selection read as GATE RED.
 declare -A want_d=() want_l=()
 full_why=""   # set when CI's map answers FULL for a suite (#6336)
+nomap=0       # set when the map was wanted and none could be used (#11366)
 if [ $MAP -eq 1 ]; then
   # PRE_PUSH_SELECTION replaces the nightly map and map-select (a replay, or the script's own tests)
-  mapfile=${PRE_PUSH_SELECTION:-}; ids=""
+  mapfile=${PRE_PUSH_SELECTION:-}; ids=""; pinned=${PRE_PUSH_MAP:-}; cached_fb=0
   if [ -n "$mapfile" ]; then
     cp "$mapfile" "$SCRATCH/selection.json" || { echo "GATE RED: cannot read PRE_PUSH_SELECTION $mapfile"; exit 1; }
+  elif [ -n "$pinned" ]; then
+    # #11366: a map file named by the caller, for a box with no GitHub login: no gh call at all
+    [ -f "$pinned" ] || { echo "GATE RED: cannot read PRE_PUSH_MAP $pinned"; exit 1; }
+    mapfile=$pinned
   else
     ids=$(gh api "repos/erikdarlingdata/PerformanceMonitor/actions/workflows/nightly.yml/runs?status=success&per_page=8" \
       --jq '.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch") | .id' 2>/dev/null)
@@ -105,13 +116,24 @@ if [ $MAP -eq 1 ]; then
     fi
     rm -rf "$CACHE/map-$id"
   done
+  # #11366: with the run list empty (no gh, no login, offline) the newest cached map by numeric run id is the best map there is
+  if [ -z "$mapfile" ] && [ -z "$ids" ]; then
+    best=-1
+    for f in "$CACHE"/map-*/test-map.json.gz; do
+      [ -f "$f" ] || continue
+      n=$(basename "$(dirname "$f")"); n=${n#map-}
+      case "$n" in ''|*[!0-9]*) continue;; esac
+      if [ "$n" -gt "$best" ]; then best=$n; mapfile=$f; cached_fb=1; fi
+    done
+  fi
   if [ -z "$mapfile" ]; then
-    echo "map: no nightly test-map artifact could be fetched; symbol set only"
+    echo "map: no nightly test-map artifact could be fetched; symbol set only"; nomap=1
   elif [ -z "${PRE_PUSH_SELECTION:-}" ] && ! timeout 120 python .github/scripts/ci-select.py map-select --map "$mapfile" --event pull_request --base-ref dev \
         --guard-stage-separate --base "$base" --files-from "$SCRATCH/changed.txt" --out "$SCRATCH/selection.json" > "$SCRATCH/map-select.log" 2>&1; then
-    echo "map: map-select failed (log $SCRATCH/map-select.log); symbol set only"
+    echo "map: map-select failed (log $SCRATCH/map-select.log); symbol set only"; nomap=1
   else
     # #5894: name the map (run id, build time) and say so when a newer nightly exists that could not be used
+    maplabel=$(basename "$(dirname "$mapfile")")
     if [ -z "${PRE_PUSH_SELECTION:-}" ]; then
     built=$(python -c 'import gzip, json, sys
 try:
@@ -120,7 +142,13 @@ except Exception:
     print("unknown")' "$mapfile" 2>/dev/null)
     stale=""; mapid=$(basename "$(dirname "$mapfile")"); mapid=${mapid#map-}
     if [ -n "$newest" ] && [ -z "${PRE_PUSH_SELECTION:-}" ] && [ "$mapid" != "$newest" ]; then stale=" (STALE: nightly run $newest is newer and its map could not be fetched, so a class added since $built shows as a new class)"; fi
-    echo "map: nightly run $mapid, built $built$stale"
+    if [ -n "$pinned" ]; then
+      maplabel=$(basename "$mapfile"); echo "map: PRE_PUSH_MAP $mapfile, built $built"
+    elif [ $cached_fb -eq 1 ]; then
+      echo "map: cached nightly run $mapid, built $built; the nightly list could not be read, so a newer map may exist"
+    else
+      echo "map: nightly run $mapid, built $built$stale"
+    fi
     fi
     if [ -f "$SCRATCH/selection.json" ] && python -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("docs_only") is True else 1)' "$SCRATCH/selection.json"; then
       echo "map: $(python -c 'import json, sys; print(json.load(open(sys.argv[1])).get("reason", ""))' "$SCRATCH/selection.json")"
@@ -135,14 +163,14 @@ except Exception:
       if head -n1 "$SCRATCH/keep-$suite.txt" | grep -qE '^SELECTED [0-9]+$'; then
         # python prints CRLF on Windows: an empty selection is a lone CR line, which is no class name
         while read -r c; do c=${c%$'\r'}; [ -n "$c" ] && { if [ $suite = darling ]; then want_d["$c"]=map; else want_l["$c"]=map; fi; }; done < <(tail -n +2 "$SCRATCH/keep-$suite.txt")
-        echo "map: $(basename "$(dirname "$mapfile")"), $suite $(head -n1 "$SCRATCH/keep-$suite.txt")"
+        echo "map: $maplabel, $suite $(head -n1 "$SCRATCH/keep-$suite.txt")"
       elif head -n1 "$SCRATCH/keep-$suite.txt" | grep -q '^FULL'; then
         # #6336: FULL is CI's own answer (a keep-full file changed): CI runs the whole suite, so this is a whole-suite
         # selection, a STOP. It used to fall through to the symbol set here and report GREEN on a few hundred classes.
         full_why="${full_why:-$suite: $(head -n1 "$SCRATCH/keep-$suite.txt" | cut -c1-140)}"
         echo "map: $suite $(head -n1 "$SCRATCH/keep-$suite.txt" | cut -c1-140); the whole suite"
       else
-        echo "map: $suite $(head -n1 "$SCRATCH/keep-$suite.txt" | cut -c1-140); symbol set only"
+        echo "map: $suite $(head -n1 "$SCRATCH/keep-$suite.txt" | cut -c1-140); symbol set only"; nomap=1
       fi
     done
   fi
@@ -324,6 +352,22 @@ if [ "${sel_n[darling]}" -gt "$MAXC" ] || [ "${sel_n[lite]}" -gt "$MAXC" ]; then
 # #6336: CI's FULL answer is the whole suite whatever size the symbol set is
 if [ -n "$full_why" ]; then stop=1; stop_why="CI's test map answers FULL ($full_why)"; fi
 
+# #11366: the map was wanted and none could be used (none fetched or cached, map-select failed). The symbol set alone misses the
+# classes that reach a change through a caller and the sweeps that read a folder as text, so a diff of anything but tests and
+# documents must not end in GATE GREEN. Test files are the paths CI's _TEST_PROJECT_FILE matches plus the script tests; what is left
+# is asked of decide(), which calls a diff of documents only the same way CI does. --no-map is the caller's own choice: no STOP.
+nomap_stop=0
+if [ $nomap -eq 1 ] && [ $docs_only -eq 0 ]; then
+  grep -vE '(^|/)[^/]*Tests/|^\.github/scripts/tests/' "$SCRATCH/changed.txt" > "$SCRATCH/changed-src.txt"
+  if [ -s "$SCRATCH/changed-src.txt" ]; then
+    mapfile -t src_files < "$SCRATCH/changed-src.txt"
+    if ! { timeout 120 python .github/scripts/ci-select.py decide --event pull_request "${src_files[@]}" > "$SCRATCH/decide-src.json" 2>/dev/null \
+        && python -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("guard_run") is False else 1)' "$SCRATCH/decide-src.json"; }; then
+      nomap_stop=1
+    fi
+  fi
+fi
+
 # batches cut by the length of their -class arguments, under the command-line limit (32,767 characters on Windows)
 for suite in darling lite; do
   rm -f "$SCRATCH"/batch-$suite-*.txt
@@ -420,11 +464,13 @@ for m in missing:
 
 stopline="GATE STOP: selection is the whole suite (darling ${sel_n[darling]}, lite ${sel_n[lite]}): run the brief's classes; CI decides"
 if [ -n "$full_why" ]; then stopline="GATE STOP: selection is the whole suite (CI's map answers FULL): run the brief's classes; CI decides"; fi
+nomap_line="GATE STOP: no test map, so callers of the changed files and file-set sweeps were not selected; run the brief's classes, CI decides"
 if [ $DRY -eq 1 ]; then
   sed 's/^/  darling: /' "$SCRATCH/selected-darling.txt"
   sed 's/^/  lite: /' "$SCRATCH/selected-lite.txt"
   run_batches darling "$DARLING"; run_batches lite "$LITE"
   if [ $stop -eq 1 ]; then echo "$stopline ($stop_why; dry run, nothing built or run)"; exit 3; fi
+  if [ $nomap_stop -eq 1 ]; then echo "$nomap_line (dry run, nothing built or run)"; exit 3; fi
   echo "GATE DRY-RUN: nothing built or run"; exit 0
 fi
 # a red Guard stage or listing already decides the gate, and a STOP runs no selected class at all
@@ -435,5 +481,7 @@ fi
 
 if [ ${#red[@]} -gt 0 ]; then echo "GATE RED: ${red[*]}"; exit 1; fi
 if [ $stop -eq 1 ]; then echo "$stopline ($stop_why; no selected class ran; logs $SCRATCH)"; exit 3; fi
+# #11366: after RED and the whole-suite STOP, so a red wins; the symbol set's classes above did run
+if [ $nomap_stop -eq 1 ]; then echo "$nomap_line"; exit 3; fi
 if [ $docs_only -eq 1 ]; then echo "GATE GREEN: documentation-only diff, no Guard stage, and ${sel_n[darling]}+${sel_n[lite]} classes that read a changed file as text in $nbatch batches passed (logs $SCRATCH)"; exit 0; fi
 echo "GATE GREEN: guard stage of both suites and ${sel_n[darling]}+${sel_n[lite]} selected classes in $nbatch batches passed (logs $SCRATCH)"; exit 0
