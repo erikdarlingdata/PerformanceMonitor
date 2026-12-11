@@ -171,11 +171,24 @@ function parseValues(v) {
 /** Whether a stored column filter narrows anything (a text match, an Is empty test, or a value part). */
 const entryOn = (e) => e.op === "isEmpty" || e.op === "isNotEmpty" || String(e.text ?? "").trim() !== "" || !!e.values;
 
-/** One stored column filter, checked field by field; null when it is not a usable one. `ops` lists the operators the page knows. */
+/**
+ * The stored field holding the text of a Does not contain filter (#11288). It is never `text`: a build that predates
+ * the operator reads an operator it does not know as Contains, so the text stays under a name it does not read, its
+ * column then has no text to match and is dropped, and a rollback never turns the filter into its opposite.
+ */
+const NOT_CONTAINS_FIELD = "notText";
+
+/**
+ * One stored column filter, checked field by field; null when it is not a usable one. `ops` lists the operators the
+ * page knows. A column whose operator is not one of them is dropped, never read as Contains (#11288), so a filter
+ * written by a newer build cannot come back as its opposite.
+ */
 function parseColumn(f, ops) {
   if (!f || typeof f !== "object") return null;
-  const op = typeof f.op === "string" && ops.includes(f.op) ? f.op : "contains";
-  const text = typeof f.text === "string" && f.text.length <= STORE_MAX_TEXT ? f.text : "";
+  if (typeof f.op !== "string" || !ops.includes(f.op)) return null;
+  const op = f.op;
+  const raw = op === "notContains" ? f[NOT_CONTAINS_FIELD] : f.text;
+  const text = typeof raw === "string" && raw.length <= STORE_MAX_TEXT ? raw : "";
   const values = f.values === undefined ? null : parseValues(f.values);
   const textOn = text.trim() !== "" || op === "isEmpty" || op === "isNotEmpty";
   if (!textOn && !values) return null;
@@ -198,7 +211,13 @@ export function serializeFilters(grids) {
       const v = f.values && valuesOn(f.values) && f.values.set.length <= FILTER_STORE_MAX_VALUES ? f.values : null;
       const entry = f.session ? { op: "contains", text: "" } : { op: f.op, text: f.text ?? "" };
       if (v) entry.values = { mode: v.mode, set: [...v.set], blank: v.blank };
-      if (entryOn(entry)) out[id] = entry;
+      if (!entryOn(entry)) continue;
+      /* Does not contain keeps its text under a field an older build does not read (#11288), and an empty `text`. */
+      if (entry.op === "notContains") {
+        entry[NOT_CONTAINS_FIELD] = entry.text;
+        entry.text = "";
+      }
+      out[id] = entry;
     }
     return [key, out];
   }).filter(([, out]) => Object.keys(out).length > 0).slice(-FILTER_STORE_MAX_GRIDS);

@@ -92,6 +92,31 @@ const scenarios = {
     open(w2, 1); type(w2, "1,234");
     out.formatted = shown(w2);
   },
+  thousandsTerm() {
+    /* #11288: Contains reads the rendered text, which draws 1000 as 1,000. A number typed with its separators is one
+       term. Split at the comma it would match 100 (holds a 1) and 2,000 (holds a 000) as well. */
+    const nrows = [
+      { name: "k", a: 1000, b: 1, tags: [] },
+      { name: "h", a: 100, b: 1, tags: [] },
+      { name: "t", a: 2000, b: 1, tags: [] },
+      { name: "w", a: 10000, b: 1, tags: [] },
+      { name: "d", a: 5, b: 1, tags: [] },
+    ];
+    let n = 0;
+    const run = (op, text) => {
+      globalThis.location = { hash: "#/server/a/th" + n++ };
+      const w = build({}, nrows);
+      open(w, 1);
+      const sel = all(w).find((x) => x.className === "grid-filter-op");
+      sel.value = op; sel.fire("change");
+      type(w, text);
+      return shown(w);
+    };
+    out.contains = run("contains", "1,000");
+    out.notContains = run("notContains", "1,000");
+    out.containsList = run("contains", "1,000, 5");
+    out.containsSplit = run("contains", "1,0");
+  },
   ands() {
     globalThis.location = { hash: "#/server/a/and" };
     const w = build();
@@ -190,7 +215,7 @@ const scenarios = {
     out.cpuOps = all(((w) => { open(w, 1); return w; })(g())).find((x) => x.className === "grid-filter-op").children.map((o) => o.textContent);
     out.nameOps = all(((w) => { open(w, 0); return w; })(g())).find((x) => x.className === "grid-filter-op").children.map((o) => o.textContent);
     out.timeOps = all(((w) => { open(w, 3); return w; })(g())).find((x) => x.className === "grid-filter-op").children.map((o) => o.textContent);
-    out.defaultContains = (() => { const w = g(); open(w, 1); type(w, "1,0"); return names(w); })();
+    out.defaultContains = (() => { const w = g(); open(w, 1); type(w, "1,000"); return names(w); })();
     out.noPick = (() => { const w = g(); open(w, 0); return !!all(w).find((x) => x.className === "grid-filter-input"); })();
     out.gt900 = run(1, "gt", "900");
     out.gt1000 = run(1, "gt", "1,000");
@@ -205,6 +230,13 @@ const scenarios = {
     out.eqList = run(0, "equals", "alpha, beta");
     out.neList = run(0, "notEquals", "alpha, beta");
     out.starts = run(0, "startsWith", "AL");
+    /* #11288: a comma in Contains lists alternatives; Does not contain passes a cell holding none of them, a blank one too. */
+    out.containsList = run(0, "contains", "ALPHA, gam");
+    out.ncOne = run(0, "notContains", "alp");
+    out.ncCase = run(0, "notContains", "ALPHA");
+    out.ncList = run(0, "notContains", "ALPHA, gam");
+    out.ncNullCell = run(1, "notContains", "0");
+    out.ncBlankCell = run(0, "notContains", "zzz");
     out.ends = run(0, "endsWith", "ta");
     out.nameEmpty = run(0, "isEmpty");
     out.nameNotEmpty = run(0, "isNotEmpty");
@@ -218,6 +250,8 @@ const scenarios = {
     const w2 = (globalThis.location = { hash: globalThis.location.hash }, build({ columns: ocols, groups: undefined, defaultGroups: undefined }, orows));
     out.rebuilt = names(w2);
     out.rebuiltOp = all(w2).find((x) => x.className === "grid-filter-op").value;
+    const w4 = g(); pick(w4, 0, "notContains", "alp");
+    out.ncChip = chips(w4);
     const w3 = g(); pick(w3, 1, "isEmpty");
     out.emptyChip = chips(w3);
     out.emptyBoxHidden = all(w3).find((x) => x.className === "grid-filter-input").style.display;

@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using PerformanceMonitor.Common;
 
@@ -398,10 +399,21 @@ public sealed class ColumnFilterStore : IDisposable
             return null;
 
         var filter = new ColumnFilterState { ColumnName = name };
-        if (TryText(column, nameof(ColumnDto.Operator), 64, out var op) &&
-            Enum.TryParse<FilterOperator>(op, out var parsedOp) && Enum.IsDefined(parsedOp))
+        /* An operator this build does not know (a file a newer build wrote) drops the column. Reading it as Contains and
+           keeping the text would turn a filter into something else (#11288). A column with no operator at all keeps the
+           default, Contains. */
+        if (column.TryGetProperty(nameof(ColumnDto.Operator), out _))
+        {
+            if (!TryText(column, nameof(ColumnDto.Operator), 64, out var op) ||
+                !Enum.TryParse<FilterOperator>(op, out var parsedOp) || !Enum.IsDefined(parsedOp))
+                return null;
             filter.Operator = parsedOp;
-        if (TryText(column, nameof(ColumnDto.Value), MaxValueLength, out var text))
+        }
+
+        /* Does not contain keeps its text in a field of its own, which an older build does not read, so the older build finds
+           no text on the column and drops it instead of reading it as Contains (#11288). */
+        var textField = filter.Operator == FilterOperator.DoesNotContain ? nameof(ColumnDto.DoesNotContainValue) : nameof(ColumnDto.Value);
+        if (TryText(column, textField, MaxValueLength, out var text))
             filter.Value = text;
 
         if (TryText(column, nameof(ColumnDto.ValueMode), 64, out var mode) &&
@@ -481,7 +493,8 @@ public sealed class ColumnFilterStore : IDisposable
     {
         Column = f.ColumnName,
         Operator = f.Operator.ToString(),
-        Value = f.Value,
+        Value = f.Operator == FilterOperator.DoesNotContain ? string.Empty : f.Value,
+        DoesNotContainValue = f.Operator == FilterOperator.DoesNotContain ? f.Value : null,
         ValueMode = f.ValueMode.ToString(),
         Values = f.Values.OrderBy(v => v, StringComparer.OrdinalIgnoreCase).ToList(),
         ValueBlank = f.ValueBlank
@@ -505,6 +518,11 @@ public sealed class ColumnFilterStore : IDisposable
         public string? Column { get; set; }
         public string? Operator { get; set; }
         public string? Value { get; set; }
+
+        /// <summary>The text of a Does not contain filter (#11288), written only for that operator and read by no earlier build.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? DoesNotContainValue { get; set; }
+
         public string? ValueMode { get; set; }
         public List<string>? Values { get; set; }
         public bool ValueBlank { get; set; }
