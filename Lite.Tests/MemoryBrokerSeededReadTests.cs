@@ -133,10 +133,10 @@ FROM range(1, $4 + 1) AS t(i)",
     }
 
     /// <summary>
-    /// #11244: the same answer whether or not an event is shredded. Whitespace between elements (the fixture's own indented shape, a leading or
-    /// trailing blank) still matches the plain shape and is counted from its stub without a shred. Only events with other content (for example
-    /// an entity reference, a CDATA section or non-ASCII text) are shredded, along with an event with no notification and one that does
-    /// not shred at all.
+    /// #11244: the same answer whether or not an event is shredded. An event in the plain broker shape (it starts with the event element,
+    /// holds flat ASCII data elements, and allows whitespace between elements and after the end tag) is counted from its stub without a
+    /// shred, unless its notification is SHRINK. Every other event is shredded: a SHRINK, one with a leading blank, an entity reference, a
+    /// CDATA section or non-ASCII text, one with no notification, and one that does not shred at all.
     /// </summary>
     [Fact]
     public async Task OddBrokerEvents_AnswerWhatShreddingEveryEventAnswers_11244()
