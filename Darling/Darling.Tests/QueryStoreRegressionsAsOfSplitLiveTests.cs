@@ -177,19 +177,11 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         var ct = TestContext.Current.CancellationToken;
         await using var store = await SeedAsync(baseCs!, ct, regularFromLatest);
 
-        /* The raw read of that end, where raw holds the whole window: the answer an as-of read must give. */
-        var raw = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
-            store.Postgres, ServerId, store.Start, store.AsOf, DatabaseFilter.One(Db), 50, store.BaselineStart, null, ct);
-        /* The leak: the table holds the hour-10 interval's later snapshot (3 units, 18 runs), the as-of count is its first (1 unit, 6 runs). */
-        var rawRow = Assert.Single(raw.Rows);
-        Assert.Equal(24, rawRow.RecentExecCount);
-
+        /* The split read under test, taken first: the gate takes the table for this end, so the table path serves it. */
         var table = await DarlingQueryStoreRegressionReader.TryGetQueryStoreRegressionsFromTableAsync(
             store.Postgres, ServerId, store.Start, store.AsOf, DatabaseFilter.One(Db), 50, store.BaselineStart, ct);
         /* Null is the gate sending the read to raw, which is what a literal end before applied_through did before #11340. */
         Assert.NotNull(table);
-        Assert.Equal(raw.Rows.Select(Describe).ToList(), table.Select(Describe).ToList());
-
         var served = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
             store.Postgres, ServerId, store.Start, store.AsOf, DatabaseFilter.One(Db), 50, store.BaselineStart, null, ct);
         Assert.Equal(ReadScope.SourceIntervalTable, served.Source);
@@ -200,6 +192,45 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
 
         /* Raw held the as-of snapshot of the one late interval, so no interval stands on a snapshot collected after the end. */
         Assert.Equal(0, served.AsOfAfterEnd);
+
+        /* Oracle one, the seed's own figures: the answer does not come from any read path. */
+        AssertAsOfSeedFigures(Assert.Single(table));
+        AssertAsOfSeedFigures(Assert.Single(served.Rows));
+
+        /* Oracle two, the raw path: the table's coverage is moved to start after the baseline, which sends the gate to raw (the
+           same store, the same end), and raw holds the whole window. The table read above never ran this code. */
+        await QueryStoreIntervalWideBelowFloorLiveTests.ForceFilledSinceAsync(store.Connection, store.BaselineStart.AddDays(1), ct);
+        var raw = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
+            store.Postgres, ServerId, store.Start, store.AsOf, DatabaseFilter.One(Db), 50, store.BaselineStart, null, ct);
+        Assert.Equal(ReadScope.SourceRaw, raw.Source);
+        AssertAsOfSeedFigures(Assert.Single(raw.Rows));
+        Assert.Equal(raw.Rows.Select(Describe).ToList(), table.Select(Describe).ToList());
+        Assert.Equal(raw.Rows.Select(Describe).ToList(), served.Rows.Select(Describe).ToList());
+    }
+
+    /// <summary>
+    /// What the seed alone says query 10's as-of answer is. Baseline (three days, plan 101): 30 runs a day, so 90, at 1 ms CPU and 2 ms
+    /// duration. Recent (plan 102): the hour-2 interval's last snapshot (3 units, 18 runs) and the hour-10 interval as of the end (its
+    /// first snapshot, 1 unit, 6 runs), so 24 runs, not the 36 the table's newest snapshot would give, at 60 ms CPU and 9 ms duration.
+    /// The Aborted runs of the same plan: 3 and 1 units, so 4 recent runs at 40 ms CPU and 30000 ms duration, none in the baseline.
+    /// </summary>
+    private static void AssertAsOfSeedFigures(DarlingQueryStoreRegressionReader.RegressionRow row)
+    {
+        Assert.Equal(Db, row.DatabaseName);
+        Assert.Equal(10, row.QueryId);
+        Assert.Equal(90, row.BaselineExecCount);
+        Assert.Equal(24, row.RecentExecCount);
+        Assert.Equal(1, row.BaselinePlanCount);
+        Assert.Equal(1, row.RecentPlanCount);
+        Assert.Equal(2.0, row.BaselineDurationMs, 3);
+        Assert.Equal(9.0, row.RecentDurationMs, 3);
+        Assert.Equal(1.0, row.BaselineCpuMs, 3);
+        Assert.Equal(60.0, row.RecentCpuMs, 3);
+        Assert.NotNull(row.Aborted);
+        Assert.Equal(0, row.Aborted!.BaselineCount);
+        Assert.Equal(4, row.Aborted.RecentCount);
+        Assert.Equal(40.0, row.Aborted.RecentCpuMs!.Value, 3);
+        Assert.Equal(30_000.0, row.Aborted.RecentDurationMs!.Value, 3);
     }
 
     [Fact]
@@ -229,6 +260,64 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         Assert.Equal("interval_table", payload.GetProperty("history_source").GetString());
         Assert.Contains(
             "1 interval is counted from a snapshot collected after as_of, because the snapshot as of that time is no longer kept, so its figures can include runs after as_of.",
+            payload.GetProperty("truncation_note").GetString()!, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The server reports 60 minute intervals, so the read measures an edge margin well under <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>
+    /// and writes it into its statement, <c>asof_late</c> included. The collector was down from five hours before the end until after it:
+    /// raw holds a snapshot inside the full 26 hours (hour 2 of the window) but none inside the measured margin before the end, and the
+    /// hour-10 interval's only table row was collected after the end. The read's coverage probe, at the measured margin, finds raw empty
+    /// there, so that table row stands and its runs are in the figures. The count must make the same call, or the figures carry runs after
+    /// as_of with no note (a count at the full margin finds the hour-2 snapshot, believes raw covers the end, and counts none).
+    /// </summary>
+    [Fact]
+    public async Task AGapLongerThanTheMeasuredMargin_StillCountsTheIntervalTheReadKept()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11340 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeedAsync(baseCs!, ct);
+
+        /* The server's own interval length, as the health collector stores it: 60 minutes, from before the read's first day. */
+        await using (var health = new NpgsqlCommand(@"
+INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, interval_length_minutes)
+SELECT row_number() OVER (), c.c, @server_id, 'qsasof', @db, 60
+FROM generate_series(@from::timestamp, @to::timestamp, interval '6 hours') AS c(c)", store.Connection))
+        {
+            health.Parameters.AddWithValue("server_id", ServerId);
+            health.Parameters.AddWithValue("db", Db);
+            health.Parameters.AddWithValue("from", NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(store.BaselineStart.AddDays(-3), DateTimeKind.Unspecified));
+            health.Parameters.AddWithValue("to", NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(store.End.AddHours(1), DateTimeKind.Unspecified));
+            await health.ExecuteNonQueryAsync(ct);
+        }
+
+        /* The outage: no raw snapshot in the five hours up to the end. The hour-2 snapshots (about 8 hours before the end) stay, and so does
+           the hour-10 interval's snapshot after the end. */
+        await using (var gap = new NpgsqlCommand(
+            "DELETE FROM collect.query_store_stats WHERE server_id = @server_id AND collection_time > @from AND collection_time <= @to", store.Connection))
+        {
+            gap.Parameters.AddWithValue("server_id", ServerId);
+            gap.Parameters.AddWithValue("from", NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(store.AsOf.AddHours(-5), DateTimeKind.Unspecified));
+            gap.Parameters.AddWithValue("to", NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(store.AsOf, DateTimeKind.Unspecified));
+            await gap.ExecuteNonQueryAsync(ct);
+        }
+
+        var served = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
+            store.Postgres, ServerId, store.Start, store.AsOf, DatabaseFilter.One(Db), 50, store.BaselineStart, null, ct);
+        Assert.Equal(ReadScope.SourceIntervalTable, served.Source);
+        Assert.True(served.Spans!.EdgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin,
+            $"the read should have measured an edge margin under {QueryStoreIntervalWide.PurgeEdgeMargin}, got {served.Spans.EdgeMargin}");
+
+        /* The read kept the hour-10 table row (3 units, 18 runs) beside the hour-2 interval's 18: 36 runs, with runs after as_of among them. */
+        Assert.Equal(36, Assert.Single(served.Rows).RecentExecCount);
+        Assert.Equal(1, served.AsOfAfterEnd);
+
+        var asOfText = store.AsOf.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+        var payload = JsonDocument.Parse(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(
+            store.Postgres, "qsasof", 11, as_of: asOfText, cancellationToken: ct)).RootElement;
+        Assert.Contains(
+            DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(1),
             payload.GetProperty("truncation_note").GetString()!, StringComparison.Ordinal);
     }
 

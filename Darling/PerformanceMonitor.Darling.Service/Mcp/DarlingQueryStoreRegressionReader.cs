@@ -423,17 +423,16 @@ internal static class DarlingQueryStoreRegressionReader
                measurement keeps the 26 hours. The lookup is one extra round trip, 5 to 9 ms warm. */
             var edgeMargin = await QueryStoreIntervalWide.ResolveEdgeMarginAsync(
                 connection, serverId, spans.RegularStart < spans.FailureStart ? spans.RegularStart : spans.FailureStart, endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
-            if (edgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin)
-            {
-                wideSql = QueryStoreIntervalWide.WithEdgeMargin(wideSql, QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin));
-            }
+            wideSql = WithMeasuredMargin(wideSql, edgeMargin);
 
             /* #5506: on the latest form the high live range starts at the next midnight minus the same margin, not at the last
                run day's midnight, so that day's rows are not read only to be dropped. */
             plan = QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, edgeMargin);
 
-            /* #11340: counted before the read's own reader opens: one command at a time on the connection. */
-            var afterEnd = wide.SplitAtEnd ? await CountAsOfAfterEndAsync(connection, transaction, serverId, endUtc, spans.RegularStart, databases, cancellationToken) : 0;
+            /* #11340: counted before the read's own reader opens: one command at a time on the connection. The count carries the same
+               margin the read's asof_late carries (WithMeasuredMargin), the same baseline start (the read's @@B, $6) and this snapshot, so a
+               shortened margin cannot make the read keep a table row the count drops. */
+            var afterEnd = wide.SplitAtEnd ? await CountAsOfAfterEndAsync(connection, transaction, serverId, endUtc, spans.RegularStart, databases, edgeMargin, cancellationToken) : 0;
             await using (var workMem = new NpgsqlCommand(TableReadWorkMemSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
             {
                 await workMem.ExecuteNonQueryAsync(cancellationToken);
@@ -457,16 +456,25 @@ internal static class DarlingQueryStoreRegressionReader
         }
     }
 
+    /// <summary>#5882, #11340: <paramref name="sql"/> with the measured edge margin written in, when it is shorter than
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>. The read's statement and the as-of count both go through here, so the margin in
+    /// the read's <c>asof_late</c> (its coverage probe and its first_execution_time floor) is the margin in the count.</summary>
+    private static string WithMeasuredMargin(string sql, TimeSpan edgeMargin) =>
+        edgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin
+            ? QueryStoreIntervalWide.WithEdgeMargin(sql, QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin))
+            : sql;
+
     /// <summary>#11340: the intervals an as-of read served from a table row collected after the end (<see cref="QueryStoreRegressionBaseline.AsOfAfterEndCountSql"/>),
     /// in the read's own snapshot. A fault in the count costs the count, never the rows.</summary>
     private static async Task<int> CountAsOfAfterEndAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime endUtc, DateTime baselineStartUtc, DatabaseFilter databases, CancellationToken cancellationToken)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime endUtc, DateTime baselineStartUtc, DatabaseFilter databases,
+        TimeSpan edgeMargin, CancellationToken cancellationToken)
     {
         const string savepoint = "qs_regression_asof_count";
         await transaction.SaveAsync(savepoint, cancellationToken);
         try
         {
-            await using var command = new NpgsqlCommand(QueryStoreRegressionBaseline.AsOfAfterEndCountSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
+            await using var command = new NpgsqlCommand(WithMeasuredMargin(QueryStoreRegressionBaseline.AsOfAfterEndCountSql, edgeMargin), connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(baselineStartUtc, DateTimeKind.Unspecified) });
