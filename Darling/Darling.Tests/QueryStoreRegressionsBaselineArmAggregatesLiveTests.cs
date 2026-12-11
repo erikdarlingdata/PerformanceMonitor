@@ -95,11 +95,15 @@ WHERE server_id = {ServerId};", ct);
         await ExecAsync(s.Connection, "ANALYZE collect.query_store_interval_wide", ct);
     }
 
-    /// <summary>The statement the read runs for <paramref name="plan"/>, bound the way the read binds it, from the old text or the product's.</summary>
+    /// <summary>The statement the read runs for <paramref name="plan"/>, bound the way the read binds it, from the old text or the product's.
+    /// The old text keeps the edge margin on every floor and on the high starts, as it was. The product's takes the longest interval as the
+    /// live arms' floor and high start, as the reads do (#11220, <see cref="QueryStoreRegressionBaseline.LiveFloorFor"/>), or
+    /// <paramref name="floorOverride"/>.</summary>
     private static (string Sql, Action<NpgsqlCommand> Bind) Statement(
-        QueryStoreRegressionsRecentPartialDayLiveTests.Store s, QueryStoreRegressionBaseline.Plan plan, bool old, int limit)
+        QueryStoreRegressionsRecentPartialDayLiveTests.Store s, QueryStoreRegressionBaseline.Plan plan, bool old, int limit, TimeSpan? floorOverride = null)
     {
-        var raised = QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, s.Margin);
+        var floor = floorOverride ?? QueryStoreRegressionBaseline.LiveFloorFor(TimeSpan.FromMinutes(s.IntervalMinutes));
+        var raised = QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, old ? s.Margin : floor);
         var sql = old
             ? QueryStoreRegressionBaseline.Bind(
                 QueryStoreRegressionsOldStatement.Statement(raised.BuiltDayCount > 0, raised.RegularFromLatest, QueryStoreRegressionBaseline.ReadsRecentDays(raised)),
@@ -108,6 +112,11 @@ WHERE server_id = {ServerId};", ct);
         if (s.Margin < QueryStoreIntervalWide.PurgeEdgeMargin)
         {
             sql = QueryStoreIntervalWide.WithEdgeMargin(sql, QueryStoreIntervalWide.EdgeMarginSqlFor(s.Margin));
+        }
+
+        if (!old)
+        {
+            sql = QueryStoreRegressionBaseline.WithLiveFloor(sql, floor);
         }
 
         return (sql, command => DarlingQueryStoreRegressionReader.AddParameters(
@@ -124,7 +133,72 @@ WHERE server_id = {ServerId};", ct);
         await using var s = await QueryStoreRegressionsRecentPartialDayLiveTests.SeedAsync(minutesIntoDay0, intervalMinutes, ct);
         await SeedExtrasAsync(s, ct);
         var resolved = await QueryStoreRegressionsRecentPartialDayLiveTests.ResolveAsync(s, ct);
+        await AssertEveryFormAsync(s, resolved, ct);
+    }
 
+    /// <summary>
+    /// #11220: the live arms floor <c>first_execution_time</c> at the longest interval below an edge, not at the edge margin, and the
+    /// rows must not change. The seeds put an interval across each edge for lengths and offsets that do not line up with the day: a
+    /// 60-minute length whose boundaries sit at 30 and at 2 minutes past the hour (offsets that are not whole hours), and a 100-minute
+    /// length, which does not divide a day, so a different phase crosses each midnight. The 2-minute offset puts an interval whose last
+    /// execution is exactly at the edge, the farthest from its first, across both the window start (15:00) and midnight.
+    /// </summary>
+    [Theory]
+    [InlineData(30, 60, 30)]
+    [InlineData(15 * 60, 60, 2)]
+    [InlineData(15 * 60, 100, 17)]
+    public async Task EveryForm_ReturnsTheSameRowsAtTheLongestIntervalFloor_WhereIntervalsCrossAnEdge(int minutesIntoDay0, int intervalMinutes, int slotOffsetMinutes)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var s = await QueryStoreRegressionsRecentPartialDayLiveTests.SeedAsync(minutesIntoDay0, intervalMinutes, ct, slotOffsetMinutes: slotOffsetMinutes);
+        await SeedExtrasAsync(s, ct);
+        var resolved = await QueryStoreRegressionsRecentPartialDayLiveTests.ResolveAsync(s, ct);
+
+        /* The seed proves nothing unless an interval crosses an edge the statement reads at: the window start and a midnight of the baseline. */
+        var windowEdge = await CrossingAsync(s, s.Start, ct);
+        var midnightEdge = await CrossingAsync(s, s.PartialDay, ct);
+        Assert.True(windowEdge + midnightEdge > 0, "no interval crosses the window start or the partial day's midnight: the seed proves nothing");
+        await AssertEveryFormAsync(s, resolved, ct);
+    }
+
+    /// <summary>The seeded intervals whose first execution is before <paramref name="edge"/> and whose last is at or after it.</summary>
+    private static async Task<long> CrossingAsync(QueryStoreRegressionsRecentPartialDayLiveTests.Store s, DateTime edge, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            $"SELECT count(*) FROM collect.query_store_interval_latest WHERE server_id = {ServerId} AND first_execution_time < $1 AND last_execution_time >= $1", s.Connection);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = edge });
+        return Convert.ToInt64(await command.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// #11220: the floor is the tightest one that loses no row, and the differential sees a floor that is too tight. The seed's interval
+    /// of 60 minutes with boundaries at 2 minutes past the hour has a first execution one minute into its slot and a last two minutes before
+    /// its end, so it holds both 57 minutes apart and its last execution lands exactly on the window start and on a midnight. A floor of
+    /// 57 minutes reads it, and a floor of 56 drops it from the baseline or the recent side, so the rows differ from the old statement's.
+    /// </summary>
+    [Fact]
+    public async Task ATooNarrowFloor_DropsTheRowOfAnIntervalThatEndsAtTheEdge()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var s = await QueryStoreRegressionsRecentPartialDayLiveTests.SeedAsync(15 * 60, 60, ct, slotOffsetMinutes: 2);
+        await SeedExtrasAsync(s, ct);
+        var resolved = await QueryStoreRegressionsRecentPartialDayLiveTests.ResolveAsync(s, ct);
+        foreach (var (name, plan) in Forms(s, resolved))
+        {
+            var (oldSql, bindOld) = Statement(s, plan, old: true, 5000);
+            var (exactSql, bindExact) = Statement(s, plan, old: false, 5000, TimeSpan.FromMinutes(57));
+            Assert.True(await StoreQueryDifferential.AssertSameRowsAsync(s.Connection, oldSql, bindOld, exactSql, bindExact, cancellationToken: ct) > 0, $"the {name} form returned no row");
+            var (tightSql, bindTight) = Statement(s, plan, old: false, 5000, TimeSpan.FromMinutes(56));
+            await Assert.ThrowsAnyAsync<Xunit.Sdk.XunitException>(
+                () => StoreQueryDifferential.AssertSameRowsAsync(s.Connection, oldSql, bindOld, tightSql, bindTight, cancellationToken: ct));
+        }
+    }
+
+    private static async Task AssertEveryFormAsync(
+        QueryStoreRegressionsRecentPartialDayLiveTests.Store s, QueryStoreRegressionBaseline.Plan resolved, CancellationToken ct)
+    {
         foreach (var (name, plan) in Forms(s, resolved))
         {
             foreach (var limit in new[] { 30, 5000 })
