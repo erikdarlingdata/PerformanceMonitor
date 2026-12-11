@@ -19,14 +19,37 @@ cat > "$work/bin/dotnet" <<'FAKE'
 [ "$1" = build ] && { echo "build $2" >> "$FAKE_LOG"; exit 0; }
 suite=darling; case "$*" in *Lite.Tests*) suite=lite;; esac
 while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done; shift
-echo "$suite $*" >> "$FAKE_LOG"
+# #11349: a -class run is told where to write the runner's XML (-result-xml <file>); the pair is left out of the logged
+# call, so the call checks stay about the classes, and is recorded in $FAKE_LOG.xml
+shown=(); xml=""; reqs=(); prev=""
+for a in "$@"; do
+  if [ "$prev" = -result-xml ]; then xml=$a; prev=$a; continue; fi
+  [ "$a" = -result-xml ] || shown+=("$a")
+  [ "$prev" = -class ] && reqs+=("$a")
+  prev=$a
+done
+echo "$suite ${shown[*]}" >> "$FAKE_LOG"
+if [ -n "$xml" ]; then
+  echo "$suite $xml" >> "$FAKE_LOG.xml"
+  # one test element per test of each requested class, like the real runner: FAKE_RESULTS holds "<suite> <class> <result> <count>"
+  # lines (no such line: the class ran no test); without FAKE_RESULTS every requested class runs one passing test
+  { echo '<assemblies><assembly name="Fake.Tests.dll">'
+    for c in "${reqs[@]}"; do
+      if [ -n "${FAKE_RESULTS:-}" ]; then
+        awk -v s="$suite" -v c="$c" '$1 == s && $2 == c { for (i = 0; i < $4; i++) printf "<test type=\"%s\" method=\"M%d\" result=\"%s\" />\n", c, i, $3 }' "$FAKE_RESULTS"
+      else
+        printf '<test type="%s" method="M0" result="Pass" />\n' "$c"
+      fi
+    done
+    echo '</assembly></assemblies>'; } > "$xml"
+fi
 case "$1" in
   -list) case "$*" in
            *"-trait Stage=Guard"*) g="FAKE_GUARD_LIST_${suite^^}"; [ -n "${!g:-}" ] && cat "${!g}";;
            *) if [ $suite = darling ]; then cat "$FAKE_LIST_DARLING"; else cat "$FAKE_LIST_LITE"; fi;;
          esac;;
   -trait) echo "  Fake.Tests  Total: ${FAKE_GUARD_TOTAL:-7}, Errors: 0, Failed: 0";;
-  -class) echo "  Fake.Tests  Total: ${FAKE_CLASS_TOTAL:-3}, Errors: 0, Failed: 0";;
+  -class) echo "  Fake.Tests  Total: ${FAKE_CLASS_TOTAL:-3}, Errors: 0, Failed: 0"; exit "${FAKE_CLASS_RC:-0}";;
 esac
 exit 0
 FAKE
@@ -54,7 +77,7 @@ run_gate() {
   printf '%s\n' "$2" > "$work/$name-list-darling.json"
   printf '%s\n' "$3" > "$work/$name-list-lite.json"
   shift 3
-  : > "$work/$name-calls.log"
+  : > "$work/$name-calls.log"; rm -f "$work/$name-calls.log.xml"
   out=$(cd "$repo" && PATH="$work/bin:$PATH" FAKE_LOG="$work/$name-calls.log" \
     FAKE_LIST_DARLING="$work/$name-list-darling.json" FAKE_LIST_LITE="$work/$name-list-lite.json" \
     PRE_PUSH_SELECTION="$work/$name-selection.json" PRE_PUSH_CACHE="$work/cache" bash .github/scripts/pre-push.sh "$@" 2>&1)
@@ -83,6 +106,49 @@ check green "exit 0 and GATE GREEN" $([ $rc -eq 0 ] && last | grep -q '^GATE GRE
 check green "darling batch is the two full names" $(grep -qxF 'darling -class Darling.Tests.AlphaTests -class Darling.Tests.Outer+NestedTests' "$calls"; echo $?)
 check green "lite batch is the full name" $(grep -qxF 'lite -class Lite.Tests.BetaTests' "$calls"; echo $?)
 check green "the helper class is counted as unlisted, not run" $(printf '%s\n' "$out" | grep -q '^unlisted: darling 1, lite 0 '; echo $?)
+
+# 2b. #11349: each batch is told to write the runner's XML, and a class that passed adds no line to standard output
+check green "every class batch got a -result-xml path (one darling, one lite)" $([ "$(grep -c . "$calls.xml" 2>/dev/null)" -eq 2 ]; echo $?)
+check green "a class that passed adds no class-counts line" $(! printf '%s\n' "$out" | grep -q '^  \[class-counts\]'; echo $?)
+cc=$(printf '%s\n' "$out" | sed -n 's/^class counts: \(.*\) ([0-9]* classes: .*/\1/p')
+check green "the gate names the per-class file" $([ -n "$cc" ] && [ -f "$cc" ]; echo $?)
+check green "the file holds each run class once with its counts" $([ "$(sort "$cc" | tr '\n' '|')" = 'Darling.Tests.AlphaTests passed=1 failed=0 skipped=0|Darling.Tests.Outer+NestedTests passed=1 failed=0 skipped=0|Lite.Tests.BetaTests passed=1 failed=0 skipped=0|' ]; echo $?)
+
+# 2c. #11349: counts per class. Alpha has 5 passed, 1 failed and 2 skipped tests, so the runner exits 1 as it does for a failed test.
+# The file holds each class's counts, standard output names the class with the failure, and the gate is RED by the exit code
+printf '%s\n' 'darling Darling.Tests.AlphaTests Pass 5' 'darling Darling.Tests.AlphaTests Fail 1' 'darling Darling.Tests.AlphaTests Skip 2' \
+  'darling Darling.Tests.Outer+NestedTests Pass 3' 'lite Lite.Tests.BetaTests Pass 2' > "$work/results-counts.txt"
+FAKE_RESULTS="$work/results-counts.txt" FAKE_CLASS_RC=1 run_gate counts "$sel_small" "$list_d" "$list_l" --skip-build
+cc=$(printf '%s\n' "$out" | sed -n 's/^class counts: \(.*\) ([0-9]* classes: .*/\1/p')
+check counts "the gate names the per-class file with the summed counts" $(printf '%s\n' "$out" | grep -qF '(3 classes: 10 passed, 1 failed, 2 skipped)'; echo $?)
+check counts "the file holds the right counts per class" $([ -f "$cc" ] && [ "$(sort "$cc" | tr '\n' '|')" = 'Darling.Tests.AlphaTests passed=5 failed=1 skipped=2|Darling.Tests.Outer+NestedTests passed=3 failed=0 skipped=0|Lite.Tests.BetaTests passed=2 failed=0 skipped=0|' ]; echo $?)
+check counts "the class with a failure has its own line" $(printf '%s\n' "$out" | grep -qxF '  [class-counts] FAILED: Darling.Tests.AlphaTests: 5 passed, 1 failed, 2 skipped'; echo $?)
+check counts "no line for a class that passed" $(! printf '%s\n' "$out" | grep '^  \[class-counts\]' | grep -qE 'Outer\+NestedTests|BetaTests'; echo $?)
+check counts "GATE RED (the runner's exit code)" $([ $rc -eq 1 ] && last | grep -q '^GATE RED: '; echo $?)
+
+# 2d. #11349: a class that ran no test at all (here the nested class) is named and turns the gate RED, though every batch's
+# own total is above 0 and the runner exits 0, as a batch with Total: 0 does (#5868)
+printf '%s\n' 'darling Darling.Tests.AlphaTests Pass 2' 'lite Lite.Tests.BetaTests Pass 1' > "$work/results-none.txt"
+FAKE_RESULTS="$work/results-none.txt" run_gate none "$sel_small" "$list_d" "$list_l" --skip-build
+cc=$(printf '%s\n' "$out" | sed -n 's/^class counts: \(.*\) ([0-9]* classes: .*/\1/p')
+check none "exit 1 and GATE RED" $([ $rc -eq 1 ] && last | grep -q '^GATE RED: '; echo $?)
+check none "the class that ran no test has its own line" $(printf '%s\n' "$out" | grep -qxF '  [class-counts] RAN NO TEST: Darling.Tests.Outer+NestedTests'; echo $?)
+check none "the RED line names the class count and the file" $(last | grep -qF "class-counts 1 selected class(es) ran no test (e.g. Darling.Tests.Outer+NestedTests; list in $cc)"; echo $?)
+check none "the file holds the class with zero counts" $([ -f "$cc" ] && grep -qxF 'Darling.Tests.Outer+NestedTests passed=0 failed=0 skipped=0' "$cc"; echo $?)
+check none "the class that ran tests has no line" $(! printf '%s\n' "$out" | grep '^  \[class-counts\]' | grep -q 'AlphaTests\|BetaTests'; echo $?)
+
+# 2e. #11349: a class whose tests were all skipped (a timing harness without its variable) is an info line, not RED
+printf '%s\n' 'darling Darling.Tests.AlphaTests Pass 2' 'darling Darling.Tests.Outer+NestedTests Skip 4' 'lite Lite.Tests.BetaTests Pass 1' > "$work/results-skip.txt"
+FAKE_RESULTS="$work/results-skip.txt" run_gate skipall "$sel_small" "$list_d" "$list_l" --skip-build
+cc=$(printf '%s\n' "$out" | sed -n 's/^class counts: \(.*\) ([0-9]* classes: .*/\1/p')
+check skipall "exit 0 and GATE GREEN" $([ $rc -eq 0 ] && last | grep -q '^GATE GREEN: '; echo $?)
+check skipall "the all-skipped class has an info line" $(printf '%s\n' "$out" | grep -qxF '  [class-counts] info, all skipped: Darling.Tests.Outer+NestedTests: 4 skipped'; echo $?)
+check skipall "the file holds its skipped count" $([ -f "$cc" ] && grep -qxF 'Darling.Tests.Outer+NestedTests passed=0 failed=0 skipped=4' "$cc"; echo $?)
+check skipall "no RAN NO TEST line" $(! printf '%s\n' "$out" | grep -q 'RAN NO TEST'; echo $?)
+
+# 2f. #11349: the dry run runs nothing, so it writes no result file and prints no class counts
+run_gate dryres "$sel_small" "$list_d" "$list_l" --skip-build --dry-run
+check dryres "the dry run prints no class counts and asks for no XML" $([ $rc -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'class counts' && [ ! -e "$calls.xml" ]; echo $?)
 
 # 3. a Guard stage that matches nothing is RED too
 FAKE_GUARD_TOTAL=0 run_gate guard0 "$sel_small" "$list_d" "$list_l" --skip-build
