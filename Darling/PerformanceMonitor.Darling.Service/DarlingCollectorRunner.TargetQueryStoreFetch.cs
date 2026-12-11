@@ -554,6 +554,7 @@ AND   collection_time >= $3", storeConnection))
                too slow to wait on (about 14 s cold on a large store), so this pass selects against whatever the trackers hold now and the seed lands when it finishes.
                The start never throws, so it cannot turn this pass into "fetch everything". */
             StartPersistentSeed(server.ServerId, context.CollectionTime);
+            await PersistentSeedTaskFor(server.ServerId)!;
 
             var (stored, _) = await ReadStoredHourRowsAsync(storeConnection, server.ServerId, databaseName, context.CollectionTime, rows, cancellationToken);
 
