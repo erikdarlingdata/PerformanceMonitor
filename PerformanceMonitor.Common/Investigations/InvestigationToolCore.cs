@@ -115,6 +115,10 @@ internal static class InvestigationToolCore
 
         if (root is null)
             return Invalid("agent_action", "must be a JSON object {request_id, claim_id, agent_id, reason, evidence}.");
+        /* #11338: a repeated key or a lone surrogate escape throws on the first read, so every property and string is read once
+           here and each read below sees an object that decodes. */
+        if (JsonParseError.UnreadableReason(root) is { } unreadable)
+            return Invalid("agent_action", $"not valid JSON: {unreadable}.");
 
         if (!Guid.TryParse(Text(root, "request_id"), out var requestId))
             return Invalid("request_id", "missing or not a request id.");
@@ -227,6 +231,11 @@ internal static class InvestigationToolCore
             root = null;
         }
 
+        /* #11338: evidence with a repeated key or a lone surrogate escape anywhere in it is ValidateEvidence's to refuse, as one that
+           is not a JSON array is: the walks below read every property and string, and would throw on it. */
+        if (root is not null && JsonParseError.UnreadableReason(root) is not null)
+            root = null;
+
         if (root is JsonArray items)
         {
             if (items.Count > MaxEvidenceItems)
@@ -335,6 +344,14 @@ internal static class InvestigationToolCore
             if (items[i] is not JsonObject item)
             {
                 missing.Add($"item {i} is not an object");
+                continue;
+            }
+
+            /* #11338: a repeated key or a lone surrogate escape anywhere in the item throws on the first read, in the checks below, in
+               CapProblems or when the item is stored. It is read here, once, and named as this item's problem. */
+            if (JsonParseError.UnreadableReason(item) is { } unreadable)
+            {
+                missing.Add($"item {i} is not valid JSON: {unreadable}");
                 continue;
             }
 
