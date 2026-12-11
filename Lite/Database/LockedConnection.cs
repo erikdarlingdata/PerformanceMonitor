@@ -37,6 +37,13 @@ public sealed class LockedConnection : IDisposable, IAsyncDisposable
     /// Creates a command on the underlying connection.
     /// This is the only method callers need — all 50 call sites use CreateCommand() exclusively.
     /// </summary>
+    /// <summary>
+    /// The wrapped connection, for a read that runs a transaction on it while this wrapper holds the lock (#11245: the regressions
+    /// read builds its <see cref="QueryStoreReducedSource"/> inside one). Commands the read's own statement runs still come from
+    /// <see cref="CreateCommand"/>.
+    /// </summary>
+    internal DuckDBConnection Connection => _connection;
+
     public DuckDBCommand CreateCommand()
     {
         _commandCreated?.Invoke();
