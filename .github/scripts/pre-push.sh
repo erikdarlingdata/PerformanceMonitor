@@ -39,11 +39,20 @@
 # (a map-select selection JSON used instead of the nightly map, for replays and the script's tests); PRE_PUSH_MAP (a test-map
 # file, test-map.json.gz, used instead of fetching one: for a box with no GitHub login, #11366); PRE_PUSH_CACHE
 # (test-map cache, default pre-push-cache in the repository's common .git directory, which every worktree shares and
-# git never commits).
+# git never commits); PRE_PUSH_STOP_SUBSET_CAP (the most classes per suite the stop subset runs, default 25, #11389).
 # Outcomes: GATE GREEN (exit 0). GATE RED (exit 1): a build, a run or a class listing failed, or a run reported
 # Total: 0 (it matched nothing, which the runner does not count as a failure). GATE STOP (exit 3): the selection is
 # the whole suite (over PRE_PUSH_MAX_CLASSES, or CI's map answers FULL), which the laptop never runs, or no test map could be
 # used for a diff of more than tests and documents (#11366); the Guard stage still ran, and a red in it wins over the stop.
+# A whole-suite STOP (over PRE_PUSH_MAX_CLASSES or FULL, not the no-map stop) still runs a capped subset of the most specific classes
+# before it stops (#11389): ci-select.py stop-subset gives, per suite and in this order, the classes of a changed test file, the
+# map's classes whose text patterns match a changed file (a class that names one exactly first, then a "tree" class that enumerates
+# only a folder holding one), the map's classes that cover a changed product file (a class whose name carries the distinctive words
+# of a changed file's name first, then the fewest covered files), then the classes that name a changed symbol (local-classes order). A class is taken once, at most
+# PRE_PUSH_STOP_SUBSET_CAP per suite (default 25, 0 turns the subset off), and Stage=Guard classes are left out (stage 2 ran them).
+# A failed class in the subset is a GATE RED. A green subset still ends in GATE STOP, after one line that names the subset size per
+# suite and the cap. Three classes CI ran first because the stop ran none: StorageCommandTimeoutTests and
+# RetentionCollectionYieldLiveTests (#11386), ComparisonWindowUtcTests (#11383).
 # A selected class that ran no test at all (0 passed, 0 failed, 0 skipped) is a GATE RED as well (#11349).
 # Each selected batch also writes the runner's XML results; after the batches the gate writes class-counts.txt in its log
 # folder (one line per class: full name, passed, failed, skipped), prints its path, one line per class with a failure, one per
@@ -368,6 +377,29 @@ if [ $nomap -eq 1 ] && [ $docs_only -eq 0 ]; then
   fi
 fi
 
+# #11389: a whole-suite STOP still runs the most specific classes it can, capped per suite: ci-select's stop-subset (a changed test
+# file's classes, the map's text-pattern classes, the map's classes that cover a changed product file, the symbol classes). It takes
+# the place of the whole-suite selection below, resolved against the build's own class listing like any selection. The no-map STOP
+# (nomap_stop, without a size or FULL stop) keeps running its symbol set as before.
+SUBCAP=${PRE_PUSH_STOP_SUBSET_CAP:-25}; subset_on=0; declare -A sub_n=([darling]=0 [lite]=0)
+if [ $stop -eq 1 ] && [ "$SUBCAP" -gt 0 ]; then
+  if timeout 300 python .github/scripts/ci-select.py stop-subset --base "$base" --cap "$SUBCAP" ${mapfile:+--map "$mapfile"} > "$SCRATCH/subset.tsv" 2> "$SCRATCH/subset.log"; then
+    subset_on=1
+    for suite in darling lite; do
+      awk -F'\t' -v s=$suite '$1 == s { sub(/\r$/, "", $2); print $2 }' "$SCRATCH/subset.tsv" | sort -u > "$SCRATCH/keys-$suite.txt"
+      if [ -s "$SCRATCH/listing-$suite.txt" ]; then
+        awk 'NR == FNR { want[$0] = 1; next } { k = $0; sub(/.*[.+\/]/, "", k); if (k in want) print }' "$SCRATCH/keys-$suite.txt" "$SCRATCH/listing-$suite.txt" | sort -u > "$SCRATCH/selected-$suite.txt"
+      else
+        cp "$SCRATCH/keys-$suite.txt" "$SCRATCH/selected-$suite.txt"
+      fi
+      sub_n[$suite]=$(wc -l < "$SCRATCH/selected-$suite.txt" | tr -d ' ')
+    done
+    grep -E '^stop-subset: (darling|lite) ' "$SCRATCH/subset.log" | cut -c1-200
+  else
+    echo "stop subset: ci-select stop-subset failed (log $SCRATCH/subset.log); the gate stops with the Guard stage only"
+  fi
+fi
+
 # batches cut by the length of their -class arguments, under the command-line limit (32,767 characters on Windows)
 for suite in darling lite; do
   rm -f "$SCRATCH"/batch-$suite-*.txt
@@ -473,14 +505,22 @@ if [ $DRY -eq 1 ]; then
   if [ $nomap_stop -eq 1 ]; then echo "$nomap_line (dry run, nothing built or run)"; exit 3; fi
   echo "GATE DRY-RUN: nothing built or run"; exit 0
 fi
-# a red Guard stage or listing already decides the gate, and a STOP runs no selected class at all
-if [ ${#red[@]} -eq 0 ] && [ $stop -eq 0 ]; then
+# a red Guard stage or listing already decides the gate; a STOP runs no selected class but its stop subset (#11389)
+if [ ${#red[@]} -eq 0 ] && { [ $stop -eq 0 ] || [ $subset_on -eq 1 ]; }; then
   run_batches darling "$DARLING"; run_batches lite "$LITE"
   [ ${#result_pairs[@]} -gt 0 ] && class_report
 fi
 
 if [ ${#red[@]} -gt 0 ]; then echo "GATE RED: ${red[*]}"; exit 1; fi
-if [ $stop -eq 1 ]; then echo "$stopline ($stop_why; no selected class ran; logs $SCRATCH)"; exit 3; fi
+if [ $stop -eq 1 ]; then
+  if [ $subset_on -eq 1 ]; then
+    echo "stop subset: darling ${sub_n[darling]}, lite ${sub_n[lite]} classes passed (cap $SUBCAP per suite, PRE_PUSH_STOP_SUBSET_CAP)"
+    echo "$stopline ($stop_why; only the stop subset ran; logs $SCRATCH)"
+  else
+    echo "$stopline ($stop_why; no selected class ran; logs $SCRATCH)"
+  fi
+  exit 3
+fi
 # #11366: after RED and the whole-suite STOP, so a red wins; the symbol set's classes above did run
 if [ $nomap_stop -eq 1 ]; then echo "$nomap_line"; exit 3; fi
 if [ $docs_only -eq 1 ]; then echo "GATE GREEN: documentation-only diff, no Guard stage, and ${sel_n[darling]}+${sel_n[lite]} classes that read a changed file as text in $nbatch batches passed (logs $SCRATCH)"; exit 0; fi
