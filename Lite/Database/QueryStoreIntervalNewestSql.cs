@@ -92,7 +92,7 @@ internal static class QueryStoreIntervalNewestSql
     internal static string AggregateSql(string source, bool allTypes = false)
     {
         var keys = string.Join(", ", KeyColumns);
-        var groupKeys = allTypes ? keys + ", execution_type_desc" : keys;
+        var groupKeys = keys;
         return string.Concat(
             "SELECT ", keys, ",\n",
             allTypes ? "    execution_type_desc,\n" : "    'Regular' AS execution_type_desc,\n",
