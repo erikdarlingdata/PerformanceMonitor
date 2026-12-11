@@ -317,7 +317,7 @@ FROM ({source}) s";
         var token = TestContext.Current.CancellationToken;
         var rounds = EnvInt("PM_QS_ROUNDS", 3);
         var report = new StringBuilder();
-        var serverManager = new ServerManager(_configDir);
+        var serverManager = new ServerManager(Path.Combine(Path.GetTempPath(), "LiteTestsCfg_" + Guid.NewGuid().ToString("N")[..8])) /* a kept store dir keeps its config, which already holds the server */;
         var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = ServerName, IsEnabled = true };
         serverManager.AddServer(server);
         var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
