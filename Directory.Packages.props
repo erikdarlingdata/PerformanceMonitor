@@ -8,10 +8,10 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
-    <PackageVersion Include="AWSSDK.PI" Version="4.1.0.3" />
-    <PackageVersion Include="AWSSDK.RDS" Version="4.1.3" />
-    <PackageVersion Include="AWSSDK.S3" Version="4.1.4" />
-    <PackageVersion Include="AWSSDK.SecurityToken" Version="4.1.2" />
+    <PackageVersion Include="AWSSDK.PI" Version="4.1.0.5" />
+    <PackageVersion Include="AWSSDK.RDS" Version="4.1.3.2" />
+    <PackageVersion Include="AWSSDK.S3" Version="4.1.4.2" />
+    <PackageVersion Include="AWSSDK.SecurityToken" Version="4.1.3.2" />
     <PackageVersion Include="BlackwellSystems.Gcf" Version="1.1.0" />
     <PackageVersion Include="Azure.Storage.Blobs" Version="12.30.2" />
     <PackageVersion Include="CredentialManagement" Version="1.0.2" />
@@ -19,16 +19,16 @@
     <PackageVersion Include="DuckDB.NET.Bindings.Full" Version="1.5.6.1" />
     <PackageVersion Include="DuckDB.NET.Data" Version="1.5.6.1" />
     <PackageVersion Include="Hardcodet.NotifyIcon.Wpf" Version="2.0.1" />
-    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="8.0.0" />
     <PackageVersion Include="Microsoft.Data.SqlClient.Extensions.Azure" Version="8.0.0" />
     <PackageVersion Include="Microsoft.Extensions.Configuration" Version="10.0.15" />
     <PackageVersion Include="Microsoft.Extensions.Configuration.Json" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting.Systemd" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.Logging" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.Systemd" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Logging" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="10.0.16" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" />
     <!-- #8784: parses Query Store statement text for the view usage read (PerformanceMonitor.Analysis). MIT. -->
     <PackageVersion Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.154.0" />
@@ -56,7 +56,7 @@
          Pinned the same way as Pkcs above: transitive pinning is off, so the direct reference in PlanAnalysis does the lifting.
          Drop it once SqlClient's own dependency on Microsoft.Bcl.Cryptography is 10.0.16 or later. -->
     <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
-    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.15" />
+    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
     <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="11.0.1" />
     <PackageVersion Include="Velopack" Version="1.2.161" />
     <!-- #6480: the Darling MSI (Darling/msi). The WixToolset.Sdk version is in the wixproj's Sdk attribute and moves with this one. The MSI stays on WiX 5 (2026-11-16, #8859), so Dependabot ignores WiX majors. -->
