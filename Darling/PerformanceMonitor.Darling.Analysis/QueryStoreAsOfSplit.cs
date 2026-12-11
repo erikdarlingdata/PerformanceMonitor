@@ -7,6 +7,7 @@
  */
 
 using System.Linq;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Analysis;
 
@@ -26,8 +27,8 @@ namespace PerformanceMonitor.Darling.Analysis;
 /// </summary>
 internal static class QueryStoreAsOfSplit
 {
-    /// <summary>The margin before the end that raw must hold a snapshot in, and that a probe reads back to: the skew margin plus a minute for the clock skew between collector and monitored server.</summary>
-    internal static string LowerBound(string end) => $"({end} - interval '{PgFactCollector.PlanRegressionSkewMarginDays} day' - interval '1 minute')";
+    /// <summary>The margin before the end that raw must hold a snapshot in, and that a probe reads back to: the skew margin plus <see cref="QueryStoreIntervalWide.AsOfProbeClockSlackSql"/> for the clock skew between collector and monitored server.</summary>
+    internal static string LowerBound(string end) => $"({end} - interval '{PgFactCollector.PlanRegressionSkewMarginDays} day' - {QueryStoreIntervalWide.AsOfProbeClockSlackSql})";
 
     /// <summary>True when raw holds any snapshot of the server in the margin before <paramref name="end"/>.</summary>
     internal static string ReachesTheEnd(string rawRelation, string server, string end) =>
@@ -57,7 +58,7 @@ internal static class QueryStoreAsOfSplit
 ),
 late AS MATERIALIZED
 (
-    -- #11347: the table rows stored after the end whose interval began by it, each with raw's newest snapshot of the same interval at or before the end.
+    -- #11347: the table rows stored after the end whose interval began by it (or within the probe's clock slack after it), each with raw's newest snapshot of the same interval at or before the end.
     SELECT
         {select}
     FROM
@@ -66,7 +67,7 @@ late AS MATERIALIZED
         FROM {tableRelation}
         WHERE server_id = {server}
         AND   collection_time > {end}
-        AND   first_execution_time <= {end}
+        AND   first_execution_time <= {end} + {QueryStoreIntervalWide.AsOfProbeClockSlackSql}
         AND   {tableFilter}
     ) AS t
     LEFT JOIN LATERAL
@@ -82,6 +83,7 @@ late AS MATERIALIZED
         AND   s.first_execution_time = t.first_execution_time{typeMatch}
         AND   s.collection_time <= {end}
         AND   s.collection_time >= {LowerBound(end)}
+        AND   s.collection_time >= t.first_execution_time - {QueryStoreIntervalWide.AsOfProbeClockSlackSql}
         AND   {probeFilter}
         ORDER BY s.collection_time DESC, s.execution_count DESC
         LIMIT 1
@@ -93,5 +95,5 @@ late AS MATERIALIZED
 
     /// <summary>The caveat read's second half: whether the table holds a row stored after the end that the late set would carry. Asked only where raw does not reach the end, where every such row stands.</summary>
     internal static string LateRowsExist(string tableRelation, string server, string end, string tableFilter) =>
-        $"SELECT EXISTS (SELECT 1 FROM {tableRelation} WHERE server_id = {server} AND collection_time > {end} AND first_execution_time <= {end} AND {tableFilter})";
+        $"SELECT EXISTS (SELECT 1 FROM {tableRelation} WHERE server_id = {server} AND collection_time > {end} AND first_execution_time <= {end} + {QueryStoreIntervalWide.AsOfProbeClockSlackSql} AND {tableFilter})";
 }
