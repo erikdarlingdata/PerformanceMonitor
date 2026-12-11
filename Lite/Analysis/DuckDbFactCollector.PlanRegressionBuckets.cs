@@ -110,6 +110,12 @@ public partial class DuckDbFactCollector
 
         /// <summary>The build in flight, or a completed task when none runs.</summary>
         internal volatile Task BuildTask = Task.CompletedTask;
+
+        /// <summary>
+        /// The exact edge counts (one for each window) the last read through the buckets priced its final read from; both -1 until a read
+        /// has counted. A test's account of what the kept buckets left the edge to read.
+        /// </summary>
+        internal long[] LastExactEdgeForTests = [-1, -1];
     }
 
     internal static class BucketCache
@@ -629,6 +635,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
 
             for (var wi = 0; wi < 2; wi++) exactEdge[wi] = await CountEdgeAsync(connection, wi);
             exactCounted = true;
+            lock (server) server.LastExactEdgeForTests = [exactEdge[0], exactEdge[1]];
             var exactTotal = exactEdge[0] + exactEdge[1];
             var priceMicros = Stopwatch.GetElapsedTime(holdStartedAt).TotalMicroseconds + exactTotal * MicrosPerInterval() + MergeRowsPriced() * MicrosPerInterval() * BucketMergeRowShare;
             if (priceMicros > LimitMicros())
