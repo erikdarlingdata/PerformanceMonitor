@@ -612,7 +612,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
                 {
                     DarlingHeadroomReader.TestOnlyBeforeOlderPlansRead.Value = seam;
                     var read = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
-                        postgres, BoxId, StartInsideAnHour, End, hashes, 30, coverage, ct, TimeSpan.FromSeconds(2));
+                        postgres, BoxId, StartInsideAnHour, End, hashes, 30, coverage, TimeSpan.FromSeconds(2), ct);
                     Assert.Single(read.Links["0xB2"]);
                     Assert.Equal("App", Assert.Single(read.Links["0x32"]).DatabaseName);
                     Assert.Empty(read.Links["0x31"]);

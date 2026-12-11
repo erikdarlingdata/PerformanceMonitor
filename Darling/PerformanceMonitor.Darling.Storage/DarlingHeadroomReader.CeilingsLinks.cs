@@ -405,17 +405,32 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
     /// </summary>
     public static Task<CeilingsMissingIndexRead> ReadCeilingsMissingIndexLinksAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyCollection<string> queryHashes,
-        int commandTimeoutSeconds, CancellationToken cancellationToken = default, TimeSpan? bound = null) =>
+        int commandTimeoutSeconds, TimeSpan? bound, CancellationToken cancellationToken = default) =>
         ReadCeilingsMissingIndexLinksAsync(
             postgres, serverId, start, end, queryHashes, commandTimeoutSeconds,
-            async (source, ct) => (await ComposeStoreAvailability.GetRollupsAsync(source, ct)).Coverage, cancellationToken, bound);
+            async (source, ct) => (await ComposeStoreAvailability.GetRollupsAsync(source, ct)).Coverage, bound, cancellationToken);
 
-    /// <summary><see cref="ReadCeilingsMissingIndexLinksAsync(NpgsqlDataSource, int, DateTime, DateTime, IReadOnlyCollection{string}, int, CancellationToken, TimeSpan?)"/>
-    /// with the plans read on the coverage <paramref name="coverageOf"/> answers (<see cref="ReadCeilingsNewestPlansAsync"/>).</summary>
+    /// <summary><see cref="ReadCeilingsMissingIndexLinksAsync(NpgsqlDataSource, int, DateTime, DateTime, IReadOnlyCollection{string}, int, TimeSpan?, CancellationToken)"/>
+    /// with no bound but <paramref name="cancellationToken"/>.</summary>
+    public static Task<CeilingsMissingIndexRead> ReadCeilingsMissingIndexLinksAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyCollection<string> queryHashes,
+        int commandTimeoutSeconds, CancellationToken cancellationToken = default) =>
+        ReadCeilingsMissingIndexLinksAsync(postgres, serverId, start, end, queryHashes, commandTimeoutSeconds, (TimeSpan?)null, cancellationToken);
+
+    /// <summary><see cref="ReadCeilingsMissingIndexLinksAsync(NpgsqlDataSource, int, DateTime, DateTime, IReadOnlyCollection{string}, int, TimeSpan?, CancellationToken)"/>
+    /// with no bound but <paramref name="cancellationToken"/>, on the coverage <paramref name="coverageOf"/> answers.</summary>
+    internal static Task<CeilingsMissingIndexRead> ReadCeilingsMissingIndexLinksAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyCollection<string> queryHashes,
+        int commandTimeoutSeconds, Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf,
+        CancellationToken cancellationToken = default) =>
+        ReadCeilingsMissingIndexLinksAsync(postgres, serverId, start, end, queryHashes, commandTimeoutSeconds, coverageOf, null, cancellationToken);
+
+    /// <summary><see cref="ReadCeilingsMissingIndexLinksAsync(NpgsqlDataSource, int, DateTime, DateTime, IReadOnlyCollection{string}, int, TimeSpan?, CancellationToken)"/>
+    /// with the plans read on the coverage <paramref name="coverageOf"/> answers (<see cref="ReadCeilingsNewestPlansAsync(NpgsqlDataSource, int, DateTime, DateTime, string[], int, Func{NpgsqlDataSource, CancellationToken, ValueTask{RollupCoverage}}, TimeSpan?, CancellationToken)"/>).</summary>
     internal static async Task<CeilingsMissingIndexRead> ReadCeilingsMissingIndexLinksAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyCollection<string> queryHashes,
         int commandTimeoutSeconds, Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf,
-        CancellationToken cancellationToken = default, TimeSpan? bound = null)
+        TimeSpan? bound, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         ArgumentNullException.ThrowIfNull(queryHashes);
@@ -429,7 +444,7 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
         }
 
         var (plans, _, notSearchedHashes) = await ReadCeilingsNewestPlansAsync(
-            postgres, serverId, start, end, hashes, commandTimeoutSeconds, coverageOf, cancellationToken, bound);
+            postgres, serverId, start, end, hashes, commandTimeoutSeconds, coverageOf, bound, cancellationToken);
         var notSearched = new HashSet<string>(notSearchedHashes, StringComparer.Ordinal);
 
         /* The parse runs after the reader closes, off the store, and the read's bound does not stop it (#11191). */
@@ -470,8 +485,7 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
     /// </summary>
     internal static async Task<CeilingsPlansRead> ReadCeilingsNewestPlansAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, string[] hashes, int commandTimeoutSeconds,
-        Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf, CancellationToken cancellationToken,
-        TimeSpan? bound = null)
+        Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf, TimeSpan? bound, CancellationToken cancellationToken)
     {
         var clock = Stopwatch.StartNew();
         using var boundSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -503,6 +517,13 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
             postgres, sql, serverId, start, end, hashes, commandTimeoutSeconds, (plan.From, plan.To, rollupLow), clock, cancellationToken, boundToken);
         return new(plans, plan.Relation, notSearched);
     }
+
+    /// <summary><see cref="ReadCeilingsNewestPlansAsync(NpgsqlDataSource, int, DateTime, DateTime, string[], int, Func{NpgsqlDataSource, CancellationToken, ValueTask{RollupCoverage}}, TimeSpan?, CancellationToken)"/>
+    /// with no bound but <paramref name="cancellationToken"/>.</summary>
+    internal static Task<CeilingsPlansRead> ReadCeilingsNewestPlansAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, string[] hashes, int commandTimeoutSeconds,
+        Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf, CancellationToken cancellationToken) =>
+        ReadCeilingsNewestPlansAsync(postgres, serverId, start, end, hashes, commandTimeoutSeconds, coverageOf, null, cancellationToken);
 
     /// <summary>Test seam (#11191): runs just before the older-plan statement is sent, with the token it reads under, so a test can count the
     /// sends, or fail or stall one. Null sends it with no hook.</summary>
@@ -641,7 +662,7 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
         return plans;
     }
 
-    /// <summary>The newest plans read (<see cref="ReadCeilingsNewestPlansAsync"/>): the plans, the hourly relation the read took (null for
+    /// <summary>The newest plans read (<c>ReadCeilingsNewestPlansAsync</c>): the plans, the hourly relation the read took (null for
     /// the raw read), and the hashes whose pairs the older-plan statement did not answer (#11191). Deconstructs as (plans, relation).</summary>
     internal readonly record struct CeilingsPlansRead(IReadOnlyList<CeilingsNewestPlan> Plans, string? Relation, IReadOnlyList<string> NotSearched)
     {

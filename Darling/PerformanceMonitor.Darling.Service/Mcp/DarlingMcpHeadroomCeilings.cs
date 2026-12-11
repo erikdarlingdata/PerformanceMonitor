@@ -327,7 +327,7 @@ internal static class DarlingMcpHeadroomCeilings
             /* The reader owns the bound: it abandons a statement still running at boundTime, and a stalled older-plan statement keeps the
                first statement's links (#11191). */
             return (await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
-                postgres, serverId, start, end, hashes, Math.Min(commandTimeoutSeconds, MissingIndexReadSeconds), token, boundTime), null);
+                postgres, serverId, start, end, hashes, Math.Min(commandTimeoutSeconds, MissingIndexReadSeconds), boundTime, token), null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
