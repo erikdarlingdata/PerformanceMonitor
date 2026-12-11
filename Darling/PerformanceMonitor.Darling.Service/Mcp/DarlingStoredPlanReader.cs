@@ -349,6 +349,11 @@ internal static class DarlingStoredPlanReader
     /// be null, which reads as "the plan has no parameter list". The interval pick keeps the read's own first/last execution bounds
     /// (<see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> before the start, <see cref="QueryStoreIntervalWide.FirstExecUpperSlackSql"/>
     /// after the end) so it stays on the table's first_execution_time index.
+    /// The inline text of the groups with no map row is ONE set-based read (#11220), not a subquery per group: a correlated
+    /// lookup walked every compressed chunk once per unmapped group and found nothing for most of them. The <c>inline_text</c> read joins
+    /// the unmapped groups to the window's snapshots on (database, query_id, plan_id), carries the same two <c>= ANY</c> filters as the
+    /// pick, and takes the newest snapshot holding text for each plan. An EXISTS gate on the unmapped groups means a page whose groups all
+    /// have a map row reads no snapshot. A mapped group's <c>inline_plan_text</c> stays NULL, as before.
     /// The interval pick is gated on an uncorrelated EXISTS (some wanted group has no raw row), so PostgreSQL evaluates it once as a
     /// one-time filter and the default path, where raw answers every group, never reads the interval table (#10861 item B).
     /// </para>
@@ -455,6 +460,37 @@ internal static class DarlingStoredPlanReader
             SELECT database_name, query_id, plan_id FROM picked_raw
             UNION ALL
             SELECT database_name, query_id, plan_id FROM picked_interval
+        ),
+        unmapped AS
+        (
+            SELECT p.database_name, p.query_id, p.plan_id
+            FROM picked AS p
+            WHERE NOT EXISTS
+                  (
+                      SELECT 1
+                      FROM collect.query_store_plan_map AS m2
+                      WHERE m2.server_id = $1
+                      AND   m2.database_name = p.database_name
+                      AND   m2.plan_id = p.plan_id
+                  )
+        ),
+        inline_text AS
+        (
+            SELECT DISTINCT ON (t.database_name, t.query_id, t.plan_id)
+                t.database_name, t.query_id, t.plan_id, t.query_plan_text
+            FROM query_store_stats AS t
+            JOIN unmapped AS u
+              ON  u.database_name = t.database_name
+              AND u.query_id = t.query_id
+              AND u.plan_id = t.plan_id
+            WHERE t.server_id = $1
+            AND   t.collection_time >= $4
+            AND   t.collection_time <= $5
+            AND   t.query_plan_text IS NOT NULL
+            AND   t.query_id = ANY($3::bigint[])
+            AND   t.database_name = ANY($2::text[])
+            AND   EXISTS (SELECT 1 FROM unmapped)
+            ORDER BY t.database_name, t.query_id, t.plan_id, t.collection_time DESC
         )
         SELECT
             p.database_name,
@@ -462,20 +498,7 @@ internal static class DarlingStoredPlanReader
             p.plan_id,
             d.query_plan_xml,
             d.query_plan_gz,
-            CASE WHEN m.plan_id IS NULL THEN
-            (
-                SELECT t.query_plan_text
-                FROM query_store_stats AS t
-                WHERE t.server_id = $1
-                AND   t.database_name = p.database_name
-                AND   t.query_id = p.query_id
-                AND   t.plan_id = p.plan_id
-                AND   t.collection_time >= $4
-                AND   t.collection_time <= $5
-                AND   t.query_plan_text IS NOT NULL
-                ORDER BY t.collection_time DESC
-                LIMIT 1
-            ) END AS inline_plan_text
+            it.query_plan_text AS inline_plan_text
         FROM picked AS p
         LEFT JOIN collect.query_store_plan_map AS m
           ON  m.server_id = $1
@@ -483,6 +506,10 @@ internal static class DarlingStoredPlanReader
           AND m.plan_id = p.plan_id
         LEFT JOIN query_plan_dim AS d
           ON d.digest = m.digest
+        LEFT JOIN inline_text AS it
+          ON  it.database_name = p.database_name
+          AND it.query_id = p.query_id
+          AND it.plan_id = p.plan_id
         """;
 
     /// <summary>

@@ -144,7 +144,30 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         ("dbC", 3, 321),    /* nothing in the slice, the plan is in the compressed history only */
         ("dbC", 4, 334),    /* a tie on last_execution_time between the slice and the older chunk: the higher plan_id (the slice's) wins */
         ("dbC", 5, 342),    /* the same tie with the higher plan_id in the older chunk */
+        /* #11220: the inline plan text. Mapped and unmapped groups, with and without text, so the batched text read must name each one. */
+        ("dbD", 1, 401),    /* mapped: the map's plan answers, and the inline text on its snapshot is ignored */
+        ("dbD", 2, 411),    /* unmapped, no snapshot holds text: the inline text is null */
+        ("dbD", 3, 421),    /* unmapped, text on two compressed snapshots and none on the newest: the newest snapshot holding text wins */
+        ("dbD", 4, 432),    /* unmapped without text, while the group's older plan 431 holds text: another plan's text must not leak in */
+        ("dbD", 5, 441),    /* unmapped, text on the uncompressed snapshot only */
+        ("dbE", 1, 501), ("dbE", 2, 502), ("dbE", 3, 503), ("dbE", 4, 504), ("dbE", 5, 505), ("dbE", 6, 506), ("dbE", 7, 507),
+                            /* unmapped without text in compressed history: the measured shape, where the per-group read found nothing for every group */
     ];
+
+    /// <summary>The inline text the pick must return for a plan: the planted text of the group's newest snapshot holding any, else empty.</summary>
+    private static string ExpectedText(long plan) => plan switch
+    {
+        42 or 401 or 411 or 432 => "",
+        421 => "new-421",
+        >= 501 and <= 507 => "",
+        _ => "plan-text-" + plan,
+    };
+
+    /// <summary>The plan XML the pick must return for a plan: only the mapped plan 401 has a dimension row.</summary>
+    private static string ExpectedXml(long plan) => plan == 401 ? Plan401Xml : "";
+
+    private const string Plan401Xml = "<ShowPlanXML id=\"401\"/>";
+    private const string DefaultText = "\0default";
 
     [Fact]
     public async Task TheShippedPick_IsTheOldPick_ForEveryGroup()
@@ -181,7 +204,7 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         var withFilters = await RunAsync(connection, FiltersOnlyRecentPlansSql, databases, queries, start, end, ct);
 
         var expected = Groups.Where(g => g.Plan is not null)
-            .Select(g => $"{g.Database}|{g.QueryId}|{g.Plan}|{(g.Plan == 42 ? "" : "plan-text-" + g.Plan)}")
+            .Select(g => $"{g.Database}|{g.QueryId}|{g.Plan}|{ExpectedText(g.Plan!.Value)}|{ExpectedXml(g.Plan.Value)}")
             .OrderBy(x => x, StringComparer.Ordinal).ToList();
         Assert.Equal(expected, before);
         Assert.Equal(before, withFilters);
@@ -237,7 +260,7 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         {
             while (await reader.ReadAsync(ct))
             {
-                rows.Add($"{reader.GetString(0)}|{reader.GetInt64(1)}|{reader.GetInt64(2)}|{(reader.IsDBNull(5) ? "" : reader.GetString(5))}");
+                rows.Add($"{reader.GetString(0)}|{reader.GetInt64(1)}|{reader.GetInt64(2)}|{(reader.IsDBNull(5) ? "" : reader.GetString(5))}|{(reader.IsDBNull(3) ? "" : reader.GetString(3))}");
             }
         }
 
@@ -265,8 +288,10 @@ public sealed class QueryStoreRecentPlansPickLiveTests
               VALUES (@a, 'recent-plans-a', 'recent-plans-a', TRUE, 16, @t, @t), (@b, 'recent-plans-b', 'recent-plans-b', TRUE, 16, @t, @t)",
             ("a", ServerId), ("b", OtherServerId), ("t", U(end)));
 
-        var raw = new List<(int Server, string Db, long Q, long? P, DateTime Collected, DateTime Last)>();
-        void Row(string db, long q, long? p, DateTime collected, DateTime last, int server = ServerId) => raw.Add((server, db, q, p, collected, last));
+        var raw = new List<(int Server, string Db, long Q, long? P, DateTime Collected, DateTime Last, string? Text)>();
+        /* The inline text defaults to 'plan-text-<plan_id>' (null for a NULL plan); pass null for a snapshot that carries none. */
+        void Row(string db, long q, long? p, DateTime collected, DateTime last, int server = ServerId, string? text = DefaultText)
+            => raw.Add((server, db, q, p, collected, last, text == DefaultText ? (p is null ? null : "plan-text-" + p) : text));
 
         Row("dbA", 1, 11, end.AddHours(-30), end.AddHours(-30));
         Row("dbA", 1, 12, end.AddHours(-2), end.AddHours(-2));
@@ -292,10 +317,25 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         Row("dbC", 5, 341, end.AddHours(-2), end.AddHours(-25.5));
         Row("dbC", 5, 342, end.AddHours(-25), end.AddHours(-25.5));
 
+        /* #11220: the inline text of groups with and without a map row. The older snapshots sit in compressed chunks. */
+        Row("dbD", 1, 401, end.AddHours(-3), end.AddHours(-3));
+        Row("dbD", 2, 411, end.AddHours(-3), end.AddHours(-3), text: null);
+        Row("dbD", 2, 411, end.AddHours(-70), end.AddHours(-70), text: null);
+        Row("dbD", 3, 421, end.AddHours(-100), end.AddHours(-100), text: "old-421");
+        Row("dbD", 3, 421, end.AddHours(-60), end.AddHours(-60), text: "new-421");
+        Row("dbD", 3, 421, end.AddHours(-3), end.AddHours(-3), text: null);
+        Row("dbD", 4, 431, end.AddHours(-50), end.AddHours(-50));
+        Row("dbD", 4, 432, end.AddHours(-2), end.AddHours(-2), text: null);
+        Row("dbD", 5, 441, end.AddHours(-1), end.AddHours(-1));
+        for (var q = 1; q <= 7; q++)
+        {
+            Row("dbE", q, 500 + q, end.AddHours(-80), end.AddHours(-80), text: null);
+        }
+
         await using (var insert = new NpgsqlCommand(
             @"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, query_hash, query_plan_hash, query_text, query_plan_text, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time)
-              SELECT 700000000 + t.n, t.at, t.s, 'recent-plans', t.db, t.q, t.p, '0xQ' || t.q, '0xP' || coalesce(t.p, 0), 'SELECT 1', CASE WHEN t.p IS NULL THEN NULL ELSE 'plan-text-' || t.p END, 10, 1000, 800, t.lt
-              FROM unnest($1::timestamp[], $2::int[], $3::text[], $4::bigint[], $5::bigint[], $6::timestamp[]) WITH ORDINALITY AS t(at, s, db, q, p, lt, n)", connection))
+              SELECT 700000000 + t.n, t.at, t.s, 'recent-plans', t.db, t.q, t.p, '0xQ' || t.q, '0xP' || coalesce(t.p, 0), 'SELECT 1', t.txt, 10, 1000, 800, t.lt
+              FROM unnest($1::timestamp[], $2::int[], $3::text[], $4::bigint[], $5::bigint[], $6::timestamp[], $7::text[]) WITH ORDINALITY AS t(at, s, db, q, p, lt, txt, n)", connection))
         {
             insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = raw.Select(r => U(r.Collected)).ToArray() });
             insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = raw.Select(r => r.Server).ToArray() });
@@ -303,7 +343,27 @@ public sealed class QueryStoreRecentPlansPickLiveTests
             insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = raw.Select(r => r.Q).ToArray() });
             insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = raw.Select(r => r.P).ToArray() });
             insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = raw.Select(r => U(r.Last)).ToArray() });
+            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = raw.Select(r => r.Text).ToArray() });
             await insert.ExecuteNonQueryAsync(ct);
+        }
+
+        /* The map and dimension rows of the mapped plan (dbD 1, plan 401) only: every other plan has no map row, the shape of an older store. */
+        var digest = PayloadDimensions.Digest(Plan401Xml);
+        await using (var dim = new NpgsqlCommand("INSERT INTO query_plan_dim (digest, query_plan_xml, last_seen) VALUES ($1, $2, $3)", connection))
+        {
+            dim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = digest });
+            dim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = Plan401Xml });
+            dim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = U(end) });
+            await dim.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var map = new NpgsqlCommand(
+            "INSERT INTO collect.query_store_plan_map (server_id, database_name, plan_id, digest, plan_hash, last_seen) VALUES ($1, 'dbD', 401, $2, '0x401', $3)", connection))
+        {
+            map.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
+            map.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = digest });
+            map.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = U(end) });
+            await map.ExecuteNonQueryAsync(ct);
         }
 
         /* The noise: other queries of the same server across the whole window, the rows the old statement read and threw away. */
