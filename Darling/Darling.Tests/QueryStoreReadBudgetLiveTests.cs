@@ -1124,20 +1124,25 @@ public sealed class QueryStoreReadBudgetLiveTests
         var now = WholeSecondNow();
         SeedPersistentPlan(rig, Alpha, 50);
         var target = new Target();
-        /* One interval for the three plans, so the top 2 of it are plans 1 and 2 (ties on executions break on the lower id) and plan 50 never ranks. */
-        target.Rows[Alpha] = new[] { 1L, 2L, 50L }.Select(id => { var row = Row(id, now.AddMinutes(-8)); row[53] = 7L; return row; }).ToList();
         target.FailPlanIds.Add(50);
 
         for (var pass = 0; pass < DarlingCollectorRunner.MaxFetchThrowAttempts; pass++)
         {
+            /* One interval for the three plans, so the top 2 of it are plans 1 and 2 (ties on executions break on the lower id) and plan 50 never ranks.
+               Each pass reads rows newer than the last, as a live Query Store does, so plan 50 is referenced again and offered to the fetch again. */
+            target.Rows[Alpha] = new[] { 1L, 2L, 50L }.Select(id => { var row = Row(id, now.AddMinutes(-14 + pass)); row[53] = 7L; return row; }).ToList();
             await PassAsync(rig, target, token, Alpha);
-            Assert.Equal([1L, 2L], rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
+            var owed = rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector);
+            Assert.True(owed.SequenceEqual([1L, 2L]), $"pass {pass}: carried [{string.Join(",", owed)}], asked [{string.Join(",", target.AskedPlanIds)}]");
         }
 
         Assert.Equal(DarlingCollectorRunner.MaxFetchThrowAttempts, target.AskedPlanIds.Count(static id => id == 50));
         Assert.DoesNotContain(rig.Log.Lines, static l => l.Level == LogLevel.Warning && l.Text.Contains("dropped", StringComparison.Ordinal));
         Assert.Single(rig.Log.Lines, static l => l.Level == LogLevel.Information && l.Text.Contains("persistent plan id", StringComparison.Ordinal));
 
+        /* Plan 50 is referenced again, and no longer admitted. */
+        var finalPass = DarlingCollectorRunner.MaxFetchThrowAttempts;
+        target.Rows[Alpha] = new[] { 1L, 2L, 50L }.Select(id => { var row = Row(id, now.AddMinutes(-14 + finalPass)); row[53] = 7L; return row; }).ToList();
         await PassAsync(rig, target, token, Alpha);
 
         Assert.Equal(DarlingCollectorRunner.MaxFetchThrowAttempts, target.AskedPlanIds.Count(static id => id == 50));
@@ -1163,15 +1168,10 @@ public sealed class QueryStoreReadBudgetLiveTests
         var target = new Target { HoldPlanUntilCut = true };
         target.Rows[Alpha] = [Row(1, now.AddMinutes(-8)), Row(50, now.AddMinutes(-8))];
 
-        await PassAsync(rig, target, token, Alpha);
+        var result = await PassAsync(rig, target, token, Alpha);
 
         Assert.Equal([1L, 50L], rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
-        await using var connection = new NpgsqlConnection(rig.Scratch.ConnectionString);
-        await connection.OpenAsync(token);
-        await using var command = new NpgsqlCommand(
-            "SELECT status || ':' || coalesce(plan_fetch_pending, -1)::text || ':' || coalesce(error_message, '') FROM collection_log WHERE server_id = @s AND collector_name = 'query_store' ORDER BY collection_time DESC, log_id DESC LIMIT 1", connection);
-        command.Parameters.AddWithValue("s", LiveServerId);
-        Assert.Equal("SUCCESS:2:", (string?)await command.ExecuteScalarAsync(token));
+        Assert.Equal(2, result.FetchPhases?.PlanPending?.Pending);
     }
 
     /// <summary>
