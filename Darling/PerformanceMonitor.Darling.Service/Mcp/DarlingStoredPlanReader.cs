@@ -311,6 +311,21 @@ internal static class DarlingStoredPlanReader
         """;
 
     /// <summary>
+    /// #11220: how far back from the window end the recent-plan pick looks first, as a Postgres interval literal. The newest chunks
+    /// are uncompressed (compression waits <c>TimescaleSupport.CompressAfterDays</c> plus the heavy-table offset), so a read of the last day
+    /// is answered from the index. A group whose plan the slice settles never makes the read touch a compressed chunk.
+    /// </summary>
+    public const string RecentSliceSql = "interval '24 hours'";
+
+    /// <summary>
+    /// #11220: how far a snapshot's <c>last_execution_time</c> may sit AFTER its <c>collection_time</c> (collector and monitored server
+    /// clocks differ by seconds, not hours). The slice settles a group only when its newest <c>last_execution_time</c> is at least this
+    /// far past the slice start, so no older snapshot (collected before the slice start) can carry a later one. A group the slice does
+    /// not settle is read again over the rest of the window, as before.
+    /// </summary>
+    public const string RecentSliceClockSlackSql = "interval '1 hour'";
+
+    /// <summary>
     /// #10842: the plan each of a page of (database, query_id) groups ran under LAST in the recent window, with its stored text, in ONE
     /// statement (get_query_store_regressions reads this for every row it returns, so a read per row would grow with the page). The
     /// recent plan of a group is the plan_id of its newest <c>last_execution_time</c> at or after the window start, among snapshots
@@ -319,13 +334,15 @@ internal static class DarlingStoredPlanReader
     /// map has no row for that plan_id. A group with no snapshot in the window has no row. $1 server_id, $2 database names (text[]),
     /// $3 query ids (bigint[], the same length, paired by position), $4 window start, $5 window end.
     /// <para>
-    /// The raw pick carries two filters the join to <c>wanted</c> already implies, <c>s.query_id = ANY($3)</c> and
-    /// <c>s.database_name = ANY($2)</c> (#11220). Without them the planner has no condition on the stats table but the server and the
-    /// window, so it reads every snapshot of the server in the window and only then joins to the few wanted groups. With them the
-    /// (server_id, database_name, query_id) index takes the pair as an index condition on an uncompressed chunk, and a compressed chunk
-    /// is filtered in one vectorized pass, so only the wanted groups' rows reach the join. A probe per wanted group (a LATERAL top-1)
-    /// reads fewer rows but walks and decompresses every compressed chunk once per group, which loses at the default page of 30 groups.
-    /// The filters drop no row the join would keep, so the pick is the same plan per group as before.
+    /// The raw pick reads in two steps (#11220). First the slice, the last <see cref="RecentSliceSql"/> of the window, where the chunks are
+    /// uncompressed and the (server_id, database_name, query_id) index takes the page's pairs as an index condition. A group whose newest
+    /// <c>last_execution_time</c> there is at least <see cref="RecentSliceClockSlackSql"/> past the slice start is settled: a snapshot collected
+    /// before the slice start cannot carry a later one. Only when a group is not settled does the second step read the rest of the window,
+    /// and then only for those groups, with the same two filters (<c>s.query_id = ANY($3)</c>, <c>s.database_name = ANY($2)</c>) the join
+    /// already implies, which a compressed chunk applies in one vectorized pass. Without the slice every page read every compressed batch of
+    /// the server in the window, cold from disk on a first run. A probe per wanted group (a LATERAL top-1) reads fewer rows but walks and
+    /// decompresses every compressed chunk once per group, which loses at the default page of 30 groups. The two steps return the plan the
+    /// single read returned: the same newest <c>last_execution_time</c>, the same higher plan_id on a tie.
     /// The raw snapshots answer first. A group with NO raw snapshot in the window (a regression read from the interval tables, for an
     /// <c>as_of</c> older than raw retention or a long window, names groups raw no longer holds) takes the same pick from
     /// <c>query_store_interval_wide</c>, as the regression read falls back to that tier (#10848 review). Without it both fields would
@@ -342,22 +359,61 @@ internal static class DarlingStoredPlanReader
             SELECT DISTINCT w.database_name, w.query_id
             FROM unnest($2::text[], $3::bigint[]) AS w(database_name, query_id)
         ),
-        picked_raw AS
+        slice_raw AS
         (
             SELECT DISTINCT ON (s.database_name, s.query_id)
-                s.database_name, s.query_id, s.plan_id
+                s.database_name, s.query_id, s.plan_id, s.last_execution_time
             FROM query_store_stats AS s
             JOIN wanted AS w
               ON  w.database_name = s.database_name
               AND w.query_id = s.query_id
             WHERE s.server_id = $1
             AND   s.collection_time >= $4
+            AND   s.collection_time >= $5::timestamp - {{RecentSliceSql}}
             AND   s.collection_time <= $5
             AND   s.last_execution_time >= $4
             AND   s.plan_id IS NOT NULL
             AND   s.query_id = ANY($3::bigint[])
             AND   s.database_name = ANY($2::text[])
             ORDER BY s.database_name, s.query_id, s.last_execution_time DESC, s.plan_id DESC
+        ),
+        open_groups AS
+        (
+            SELECT w.database_name, w.query_id
+            FROM wanted AS w
+            LEFT JOIN slice_raw AS r
+              ON  r.database_name = w.database_name
+              AND r.query_id = w.query_id
+            WHERE r.query_id IS NULL
+            OR    r.last_execution_time < $5::timestamp - {{RecentSliceSql}} + {{RecentSliceClockSlackSql}}
+        ),
+        older_raw AS
+        (
+            SELECT s.database_name, s.query_id, s.plan_id, s.last_execution_time
+            FROM query_store_stats AS s
+            JOIN open_groups AS o
+              ON  o.database_name = s.database_name
+              AND o.query_id = s.query_id
+            WHERE s.server_id = $1
+            AND   s.collection_time >= $4
+            AND   s.collection_time < $5::timestamp - {{RecentSliceSql}}
+            AND   s.last_execution_time >= $4
+            AND   s.plan_id IS NOT NULL
+            AND   s.query_id = ANY($3::bigint[])
+            AND   s.database_name = ANY($2::text[])
+            AND   EXISTS (SELECT 1 FROM open_groups)
+        ),
+        picked_raw AS
+        (
+            SELECT DISTINCT ON (c.database_name, c.query_id)
+                c.database_name, c.query_id, c.plan_id
+            FROM
+            (
+                SELECT database_name, query_id, plan_id, last_execution_time FROM slice_raw
+                UNION ALL
+                SELECT database_name, query_id, plan_id, last_execution_time FROM older_raw
+            ) AS c
+            ORDER BY c.database_name, c.query_id, c.last_execution_time DESC, c.plan_id DESC
         ),
         picked_interval AS
         (

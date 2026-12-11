@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.IO;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -139,6 +140,11 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         ("dbA", 6, null),   /* no snapshot at all */
         ("dbA", 7, null),   /* its only snapshot is collected after the window end */
         ("dbA", 8, null),   /* its only snapshot ran before the window start */
+        ("dbC", 1, 301),    /* #11220: the slice row is newest, but too close to the slice start to settle the group, so the older chunk is read too */
+        ("dbC", 2, 312),    /* the slice row re-reports an old interval (stale last_execution_time), so the older chunk's plan wins */
+        ("dbC", 3, 321),    /* nothing in the slice, the plan is in the compressed history only */
+        ("dbC", 4, 334),    /* a tie on last_execution_time between the slice and the older chunk: the higher plan_id (the slice's) wins */
+        ("dbC", 5, 342),    /* the same tie with the higher plan_id in the older chunk */
     ];
 
     [Fact]
@@ -166,17 +172,123 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         /* The service's own order: the tuning list creates idx_query_store_stats_server_db_query_plan_time, the index the pair filter reads. */
         await PgTableTuning.ApplyAsync(connection, null, ct);
         await SeedAsync(connection, start, end, ct);
+        await CompressOlderChunksAsync(connection, scratch.TimescaleEnabled, end, ct);
 
         var databases = Groups.Select(g => g.Database).Append("dbA").ToArray();
         var queries = Groups.Select(g => g.QueryId).Append(1L).ToArray();
 
         var shipped = await RunAsync(connection, DarlingStoredPlanReader.QueryStoreRecentPlansSql, databases, queries, start, end, ct);
         var before = await RunAsync(connection, OldRecentPlansSql, databases, queries, start, end, ct);
+        var withFilters = await RunAsync(connection, FiltersOnlyRecentPlansSql, databases, queries, start, end, ct);
 
         var expected = Groups.Where(g => g.Plan is not null)
             .Select(g => $"{g.Database}|{g.QueryId}|{g.Plan}|{(g.Plan == 42 ? "" : "plan-text-" + g.Plan)}")
             .OrderBy(x => x, StringComparer.Ordinal).ToList();
         Assert.Equal(expected, before);
+        Assert.Equal(before, withFilters);
+        Assert.Equal(before, shipped);
+    }
+
+    /// <summary>
+    /// #11220: the raw chunks older than the end's day compress, as the policy does a day and an hour after a chunk closes, so the older
+    /// step of the pick reads compressed batches. A store without TimescaleDB has no chunks to compress.
+    /// </summary>
+    private static async Task CompressOlderChunksAsync(NpgsqlConnection connection, bool timescale, DateTime end, CancellationToken ct)
+    {
+        if (!timescale)
+        {
+            return;
+        }
+
+        await using var compress = new NpgsqlCommand(
+            "SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('query_store_stats'::regclass, older_than => @cut) AS c", connection)
+        { CommandTimeout = 600 };
+        compress.Parameters.Add(new NpgsqlParameter { ParameterName = "cut", NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(end.Date, DateTimeKind.Unspecified) });
+        await compress.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>The statement as #11253 shipped it (the old one plus the two <c>= ANY</c> filters on the raw pick), the commit before the slice (#11220).</summary>
+    private static readonly string FiltersOnlyRecentPlansSql = OldRecentPlansSql.Replace(
+        "ORDER BY s.database_name, s.query_id, s.last_execution_time DESC, s.plan_id DESC",
+        "AND   s.query_id = ANY($3::bigint[]) AND s.database_name = ANY($2::text[]) ORDER BY s.database_name, s.query_id, s.last_execution_time DESC, s.plan_id DESC",
+        StringComparison.Ordinal);
+
+    /// <summary>
+    /// #11220 measurement, not a check: with DARLING_COLD_OUT naming a folder, seeds one busy server (1.3 million snapshots over 168 hours, the
+    /// older chunks compressed), writes one EXPLAIN (ANALYZE, BUFFERS) script per statement into the folder and leaves the database in place
+    /// (its name in db.txt) so the caller can restart the server and time each statement cold. Without the variable it does nothing.
+    /// </summary>
+    [Fact]
+    public async Task ColdReadMeasurement_SeedsABusyServerAndWritesTheScripts()
+    {
+        var outFolder = Environment.GetEnvironmentVariable("DARLING_COLD_OUT");
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(outFolder) || string.IsNullOrEmpty(baseConnectionString), "Measurement only: set DARLING_COLD_OUT and DARLING_TEST_PG.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
+        var end = LiveClock.AnchoredEnd();
+        var start = end.AddHours(-168);
+
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, null, ct);
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
+        {
+            await stop.ExecuteNonQueryAsync(ct);
+        }
+
+        await PgTableTuning.ApplyAsync(connection, null, ct);
+        await using (var server = new NpgsqlCommand(
+            @"INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
+              VALUES (@a, 'cold-a', 'cold-a', TRUE, 16, @t, @t)", connection))
+        {
+            server.Parameters.AddWithValue("a", ServerId);
+            server.Parameters.AddWithValue("t", DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+            await server.ExecuteNonQueryAsync(ct);
+        }
+
+        /* 10,000 groups, 2,000 of them snapshotted every 15 minutes (a rotating fifth), and the 30 groups of the page in every snapshot. */
+        await using (var bulk = new NpgsqlCommand(
+            @"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, query_hash, query_plan_hash, query_text, query_plan_text, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time)
+              SELECT 900000000 + k * 100000 + g, t.ts, @server, 'cold', 'bulk' || (g / 500), (g % 500) + 1, 600000 + g * 2 + CASE WHEN k > 600 THEN 1 ELSE 0 END,
+                     '0xQ' || g, '0xP' || g, repeat('SELECT /* bulk */ ', 12) || g, NULL, 10, 1000, 800, t.ts - interval '1 minute' * (g % 40)
+              FROM generate_series(0, 671) AS k
+              CROSS JOIN LATERAL (SELECT @s + interval '15 minutes' * k AS ts) AS t
+              CROSS JOIN generate_series(0, 9999) AS g
+              WHERE (g + k) % 5 = 0 OR g < 30", connection) { CommandTimeout = 1800 })
+        {
+            bulk.Parameters.AddWithValue("server", ServerId);
+            bulk.Parameters.AddWithValue("s", DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+            await bulk.ExecuteNonQueryAsync(ct);
+        }
+
+        await CompressOlderChunksAsync(connection, scratch.TimescaleEnabled, end, ct);
+        await using (var analyze = new NpgsqlCommand("ANALYZE query_store_stats", connection) { CommandTimeout = 600 })
+        {
+            await analyze.ExecuteNonQueryAsync(ct);
+        }
+
+        var pageDatabases = string.Join(",", Enumerable.Range(0, 30).Select(g => "bulk" + (g / 500)));
+        var pageQueries = string.Join(",", Enumerable.Range(0, 30).Select(g => (g % 500) + 1));
+        string Script(string sql) =>
+            "PREPARE p(int, text[], bigint[], timestamp, timestamp) AS\n" + sql + ";\n" +
+            $"EXPLAIN (ANALYZE, BUFFERS) EXECUTE p({ServerId}, '{{{pageDatabases}}}', '{{{pageQueries}}}', '{start:yyyy-MM-dd HH:mm:ss}', '{end:yyyy-MM-dd HH:mm:ss}');\n";
+
+        Directory.CreateDirectory(outFolder!);
+        await File.WriteAllTextAsync(Path.Combine(outFolder!, "before.sql"), Script(OldRecentPlansSql), ct);
+        await File.WriteAllTextAsync(Path.Combine(outFolder!, "filters.sql"), Script(FiltersOnlyRecentPlansSql), ct);
+        await File.WriteAllTextAsync(Path.Combine(outFolder!, "slice.sql"), Script(DarlingStoredPlanReader.QueryStoreRecentPlansSql), ct);
+        await File.WriteAllTextAsync(Path.Combine(outFolder!, "db.txt"), new NpgsqlConnectionStringBuilder(scratch.ConnectionString).Database ?? "", ct);
+
+        /* The old and the new statement agree on the busy page. */
+        var databases = Enumerable.Range(0, 30).Select(g => "bulk" + (g / 500)).ToArray();
+        var queries = Enumerable.Range(0, 30).Select(g => (long)((g % 500) + 1)).ToArray();
+        var shipped = await RunAsync(connection, DarlingStoredPlanReader.QueryStoreRecentPlansSql, databases, queries, start, end, ct);
+        var before = await RunAsync(connection, OldRecentPlansSql, databases, queries, start, end, ct);
+        Assert.Equal(30, before.Count);
         Assert.Equal(before, shipped);
     }
 
@@ -243,6 +355,17 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         Row("dbA", 7, 71, end.AddHours(1), end.AddHours(1));
         Row("dbA", 8, 81, end.AddHours(-9), start.AddHours(-9));
         Row("dbA", 1, 99, end.AddHours(-1), end.AddHours(-1), OtherServerId);
+
+        /* #11220: groups the 24 hour slice does not settle. The slice starts at end - 24 h and settles a group only past start + 1 h. */
+        Row("dbC", 1, 301, end.AddHours(-3), end.AddHours(-23.5));
+        Row("dbC", 1, 302, end.AddHours(-40), end.AddHours(-40));
+        Row("dbC", 2, 311, end.AddHours(-2), end.AddHours(-30));
+        Row("dbC", 2, 312, end.AddHours(-26), end.AddHours(-26));
+        Row("dbC", 3, 321, end.AddHours(-100), end.AddHours(-100));
+        Row("dbC", 4, 334, end.AddHours(-2), end.AddHours(-25.5));
+        Row("dbC", 4, 333, end.AddHours(-25), end.AddHours(-25.5));
+        Row("dbC", 5, 341, end.AddHours(-2), end.AddHours(-25.5));
+        Row("dbC", 5, 342, end.AddHours(-25), end.AddHours(-25.5));
 
         await using (var insert = new NpgsqlCommand(
             @"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, query_hash, query_plan_hash, query_text, query_plan_text, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time)
