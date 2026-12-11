@@ -180,7 +180,7 @@ public partial class LocalDataService
         var baseEmpty = (startTime - (dataStart > baselineStartTime ? dataStart : baselineStartTime)) > TimeSpan.Zero ? "FALSE" : "TRUE";
         var limit = "CAST($" + limitIndex + " AS INTEGER)";
 
-        command.CommandText = RegressionsSql(dbClause, baselineParamIndex, excludeClause, baseHours, recentHours, baseEmpty, limit);
+        command.CommandText = RegressionsSqlBuilder(dbClause, baselineParamIndex, excludeClause, baseHours, recentHours, baseEmpty, limit);
 
         command.CommandText = SwapArchiveView(command.CommandText, "query_store_stats", relation);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -264,6 +264,10 @@ public partial class LocalDataService
         }
     }
 
+    /// <summary>Test seam (#11245): the statement the read runs. The timing harness swaps in the statement it replaced to time the two
+    /// in one run, and puts this back. Nothing else sets it.</summary>
+    internal static Func<string, int, string, string, string, string, string, string> RegressionsSqlBuilder { get; set; } = RegressionsSql;
+
     /// <summary>
     /// #9362: the regressions statement. The page is a CTE, so the one statement also answers the coverage facts the empty
     /// answer needs (<c>has_baseline</c>, <c>has_recent</c>, folded from the same deduped set), and each page row carries
@@ -282,26 +286,45 @@ WITH latest AS (
        collection_time range, kept an interval that has a snapshot on each side of the window start as the latest of the
        baseline AND the latest of the recent window, counting its executions in both. The interval's latest snapshot is
        now assigned to one side by its last_execution_time, the line Darling's read splits on (#6750). */
+    /* #11245: one hash aggregate, not a ROW_NUMBER window. The window partitioned and sorted every snapshot of the span on seven
+       keys (the slowest operator of the statement over a month of archive); the aggregate keeps the same row per interval, the
+       newest by collection_time and then the larger execution_count (a NULL count loses, as it did ordering DESC NULLS LAST). */
     SELECT
-        collection_id,
-        collection_time,
         database_name,
         query_id,
         plan_id,
         execution_type_desc,
-        execution_count,
-        avg_duration_us,
-        avg_cpu_time_us,
-        last_execution_time,
-        ROW_NUMBER() OVER
-        (
-            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
-            ORDER BY collection_time DESC, execution_count DESC
-        ) AS rn
-    FROM v_query_store_stats
-    WHERE server_id = $1
-    AND   collection_time >= $" + baselineParamIndex + @"
-    AND   collection_time <= $3" + dbClause + @"
+        newest.collection_id AS collection_id,
+        newest.collection_time AS collection_time,
+        newest.execution_count AS execution_count,
+        newest.avg_duration_us AS avg_duration_us,
+        newest.avg_cpu_time_us AS avg_cpu_time_us,
+        newest.last_execution_time AS last_execution_time
+    FROM
+    (
+        SELECT
+            database_name,
+            query_id,
+            plan_id,
+            execution_type_desc,
+            arg_max
+            (
+                {
+                    'collection_id': collection_id,
+                    'collection_time': collection_time,
+                    'execution_count': execution_count,
+                    'avg_duration_us': avg_duration_us,
+                    'avg_cpu_time_us': avg_cpu_time_us,
+                    'last_execution_time': last_execution_time
+                },
+                (collection_time, COALESCE(execution_count, -1))
+            ) AS newest
+        FROM v_query_store_stats
+        WHERE server_id = $1
+        AND   collection_time >= $" + baselineParamIndex + @"
+        AND   collection_time <= $3" + dbClause + @"
+        GROUP BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+    ) AS g
 ),
 deduped_baseline AS (
     SELECT
@@ -311,11 +334,9 @@ deduped_baseline AS (
         execution_type_desc,
         execution_count,
         avg_duration_us,
-        avg_cpu_time_us,
-        rn
+        avg_cpu_time_us
     FROM latest
-    WHERE rn = 1
-    AND   last_execution_time >= $" + baselineParamIndex + @"
+    WHERE last_execution_time >= $" + baselineParamIndex + @"
     AND   last_execution_time < $2
 ),
 deduped_recent AS (
@@ -329,11 +350,9 @@ deduped_recent AS (
         execution_count,
         avg_duration_us,
         avg_cpu_time_us,
-        last_execution_time,
-        rn
+        last_execution_time
     FROM latest
-    WHERE rn = 1
-    AND   last_execution_time >= $2
+    WHERE last_execution_time >= $2
 ),
 baseline_performance AS (
     SELECT
@@ -352,7 +371,6 @@ baseline_performance AS (
         SUM(CAST(avg_cpu_time_us AS DOUBLE PRECISION) * execution_count) FILTER (WHERE execution_type_desc = 'Exception') AS exception_cpu_us,
         SUM(CAST(avg_duration_us AS DOUBLE PRECISION) * execution_count) FILTER (WHERE execution_type_desc = 'Exception') AS exception_dur_us
     FROM deduped_baseline
-    WHERE rn = 1
     GROUP BY database_name, query_id
 ),
 recent_performance AS (
@@ -373,7 +391,6 @@ recent_performance AS (
         SUM(CAST(avg_duration_us AS DOUBLE PRECISION) * execution_count) FILTER (WHERE execution_type_desc = 'Exception') AS exception_dur_us,
         COALESCE(MAX(last_execution_time) FILTER (WHERE execution_type_desc = 'Regular'), MAX(last_execution_time)) AS last_execution_time
     FROM deduped_recent
-    WHERE rn = 1
     GROUP BY database_name, query_id
 ),
 /* #5381: query_text is not carried through the windows above. The sample used to be MAX(query_text) over the
@@ -394,7 +411,6 @@ recent_winner AS (
             query_id,
             arg_max({'collection_id': collection_id, 'collection_time': collection_time}, (collection_time, collection_id)) AS newest
         FROM deduped_recent
-        WHERE rn = 1
         GROUP BY database_name, query_id
     ) x
 ),
@@ -577,7 +593,6 @@ coverage AS (
         COALESCE(BOOL_OR(last_execution_time >= $" + baselineParamIndex + @" AND last_execution_time < $2), FALSE) AS has_baseline,
         COALESCE(BOOL_OR(last_execution_time >= $2), FALSE) AS has_recent
     FROM latest
-    WHERE rn = 1
 )
 SELECT p.*, c.has_baseline, c.has_recent
 FROM coverage AS c

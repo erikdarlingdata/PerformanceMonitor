@@ -38,6 +38,7 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
 {
     private const string ServerName = "RegressionsArchiveSrv";
 
+    private readonly string? _keepDir;
     private readonly string _tempDir;
     private readonly string _archiveDir;
     private readonly string _configDir;
@@ -45,7 +46,10 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
 
     public QueryStoreRegressionsArchiveSizeTimingTests()
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), "LiteTests_" + Guid.NewGuid().ToString("N")[..8]);
+        /* PM_QS_DIR: a directory that keeps a seeded store between runs (the seed takes minutes at field size). It is seeded when it holds no
+           store and read as it is otherwise; it is never deleted. */
+        _keepDir = Environment.GetEnvironmentVariable("PM_QS_DIR");
+        _tempDir = !string.IsNullOrEmpty(_keepDir) ? _keepDir : Path.Combine(Path.GetTempPath(), "LiteTests_" + Guid.NewGuid().ToString("N")[..8]);
         _archiveDir = Path.Combine(_tempDir, "archive");
         _configDir = Path.Combine(_tempDir, "config");
         Directory.CreateDirectory(_archiveDir);
@@ -57,7 +61,7 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
         _duckDb?.Dispose();
         try
         {
-            if (Directory.Exists(_tempDir)) Directory.Delete(_tempDir, recursive: true);
+            if (string.IsNullOrEmpty(_keepDir) && Directory.Exists(_tempDir)) Directory.Delete(_tempDir, recursive: true);
         }
         catch
         {
@@ -74,7 +78,17 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
     /// emptied, so no day overwrites another. A few fresh rows stay in the store.</summary>
     private async Task SeedArchiveAsync(int serverId, int days, int rowsPerCollection, StringBuilder report)
     {
-        _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "test.duckdb"));
+        var storePath = Path.Combine(_tempDir, "test.duckdb");
+        if (!string.IsNullOrEmpty(_keepDir) && File.Exists(storePath))
+        {
+            _duckDb = new DuckDbInitializer(storePath);
+            await _duckDb.InitializeAsync();
+            await _duckDb.CreateArchiveViewsAsync();
+            report.AppendLine("seed: reused the kept store in " + _keepDir);
+            return;
+        }
+
+        _duckDb = new DuckDbInitializer(storePath);
         await _duckDb.InitializeFromTemplateAsync();
         var now = DateTime.UtcNow;
         var firstDay = now.Date.AddDays(-(days - 1));
@@ -253,6 +267,56 @@ FROM ({source}) s";
             report.AppendLine($"slowest operators of the statement ({operators.Count} in all): name, rows, seconds");
             foreach (var op in operators.OrderByDescending(o => o.Seconds).Take(15))
                 report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"  {op.Name} | {op.Rows} rows | {op.Seconds:F3} s"));
+        }
+
+        /* The old statement and the new one in this one run, alternating, so build-box noise lands on both: the tool at 168 hours with the
+           live fetch replaced by one that answers at once, and its phases. The statement the read runs is the replaced one (the 3.15.0 text)
+           or the shipped one. Every call must answer with the rows the first answer had. */
+        {
+            var oldTimes = new List<long>();
+            var newTimes = new List<long>();
+            var oldReads = new List<long>();
+            var newReads = new List<long>();
+            var oldPhases = new List<string>();
+            var newPhases = new List<string>();
+            var shipped = LocalDataService.RegressionsSqlBuilder;
+            try
+            {
+                for (var rep = 0; rep < EnvInt("PM_QS_ALT", 3); rep++)
+                {
+                    foreach (var useOld in new[] { true, false })
+                    {
+                        LocalDataService.RegressionsSqlBuilder = useOld ? QueryStoreRegressionsPre11245Sql.Build : shipped;
+                        foreach (var call in new[] { "first", "repeat" })
+                        {
+                            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                            var json = await McpQueryTools.GetQueryStoreRegressionsAsync(service, serverManager, ServerName, hoursBack, null, 30, false, null,
+                                McpDataDetail.Full, instant, TimeSpan.FromSeconds(3));
+                            (useOld ? oldTimes : newTimes).Add((long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                            Assert.Equal(readAnswers[0], Answer(json));
+
+                            var phases = new ReadPhaseSplit();
+                            var windowEnd = DateTime.UtcNow;
+                            var baselineStart = windowEnd.AddHours(-hoursBack).AddDays(-LocalDataService.BaselineLookbackDays);
+                            var floor = await service.GetQueryWindowFloorAsync(QueryWindowRelation.QueryStoreStats, serverId, baselineStart, windowEnd);
+                            var (rows, _, _) = await phases.TimeAsync("regressions read", () => service.GetQueryStoreRegressionsWithCoverageAsync(
+                                serverId, hoursBack, 31, null, asOfUtc: windowEnd, dataStartUtc: McpQueryTools.EffectiveWindowStart(floor, baselineStart)));
+                            (useOld ? oldReads : newReads).Add((long)phases.Total.TotalMilliseconds);
+                            Assert.Equal(readAnswers[0], AnswerOf(Math.Max(rows[0].TotalCount, rows.Count), rows.Take(30).Select(r => (r.DatabaseName, r.QueryId))));
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                LocalDataService.RegressionsSqlBuilder = shipped;
+            }
+
+            static string Spread(List<long> v) => string.Create(CultureInfo.InvariantCulture, $"median {v.OrderBy(x => x).ElementAt(v.Count / 2)} ms, range {v.Min()} to {v.Max()} ms, runs {string.Join("/", v)}");
+            report.AppendLine("OLD statement, tool call (no live fetch): " + Spread(oldTimes));
+            report.AppendLine("NEW statement, tool call (no live fetch): " + Spread(newTimes));
+            report.AppendLine("OLD statement, regressions read alone: " + Spread(oldReads));
+            report.AppendLine("NEW statement, regressions read alone: " + Spread(newReads));
         }
 
         var path = Environment.GetEnvironmentVariable("PM_TIMING_OUT");
