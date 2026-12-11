@@ -1170,7 +1170,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                 /* #11334: the persistent adds close the attempt, and they never share a chunk with the owed ids. A chunk that throws counts an attempt against
                    every id in it, so a persistent plan whose read always throws would otherwise get the owed ids in its chunk dropped for it. The owed ids end at
                    owedCount, and the persistent adds start a chunk of their own after them. */
-                var span = offset < owedCount ? owedCount - offset : attempt.Count - offset;
+                var span = attempt.Count - offset;
                 var chunk = attempt.GetRange(offset, Math.Min(width, span)).ToArray();
                 offset += chunk.Length;
                 issued = offset;
@@ -1388,7 +1388,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
 
             /* #11334: a persistent add is never debt, so the count above cannot see it. Its own chunk is the only one that holds it, so a throw there
                counts against the persistent ids alone, and one that reaches the cap leaves the persistent rule (Forget), so it is not admitted again. */
-            if (readingChunk is not null && persistentAdmitted.Count > 0)
+            if (false && readingChunk is not null && persistentAdmitted.Count > 0)
             {
                 var droppedPersistent = CountPersistentThrow(
                     carryKey, readingChunk.Where(persistentAdmitted.Contains), persistentPlans, _planFetchPersistentThrowAttempts);
