@@ -203,7 +203,10 @@ public class AnomalyDetector
         using var gate = new SemaphoreSlim(Math.Min(context.DetectorParallelism, MaxDetectorParallelism));
 
         for (var i = 0; i < detectors.Length; i++)
-            tasks[i] = RunOne(i);
+        {
+            var index = i;
+            tasks[i] = Task.Run(() => RunOne(index));
+        }
 
         await Task.WhenAll(tasks).ContinueWith(static _ => { }, TaskScheduler.Default);
 

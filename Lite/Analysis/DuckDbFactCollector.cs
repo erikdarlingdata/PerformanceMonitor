@@ -314,7 +314,10 @@ public partial class DuckDbFactCollector : IFactCollector
         using var gate = new SemaphoreSlim(Math.Min(context.FamilyParallelism, MaxFamilyParallelism));
 
         for (var i = 0; i < collectors.Length; i++)
-            tasks[i] = RunOne(i);
+        {
+            var index = i;
+            tasks[i] = Task.Run(() => RunOne(index));
+        }
 
         await Task.WhenAll(tasks).ContinueWith(static _ => { }, TaskScheduler.Default);
 
