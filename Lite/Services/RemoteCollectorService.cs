@@ -794,7 +794,7 @@ public partial class RemoteCollectorService
     /// the skipped-at-Debug handling of any other failure, and the test of this class fails first.
     /// </summary>
     internal static bool IsOtherWriteTransactionsActive(Exception ex) =>
-        ex is DuckDBException
+        false && ex is DuckDBException
         && ex.Message.Contains("other write transactions active", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>One hold of the checkpoint lock: take it within <paramref name="lockBudget"/>, run CHECKPOINT, release it.</summary>
