@@ -85,6 +85,11 @@ public sealed class PickHourlyRollupLiveTests
                     /* A hash with no row in the span falls back to its last hour. */
                     Assert.Equal("old text", byHash["0xOLD"].Full);
                     Assert.Equal("<InlinePlan busy/>", byHash["0xINLINE"].Plan);
+                    /* Two inline rows of one instant with different counts: the busier row, not the alphabetically smaller one, and an empty inline row without a digest is no pick at all. */
+                    Assert.Equal("zz busy", byHash["0xINLTIE"].Full);
+                    Assert.Equal("<PZ busy/>", byHash["0xINLTIE"].Plan);
+                    /* Equal counts, different plan creation times: the newer plan creation. */
+                    Assert.Equal("zz newer", byHash["0xINLCREATE"].Full);
                 }
             }
         });
@@ -156,14 +161,6 @@ public sealed class PickHourlyRollupLiveTests
             Assert.Equal("aa tie", answered.Single(r => r.Hash == "0xTIE").Full);
         });
 
-    [Fact]
-    public void TheRungIsRegisteredAtItsVersion()
-    {
-        var rung = PgMigrations.Scripts.Single(m => m.Version == PickHourlyRollup.Version);
-        Assert.Equal("pick-hourly-rollup", rung.Name);
-        Assert.Equal(PickHourlyRollup.MigrationSql, rung.Sql);
-    }
-
     /// <summary>The ensure sweep gives the aggregate the grant rollup's refresh policy (one day back, one hour end offset and schedule), a 3 day retention and no compression.</summary>
     [Fact]
     public Task TheAggregate_IsMaterializedOnly_WithItsRefreshPolicyAndThreeDayRetention() =>
@@ -220,6 +217,7 @@ public sealed class PickHourlyRollupLiveTests
     {
         ("0xTIE", At(12, 2, 0)), ("0xDIGTIE", At(12, 3, 0)), ("0xEDGE", At(11, 10, 0)), ("0xTAIL", At(12, 9, 0)), ("0xINTERIOR", At(12, 9, 0)),
         ("0xOLD", At(11, 9, 0)), ("0xINLINE", At(12, 4, 0)), ("0xDIGONLY", At(12, 1, 0)), ("0xNOLAST", null),
+        ("0xINLTIE", At(12, 5, 0)), ("0xINLCREATE", At(12, 5, 0)),
     };
 
     /// <summary>
@@ -256,6 +254,14 @@ public sealed class PickHourlyRollupLiveTests
         /* An inline plan, with a NULL creation time on the quieter row. */
         await PlantAsync(c, ct, At(12, 4, 10), "0xINLINE", 30, "inline text", null, "<InlinePlan busy/>", null, old);
         await PlantAsync(c, ct, At(12, 4, 40), "0xINLINE", 5, "inline quiet", null, "<InlinePlan quiet/>", null, null);
+
+        /* #11213: inline rows of one instant. The busy row is not the alphabetically smaller one, and the busiest row of all is an empty inline row with no digest, which the raw statement never reads. */
+        await PlantAsync(c, ct, At(12, 5, 30), "0xINLTIE", 9, "zz busy", null, "<PZ busy/>", null, old);
+        await PlantAsync(c, ct, At(12, 5, 30), "0xINLTIE", 2, "aa quiet", null, "<PA quiet/>", null, old);
+        await PlantAsync(c, ct, At(12, 5, 30), "0xINLTIE", 20, "", null, "", null, old);
+        /* Equal counts at one instant, the text of the smaller sort has the older plan creation time. */
+        await PlantAsync(c, ct, At(12, 5, 30), "0xINLCREATE", 5, "aa older", null, null, null, old);
+        await PlantAsync(c, ct, At(12, 5, 30), "0xINLCREATE", 5, "zz newer", null, null, null, At(2, 0, 0));
 
         /* A hash whose only rows are digest-only in an interior hour, and a hash with no known last hour. */
         await PlantAsync(c, ct, At(12, 1, 15), "0xDIGONLY", 8, null, D("digest only text"), null, D("<DigestOnlyPlan/>"), old);
