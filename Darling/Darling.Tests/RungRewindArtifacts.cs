@@ -1181,6 +1181,9 @@ CREATE OR REPLACE VIEW collect.v_query_snapshots AS SELECT * FROM collect.query_
         new(356, "hasPlanFetchPending", @"DROP VIEW IF EXISTS collect.v_collection_log;
 ALTER TABLE IF EXISTS collect.collection_log DROP COLUMN IF EXISTS plan_fetch_pending, DROP COLUMN IF EXISTS plan_fetch_pending_oldest_s, DROP COLUMN IF EXISTS plan_fetch_left_out;
 DO $$ BEGIN IF to_regclass('collect.collection_log') IS NOT NULL THEN CREATE OR REPLACE VIEW collect.v_collection_log AS SELECT * FROM collect.collection_log; END IF; END $$;"),
+        // V357 (#11213): the pick hourly rollup, a continuous aggregate, the probe's sentinel. The rewind drops it when it is one (a no-op without it), so a re-run of V357 builds it again.
+        new(357, "hasPickHourlyRollup",
+            @"DO $$ BEGIN IF to_regclass('timescaledb_information.continuous_aggregates') IS NOT NULL AND EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND view_name = 'query_stats_pick_hourly') THEN DROP MATERIALIZED VIEW collect.query_stats_pick_hourly; END IF; END $$;"),
     ];
 
     /// <summary>

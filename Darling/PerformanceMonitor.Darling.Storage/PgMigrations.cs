@@ -4292,6 +4292,9 @@ END $$;";
         /* V356 (#11334): the Query Store plan fetch's pending set on collect.collection_log (pending, the oldest one's age, the plans the fetch rule leaves out), nullable integers with no
            default and no backfill, then the passthrough view refresh. An older build never names the columns, so no rollback line. */
         new Migration(PlanFetchPending.Version, "plan-fetch-pending", PlanFetchPending.MigrationSql),
+        /* V357 (#11213): collect.query_stats_pick_hourly, a continuous aggregate over query_stats (each hash's best text pick and best plan pick per server and hour, as sortable strings), created
+           WITH NO DATA where query_stats is a hypertable and nothing elsewhere. The ensure sweep adds its refresh policy and retention. An older build never reads it, so no rollback line. */
+        new Migration(PickHourlyRollup.Version, "pick-hourly-rollup", PickHourlyRollup.MigrationSql),
     };
 
     /// <summary>

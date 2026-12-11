@@ -1643,6 +1643,16 @@ public sealed class TimescaleContinuousAggregateTests
                         continue;
                     }
 
+                    /* #11213: the pick hourly rollup is a leaf too. Its only consumer is the high-impact sample lookup, which reads the newest
+                       GrantSpanHours hours (the span start floors to its hour, so one head bucket more): the retention must outlive that span. */
+                    if (string.Equals(relation, PickHourlyRollup.View, StringComparison.Ordinal))
+                    {
+                        Assert.True(
+                            sourceHorizon > TimeSpan.FromHours(DarlingFinOpsHighImpactReader.GrantSpanHours) + TimescaleSupport.HourlyBucket,
+                            $"{relation} covers ITSELF; its consumer reads {DarlingFinOpsHighImpactReader.GrantSpanHours} hours (plus the head bucket), and it keeps {sourceHorizon.TotalDays}d.");
+                        continue;
+                    }
+
                     Assert.True(
                         sourceHorizon > TimeSpan.FromDays(BaselineMath.BaselineWindowDays),
                         $"{relation} covers ITSELF (the #1757 leaf rule), so its horizon has to exceed the " +
