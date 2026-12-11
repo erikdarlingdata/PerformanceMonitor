@@ -100,7 +100,7 @@ public sealed class SlackInteractionHandler : ISlackEventHandlers
     private readonly Func<string> _baseUrl;
 
     public SlackInteractionHandler(ISlackCardStore cards, ISlackPressCommands commands, ISlackCardApi api, ILogger logger, McpDataDetail dataDetail,
-        Func<string>? baseUrl = null, Func<DateTime>? utcNow = null)
+        Func<string>? baseUrl = null)
     {
         _cards = cards ?? throw new ArgumentNullException(nameof(cards));
         _commands = commands ?? throw new ArgumentNullException(nameof(commands));

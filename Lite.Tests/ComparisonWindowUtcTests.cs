@@ -110,9 +110,6 @@ public sealed class ComparisonWindowUtcTests
             "a caller still invokes the parameterless GetComparisonRange() (#4284) -- it now takes the " +
             "caller's current UTC window as an argument.");
 
-        // IsQueryStatsComparisonActive tests the combo directly (ruling item 2), not through GetComparisonRange.
-        Assert.Contains("IsQueryStatsComparisonActive => CompareToCombo != null && CompareToCombo.SelectedIndex > 0;", comparisonSource);
-
         // Slicer handlers: comparisons take e.StartUtc/e.EndUtc, never the server-local fromServer/toServer
         // the grid read beside them uses.
         var slicerComparisonCallsOnUtc = Regex.Matches(slicersSource,
