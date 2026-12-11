@@ -126,11 +126,11 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
     /// <summary>
     /// The seed's plans of one query differ by under 2x, so the plan-regression cost read finds no candidate in it. This adds one more
     /// archive file (a month part file, which the archive's views and the derived files take like any other) holding 60 queries of two
-    /// plans each: the cheap plan ran five days ago and the plan six times as costly in the last hours. A kept store keeps the file.
+    /// plans each: the cheap plan ran five days ago and the plan six times as costly in the last hours, 5,000 executions each, so the cost read's 10 CPU-second floor passes. A kept store keeps the file.
     /// </summary>
     private async Task EnsureCostRegressionFileAsync(int serverId, StringBuilder report)
     {
-        var file = Path.Combine(_archiveDir, DateTime.UtcNow.ToString("yyyyMM", CultureInfo.InvariantCulture) + "_query_store_stats_pt001.parquet").Replace('\\', '/');
+        var file = Path.Combine(_archiveDir, DateTime.UtcNow.ToString("yyyyMM", CultureInfo.InvariantCulture) + "_query_store_stats_pt002.parquet").Replace('\\', '/');
         if (File.Exists(file)) return;
         using (var readLock = _duckDb!.AcquireReadLock())
         using (var connection = _duckDb.CreateConnection())
@@ -144,7 +144,7 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
 SELECT CAST(9000000000000 AS BIGINT) + q * 100 + v * 10 + c, last_exec + to_minutes(1), {serverId}, '{ServerName}', 'Db0', 900001 + q, 900001 + q * 2 + v, 'Regular',
        date_trunc('hour', last_exec), last_exec, date_trunc('hour', last_exec) + INTERVAL 1 HOUR,
        CAST(epoch(date_trunc('hour', last_exec)) // 3600 AS BIGINT), 'SELECT 1 /* cost regression ' || q || ' */', '0xCQH' || q,
-       40, CASE WHEN v = 0 THEN 1000 ELSE 6000 END, 2000, 100, '0xCPLAN' || (q * 2 + v), false, 0
+       5000, CASE WHEN v = 0 THEN 1000 ELSE 6000 END, 2000, 100, '0xCPLAN' || (q * 2 + v), false, 0
 FROM (SELECT q, v, c, CASE WHEN v = 0 THEN TIMESTAMP '{now}' - INTERVAL 5 DAY + to_minutes(c) ELSE TIMESTAMP '{now}' - INTERVAL 3 HOUR - to_minutes(c) END AS last_exec
       FROM range(0, 60) AS qq(q) CROSS JOIN range(0, 2) AS vv(v) CROSS JOIN range(0, 4) AS cc(c)) s");
             await ExecuteAsync(connection, $"COPY (SELECT * FROM {LiteTextDimensions.HotSource("query_store_stats")} WHERE query_id > 900000) TO '{file}' ({ParquetCompaction.ArchiveCopyOptions})");
