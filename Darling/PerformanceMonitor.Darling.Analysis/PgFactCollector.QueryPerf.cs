@@ -1284,7 +1284,11 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
-            _logger?.LogWarning(ex, "[PgFactCollector] The late-snapshot caveat read for {Read} failed for server {ServerId}: no caveat is recorded and the fact stands", read, context.ServerId);
+            _logger?.LogWarning(ex, "[PgFactCollector] The late-snapshot caveat read for {Read} failed for server {ServerId}: the fact stands and a caveat says the check did not finish", read, context.ServerId);
+            // #11347: a failed check is otherwise indistinguishable from "nothing to caveat". Fixed text, never the exception's.
+            context.RecordCollectionCaveat(
+                CollectionFailure.FamilyOf(nameof(CollectPlanRegressionFactsAsync)), read,
+                "Whether some intervals were counted from a snapshot stored after the window's end could not be checked.");
         }
     }
 

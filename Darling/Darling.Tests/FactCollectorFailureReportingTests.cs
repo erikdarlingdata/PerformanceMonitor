@@ -59,9 +59,10 @@ public sealed class FactCollectorFailureReportingTests
 
     /* A swallowing catch reports through ReportCollectionFailure. The family deadline's catch in PgFactCollector.RunFamiliesAsync
        reports through RecordBudgetCut instead (#9879): a family the analysis time budget cuts is named in the reply's
-       families_left_out and adds no collection failure, so RecordBudgetCut is its report. */
+       families_left_out and adds no collection failure, so RecordBudgetCut is its report.
+       A caveat read's catch reports through the caveat channel, RecordCollectionCaveat (#11347). */
     private static readonly Regex s_reports = new(
-        @"(?:ReportCollectionFailure|RecordBudgetCut)\s*\(",
+        @"(?:ReportCollectionFailure|RecordBudgetCut|RecordCollectionCaveat)\s*\(",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     [Fact]
