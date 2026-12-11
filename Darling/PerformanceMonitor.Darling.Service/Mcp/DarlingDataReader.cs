@@ -5209,9 +5209,8 @@ ORDER BY collection_time DESC, log_id DESC
 LIMIT 1";
 
     /// <summary>
-    /// #6254: collector name to <c>read_source</c> for the collectors whose newest run has one. Empty when none does (every server with the
-    /// Query Store replica setting off), and then collection health is exactly what it was. A failed read is empty too, with a warning: the
-    /// health read answers without the extra field. A cancellation is not swallowed.
+    /// #11334: the newest Query Store run's plan fetch pending figures in the window. The same keyed walk as
+    /// <see cref="CollectionHealthReadSourceSql"/>, which stops at the first row.
     /// </summary>
     internal const string CollectionHealthPlanFetchPendingSql = @"
 SELECT plan_fetch_pending, plan_fetch_pending_oldest_s, plan_fetch_left_out
@@ -5288,6 +5287,11 @@ LIMIT 1";
         return root.ToJsonString(McpHelpers.JsonOptions);
     }
 
+    /// <summary>
+    /// #6254: collector name to <c>read_source</c> for the collectors whose newest run has one. Empty when none does (every server with the
+    /// Query Store replica setting off), and then collection health is exactly what it was. A failed read is empty too, with a warning: the
+    /// health read answers without the extra field. A cancellation is not swallowed.
+    /// </summary>
     internal static async Task<Dictionary<string, string>> ReadCollectionHealthReadSourcesAsync(
         NpgsqlDataSource postgres, int serverId, DateTime windowStartUtc, CancellationToken cancellationToken)
     {
