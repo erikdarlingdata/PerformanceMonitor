@@ -1159,7 +1159,7 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
                        pattern match is then the whole of what they list, and no span left tests every text it holds. */
                     digests = matched.ToArray();
                     nothingMatched = matched.Count == 0 && step == 0;
-                    rematchDue = false;
+                    rematchDue = matched.Count == 0 && step > 0;
                 }
             }
 
@@ -1837,7 +1837,7 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
             /* #11371: a source that ends on its budget answered with something left out for time, and it can do so inside the slow-read
                threshold, so its read is recorded whatever its length (ReadScope.NoteLeftOutForTime, #9879). The advice is read here, at the
                stop, because the plan-cache source's wording depends on whether its match read is still running now. */
-            //ReadScope.NoteLeftOutForTime();
+            ReadScope.NoteLeftOutForTime();
             var advice = stoppedAdvice();
             var count = rows.Count == 0 ? "none" : Math.Min(rows.Count, limit).ToString(CultureInfo.InvariantCulture);
             var head = $"Stopped after {Elapsed().TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)} s: the {budget.Milliseconds / 1000.0:0.#} s budget for this source ran out ";
