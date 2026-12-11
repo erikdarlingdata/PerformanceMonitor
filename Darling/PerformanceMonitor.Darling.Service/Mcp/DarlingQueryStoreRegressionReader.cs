@@ -429,19 +429,27 @@ internal static class DarlingQueryStoreRegressionReader
                run day's midnight, so that day's rows are not read only to be dropped. */
             plan = QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, edgeMargin);
 
-            /* #11340: counted before the read's own reader opens: one command at a time on the connection. The count carries the same
-               margin the read's asof_late carries (WithMeasuredMargin), the same probe bound (the margin, not the baseline start) and this snapshot, so a
-               shortened margin cannot make the read keep a table row the count drops. */
-            var afterEnd = wide.SplitAtEnd ? await CountAsOfAfterEndAsync(connection, transaction, serverId, endUtc, databases, edgeMargin, cancellationToken) : 0;
             await using (var workMem = new NpgsqlCommand(TableReadWorkMemSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
             {
                 await workMem.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            await using var command = new NpgsqlCommand(wideSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
-            AddParameters(command, serverId, startUtc, endUtc, databases, limit, spans.RegularStart, plan, spans.FailureStart);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            var rows = await ReadRowsAsync(reader, cancellationToken);
+            List<RegressionRow> rows;
+            int? countedAfterEnd;
+            await using (var command = new NpgsqlCommand(wideSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
+            {
+                AddParameters(command, serverId, startUtc, endUtc, databases, limit, spans.RegularStart, plan, spans.FailureStart);
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                /* #11340: an as-of read's statement carries the note's count as its last column, computed from the asof_late it already
+                   materialized (the margin, the probe bound and the snapshot are the read's own). It is no second statement. */
+                (rows, countedAfterEnd) = await ReadRowsAsync(reader, wide.SplitAtEnd ? QueryStoreRegressionBaseline.AsOfAfterEndOrdinal : -1, cancellationToken);
+            }
+
+            /* #11340: an answer with no rows carries no column to read the count from, and the note is still wanted there (an empty answer over
+               intervals that stand on a later table row is not a clean all-clear). Only that case runs the count as a statement of its own, the
+               one the read used to run every time. */
+            var afterEnd = countedAfterEnd
+                ?? (wide.SplitAtEnd ? await CountAsOfAfterEndAsync(connection, transaction, serverId, endUtc, databases, edgeMargin, cancellationToken) : 0);
             ReadScope.NoteSource(ReadScope.SourceIntervalTable);
             var clamp = DateTime.SpecifyKind(wide.ClampedStart, DateTimeKind.Unspecified);
             var belowRawFloor = spans.RegularStart < clamp || spans.FailureStart < clamp;
@@ -571,10 +579,22 @@ internal static class DarlingQueryStoreRegressionReader
 
     /// <summary>Reads the rows of either form of the read: both project the same <see cref="QueryStoreRegressionBaseline.SuffixSql"/>.</summary>
     internal static async Task<List<RegressionRow>> ReadRowsAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
+        => (await ReadRowsAsync(reader, afterEndOrdinal: -1, cancellationToken)).Rows;
+
+    /// <summary>#11340: <see cref="ReadRowsAsync(NpgsqlDataReader, CancellationToken)"/> that also takes the as-of count from
+    /// <paramref name="afterEndOrdinal"/> (every row carries the same value, so the first row's is read). -1 reads none. Null when
+    /// the answer has no rows, so the caller can tell "no count" from a count of 0.</summary>
+    private static async Task<(List<RegressionRow> Rows, int? AfterEnd)> ReadRowsAsync(NpgsqlDataReader reader, int afterEndOrdinal, CancellationToken cancellationToken)
     {
         var rows = new List<RegressionRow>();
+        int? afterEnd = null;
         while (await reader.ReadAsync(cancellationToken))
         {
+            if (afterEndOrdinal >= 0 && afterEnd is null)
+            {
+                afterEnd = reader.IsDBNull(afterEndOrdinal) ? 0 : Convert.ToInt32(reader.GetValue(afterEndOrdinal));
+            }
+
             rows.Add(new RegressionRow(
                 reader.IsDBNull(0) ? "" : reader.GetString(0),
                 reader.IsDBNull(1) ? 0 : reader.GetInt64(1),
@@ -600,7 +620,7 @@ internal static class DarlingQueryStoreRegressionReader
                 NullableDouble(reader, 30)));
         }
 
-        return rows;
+        return (rows, afterEnd);
     }
 
     /// <summary>

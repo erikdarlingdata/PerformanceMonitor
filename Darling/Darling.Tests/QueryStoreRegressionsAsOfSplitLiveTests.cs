@@ -291,6 +291,29 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
     }
 
     /// <summary>
+    /// The as-of count rides the read's own statement as a column on every row (#11340), so an answer with no rows has no column to read it
+    /// from. A row cap of zero gives that answer over the same store as the test above, and the count must still be the one the read gave
+    /// before the fold: the interval the read kept from a later table row.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerWithNoRows_StillCountsTheIntervalsServedFromALaterTableRow()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11340 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeedAsync(baseCs!, ct);
+
+        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(store.Connection,
+            "DELETE FROM collect.query_store_stats WHERE server_id = @server_id AND collection_time <= @cutoff", store.AsOf, ct);
+
+        var served = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
+            store.Postgres, ServerId, store.Start, store.AsOf, DatabaseFilter.One(Db), 0, store.BaselineStart, null, ct);
+        Assert.Equal(ReadScope.SourceIntervalTable, served.Source);
+        Assert.Empty(served.Rows);
+        Assert.Equal(1, served.AsOfAfterEnd);
+    }
+
+    /// <summary>
     /// The server reports 60 minute intervals, so the read measures an edge margin well under <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>
     /// and writes it into its statement, <c>asof_late</c> included. The collector was down from five hours before the end until after it:
     /// raw holds a snapshot inside the full 26 hours (hour 2 of the window) but none inside the measured margin before the end, and the
