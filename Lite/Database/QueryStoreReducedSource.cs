@@ -506,13 +506,15 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind == Kind.Regre
             if (_rawStraddling.Count > 0)
             {
                 /* The straddling keys come from the derived files of the straddling sources only: a key that straddles in another file
-                   has that file's raw rows read for it, and a key is exact in every file whose derived rows do not straddle. */
+                   has that file's raw rows read for it, and a key is exact in every file whose derived rows do not straddle. A derived
+                   file also holds Aborted and Exception rows (#11245), and only a Regular key's raw rows are worth the read, the same
+                   filter the straddle list and the bounds apply. */
                 for (var w = 0; w < windows.Count; w++)
                 {
                     var (start, end, _, fileRaw) = windows[w];
                     if (!fileRaw) continue;
                     branches.Add($@"SELECT {Columns} FROM {RawFiles(_rawStraddling)} AS q
-    SEMI JOIN (SELECT {Keys} FROM read_parquet({List(_derivedStraddling)}, union_by_name=true) WHERE server_id = $1 AND {Straddles(start, end)} /*DB*/) AS k
+    SEMI JOIN (SELECT {Keys} FROM read_parquet({List(_derivedStraddling)}, union_by_name=true) WHERE server_id = $1 AND {Regular} AND {Straddles(start, end)} /*DB*/) AS k
         ON {KeyJoin("q", "k")}
     WHERE q.server_id = $1 AND q.{Regular} AND q.collection_time BETWEEN {Literal(_fileLowestFirst[w]!.Value)} AND {Literal(_windows[w].End)}");
                 }
