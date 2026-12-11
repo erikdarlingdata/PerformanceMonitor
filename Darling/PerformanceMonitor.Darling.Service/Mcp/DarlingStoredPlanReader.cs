@@ -371,8 +371,13 @@ internal static class DarlingStoredPlanReader
     /// uncompressed and the (server_id, database_name, query_id) index takes the page's pairs as an index condition. A group whose newest
     /// <c>last_execution_time</c> there is at least <see cref="RecentSliceClockSlackSql"/> past the slice start is settled: a snapshot collected
     /// before the slice start cannot carry a later one. Only when a group is not settled does the second step read the rest of the window,
-    /// and then only for those groups, with the same two filters (<c>s.query_id = ANY($3)</c>, <c>s.database_name = ANY($2)</c>) the join
-    /// already implies, which a compressed chunk applies in one vectorized pass. Without the slice every page read every compressed batch of
+    /// and then only for those groups, with the same two filters the join already implies, which a compressed chunk applies in one
+    /// vectorized pass. The filters take the OPEN groups' arrays (<c>= ANY((SELECT array_agg(...) FROM open_groups)::bigint[])</c>), not the
+    /// page's: a compressed scan checks the query_id bloom filter of each batch against that array, and the page's 50 ids let most batches
+    /// through while the few open groups' ids drop most of them (a scalar subquery's value feeds the bloom check, the plan shows
+    /// <c>(InitPlan n).col1</c> as its argument, and it drops the same batches as the literal array). The cast is required: without it
+    /// <c>= ANY((SELECT ...))</c> parses as the subquery form and compares a bigint with a bigint[]. With no open group the array is NULL
+    /// and no row passes, as the EXISTS gate already says. Without the slice every page read every compressed batch of
     /// the server in the window, cold from disk on a first run. A probe per wanted group (a LATERAL top-1) reads fewer rows but walks and
     /// decompresses every compressed chunk once per group, which loses at the default page of 30 groups. The two steps return the plan the
     /// single read returned: the same newest <c>last_execution_time</c>, the same higher plan_id on a tie.
@@ -440,8 +445,8 @@ internal static class DarlingStoredPlanReader
             AND   s.collection_time < $5::timestamp - {{RecentSliceSql}}
             AND   s.last_execution_time >= $4
             AND   s.plan_id IS NOT NULL
-            AND   s.query_id = ANY($3::bigint[])
-            AND   s.database_name = ANY($2::text[])
+            AND   s.query_id = ANY((SELECT array_agg(o2.query_id) FROM open_groups AS o2)::bigint[])
+            AND   s.database_name = ANY((SELECT array_agg(o2.database_name) FROM open_groups AS o2)::text[])
             AND   EXISTS (SELECT 1 FROM open_groups)
         ),
         picked_raw AS
