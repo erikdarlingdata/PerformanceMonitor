@@ -239,7 +239,7 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
             /* The finished hook also runs for the collectors that run ahead of the others, which have no start hook. */
             CollectorFinishedForTests = (_, name) =>
             {
-                if (!startedCollectors.TryRemove(name, out _))
+                if (!startedCollectors.TryRemove(name, out var wasStarted))
                     return;
                 Interlocked.Decrement(ref running);
                 Interlocked.Decrement(ref collectorsRunning);
