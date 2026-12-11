@@ -1621,9 +1621,11 @@ HAVING bool_or(two_plans)";
            WriteHoldLines writes once the hold's read lock is let go, so the log sink never runs under the lock. The hold's statement time
            against the time the row price gives it, whatever factor the hold was priced with, goes to the store's price: a hold past its
            target times the tolerance (an overrun) that ran slower than its price raises the factor when the first hold before it overran
-           too, and any other first hold moves it back toward 1. A first hold with no room for any database (noRoom) reads the smallest
-           alone, so its time says nothing of the read's rows and it only ages the price. A later hold of the call is sized from the first
-           hold's measured rate and teaches the price nothing: the price counts first holds only. A hold takes at least one database, so a
+           too, and any other first hold priced from the list moves it back toward 1. A first hold sized from the read's stored fit is
+           planned longer than the price would plan it, so it only ages the price (#11314). A first hold with no room for any database
+           (noRoom) reads the smallest alone, so its time says nothing of the read's rows and it only ages the price. A later hold of the
+           call is sized from the first hold's measured rate and teaches the price nothing: the price counts only first holds priced from
+           the list. A hold takes at least one database, so a
            later hold whose largest database alone is past what that rate allows runs past its target, as the hold after a first hold
            with no room does. */
         void ReportHold(long rows, TimeSpan heldBefore, TimeSpan actual, double priceFactor, bool firstHold, bool noRoom)
