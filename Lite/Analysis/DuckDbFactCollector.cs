@@ -302,6 +302,14 @@ public partial class DuckDbFactCollector : IFactCollector
     /// serial pass's order. A collector reads the coverage and the latest-value bounds stamped before this runs and no state another of
     /// them writes. When one ends in an exception (the pass's own cancellation), the collectors before it keep their results and the
     /// first exception in collector order is thrown, as the serial pass would throw it.
+    ///
+    /// <para>When the context carries an <see cref="AnalysisContext.AnomalyReadBesideFamilies"/> and the coverage stamp found observed
+    /// time in the window, the anomaly read starts here too, ahead of the first collector, and holds one slot of the same gate. The
+    /// detector's other workers take slots from that gate behind the collectors already waiting (<c>AnomalyDetector</c>), so the
+    /// collectors and the detectors together never run more than <see cref="MaxFamilyParallelism"/> reads at once. The limit is 4 for
+    /// both, as Darling's is (#9879): the store's own readers share DuckDB's thread pool, so a higher figure queues behind it. This
+    /// method waits for the read to settle before it ends and leaves its facts and its failure with the pass, which awaits the read
+    /// where it ran the detector before. An unobserved window never starts it: the pass returns before the detector on one.</para>
     /// </summary>
     private async Task RunCollectorsBesideEachOtherAsync(
         AnalysisContext context, List<Fact> facts, CollectorPassTimer timer,
@@ -313,19 +321,28 @@ public partial class DuckDbFactCollector : IFactCollector
         var stopStarting = 0;
         using var gate = new SemaphoreSlim(Math.Min(context.FamilyParallelism, MaxFamilyParallelism));
 
+        var anomalyRead = StartAnomalyReadBeside(context, gate);
+
         for (var i = 0; i < collectors.Length; i++)
         {
             var index = i;
             tasks[i] = Task.Run(() => RunOne(index));
         }
 
-        await Task.WhenAll(tasks).ContinueWith(static _ => { }, TaskScheduler.Default);
+        /* The WhenAll task's own exception is looked at here: left alone it reaches the unobserved task handler at the next collection
+           and logs the fault a second time, after the pass has already thrown it. */
+        await Task.WhenAll(tasks).ContinueWith(static settled => { _ = settled.Exception; }, TaskScheduler.Default);
+
+        /* The read settles before this stage ends, so no detector is still reading when the pass ends on a collector's failure. Its own
+           failure stays in its task for the pass to rethrow, and is looked at here for the case the pass never awaits it. */
+        if (anomalyRead is not null)
+            await anomalyRead.ContinueWith(static settled => { _ = settled.Exception; }, TaskScheduler.Default);
 
         var firstFailed = Array.FindIndex(tasks, t => t.IsFaulted || t.IsCanceled);
         var merged = firstFailed < 0 ? collectors.Length : firstFailed;
         for (var i = 0; i < merged; i++)
         {
-            if (lists[i] is not { } own) continue; /* never started: a collector after a failed one */
+            if (lists[i] is not { } own) continue; /* a collector that never started once a collector failed (SemaphoreSlim gives no start order) */
             facts.AddRange(own);
             context.CollectionFailures.AddRange(failures[i]!);
         }
@@ -361,6 +378,33 @@ public partial class DuckDbFactCollector : IFactCollector
                 gate.Release();
             }
         }
+    }
+
+    /// <summary>
+    /// Starts the anomaly read of an on-demand pass beside the collectors (#11246), or returns null when the pass carries none or its
+    /// window was not observed. The caller takes one slot of <paramref name="gate"/> now, before any collector queues for one, and the read
+    /// gives it back when it ends. The read runs on a pool thread of its own, because DuckDB's async reads complete on the calling
+    /// thread and the store's read lock belongs to the thread that took it.
+    /// </summary>
+    private static Task<List<Fact>>? StartAnomalyReadBeside(AnalysisContext context, SemaphoreSlim gate)
+    {
+        if (context.ObservedDurationMs <= 0 || context.AnomalyReadBesideFamilies is not { } beside)
+            return null;
+
+        gate.Wait();
+        return beside.Run = Task.Run(async () =>
+        {
+            try
+            {
+                beside.FamilyGate = gate;
+                return await beside.Read(context);
+            }
+            finally
+            {
+                beside.FamilyGate = null;
+                gate.Release();
+            }
+        });
     }
 
     /// <summary>
