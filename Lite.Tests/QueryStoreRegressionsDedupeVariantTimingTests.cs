@@ -12,7 +12,13 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 [Collection("timing")]
-public sealed class QsExperimentScratch
+/// <summary>
+/// #11245: times the regressions statement beside variants of its newest-snapshot-per-interval step (the ROW_NUMBER window it has, an
+/// arg_max over a struct payload, and a materialized scan with an arg_max over the collection id joined back) over the store
+/// <c>PM_QS_DIR</c> keeps from <see cref="QueryStoreRegressionsArchiveSizeTimingTests"/>, four runs each, alternating, and says whether each
+/// variant returns the rows of the statement. Runs only when <c>PM_TIMING_HARNESS</c> is <c>1</c>; <c>PM_TIMING_OUT</c> is the report file.
+/// </summary>
+public sealed class QueryStoreRegressionsDedupeVariantTimingTests
 {
     private const string Key = "(epoch_us(collection_time)::HUGEINT * 4611686018427387904::HUGEINT + COALESCE(execution_count, -1) + 1)";
     private const string Keys = "database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role";
@@ -54,10 +60,10 @@ deduped_baseline AS (";
         var start = end.AddHours(-168);
         var baseline = start.AddDays(-7);
         var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(new Models.ServerConnection { ServerName = "RegressionsArchiveSrv" }));
-        var oldSql = QueryStoreRegressionsPre11245Sql.Build("", 4, "", "168", "168", "FALSE", "CAST($5 AS INTEGER)");
+        var oldSql = LocalDataService.RegressionsSql("", 4, "", "168", "168", "FALSE", "CAST($5 AS INTEGER)");
         var cut = oldSql.IndexOf("deduped_baseline AS (", StringComparison.Ordinal);
         var tail = oldSql[cut..];
-        var variants = new Dictionary<string, string> { ["old"] = oldSql, ["H1"] = H1 + tail["deduped_baseline AS (".Length..], ["H2"] = H2 + tail["deduped_baseline AS (".Length..] };
+        var variants = new Dictionary<string, string> { ["window"] = oldSql, ["arg_max_struct"] = H1 + tail["deduped_baseline AS (".Length..], ["materialized_id_join"] = H2 + tail["deduped_baseline AS (".Length..] };
         var times = variants.Keys.ToDictionary(k => k, _ => new List<long>());
         var shown = new Dictionary<string, string>();
         using var readLock = duckDb.AcquireReadLock();
@@ -79,7 +85,7 @@ deduped_baseline AS (";
             }
         var report = new System.Text.StringBuilder();
         foreach (var (name, t) in times)
-            report.AppendLine($"{name}: median {t.OrderBy(x => x).ElementAt(t.Count / 2)} range {t.Min()}-{t.Max()} runs {string.Join("/", t)} same-as-old {shown[name] == shown["old"]}");
+            report.AppendLine($"{name}: median {t.OrderBy(x => x).ElementAt(t.Count / 2)} range {t.Min()}-{t.Max()} runs {string.Join("/", t)} same-rows-as-window {shown[name] == shown["window"]}");
         File.WriteAllText(Environment.GetEnvironmentVariable("PM_TIMING_OUT")!, report.ToString());
     }
 }
