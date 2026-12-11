@@ -62,6 +62,12 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         => GetQueryStoreRegressions(
             postgres, server_name, hours_back, DatabaseFilter.One(database_name), limit, full_text, as_of, logger, cancellationToken);
 
+    /// <summary>#11340: the truncation_note sentence for the intervals an as_of read counted from a snapshot collected after as_of. The field
+    /// timer reads this text word for word, so the singular and the plural are fixed forms, not one with "(s)".</summary>
+    internal static string AsOfAfterEndNote(int count) => count == 1
+        ? "1 interval is counted from a snapshot collected after as_of, because the snapshot as of that time is no longer kept, so its figures can include runs after as_of."
+        : $"{count.ToString(System.Globalization.CultureInfo.InvariantCulture)} intervals are counted from a snapshot collected after as_of, because the snapshot as of that time is no longer kept, so their figures can include runs after as_of.";
+
     /// <summary>
     /// #5245: the get_query_store_regressions read over a LIST of databases. The MCP tool passes
     /// <see cref="DatabaseFilter.One"/> of its one <c>database_name</c>; a later lane wires the parameter to a list. Every
@@ -149,6 +155,14 @@ public sealed class DarlingMcpQueryStoreRegressionTools
                    each per-hour rate by the hours from this server's data start (the windows CTE's hours-held start), the instant
                    effective_start reports, so the note says so on either path. The row filters keep the requested start. */
                 tailFor: effectiveStart => QueryStoreRegressionRules.TailFor(effectiveStart, start));
+
+            /* #11340: an as_of read takes the interval table for intervals collected at or before the end and raw for the rest. An interval
+               collected after the end whose as-of snapshot raw no longer holds stands on its table row, so the note counts it. */
+            if (read.AsOfAfterEnd > 0)
+            {
+                var afterEndNote = AsOfAfterEndNote(read.AsOfAfterEnd);
+                notice = notice with { TruncationNote = string.IsNullOrEmpty(notice.TruncationNote) ? afterEndNote : notice.TruncationNote + " " + afterEndNote };
+            }
 
             if (rows.Count == 0)
                 /* #7167: the all-clear rung below is a true negative only while the server is being collected. */

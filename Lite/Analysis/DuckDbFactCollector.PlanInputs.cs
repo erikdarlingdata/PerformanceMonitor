@@ -43,8 +43,11 @@ public partial class DuckDbFactCollector
     /// <summary>A test seam: the time all of a pass's fetches may take together. The default is <see cref="PlanInputTotalTimeout"/> (#10592).</summary>
     internal TimeSpan PlanInputTotalTimeoutForTests { get; set; } = PlanInputTotalTimeout;
 
-    /// <summary>A plan check that takes longer than this logs one Information line with its split (#9195).</summary>
-    internal static readonly TimeSpan PlanInputSlowThreshold = TimeSpan.FromSeconds(1);
+    /// <summary>
+    /// A plan check that takes longer than this logs one Information line with its split (#9195). Every check logs the same split at
+    /// Debug (#11246), so a field log on a fast check still says where its time went.
+    /// </summary>
+    internal static readonly TimeSpan PlanInputSlowThreshold = TimeSpan.FromSeconds(2);
 
     /// <summary>One row of the detector's read: a query whose latest plan costs 2x or more of its best plan.</summary>
     internal sealed record PlanRegressionCandidate(
@@ -137,6 +140,14 @@ public partial class DuckDbFactCollector
         /// <summary>#9195: the longest fetch that returned a plan, in stopwatch ticks, and the longest plan fetched, in characters.</summary>
         public long SlowestPlanTicks;
         public int LargestPlanChars;
+
+        /* #11246: where the check's own time went, in stopwatch ticks, for the Debug line of every check and the Information line of a slow
+           one. A pair is judged one at a time, so these are the check's wall time: the wait for the pair's fetches (the source's read of the
+           monitored server and its statement filter), the plan hash read of both plans, and the compare of the two plans' compiled values. */
+        public int PairsJudged;
+        public long PairFetchWaitTicks;
+        public long HashCheckTicks;
+        public long CompareTicks;
     }
 
     /// <summary>
@@ -229,6 +240,18 @@ public partial class DuckDbFactCollector
     private static void ReportSlowPlanCheck(
         AnalysisContext context, int candidateCount, PlanFetchBudget budget, int[] causes, int unverified, TimeSpan elapsed)
     {
+        static long Ms(long ticks) => (long)Stopwatch.GetElapsedTime(0, ticks).TotalMilliseconds;
+
+        /* #11246: the check's split at Debug on every pass: the pairs' fetch wait, then the two reads of the fetched plans, so a field log
+           says whether the time is in the monitored server's answer or in the plan work. Counts and times only. */
+        var split = string.Create(CultureInfo.InvariantCulture,
+            $"{budget.PairsJudged} pairs judged: fetch wait {Ms(budget.PairFetchWaitTicks)} ms, plan hash read {Ms(budget.HashCheckTicks)} ms, compare {Ms(budget.CompareTicks)} ms");
+        /* A check with no candidates has no split to report, and it runs on every fact pass, so it logs no Debug line. */
+        if (candidateCount > 0)
+            AppLogger.Debug("DuckDbFactCollector",
+                string.Create(CultureInfo.InvariantCulture,
+                    $"Plan regression input check took {(long)elapsed.TotalMilliseconds} ms for {context.ServerName} (server {context.ServerId}): {candidateCount} candidates, {budget.Fetches} fetches, {split}"));
+
         if (elapsed <= PlanInputSlowThreshold) return;
 
         AppLogger.Info("DuckDbFactCollector",
@@ -241,7 +264,7 @@ public partial class DuckDbFactCollector
                 $"({causes[(int)PlanUnverifiedCause.Unreached]} unreached, {causes[(int)PlanUnverifiedCause.Skipped]} skipped, " +
                 $"{causes[(int)PlanUnverifiedCause.NoPlanToFetch]} without a plan to fetch, {causes[(int)PlanUnverifiedCause.FetchFailed]} fetch failed, " +
                 $"{causes[(int)PlanUnverifiedCause.Uncomparable]} uncomparable, {causes[(int)PlanUnverifiedCause.Withheld]} withheld by the filter, " +
-                $"{causes[(int)PlanUnverifiedCause.CompareThrew]} compare threw, {causes[(int)PlanUnverifiedCause.TextUnknown]} text unknown)"));
+                $"{causes[(int)PlanUnverifiedCause.CompareThrew]} compare threw, {causes[(int)PlanUnverifiedCause.TextUnknown]} text unknown), {split}"));
     }
 
     /// <summary>What the inputs check decided about one row: leave its query out, or keep it (checked or not) with its basis.</summary>
@@ -349,13 +372,19 @@ public partial class DuckDbFactCollector
            that brings no plan after the best fetch has started has spent the best plan's turn as well: that fetch was made, so
            it counts, and a pass or a call makes no more fetches than its budget or its allowance. */
         using var bestNotNeeded = new CancellationTokenSource();
+        var pairStarted = Stopwatch.GetTimestamp();
+        budget.PairsJudged++;
         var latestFetch = FetchPlanForInputsAsync(context, budget, databaseName, latestPlanId, overallToken, default);
         PlanFetch latest;
         PlanFetch best;
         if (latestFetch.IsCompleted || FetchesPlanPairsInTurnForTests)
         {
             latest = await latestFetch;
-            if (latest.Xml is null) return new PairJudgement(PlanInputOutcome.KeepUnverified, FetchCause(latest));
+            if (latest.Xml is null)
+            {
+                budget.PairFetchWaitTicks += Stopwatch.GetTimestamp() - pairStarted;
+                return new PairJudgement(PlanInputOutcome.KeepUnverified, FetchCause(latest));
+            }
 
             best = await FetchPlanForInputsAsync(context, budget, databaseName, bestPlanId, overallToken, default);
         }
@@ -366,11 +395,16 @@ public partial class DuckDbFactCollector
             await SettleAsync(latestWatched, bestFetch);
             /* Awaited latest first, so the pass's own cancellation leaves from the fetch it left from in turn. */
             latest = await latestWatched;
-            if (latest.Xml is null) return new PairJudgement(PlanInputOutcome.KeepUnverified, FetchCause(latest));
+            if (latest.Xml is null)
+            {
+                budget.PairFetchWaitTicks += Stopwatch.GetTimestamp() - pairStarted;
+                return new PairJudgement(PlanInputOutcome.KeepUnverified, FetchCause(latest));
+            }
 
             best = await bestFetch;
         }
 
+        budget.PairFetchWaitTicks += Stopwatch.GetTimestamp() - pairStarted;
         if (best.Xml is null) return new PairJudgement(PlanInputOutcome.KeepUnverified, FetchCause(best));
 
         try
@@ -378,10 +412,15 @@ public partial class DuckDbFactCollector
             /* #10260: a fetched plan whose own hash is not the hash the compare named is not that plan: the id was reused, or the plan moved on
                under its id. The pair is kept unverified, never judged on a plan it did not compare, as Darling's check does (Lite has no plan
                map, so the plan text's own hash alone decides). */
-            var judged = PlanInputComparison.IsComparedPlan(latest.Xml, null, pairKey.LatestHash)
-                && PlanInputComparison.IsComparedPlan(best.Xml, null, pairKey.BestHash)
+            var hashCheckStarted = Stopwatch.GetTimestamp();
+            var comparedPlans = PlanInputComparison.IsComparedPlan(latest.Xml, null, pairKey.LatestHash)
+                && PlanInputComparison.IsComparedPlan(best.Xml, null, pairKey.BestHash);
+            var compareStarted = Stopwatch.GetTimestamp();
+            budget.HashCheckTicks += compareStarted - hashCheckStarted;
+            var judged = comparedPlans
                 ? PlanInputComparison.JudgePlans(latest.Xml, best.Xml)
                 : PlanInputOutcome.KeepUnverified;
+            budget.CompareTicks += Stopwatch.GetTimestamp() - compareStarted;
             if (judged != PlanInputOutcome.KeepUnverified) return new PairJudgement(judged, PlanUnverifiedCause.None);
 
             if (CarriesWithheldText(latest.Xml) || CarriesWithheldText(best.Xml))
