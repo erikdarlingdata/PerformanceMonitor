@@ -40,13 +40,13 @@ public sealed class QueryStoreRegressionsPerArmStartLiveTests
 {
     private const int ServerId = QueryStoreIntervalWideBelowFloorLiveTests.ServerId;
     private const string Db = "qsArm";
-    private const string ServerName = "qsarm";
-    private const long CostQuery = 61;
+    internal const string ServerName = "qsarm";
+    internal const long CostQuery = 61;
     private const long TimeoutQuery = 62;
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private sealed class Rig : IAsyncDisposable
+    internal sealed class Rig : IAsyncDisposable
     {
         public required ScratchPostgres Scratch { get; init; }
         public required NpgsqlConnection Connection { get; init; }
@@ -73,7 +73,7 @@ public sealed class QueryStoreRegressionsPerArmStartLiveTests
     /// <paramref name="latestFloorAfterBaseline"/> also deletes latest's rows below 3 days after the baseline start, so latest's own
     /// floor sets the cost start.
     /// </summary>
-    private static async Task<Rig> StartAsync(CancellationToken ct, long recentCpuUs = 5_000, bool latestFloorAfterBaseline = false, bool timeouts = true)
+    internal static async Task<Rig> StartAsync(CancellationToken ct, long recentCpuUs = 5_000, bool latestFloorAfterBaseline = false, bool timeouts = true)
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #6750 live tests.");
