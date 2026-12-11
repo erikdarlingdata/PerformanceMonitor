@@ -652,49 +652,22 @@ public sealed class DarlingMcpHealthParserTools
     {
         try
         {
-            /* #11244: the store counts the events that are only counted and hands back the XML of the rest. An event in the one shape SQL Server
-               writes whose notification is not SHRINK is counted and dropped by the gate, so its notification is read in the store
-               (DarlingSystemHealthReader.BrokerEventsForCountingSql) and its XML never crosses into .NET. Every other event (a SHRINK, one in another
-               shape, one with no notification node) comes back and is shredded, so the rows, notification_counts and events_in_window are those of
-               shredding every event. The early returns are CollectAsync's own: an unknown server, then a window or limit refused. */
-            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
-            if (error != null) return error;
-
-            var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd) ?? McpHelpers.ValidateTop(limit);
-            if (validation != null) return validation;
-
-            var storeRead = System.Diagnostics.Stopwatch.StartNew();
-            var (stored, xmls) = await DarlingSystemHealthReader.ReadBrokerEventsForCountingAsync(
-                postgres, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, cancellationToken);
-            var storeReadMs = storeRead.ElapsedMilliseconds;
-            var lastCapturedAt = await DarlingSystemHealthReader.GetLastCaptureAsync(postgres, resolved.ServerId, cancellationToken);
-
-            /* #7466: every broker event the reply can show is kept so the reply counts them by notification value before the gate drops the STABLE
-               and GROW ones; the store's counts are added under the key CountBrokerNotifications gives the same value. */
-            var shredTime = System.Diagnostics.Stopwatch.StartNew();
+            /* #7466: every broker event of the window is kept so the reply can count them by notification value before the
+               gate drops the STABLE and GROW ones. */
             var all = new List<MemoryBrokerRecord>();
-            var rows = new List<MemoryBrokerRecord>();
+            /* #11244: a STABLE or GROW event is counted and dropped by the gate, so it is not shredded (ShredBrokerForCounting): the counts and the
+               SHRINK rows are those of shredding every event, and the shred was most of what a week's read cost. */
             var shredded = 0;
-            foreach (var xml in xmls)
-            {
-                var record = SystemHealthSignificance.ShredBrokerForCounting(xml, x => { shredded++; return SystemHealthParser.ParseMemoryBroker(x); });
-                if (record == null) continue;
-                all.Add(record);
-                if (SystemHealthSignificance.IsSignificant(record)) rows.Add(record);
-            }
-
+            var collected = System.Diagnostics.Stopwatch.StartNew();
+            var c = await CollectAsync(postgres, server_name, hours_back, limit, as_of,
+                SystemHealthParser.MemoryBrokerEvent,
+                xml => One(SystemHealthSignificance.ShredBrokerForCounting(xml, x => { shredded++; return SystemHealthParser.ParseMemoryBroker(x); })),
+                r => { all.Add(r); return SystemHealthSignificance.IsSignificant(r); }, cancellationToken);
+            if (c.EarlyReturn != null) return c.EarlyReturn;
+            logger?.LogInformation("get_health_parser_memory_broker server={Server} hours_back={HoursBack} read_and_shred_ms={Ms} rows_read={RowsRead} shredded={Shredded} rows_returned={RowsReturned}",
+                c.ServerName, hours_back, collected.ElapsedMilliseconds, c.RawEventCount, shredded, c.Rows.Count);
             var notificationCounts = SystemHealthSignificance.CountBrokerNotifications(all);
-            var rawEventCount = xmls.Count;
-            foreach (var (notification, events) in stored)
-            {
-                SystemHealthSignificance.AddBrokerNotificationCount(notificationCounts, notification, events);
-                rawEventCount += events;
-            }
-
-            logger?.LogInformation("get_health_parser_memory_broker server={Server} hours_back={HoursBack} store_read_ms={StoreReadMs} shred_ms={ShredMs} events_in_window={RowsRead} xml_returned={XmlReturned} shredded={Shredded} rows_returned={RowsReturned}",
-                resolved.ServerName, hours_back, storeReadMs, shredTime.ElapsedMilliseconds, rawEventCount, xmls.Count, shredded, rows.Count);
-            var c = new Collected<MemoryBrokerRecord>(null, resolved.ServerId, resolved.ServerName, resolved.DisplayName, rows, rawEventCount, lastCapturedAt, windowEnd,
-                NotificationCounts: notificationCounts, AsOfNamed: !string.IsNullOrWhiteSpace(as_of));
+            c = c with { NotificationCounts = notificationCounts };
             if (c.Rows.Count == 0)
                 return await EmptyAsync(postgres, c, hours_back, SystemHealthParser.MemoryBrokerEvent,
                     "none carried a SHRINK notification (STABLE and GROW broker adjustments are routine; notification_counts shows what the window held)", logger, cancellationToken);
