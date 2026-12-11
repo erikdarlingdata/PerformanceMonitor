@@ -152,7 +152,7 @@ FROM range(0, {collections}) AS cc(c) CROSS JOIN range(0, {plansPerCollection}) 
                          l.Contains("READ_PARQUET", StringComparison.Ordinal) || l.Contains("Filters", StringComparison.Ordinal)
                          || l.Contains("Files Read", StringComparison.Ordinal) || l.Contains("rows", StringComparison.Ordinal)
                          || l.Contains("SEQ_SCAN", StringComparison.Ordinal) || l.Contains("Total Time", StringComparison.Ordinal)))
-                report.AppendLine("    " + l);
+                report.AppendLine("    " + line);
         }
 
         var path = Environment.GetEnvironmentVariable("PM_PHASE_OUT");
