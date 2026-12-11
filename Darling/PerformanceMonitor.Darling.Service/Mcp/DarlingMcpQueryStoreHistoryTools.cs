@@ -207,17 +207,6 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         long PlanId, DateTime CollectionTime, long ExecutionCount, double? AvgDurationMs, double? AvgCpuMs,
         DateTime? FirstExecutionTime, DateTime? LastExecutionTime, bool IsForcedPlan, long? IntervalId = null, bool FromAfterEnd = false);
 
-    /// <summary>
-    /// #11340: the read's note when intervals stand on a table row collected after <c>as_of</c> (null for none). The raw tier no longer held
-    /// their snapshot as of that time, so the table's newest snapshot answers and its figures can include runs after the end.
-    /// </summary>
-    internal static string? AsOfAfterEndNote(int intervals) => intervals switch
-    {
-        <= 0 => null,
-        1 => "1 interval is counted from a snapshot collected after as_of, because the snapshot as of that time is no longer kept, so its figures can include runs after as_of.",
-        _ => $"{intervals} intervals are counted from a snapshot collected after as_of, because the snapshot as of that time is no longer kept, so their figures can include runs after as_of."
-    };
-
     /// <summary>The intervals of <paramref name="rows"/> that stand on a table row collected after the as-of end.</summary>
     internal static int CountAsOfAfterEnd(IEnumerable<HistoryRow> rows) =>
         rows.Where(r => r.FromAfterEnd).Select(r => r.IntervalId).Distinct().Count();
@@ -461,7 +450,9 @@ public sealed class DarlingMcpQueryStoreHistoryTools
             {
                 rows = served.Rows;
                 /* #11340: an as-of read that took the table through the end and raw after it counts the intervals standing on a later snapshot. */
-                asOfNote = AsOfAfterEndNote(CountAsOfAfterEnd(rows));
+                var afterEnd = CountAsOfAfterEnd(rows);
+                /* The regressions read's own wording (singular and plural), so the two reads say it one way. */
+                asOfNote = afterEnd > 0 ? DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(afterEnd) : null;
             }
             else
             {
