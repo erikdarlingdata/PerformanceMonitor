@@ -43,6 +43,10 @@
 # folder (one line per class: full name, passed, failed, skipped), prints its path, one line per class with a failure, one per
 # class that ran no test and an info line per class whose tests were all skipped. A class that passed has no line, so nobody
 # reruns the classes one by one to show each ran (#11349).
+# PRE_PUSH_SHOW_CLASSES (an extended regex, unset by default) also prints, right after the summary line, every class-counts.txt
+# line whose class name matches it, as "  [class-counts] <line>", so a caller whose log folder is on another machine can show its
+# own classes were selected and ran. A regex that matches no line prints "  [class-counts] not selected: <regex>": information,
+# not a RED. With the variable unset the output is unchanged (#11349).
 # Live classes in the selection skip without a rig; the Skipped count is printed so you see it.
 set -uo pipefail
 DRY=0; BUILD=1; MAP=1; CAP=${PRE_PUSH_CAP:-250}; MAXC=${PRE_PUSH_MAX_CLASSES:-400}; BUDGET=${PRE_PUSH_ARG_BUDGET:-30000}
@@ -358,7 +362,7 @@ class_report() {
   local file="$SCRATCH/class-counts.txt" report
   # the path is printed from here: python on Windows would show its own spelling of $SCRATCH
   report=$(python -c '
-import sys, xml.etree.ElementTree as ET
+import os, re, sys, xml.etree.ElementTree as ET
 sys.stdout.reconfigure(newline="\n")
 out, none_out = sys.argv[1], sys.argv[2]
 pairs = list(zip(sys.argv[3::2], sys.argv[4::2]))
@@ -388,6 +392,18 @@ def show(label, rows, cap):
         print("  [class-counts] " + label + r)
     if len(rows) > cap:
         print("  [class-counts] ... %d more of: %s, see the file" % (len(rows) - cap, label.strip(": ")))
+show_re = os.environ.get("PRE_PUSH_SHOW_CLASSES")
+if show_re:
+    try:
+        hit = [n for n in sorted(counts) if re.search(show_re, n)]
+    except re.error as e:
+        print("  [class-counts] PRE_PUSH_SHOW_CLASSES is not a valid regex: %s" % e)
+        hit = None
+    if hit is not None:
+        for n in hit:
+            print("  [class-counts] %s passed=%d failed=%d skipped=%d" % ((n,) + tuple(counts[n])))
+        if not hit:
+            print("  [class-counts] not selected: " + show_re)
 show("FAILED: ", ["%s: %d passed, %d failed, %d skipped" % ((n,) + tuple(counts[n])) for n in sorted(counts) if counts[n][1] > 0], 25)
 show("RAN NO TEST: ", none, 25)
 # the live classes skip without a rig and are dozens of lines on a gate run with no SQL Server, so this kind prints five
