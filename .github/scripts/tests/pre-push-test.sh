@@ -289,6 +289,23 @@ check full "last line is the GATE STOP line naming CI's FULL answer" $(last | gr
 check full "no -class run" $(! grep -q -- '-class' "$calls"; echo $?)
 check full "the Guard stage still ran" $(grep -c -- '^[a-z]* -trait Stage=Guard' "$calls" | grep -qx 2; echo $?)
 
+# 4c. #11389: a whole-suite STOP still runs its stop subset. The branch edits one test class that holds a test; the 401-class selection
+# is a STOP, the subset is that class alone (the cap and the order are ci-select-stop-subset-test.py's), the stop line says so, and
+# a failing class of the subset is GATE RED while a passing one still ends in GATE STOP
+g checkout -q -b stop-subset origin/dev
+printf 'namespace Darling.Tests;\npublic class SubsetTests { [Fact] public void Runs() { } }\n' > "$repo/Darling/Darling.Tests/SubsetTests.cs"
+g add -A && g commit -qm subset
+list_sub="[$(printf '"Darling.Tests.%s",' $names | sed 's/,$//'), \"Darling.Tests.SubsetTests\"]"
+run_gate substop "$sel_big" "$list_sub" "$list_l" --skip-build
+check substop "exit 3: a green subset still ends in GATE STOP" $([ $rc -eq 3 ] && last | grep -qF "GATE STOP: selection is the whole suite (darling 401, lite 1)"; echo $?)
+check substop "only the subset's class ran, not the 401" $([ "$(grep -c '^darling -class ' "$calls")" -eq 1 ] && grep -qxF 'darling -class Darling.Tests.SubsetTests' "$calls"; echo $?)
+check substop "the line before the stop names the subset size per suite and the cap" $(printf '%s\n' "$out" | grep -qxF 'stop subset: darling 1, lite 0 classes passed (cap 60 per suite, PRE_PUSH_STOP_SUBSET_CAP)'; echo $?)
+FAKE_CLASS_RC=1 run_gate subred "$sel_big" "$list_sub" "$list_l" --skip-build
+check subred "a failed subset class is GATE RED" $([ $rc -eq 1 ] && last | grep -q '^GATE RED: '; echo $?)
+PRE_PUSH_STOP_SUBSET_CAP=0 run_gate suboff "$sel_big" "$list_sub" "$list_l" --skip-build
+check suboff "a cap of 0 is the old stop: no -class run" $([ $rc -eq 3 ] && ! grep -q -- '-class' "$calls"; echo $?)
+g checkout -q "$main_br"
+
 # 5. batches are cut by length: 401 classes under a 2000-character budget run in several batches, each under it
 FAKE_CLASS_TOTAL=3 PRE_PUSH_MAX_CLASSES=1000 PRE_PUSH_ARG_BUDGET=2000 run_gate chunks "$sel_big" "$list_big" "$list_l" --skip-build
 nb=$(grep -c '^darling -class ' "$calls")

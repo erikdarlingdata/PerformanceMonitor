@@ -3267,6 +3267,104 @@ def local_filter(root: str, base: str, map_path: "str | None" = None, cap: "int 
 
 
 # ---------------------------------------------------------------------------------------------------------
+# The pre-push gate's stop subset (#11389). When the gate's selection is the whole suite (over PRE_PUSH_MAX_CLASSES, or CI's
+# map answers FULL) it used to run only the Stage=Guard trait, so a class that reads or calls the changed files first failed in
+# CI: StorageCommandTimeoutTests and RetentionCollectionYieldLiveTests (#11386), ComparisonWindowUtcTests (#11383). The subset is
+# the most specific classes the gate can still run before it stops, capped per suite.
+# ---------------------------------------------------------------------------------------------------------
+
+STOP_SUBSET_CAP = 60
+STOP_SUBSET_REASONS = ("own file changed", "text pattern", "covers a changed file", "names a changed symbol")
+
+
+def _cover_rows(test_map: dict, changed: list[str], doc_patterns: "tuple[str, ...] | list[str]") -> "dict[str, list[tuple[int, str]]]":
+    """{suite: [(files the class covers, Class), ...]} of the map's classes that cover a changed product file (a file outside
+    the test projects and the documentation), fewest covered files first: a class that touches a few files is more likely to
+    be about the changed one than a census that touches thousands."""
+    universe, classes = test_map.get("files"), test_map.get("classes")
+    if not isinstance(universe, list) or not isinstance(classes, dict):
+        return {}
+    product = {f for f in changed if not _TEST_PROJECT_FILE.search(f) and not any(matches(p, f) for p in doc_patterns)}
+    out: dict[str, list[tuple[int, str]]] = {}
+    for suite, entries in classes.items():
+        for cls, e in (entries.items() if isinstance(entries, dict) else ()):
+            if not isinstance(e, dict):
+                continue
+            covered = _ids(e.get("files"), universe) | _ids(e.get("own"), universe)
+            if covered & product:
+                out.setdefault(suite, []).append((len(covered), cls))
+    return {s: sorted(rows) for s, rows in out.items()}
+
+
+def stop_subset_rows(own: "list[tuple[str, str]]", pattern: "list[tuple[str, str]]", cover: "list[tuple[str, str]]",
+                     named: "list[tuple[str, str]]", cap: int) -> "list[tuple[str, str, str]]":
+    """(suite, Class, reason) rows: the four lists in that order (a changed test file's own classes, the map's text-pattern
+    classes, the classes that cover a changed product file, the classes that name a changed symbol), a class once, at its first
+    reason, and at most `cap` of each suite."""
+    rows: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    taken: dict[str, int] = {}
+    for reason, group in zip(STOP_SUBSET_REASONS, (own, pattern, cover, named)):
+        for suite, cls in group:
+            if (suite, cls) in seen or taken.get(suite, 0) >= cap:
+                continue
+            seen.add((suite, cls))
+            taken[suite] = taken.get(suite, 0) + 1
+            rows.append((suite, cls, reason))
+    return rows
+
+
+def stop_subset(root: str, base: str, map_path: "str | None" = None, cap: int = STOP_SUBSET_CAP) -> "tuple[int, list[tuple[str, str, str]], list[str]]":
+    """The `stop-subset` answer (#11389) as (exit code, rows, notes): the classes the pre-push gate runs when it stops because
+    its selection is the whole suite. In order: a changed test file's own classes, the classes whose text patterns in the map
+    match a changed file, the map's classes that cover a changed product file (fewest covered files first), then the classes that
+    name a changed symbol in local-classes' order. Each class once, at most `cap` per suite, Stage=Guard classes left out (the
+    gate ran them already). Without `map_path` only the first and last groups exist."""
+    diff = symbol_diff(root, base)
+    if diff is None:
+        return 2, [], [f"stop-subset: git could not diff the working tree against the merge base of {base} and HEAD"]
+    mb, text, paths = diff
+    tokens, test_files = changed_symbols(text)
+    index = test_file_index(root)
+    match = symbol_matches(tokens, test_files, index, None)
+    holders = _test_holders(root, index, {rel for _s, rel, _c, _r, _w in index
+                                          if rel in test_files or match["hits"].keys() & {(_s, c) for c in _c}})
+    discovered = scan_classes(root)
+
+    def runnable(suite: str, cls: str) -> bool:
+        return cls in discovered.get(suite, {}) and "Stage=Guard" not in discovered[suite][cls]
+
+    ranked = ordered_hits(match)
+    own = [(s, c) for s, c, h in ranked if h["own"] and c in holders and runnable(s, c)]
+    named = [(s, c) for s, c, h in ranked if not h["own"] and c in holders and runnable(s, c)]
+    named += [(s, c) for s, cs_ in sorted(description_classes(paths, root, discovered).items()) for c in sorted(cs_)
+              if (s, c) not in named and runnable(s, c)]
+    pattern: list[tuple[str, str]] = []
+    cover: list[tuple[str, str]] = []
+    notes = [f"stop-subset: merge base {mb[:10]} of {base}, {len(paths)} changed files, cap {cap} per suite"]
+    if map_path:
+        test_map = load_map(map_path)
+        if isinstance(test_map, dict):
+            doc_patterns = selection_args(Rules())["doc_patterns"]
+            hits = text_pattern_classes(test_map, paths, doc_patterns)
+            # a class with fewer text patterns reads fewer files, so it is the more specific; the name breaks a tie
+            globs = test_map.get("text_patterns", {})
+            pattern = [(s, c) for s in sorted(hits) for c in sorted(hits[s], key=lambda c: (len(globs.get(c, ())), c))
+                       if runnable(s, c)]
+            covers = _cover_rows(test_map, paths, doc_patterns)
+            cover = [(s, c) for s in sorted(covers) for _n, c in covers[s] if runnable(s, c)]
+        else:
+            notes.append("stop-subset: the test map could not be read: no text-pattern or covering classes")
+    else:
+        notes.append("stop-subset: no --map: no text-pattern or covering classes")
+    rows = stop_subset_rows(own, pattern, cover, named, cap)
+    for suite in SYMBOL_SUITES:
+        by_reason = {r: sum(1 for s, _c, why in rows if s == suite and why == r) for r in STOP_SUBSET_REASONS}
+        notes.append(f"stop-subset: {suite} {sum(by_reason.values())} classes (" + ", ".join(f"{k} {v}" for k, v in by_reason.items()) + ")")
+    return 0, rows, notes
+
+
+# ---------------------------------------------------------------------------------------------------------
 # The CI quarantine (#5942, #10400): a test with a live line in .github/ci-quarantine.txt (an open issue, under 72 hours) is left
 # out of an unrelated pull request, and a failure of it alone does not fail a dev run.
 # ---------------------------------------------------------------------------------------------------------
@@ -3622,6 +3720,12 @@ def main(argv: list[str]) -> int:
     lf.add_argument("--cap", type=int, help="as local-classes --cap")
     lf.add_argument("--root", default=ROOT, help="the repository (default: this one)")
 
+    ss = sub.add_parser("stop-subset", help="the capped classes the pre-push gate runs when its selection is the whole suite (#11389)")
+    ss.add_argument("--base", default="origin/dev", help="diff the working tree against the merge base of this and HEAD")
+    ss.add_argument("--map", help="the nightly test map (JSON, or .gz): without it only the changed test files' and the changed symbols' classes")
+    ss.add_argument("--cap", type=int, default=STOP_SUBSET_CAP, help="the most classes of one suite (default %(default)s)")
+    ss.add_argument("--root", default=ROOT, help="the repository (default: this one)")
+
     mk = sub.add_parser("map-keep", help="the classes a shard keeps from a selection; FULL when it cannot be trusted (workflow step)")
     mk.add_argument("--selection", required=True, help="the JSON map-select --out wrote; missing or unreadable counts as FULL")
     mk.add_argument("--suite", required=True, choices=("darling", "lite"))
@@ -3732,6 +3836,13 @@ def main(argv: list[str]) -> int:
         print("\n".join(notes), file=sys.stderr)
         if lines:
             print("\n".join(lines))
+        return code
+    if args.cmd == "stop-subset":
+        code, rows, notes = stop_subset(args.root, args.base, args.map, args.cap)
+        print("\n".join(notes), file=sys.stderr)
+        sys.stdout.reconfigure(newline="\n")  # the gate reads these lines in bash: no CR
+        for suite, cls, why in rows:
+            print(f"{suite}\t{cls}\t{why}")
         return code
     if args.cmd == "pinned-classes":
         with open(args.files_from, encoding="utf-8") as fh:
