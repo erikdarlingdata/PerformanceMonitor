@@ -994,12 +994,14 @@ public static class QueryStoreRegressionBaseline
     /// left out, as the raw read leaves it out. <c>from_after_end</c> marks the table rows that stand, which the read's note counts.
     /// Only intervals that began inside the margin before the end can be here (a table row's <c>first_execution_time</c> is within the
     /// margin of its own <c>collection_time</c>, which is after the end). The probe of raw is bounded below by that same margin
-    /// (<c>end - margin - AsOfClockSkewSql</c>), not by the baseline start: a snapshot is never collected before its interval's first
-    /// execution (give or take the clock skew between the collector and the monitored server), and the late set requires
+    /// (<c>end - margin - FirstExecUpperSlack</c>), not by the baseline start: a snapshot is not collected before its interval's first
+    /// execution by more than <see cref="QueryStoreIntervalWide.FirstExecUpperSlack"/> (the cycle stamps <c>collection_time</c> once, at its start, by the service's
+    /// clock, while <c>first_execution_time</c> is the monitored server's clock, which can run hours ahead, and a later database of the cycle is read
+    /// minutes after the stamp), and the late set requires
     /// <c>first_execution_time &gt;= end - margin</c>, so no snapshot below that bound can be the one asked for. Bounded by the baseline start the probe
     /// of a row raw holds nothing for walked every raw chunk back to it (a field read took over a minute, #11340). Rows that began after
-    /// the end by more than the skew cannot have a snapshot collected by the end, so they are dropped before the probe. The probe also
-    /// carries a per-row floor, <c>s.collection_time &gt;= w.first_execution_time - AsOfClockSkewSql</c>, for the same reason. It is an
+    /// the end by more than that slack cannot have a snapshot collected by the end, so they are dropped before the probe. The probe also
+    /// carries a per-row floor, <c>s.collection_time &gt;= w.first_execution_time - FirstExecUpperSlack</c>, for the same reason. It is an
     /// outer-row parameter, so the planner excludes raw chunks at run time and each probe reads the newest chunk only, where the literal
     /// floor alone still reached every chunk of the margin for a row raw holds nothing for. The three
     /// arguments are the SQL text of the server, the end and the database filter.
@@ -1033,8 +1035,8 @@ public static class QueryStoreRegressionBaseline
                 AND   s.first_execution_time IS NOT DISTINCT FROM w.first_execution_time
                 AND   s.execution_type_desc IS NOT DISTINCT FROM w.execution_type_desc
                 AND   s.replica_role IS NOT DISTINCT FROM w.replica_role
-                AND   s.collection_time >= {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}} - {{AsOfClockSkewSql}}
-                AND   s.collection_time >= w.first_execution_time - {{AsOfClockSkewSql}}
+                AND   s.collection_time >= {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}} - {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
+                AND   s.collection_time >= w.first_execution_time - {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
                 AND   s.collection_time <= {{end}}
                 ORDER BY s.collection_time DESC, s.execution_count DESC
                 LIMIT 1
@@ -1042,7 +1044,7 @@ public static class QueryStoreRegressionBaseline
             WHERE w.server_id = {{server}}
             AND   w.collection_time > {{end}}
             AND   w.first_execution_time >= {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
-            AND   w.first_execution_time <= {{end}} + {{AsOfClockSkewSql}}
+            AND   w.first_execution_time <= {{end}} + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
             AND   ({{databases}}::text[] IS NULL OR w.database_name = ANY({{databases}}))
             AND   (r.found OR (NOT c.covers AND w.first_execution_time <= {{end}}))
 """;
@@ -1052,10 +1054,6 @@ public static class QueryStoreRegressionBaseline
     /// measured edge margin written in, as it does its statement.</summary>
     internal static readonly string AsOfAfterEndCountSql =
         "SELECT COUNT(DISTINCT (late.database_name, late.runtime_stats_interval_id)) FROM (" + AsOfLateSelectSql("$1", "$2", "$3") + ") AS late WHERE late.from_after_end";
-
-    /// <summary>#11340: the clock skew the as-of late set allows between the collector's clock (<c>collection_time</c>) and the monitored
-    /// server's (<c>first_execution_time</c>): a snapshot is collected no more than this before its interval's first execution.</summary>
-    internal const string AsOfClockSkewSql = "interval '1 minute'";
 
     private static string TableArms(bool regularFromLatest, bool recentFromDaily = false, bool splitAtEnd = false)
     {

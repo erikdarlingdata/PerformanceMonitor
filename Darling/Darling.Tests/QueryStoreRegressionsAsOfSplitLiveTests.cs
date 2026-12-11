@@ -52,9 +52,10 @@ public sealed class QueryStoreRegressionsAsOfSplitLiveTests
         }
     }
 
-    /* #11340: <paramref name="asOfSnapshotBeforeFirstExecution"/> collects the hour-10 interval's first snapshot (its as-of value) 30 seconds
-       BEFORE its first_execution_time, a monitored clock ahead of the collector's. */
-    private static async Task<Store> SeedAsync(string baseCs, CancellationToken ct, bool regularFromLatest = false, bool asOfSnapshotBeforeFirstExecution = false)
+    /* #11340: <paramref name="lateFirstSnapshotAfter"/> (negative) collects the hour-10 interval's first snapshot, its as-of value, that long
+       BEFORE its first_execution_time (the monitored clock ahead of the service's, or a later database of the cycle read after the stamp), and
+       puts the as-of end 5 minutes after that snapshot, so the interval's first execution is after the end by the same distance less 5 minutes. */
+    private static async Task<Store> SeedAsync(string baseCs, CancellationToken ct, bool regularFromLatest = false, TimeSpan? lateFirstSnapshotAfter = null)
     {
         var scratch = await ScratchPostgres.CreateAsync(baseCs, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
@@ -132,7 +133,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
                 Row(10, 102, "Regular", f, 6 * k, 60_000, 9_000),
                 Row(10, 102, "Aborted", f, k, 40_000, 30_000_000),
                 Row(20, 201, "Regular", f, 4 * k, 3_000, 3_000),
-            ], hour == 10 && asOfSnapshotBeforeFirstExecution ? TimeSpan.FromSeconds(-30) : null);
+            ], hour == 10 ? lateFirstSnapshotAfter : null);
         }
 
         /* The seed's writer stamps applied_through with the real clock (#6374), so the coverage row ends at the real now: a literal end
@@ -150,7 +151,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         }
 
         /* Between the hour-10 interval's two snapshots (20 and 50 minutes in). */
-        var asOf = start.AddHours(10).AddMinutes(35);
+        var asOf = lateFirstSnapshotAfter is { } early ? start.AddHours(10) + early + TimeSpan.FromMinutes(5) : start.AddHours(10).AddMinutes(35);
         return new Store(scratch, connection, postgres, start, baselineStart, end, asOf);
     }
 
@@ -236,18 +237,21 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
     }
 
     /// <summary>
-    /// The late probe floors raw at the outer row's <c>first_execution_time</c> less the clock skew (#11340), so chunk exclusion can work at
-    /// run time. A monitored clock ahead of the collector's collects a snapshot slightly BEFORE its interval's first execution: here the
-    /// hour-10 interval's only as-of snapshot is 30 seconds early, inside the one minute slack, and must still be found, not served from
-    /// the table row collected after the end.
+    /// The late probe's three bounds allow <see cref="QueryStoreIntervalWide.FirstExecUpperSlack"/> between a snapshot's <c>collection_time</c> and
+    /// its interval's <c>first_execution_time</c> (#11340): the cycle stamps the first once, at its start, by the service's clock, and the second
+    /// is the monitored server's. A monitored clock 3 hours ahead, or a later database of the cycle read 10 minutes after the stamp, puts the
+    /// as-of snapshot well before the interval's first execution, and the interval's first execution after the end. Raw holds that snapshot, so
+    /// the as-of read finds it and the answer is the as-of one, not the table row collected after the end, and nothing is counted as after the end.
     /// </summary>
-    [Fact]
-    public async Task AnAsOfSnapshotCollectedWithinTheSkewBeforeItsFirstExecution_IsStillFound()
+    [Theory]
+    [InlineData(-180)]
+    [InlineData(-10)]
+    public async Task AnAsOfSnapshotStampedBeforeItsFirstExecution_IsStillFoundInRaw(int snapshotMinutesAfterFirstExecution)
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11340 live tests.");
         var ct = TestContext.Current.CancellationToken;
-        await using var store = await SeedAsync(baseCs!, ct, asOfSnapshotBeforeFirstExecution: true);
+        await using var store = await SeedAsync(baseCs!, ct, lateFirstSnapshotAfter: TimeSpan.FromMinutes(snapshotMinutesAfterFirstExecution));
 
         var served = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
             store.Postgres, ServerId, store.Start, store.AsOf, DatabaseFilter.One(Db), 50, store.BaselineStart, null, ct);
