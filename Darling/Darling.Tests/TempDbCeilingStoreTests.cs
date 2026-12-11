@@ -341,5 +341,4 @@ public sealed class TempDbCeilingStoreTests
             $"DELETE FROM tempdb_stats WHERE server_id = {TestServerId};", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
-    }
 }

@@ -483,5 +483,4 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = EX
             $"DELETE FROM servers WHERE server_id IN ({SqlServerRowId}, {AuroraRowId});", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
-    }
 }
