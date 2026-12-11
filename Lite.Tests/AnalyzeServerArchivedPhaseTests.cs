@@ -151,10 +151,15 @@ FROM range(0, {collections}) AS cc(c) CROSS JOIN range(0, {plansPerCollection}) 
             BaselineCache.For(_duckDb).Clear();
             foreach (var call in new[] { "first", "repeat" })
             {
+                /* #11246: the drill-down times each enricher call at Debug, so the report carries the split of its phase. */
+                AppLogger.SetMinimumLevel(Microsoft.Extensions.Logging.LogLevel.Debug);
+                AppLogger.DrainBufferedLines();
                 var (findings, split, total) = await RunAsync(asOf, hoursBack);
                 Assert.True(split.ReachedFindings);
                 report.AppendLine(string.Create(CultureInfo.InvariantCulture,
                     $"archived {hoursBack} h {(asOf is null ? "now" : "as_of")} {call}: total {(long)total.TotalMilliseconds} ms, findings {findings.Count}, {split.Describe()}"));
+                foreach (var line in AppLogger.DrainBufferedLines().Where(l => l.Contains("DrillDownCollector", StringComparison.Ordinal) && l.Contains(" took ", StringComparison.Ordinal)))
+                    report.AppendLine("    " + line.Trim());
             }
         }
 
