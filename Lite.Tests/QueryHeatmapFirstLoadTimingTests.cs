@@ -190,7 +190,7 @@ CROSS JOIN generate_series(0, $5::BIGINT - 1) AS h(k)";
             {
                 checkpoint = Task.Run(() =>
                 {
-                    using var writeLock = _duckDb.AcquireWriteLock();
+                    using var writeLock = _duckDb.AcquireWriteLock(TimeSpan.FromSeconds(30));
                     insideAt = Stopwatch.GetTimestamp();
                     inside.SetResult();
                     using var conn = _duckDb.CreateConnection();

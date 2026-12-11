@@ -118,7 +118,7 @@ public sealed class PostCollectionCheckpointReadersTests : IDisposable
         const int BlockRows = 20_000;
         const int PadLength = 200;
         var collector = await OpenAsync();
-        using (var setupLock = _duckDb!.AcquireWriteLock())
+        using (var setupLock = _duckDb!.AcquireWriteLock(TimeSpan.FromSeconds(30)))
         using (var setup = _duckDb.CreateConnection())
         {
             await setup.OpenAsync(TestContext.Current.CancellationToken);

@@ -148,8 +148,10 @@ public partial class DuckDbInitializer : IDisposable
     ///
     /// <para><b>Take the WRITE lock when you need one of two stronger things.</b> (1) <b>You ARE the
     /// maintenance</b> — you reorganize the file or the paths under it. <c>ArchiveService</c>,
-    /// <c>RemoteCollectorService</c>'s post-collection CHECKPOINT, this class's own re-key, and
-    /// <c>QueryStoreSliceRepairService</c>'s hot collapse and file promotion. Never in question. (2)
+    /// this class's own re-key, and <c>QueryStoreSliceRepairService</c>'s hot collapse and file promotion.
+    /// Never in question. <c>RemoteCollectorService</c>'s post-collection CHECKPOINT is maintenance too, but it takes the
+    /// lock's upgradeable-read level (<see cref="AcquireCheckpointLock"/>, #11264): it excludes every writer and admits
+    /// readers, because the engine's checkpoint does not need the readers gone. (2)
     /// <b>Your statement can COLLIDE with another writer of the same rows.</b> DuckDB's concurrency
     /// control is optimistic: it does not queue the second writer, it FAILS it. An UPDATE, an upsert, or
     /// a delete-then-reinsert compound can lose that race; an append of new rows cannot. So the write

@@ -55,7 +55,7 @@ public sealed class PostCollectionCheckpointBudgetTests : IDisposable
         var release = new ManualResetEventSlim();
         var thread = new Thread(() =>
         {
-            using var heldLock = write ? duckDb.AcquireWriteLock() : duckDb.AcquireReadLock();
+            using var heldLock = write ? duckDb.AcquireWriteLock(TimeSpan.FromSeconds(30)) : duckDb.AcquireReadLock();
             held.Set();
             release.Wait();
         })
