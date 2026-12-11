@@ -32,7 +32,10 @@ namespace PerformanceMonitorLite.Analysis;
 /// (the archive folder's own query_store_stats files, signed one by one) left or changed, when an added archive file's first_execution_time
 /// range covers it, or when the hot table's rows of the bucket change. Archival moves rows between the hot table and a new archive file
 /// and leaves the view's rows as they were, so it drops only the buckets of the hours it moved. A compare that finds more missing than
-/// one build hold reads answers through the keyed read, and the build that follows takes the rest in holds of its own.
+/// one build hold reads answers through the keyed read, and the build that follows takes the rest in holds of its own. No hold of a
+/// build reads more raw rows than the compare's hold target allows at the measured rate: a day of more rows is built as its hours, which
+/// pack across holds by the same budget (an hour over the budget on its own is read alone), and the counts that price a build or the
+/// final read stop once they pass their cap. A build runs under a token that the store's reset and close cancel, and each waits for it.
 /// </summary>
 public partial class DuckDbFactCollector
 {
@@ -42,11 +45,14 @@ public partial class DuckDbFactCollector
     /// <summary>A merged partial row costs this share of a scanned interval row in the price of the final read.</summary>
     private const double BucketMergeRowShare = 0.36;
 
-    /// <summary>The final read is split into holds when its price passes this share of the one-hold ceiling.</summary>
-    private const double BucketFinalReadCeilingShare = 0.95;
-
     /// <summary>The merge sees about this share of the edge's intervals as partial rows besides the kept ones.</summary>
     private const double BucketEdgePartialShare = 0.1;
+
+    /// <summary>
+    /// The fewest raw rows an edge count reads before it stops. A count of this many rows costs about a hold's fixed price, so a small edge
+    /// is counted exactly whatever the final read's limit; the cap is the larger of this and the limit's own interval count.
+    /// </summary>
+    private const long BucketEdgeCountFloorRows = 500;
 
     /// <summary>Drops every kept bucket of the store (a test's reset).</summary>
     internal static void ClearBucketsForTests(DuckDbInitializer store) => BucketCache.Clear(store);
@@ -59,6 +65,21 @@ public partial class DuckDbFactCollector
 
     /// <summary>Completes when the builds of the store's buckets that a pass or an answered compare started have ended: a test's wait on the builds' own end.</summary>
     internal static Task BucketBuildsEndedForTests(DuckDbInitializer store) => BucketCache.BuildsEnded(store);
+
+    /// <summary>A test's gate at the start of every build hold, ahead of the hold's token check: it holds a build between two holds until the token fires.</summary>
+    internal Func<CancellationToken, Task>? BucketBuildBetweenHoldsForTests { get; set; }
+
+    /// <summary>Called once a build hold has the store's read lock: a test's count of the holds a build takes.</summary>
+    internal Action? InBucketBuildHoldForTests { get; set; }
+
+    /// <summary>Called as each group of buckets is planned into a build hold, with the bucket width in hours, the buckets' indexes, the raw rows the hold takes and the rows its budget allows.</summary>
+    internal Action<int, IReadOnlyList<long>, long, long>? BucketBuildHoldPlannedForTests { get; set; }
+
+    /// <summary>A test's price of a build hold's raw row, in microseconds: it sets the budget of every hold of a build whatever the holds measure, so a test fixes the budget without timing.</summary>
+    internal double? BucketBuildMicrosPerRowForTests { get; set; }
+
+    /// <summary>Called with the rows a capped count read and the cap it stopped at (one more than the rows the count may pass).</summary>
+    internal Action<long, long>? BucketCappedCountForTests { get; set; }
 
     private static readonly DateTime s_epoch = new(1970, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
 
@@ -126,16 +147,27 @@ public partial class DuckDbFactCollector
         internal long[] LastExactEdgeForTests = [-1, -1];
     }
 
+    /// <summary>What one store keeps for its buckets: its servers' entries, and the source that stops its builds when the store is reset or closed.</summary>
+    internal sealed class BucketStoreState
+    {
+        internal readonly Dictionary<(int, string), BucketServer> Servers = new();
+
+        /// <summary>Cancelled while the store is being reset and for good once it is closed; every build runs under a token linked to it.</summary>
+        internal CancellationTokenSource Stop = new();
+    }
+
     internal static class BucketCache
     {
-        private static readonly ConditionalWeakTable<DuckDbInitializer, Dictionary<(int, string), BucketServer>> s_byStore = new();
+        private static readonly ConditionalWeakTable<DuckDbInitializer, BucketStoreState> s_byStore = new();
+
+        internal static BucketStoreState State(DuckDbInitializer store) => s_byStore.GetValue(store, static _ => new());
 
         internal static BucketServer Server(DuckDbInitializer store, int serverId, string secondaries)
         {
-            var map = s_byStore.GetValue(store, static _ => new());
-            lock (map)
+            var state = State(store);
+            lock (state)
             {
-                if (!map.TryGetValue((serverId, secondaries), out var server)) map[(serverId, secondaries)] = server = new BucketServer();
+                if (!state.Servers.TryGetValue((serverId, secondaries), out var server)) state.Servers[(serverId, secondaries)] = server = new BucketServer();
                 return server;
             }
         }
@@ -143,23 +175,70 @@ public partial class DuckDbFactCollector
         /// <summary>True when the server has any bucket kept.</summary>
         internal static bool Has(DuckDbInitializer store, int serverId, string secondaries)
         {
-            if (!s_byStore.TryGetValue(store, out var map)) return false;
+            if (!s_byStore.TryGetValue(store, out var state)) return false;
             BucketServer? server;
-            lock (map)
+            lock (state)
             {
-                if (!map.TryGetValue((serverId, secondaries), out server)) return false;
+                if (!state.Servers.TryGetValue((serverId, secondaries), out server)) return false;
             }
 
             lock (server) return server.Buckets.Count + server.HourBuckets.Count > 0;
         }
 
-        internal static void Clear(DuckDbInitializer store) => s_byStore.Remove(store);
+        /// <summary>Drops every kept bucket of the store.</summary>
+        internal static void Clear(DuckDbInitializer store)
+        {
+            if (!s_byStore.TryGetValue(store, out var state)) return;
+            lock (state) state.Servers.Clear();
+        }
 
-        /// <summary>Completes when every build of the store's servers that is in flight has ended (at once when none runs).</summary>
+        /// <summary>Completes when every build of the store's servers that is in flight has ended, however it ended (at once when none runs).</summary>
         internal static Task BuildsEnded(DuckDbInitializer store)
         {
-            if (!s_byStore.TryGetValue(store, out var map)) return Task.CompletedTask;
-            lock (map) return Task.WhenAll(map.Values.Select(s => s.BuildTask));
+            if (!s_byStore.TryGetValue(store, out var state)) return Task.CompletedTask;
+            lock (state) return EndedOf(state);
+        }
+
+        /* WhenAny over the combined task: a build that ended abandoned or faulted ends this wait without throwing it. */
+        private static Task<Task> EndedOf(BucketStoreState state) => Task.WhenAny(Task.WhenAll(state.Servers.Values.Select(s => s.BuildTask)));
+
+        /// <summary>
+        /// Cancels the store's builds and completes once each has ended. No build starts until <see cref="Resume"/>, so a reset sees none
+        /// begin beside it; a closed store is never resumed.
+        /// </summary>
+        internal static async Task StopAsync(DuckDbInitializer store)
+        {
+            var ended = CancelAndEndedOf(store);
+            await ended.ConfigureAwait(false);
+        }
+
+        /// <summary>The close's stop: the same cancel, and a wait of at most <paramref name="wait"/> since a close must not hang.</summary>
+        internal static void StopForClose(DuckDbInitializer store, TimeSpan wait)
+        {
+            var ended = CancelAndEndedOf(store);
+            ended.Wait(wait);
+        }
+
+        /* The cancel first: a build starts under the state's lock and sets its task there, so the wait that follows sees every build that started. */
+        private static Task<Task> CancelAndEndedOf(DuckDbInitializer store)
+        {
+            var state = State(store);
+            CancellationTokenSource stop;
+            lock (state) stop = state.Stop;
+            stop.Cancel();
+            lock (state) return EndedOf(state);
+        }
+
+        /// <summary>After a reset: the kept buckets are the old store's and go, and builds may start again. A store that was not stopped is left as it is.</summary>
+        internal static void Resume(DuckDbInitializer store)
+        {
+            var state = State(store);
+            lock (state)
+            {
+                if (!state.Stop.IsCancellationRequested) return;
+                state.Servers.Clear();
+                state.Stop = new CancellationTokenSource();
+            }
         }
     }
 
@@ -375,9 +454,9 @@ GROUP BY b";
 
     /// <summary>
     /// A copy of a context for a build that outlives the call that asked for it: the same server, replica scope and window, shifted back
-    /// by <paramref name="shift"/>, and the host's stopping token in place of the call's.
+    /// by <paramref name="shift"/>, and the build's own token in place of the call's.
     /// </summary>
-    private static AnalysisContext BuildContextOf(AnalysisContext source, TimeSpan shift) => new()
+    private static AnalysisContext BuildContextOf(AnalysisContext source, TimeSpan shift, CancellationToken token) => new()
     {
         ServerId = source.ServerId,
         ServerName = source.ServerName,
@@ -387,7 +466,7 @@ GROUP BY b";
         SecondaryReplicaDatabases = source.SecondaryReplicaDatabases,
         WindowEndsAtClock = source.WindowEndsAtClock && shift == TimeSpan.Zero,
         ServerUtcOffset = source.ServerUtcOffset,
-        CancellationToken = source.ShutdownToken,
+        CancellationToken = token,
     };
 
     /// <summary>
@@ -397,7 +476,7 @@ GROUP BY b";
     internal void StartPlanRegressionBucketBuildAfterPass(AnalysisContext context)
     {
         if (context.AsOfUtc is not null || context.InteractiveRead) return;
-        StartBucketBuild(BuildContextOf(context, TimeSpan.FromHours(24)), BuildContextOf(context, TimeSpan.Zero));
+        StartBucketBuild(context, TimeSpan.FromHours(24), context, TimeSpan.Zero);
     }
 
     /// <summary>
@@ -405,34 +484,45 @@ GROUP BY b";
     /// has returned, so the next compare finds them. The build takes the compare gate for one hold at a time.
     /// </summary>
     internal void StartPlanRegressionBucketBuildAfterAnswer(AnalysisContext first, AnalysisContext second) =>
-        StartBucketBuild(BuildContextOf(first, TimeSpan.Zero), BuildContextOf(second, TimeSpan.Zero));
+        StartBucketBuild(first, TimeSpan.Zero, second, TimeSpan.Zero);
 
     /// <summary>
     /// Runs one build on a thread of its own, one at a time for a server: a request that arrives while a build runs is dropped, and the
-    /// build in flight is the one that keeps the buckets current. The run never reaches its caller: a failure is logged.
+    /// build in flight is the one that keeps the buckets current. The run never reaches its caller: a failure is logged. The build runs
+    /// under a token that the host's stopping token and the store's stop (a reset or a close) both cancel, and none starts once the store
+    /// is stopping. The build's task is set under the state's lock, so a stop that follows its cancel finds every build that started.
     /// </summary>
-    private void StartBucketBuild(AnalysisContext first, AnalysisContext second)
+    private void StartBucketBuild(AnalysisContext firstSource, TimeSpan firstShift, AnalysisContext secondSource, TimeSpan secondShift)
     {
         if (!BucketBuildsStartForTests) return;
-        var server = BucketCache.Server(_duckDb, first.ServerId, SecondariesOf(first));
-        if (Interlocked.CompareExchange(ref server.Building, 1, 0) != 0) return;
-        server.BuildTask = Task.Run(async () =>
+        var state = BucketCache.State(_duckDb);
+        var server = BucketCache.Server(_duckDb, firstSource.ServerId, SecondariesOf(firstSource));
+        lock (state)
         {
-            try
+            if (state.Stop.IsCancellationRequested) return;
+            if (Interlocked.CompareExchange(ref server.Building, 1, 0) != 0) return;
+            var link = CancellationTokenSource.CreateLinkedTokenSource(state.Stop.Token, firstSource.ShutdownToken);
+            var first = BuildContextOf(firstSource, firstShift, link.Token);
+            var second = BuildContextOf(secondSource, secondShift, link.Token);
+            server.BuildTask = Task.Run(async () =>
             {
-                await BuildPlanRegressionBucketsAsync(first, second);
-            }
-            catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, first.CancellationToken))
-            {
-                /* A build has no answer to put a caveat on: record: false logs the failure with its exception, and the buckets built so
-                   far stay kept. */
-                ReportCollectionFailure(ex, first, "PlanRegressionBucketBuild", record: false);
-            }
-            finally
-            {
-                Volatile.Write(ref server.Building, 0);
-            }
-        });
+                try
+                {
+                    await BuildPlanRegressionBucketsAsync(first, second);
+                }
+                catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, first.CancellationToken))
+                {
+                    /* A build has no answer to put a caveat on: record: false logs the failure with its exception, and the buckets built so
+                       far stay kept. A failure that follows a stop is the stop's, and an abandonment (the stop's own cancel) is no failure. */
+                    if (!first.CancellationToken.IsCancellationRequested) ReportCollectionFailure(ex, first, "PlanRegressionBucketBuild", record: false);
+                }
+                finally
+                {
+                    Volatile.Write(ref server.Building, 0);
+                    link.Dispose();
+                }
+            });
+        }
     }
 
     /// <summary>True when the store keeps a bucket for the context's server (the compare then reads through the buckets).</summary>
@@ -485,6 +575,9 @@ GROUP BY b";
            compare gate for the hold only, so a compare that arrives waits for one hold at most. */
         async Task<TimeSpan> HoldAsync(Func<DuckDBConnection, Task<long>> body)
         {
+            if (buildOnly && BucketBuildBetweenHoldsForTests is { } between) await between(token);
+            /* A cancelled token (a stop of the store, the host's) starts no hold, and ends the wait for the gate and the lock. */
+            token.ThrowIfCancellationRequested();
             if (buildGate is not null) await buildGate.WaitAsync(token);
             try
             {
@@ -494,6 +587,7 @@ GROUP BY b";
                 holdStartedAt = heldFrom;
                 wait += Stopwatch.GetElapsedTime(waitFrom, heldFrom);
                 if (!buildOnly) InPlanRegressionComparePairHoldForTests?.Invoke();
+                else InBucketBuildHoldForTests?.Invoke();
                 using var connection = duckDb.CreateConnection();
                 await connection.OpenAsync(token);
                 var rows = await body(connection);
@@ -622,42 +716,60 @@ GROUP BY b";
             return edgeIntervalsSoFar + merged.Count;
         }
 
-        /* The exact count of the intervals window win's edge read returns: the edge statement grouped by the interval's key, counted and
-           not read wide. */
+        var exactEdge = new long[2];
+        var exactCounted = false;
+        double MergeRowsPriced() => closedRows[0].Count + closedRows[1].Count + BucketEdgePartialShare * (exactEdge[0] + exactEdge[1]);
+
+        /* The longest hold the build and the final read aim for is the compare's own: the target the keyed read sizes its holds to. A final
+           read priced past the limit that target allows (the keyed read's one-sample limit) takes more than one hold. */
+        var holdTarget = PlanRegressionHoldTargetForTests ?? PlanRegressionComparePairHoldTarget;
+        double LimitMicros() => PlanRegressionOneSampleHoldCeiling(holdTarget).TotalMicroseconds;
+
+        /* The raw rows an edge count reads before it stops: the final read's limit in intervals, never fewer than the floor. */
+        long EdgeCountCapRows() => Math.Max(BucketEdgeCountFloorRows, (long)Math.Min(int.MaxValue, LimitMicros() / MicrosPerInterval()));
+
+        /* The count of the intervals window win's edge read returns: the edge statement's raw rows, read up to the cap and grouped by the
+           interval's key. An edge of more raw rows than the cap is counted as one interval past the cap, which prices the final read
+           over its limit, so the count stops at the cap and the final read takes more holds. */
         async Task<long> CountEdgeAsync(DuckDBConnection connection, int win)
         {
             var values = new SqlParams();
             var closedPredicate = RangePredicate(closedRanges[win], values);
             var edgePredicate = closedRanges[win].Count == 0 ? "true" : $"(first_execution_time IS NULL OR NOT ({closedPredicate}))";
             var filter = $"AND last_execution_time >= {values.Add(windows[win].ScanStart)} AND collection_time <= {values.Add(windows[win].ScanEnd)}";
-            var (cmd, sql) = Prepare(connection, $@"SELECT count(*)::BIGINT FROM (
-SELECT 1 FROM v_query_store_stats
+            var cap = EdgeCountCapRows();
+            var (cmd, sql) = Prepare(connection, $@"SELECT count(*)::BIGINT, COALESCE(sum(n), 0)::BIGINT FROM (
+SELECT count(*) AS n FROM (
+SELECT database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time FROM v_query_store_stats
 WHERE server_id = $1 AND execution_type_desc = 'Regular' AND database_name IS NOT NULL AND query_id IS NOT NULL AND ({edgePredicate})
 {filter}
 /*SEC*/
+LIMIT {cap + 1})
 GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time)", values);
             using (cmd)
             {
                 cmd.CommandText = sql;
-                return Convert.ToInt64(await cmd.ExecuteScalarAsync(token), CultureInfo.InvariantCulture);
+                using var reader = await cmd.ExecuteReaderAsync(token);
+                await reader.ReadAsync(token);
+                var intervals = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
+                var rowsRead = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
+                BucketCappedCountForTests?.Invoke(rowsRead, cap + 1);
+                return rowsRead > cap ? cap + 1 : intervals;
             }
         }
 
-        var exactEdge = new long[2];
-        var exactCounted = false;
-        double MergeRowsPriced() => closedRows[0].Count + closedRows[1].Count + BucketEdgePartialShare * (exactEdge[0] + exactEdge[1]);
-        double LimitMicros() => PlanRegressionOneHoldCeiling.TotalMicroseconds * BucketFinalReadCeilingShare;
-
-        /* The raw rows one build hold reads, the budget a group of buckets is packed to. The holds of this read measure it first (a fit
-           over them, else the last hold), then the fit the server's last build measured, and before any is measured a fixed number of rows. */
+        /* The raw rows one build hold reads, the budget a group of buckets is packed to: what the compare's hold target allows at the
+           measured rate. The holds of this read measure it first (a fit over them, else the last hold), then the fit the server's last
+           build measured, and before any is measured a fixed number of rows. */
         long BuildHoldBudgetRows()
         {
-            long RowsOf(PlanRegressionHoldFit f) => Math.Max(1, (long)((PlanRegressionOneHoldCeiling.TotalMicroseconds * 0.8 - f.FixedMicros) / (f.MicrosPerRow * 1.2)));
+            long RowsOf(PlanRegressionHoldFit f) => Math.Max(1, (long)((holdTarget.TotalMicroseconds - f.FixedMicros) / f.MicrosPerRow));
+            if (BucketBuildMicrosPerRowForTests is { } injected) return RowsOf(new PlanRegressionHoldFit(1.0, injected));
             if (PlanRegressionHoldFit.From(holdRows.Where(h => h.Rows > 0).ToList()) is { } measured && measured.MicrosPerRow > 0) return RowsOf(measured);
             if (holdRows.Count > 0)
             {
                 var last = holdRows[^1];
-                return Math.Max(1, (long)(last.Rows * (PlanRegressionOneHoldCeiling.TotalSeconds * 0.7 / Math.Max(0.001, last.Held.TotalSeconds))));
+                return Math.Max(1, (long)(last.Rows * (holdTarget.TotalSeconds / Math.Max(0.001, last.Held.TotalSeconds))));
             }
 
             lock (server)
@@ -744,6 +856,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
         List<long> missingDays = [];
         List<long> missingHours = [];
         var buildTooLarge = false;
+        var countsComplete = true;
         await HoldAsync(async connection =>
         {
             hotHours = await QueryStoreHotHours.ReadAsync(connection, context.ServerId, token);
@@ -835,12 +948,17 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
                 return await ExactDecideAsync(connection);
             }
 
+            /* The count of the missing buckets' raw rows stops once it has read more than one build hold's budget: the rows it reads are
+               grouped by hour, and a count past the budget is not exact (the buckets are then counted one at a time by the build). */
             var countValues = new SqlParams();
             var missingRanges = RangesOf(missingDays.Select(d => (d, hours)).Concat(missingHours.Select(h => (h, 1))));
-            var (cmd2, sql2) = Prepare(connection, $@"SELECT CAST(floor(epoch(first_execution_time) / 3600.0) AS BIGINT) AS b, count(*)::BIGINT
+            var budget = BuildHoldBudgetRows();
+            var (cmd2, sql2) = Prepare(connection, $@"SELECT b, count(*)::BIGINT FROM (
+SELECT CAST(floor(epoch(first_execution_time) / 3600.0) AS BIGINT) AS b
 FROM v_query_store_stats
 WHERE server_id = $1 AND execution_type_desc = 'Regular' AND database_name IS NOT NULL AND query_id IS NOT NULL AND ({RangePredicate(missingRanges, countValues)})
 /*SEC*/
+LIMIT {budget + 1})
 GROUP BY b", countValues);
             using (cmd2)
             using (var reader = await cmd2.ExecuteReaderAsync(token))
@@ -848,9 +966,14 @@ GROUP BY b", countValues);
                 while (await reader.ReadAsync(token)) rawCounts[Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture)] = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
             }
 
+            var rowsRead = rawCounts.Values.Sum();
+            BucketCappedCountForTests?.Invoke(rowsRead, budget + 1);
+
             /* A compare never builds more than one hold's rows under its gate: missing buckets that take more answer this compare through the
                keyed read, and the build that follows it takes the rest in holds of their own. */
-            buildTooLarge = !buildOnly && rawCounts.Values.Sum() > BuildHoldBudgetRows();
+            var overBudget = rowsRead > budget;
+            buildTooLarge = !buildOnly && overBudget;
+            countsComplete = !overBudget;
             return 0L;
         });
 
@@ -863,11 +986,57 @@ GROUP BY b", countValues);
             return (result, time);
         }
 
-        long RawOf(long index, int width)
+        var lazyCounts = new Dictionary<(int Width, long Index), long>();
+
+        /* The raw rows of one missing bucket. Hold 1's counts are exact when they stopped under the budget; past it the bucket is counted
+           in a hold of its own, the count stopping once it has read more than one build hold's budget, so no count reads past a hold. */
+        async Task<long> RawOfAsync(long index, int width)
         {
-            long sum = 0;
-            for (var h = index * width; h < (index + 1) * width; h++) if (rawCounts.TryGetValue(h, out var c)) sum += c;
-            return sum;
+            if (countsComplete)
+            {
+                long sum = 0;
+                for (var h = index * width; h < (index + 1) * width; h++) if (rawCounts.TryGetValue(h, out var c)) sum += c;
+                return sum;
+            }
+
+            if (lazyCounts.TryGetValue((width, index), out var known)) return known;
+            var budget = BuildHoldBudgetRows();
+            long read = 0;
+            await HoldAsync(async connection =>
+            {
+                var values = new SqlParams();
+                var (cmd, sql) = Prepare(connection, $@"SELECT count(*)::BIGINT FROM (
+SELECT 1 FROM v_query_store_stats
+WHERE server_id = $1 AND execution_type_desc = 'Regular' AND database_name IS NOT NULL AND query_id IS NOT NULL AND ({RangePredicate(RangesOf([(index, width)]), values)})
+/*SEC*/
+LIMIT {budget + 1})", values);
+                using (cmd)
+                {
+                    cmd.CommandText = sql;
+                    read = Convert.ToInt64(await cmd.ExecuteScalarAsync(token), CultureInfo.InvariantCulture);
+                }
+
+                /* A count's rows are no build's rows: none goes into the fit of the build's time per row. */
+                return 0L;
+            });
+            BucketCappedCountForTests?.Invoke(read, budget + 1);
+            lazyCounts[(width, index)] = read;
+            return read;
+        }
+
+        /* A day that holds more raw rows than one build hold's budget is built as its 24 hour buckets, which pack across holds by the same
+           budget; a day kept per hour already has them. */
+        void SplitDayIntoHours(long day)
+        {
+            lock (server)
+            {
+                for (var h = day * hours; h < (day + 1) * hours; h++)
+                {
+                    if (!server.HourBuckets.ContainsKey(h) && !missingHours.Contains(h)) missingHours.Add(h);
+                }
+            }
+
+            missingHours.Sort();
         }
 
         /* Holds 2..: the missing buckets of one width, packed by raw rows to a budget the measured holds set. */
@@ -883,13 +1052,24 @@ GROUP BY b", countValues);
                 while (nextIndex < missing.Count)
                 {
                     var b = missing[nextIndex];
-                    var rows = RawOf(b, width);
+                    var rows = await RawOfAsync(b, width);
+                    if (width == hours && rows > budget)
+                    {
+                        SplitDayIntoHours(b);
+                        nextIndex++;
+                        continue;
+                    }
+
+                    /* A bucket is admitted to an empty group whatever it holds, so the build always moves: a day over the budget was split
+                       above, and an hour over the budget on its own is read in a hold of its own. */
                     if (take.Count > 0 && taken + rows > budget) break;
                     take.Add(b);
                     taken += rows;
                     nextIndex++;
                 }
 
+                if (take.Count == 0) continue;
+                BucketBuildHoldPlannedForTests?.Invoke(width, take, taken, budget);
                 var ranges = RangesOf(take.Select(t => (t, width)));
                 var computed = new List<(long Bucket, long Intervals, DateTime? MinLet, bool NullLet, DateTime? MaxCt)>();
                 var partials = new List<(long Bucket, BucketPartial Row)>();
