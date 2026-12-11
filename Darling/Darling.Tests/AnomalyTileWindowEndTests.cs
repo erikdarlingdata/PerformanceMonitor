@@ -29,40 +29,4 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class AnomalyTileWindowEndTests
 {
-    /// <summary>The closed spelling of the window end: a boundary sample is read.</summary>
-    private static readonly string[] ClosedEnds = ["collection_time <= $3", "event_time <= $3", "deadlock_time <= $3"];
-
-    /// <summary>The open spelling of the window end: a boundary sample is left for the next window.</summary>
-    private static readonly string[] OpenEnds = ["collection_time < $3", "event_time < $3", "deadlock_time < $3"];
-
-    /// <summary>The floor: at least these 11 reads end their window at $3 (three that were already open, eight that were closed). A read added later must use the open end too, which the closed-spelling check above guards.</summary>
-    private const int WindowReads = 11;
-
-
-    private static int CountOccurrences(string text, string needle)
-    {
-        var count = 0;
-        var at = 0;
-        while ((at = text.IndexOf(needle, at, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            at += needle.Length;
-        }
-
-        return count;
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln")) && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
-
-    private static string ReadSource(string relative) => File.ReadAllText(Path.Combine(RepoRoot(), relative));
 }
