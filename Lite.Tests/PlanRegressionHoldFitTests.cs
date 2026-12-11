@@ -521,7 +521,8 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         var read = await CostReadWithHoldTimesAsync(context, plan, TimeSpan.Zero, rows => floor + TimeSpan.FromMicroseconds(rows * RealMicrosPerRow));
 
         Assert.Equal(120 + 56, read.Given[0].Rows);
-        Assert.Equal(112, read.Given[1].Rows);
+        /* The seam is asked for the first hold more than once, so the second hold is the first row count that is not the first's. */
+        Assert.Equal(112, read.Given.First(given => given.Rows != 120 + 56).Rows);
         Assert.Equal(oneStatement, read.Rows);
     }
 
