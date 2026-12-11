@@ -20,9 +20,10 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #9994: a compare's read of both windows runs its key pass once, in its first hold: the queries with two plans in either window,
-/// over every database. The holds after it read their databases' keys from it, a database with no such query takes no hold, and a
-/// later hold is sized at the row price as well as at the rate the hold before it measured. The rows are the statement's own: each
+/// #9994: a compare's read of both windows runs its key pass once, in a hold of its own: the queries with two plans in either window,
+/// over every database. The statement holds after it read their databases' keys from it, filter their scans on those keys' query ids,
+/// a database with no such query takes no hold, and a later hold is sized at the row price as well as at the rate the hold before
+/// it measured. The first statement hold is never larger than the stored fit or the first hold's own sizing allows. The rows are the statement's own: each
 /// window's candidates and the rows each batch of databases returns, the statement's limit and order included. Holds are counted
 /// through the read's seams and their times given to it, never timed.
 /// </summary>
@@ -256,7 +257,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         }
         else
         {
-            /* The first hold has spent nothing when its statement starts, so the priced list fits it whole. */
+            /* The key pass hold has spent nothing when the key pass ends, so the priced list fits the first statement hold whole. */
             DuckDbFactCollector.SetFirstHoldSpentForTests(TimeSpan.Zero);
         }
 
@@ -331,7 +332,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
     }
 
     /// <summary>
-    /// A store whose queries each have one plan runs no statement: the key pass lists no database, so the first hold ends after it.
+    /// A store whose queries each have one plan runs no statement: the key pass lists no database, so the key pass hold is the only hold.
     /// Each window's own statement finds no candidate either.
     /// </summary>
     [Fact]
@@ -364,8 +365,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
     /// The holds after the first are sized at the row price when the rate the hold before measured allows less: seven databases of
     /// eight rows, a row price of <see cref="DuckDbFactCollector.PlanRegressionStatementRowMicroseconds"/>, and a target that prices
     /// <paramref name="databasesAHold"/> databases and four rows more. Every hold counts as 1 ms, so the measured rate allows the next
-    /// database alone inside the target and thousands of rows inside the one-hold ceiling, and a hold has no fixed cost. The first hold has spent its one-hold limit when its statement starts, so it reads
-    /// the smallest database alone, and the remainder is never set inside the park tail. The second hold, sized from the first
+    /// database alone inside the target and thousands of rows inside the one-hold ceiling, and a hold has no fixed cost. The key
+    /// pass hold has spent its one-hold limit when the key pass ends, so the first statement hold reads the smallest database
+    /// alone, and the remainder is never set inside the park tail. The second hold, sized from the first
     /// hold's rate alone, reads the next database alone (#10689): that rate fits no row inside the one-sample limit, which is the
     /// one-hold tolerance of this target. The five left go <paramref name="databasesAHold"/> a hold.
     /// </summary>
@@ -419,8 +421,8 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
     /// <summary>
     /// On a host whose rows cost more than the row price, the holds after the first take the databases the measured rate fits inside
     /// the one-hold ceiling, not the row price's count: seven databases of eight rows, a row price of 1 us that fits every database
-    /// in one hold at the compare's target, and a host whose every row costs 200 ms with no fixed cost a hold. The first hold has spent
-    /// its one-hold limit when its statement starts, so it reads the smallest database alone, and the remainder is never set inside
+    /// in one hold at the compare's target, and a host whose every row costs 200 ms with no fixed cost a hold. The key pass hold has spent
+    /// its one-hold limit when the key pass ends, so the first statement hold reads the smallest database alone, and the remainder is never set inside
     /// the park tail. The measured rate alone allows one database a hold at the target. The second hold, sized from the first hold's
     /// rate alone, takes the databases that rate fits inside the one-sample limit (#10689), and each hold after it the databases whose
     /// rows the rate fits inside the ceiling.
@@ -505,15 +507,15 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
 
     /// <summary>
     /// One compare read over <see cref="SeedTwelve"/> at the compare's target, with a row price of 1 us that fits every database in
-    /// one hold, so the measured rate and the one-hold ceiling decide. The first hold has spent <paramref name="firstSpent"/> when its
-    /// statement starts, past what the first batch's pricing leaves room for, so it reads Db01 alone, and counts
-    /// <paramref name="firstHold"/>, of which <paramref name="keyPass"/> was the key pass. A later hold counts
-    /// <paramref name="laterFixed"/> and <paramref name="hostMicrosPerRow"/> a row. The remainder is never set inside the park tail,
-    /// or with <paramref name="configuredTail"/> it is set against the writers' configured park tail, as in the product. With
+    /// one hold, so the measured rate and the one-hold ceiling decide. The key pass holds alone and takes <paramref name="keyPass"/>.
+    /// The hold has spent <paramref name="firstSpent"/> when the key pass ends, past what the first batch's pricing leaves room for,
+    /// so the first statement hold reads Db01 alone, and counts <paramref name="firstHold"/>, which holds no key pass. A later hold
+    /// counts <paramref name="laterFixed"/> and <paramref name="hostMicrosPerRow"/> a row. The remainder is never set inside the park
+    /// tail, or with <paramref name="configuredTail"/> it is set against the writers' configured park tail, as in the product. With
     /// <paramref name="microsPerRowAtHold"/> a later hold's rows cost what it gives for the hold's number in place of
     /// <paramref name="hostMicrosPerRow"/>, and <paramref name="rowsAHold"/> gets the rows of each hold after the first by its number.
-    /// With <paramref name="firstSetup"/> the first hold counts that as spent before its statement less its key pass, else none, and
-    /// with <paramref name="laterSetup"/> each later hold counts that as spent before its statement, else none. With
+    /// With <paramref name="firstSetup"/> the key pass hold counts that as spent before its key pass, else none, and
+    /// with <paramref name="laterSetup"/> each statement hold counts that as spent before its statement, else none. With
     /// <paramref name="remainderCeiling"/> the remainder is set against it in place of the park tail.
     /// Returns the holds, the time of each hold after the first and the lines the read logged, and asserts that each window's
     /// candidates are its own statement's.
@@ -585,14 +587,14 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
     }
 
     /// <summary>
-    /// #10673: a first hold whose time is mostly its key pass sizes the holds after it from the hold less the key pass. Twelve
-    /// databases, the derived path's fixed cost, a host whose holds cost that and 20 ms a row, and a first hold of 2.05 s that reads
-    /// 8 rows, 1.64 s of it the key pass. Less the key pass, the first hold's rate is the host's: the second hold, sized from that
-    /// rate alone, takes as many databases as it fits inside the one-sample limit (#10689), and the databases left take as many a
-    /// hold as the host's rate fits inside the one-hold ceiling. With the key pass in, its rate is more than ten times the host's,
-    /// the ceiling fits less than two databases, and the second hold reads one alone. The rows are each window's own statement's
-    /// either way. The line on the first hold's remainder gives the hold's time less its key pass, which its estimate was made
-    /// from, and says so.
+    /// #10673, #9994: the key pass holds the lock alone, so the holds after the first statement hold are sized from that hold's own
+    /// time, which holds no key pass. Twelve databases, the derived path's fixed cost, a host whose holds cost that and 20 ms a row,
+    /// a key pass of 1.64 s, and a first statement hold of 410 ms that reads 8 rows. The first statement hold's rate is the host's:
+    /// the second hold, sized from that rate alone, takes as many databases as it fits inside the one-sample limit (#10689), and
+    /// the databases left take as many a hold as the host's rate fits inside the one-hold ceiling. Had the key pass been counted in
+    /// that hold's time, its rate would be more than ten times the host's, the ceiling would fit less than two databases, and the
+    /// second hold would read one alone. The rows are each window's own statement's either way. The line on the first hold's
+    /// remainder gives the statement hold's time, which has no key pass to name.
     /// </summary>
     [Fact]
     public async Task TheHoldsAfterTheFirst_AreSizedFromTheFirstHoldLessItsKeyPass_WhenTheKeyPassIsMostOfIt()
@@ -602,7 +604,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         var holdFixedCost = DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost;
         var keyPass = TimeSpan.FromMilliseconds(1_640);
         var firstSpent = keyPass + holdFixedCost;
-        var firstHold = firstSpent + TimeSpan.FromMicroseconds(TwelveSmallestRows * HostMicrosPerRow);
+        var firstHold = holdFixedCost + TimeSpan.FromMicroseconds(TwelveSmallestRows * HostMicrosPerRow);
 
         var (holds, later, lines) = await ReadTwelveAsync(firstHold, keyPass, firstSpent, holdFixedCost, holdFixedCost, HostMicrosPerRow);
 
@@ -613,28 +615,30 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         var secondHold = (int)((oneSample - holdFixedCost).TotalMicroseconds / HostMicrosPerRow) / TwelveRowsADatabase;
         Assert.InRange(databasesAHold, 2, 11);
         Assert.InRange(secondHold, 2, databasesAHold - 1);
-        /* Not vacuous: the key pass is most of the first hold, and at the first hold's whole rate the ceiling fits less than two
-           databases. */
-        Assert.True(keyPass > firstHold * 0.75);
-        Assert.True(room / ((firstHold - holdFixedCost).TotalMicroseconds / TwelveSmallestRows) < 2 * TwelveRowsADatabase);
+        /* Not vacuous: the key pass is several times the statement hold, and at the rate of the key pass and the statement hold together
+           the ceiling fits less than two databases. */
+        Assert.True(keyPass > firstHold * 3);
+        Assert.True(room / ((keyPass + firstHold - holdFixedCost).TotalMicroseconds / TwelveSmallestRows) < 2 * TwelveRowsADatabase);
         Assert.Equal(2 + (11 - secondHold + databasesAHold - 1) / databasesAHold, holds);
         Assert.NotEmpty(later);
         Assert.All(later, held => Assert.True(held <= ceiling, $"a hold took {held} at the host's rate"));
-        /* #10689: the remainder line's hold time is hold 1 less the key pass, 410 ms of 2,050, and the line names the key pass. */
+        /* #10689: the remainder line's hold time is the statement hold's 410 ms, and the line names no key pass. */
         var remainder = Assert.Single(lines, l => l.Contains("after hold 1, decided by the measured rate", StringComparison.Ordinal));
         Assert.Contains(
-            $" over {TwelveSmallestRows} rows in {(long)(firstHold - keyPass).TotalMilliseconds} ms (the hold less its key pass of {(long)keyPass.TotalMilliseconds} ms) at {(long)holdFixedCost.TotalMilliseconds} ms a hold, ",
+            $" over {TwelveSmallestRows} rows in {(long)firstHold.TotalMilliseconds} ms at {(long)holdFixedCost.TotalMilliseconds} ms a hold, ",
             remainder, StringComparison.Ordinal);
+        Assert.DoesNotContain("key pass", remainder, StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// #9994: a first hold that spends more than the path's fixed cost before its statement, past its key pass, sizes the holds after
-    /// it with that as their fixed cost and its statement's rate. Twelve databases, the derived path's fixed cost, a host whose holds
-    /// spend 450 ms before their statement and 20 ms a row, and a first hold that reads 8 rows after a key pass of 1.64 s. With the
-    /// setup as the fixed cost, the first hold's rate is the host's, and the second hold takes as many databases as that rate fits
-    /// inside the one-sample limit (#10689) less the setup. Counted at the path's fixed cost, the setup past it goes into the rate,
-    /// which is more than twice the host's, and the second hold takes half the databases. Every hold after the first ends inside the
-    /// ceiling, and the read takes fewer holds than one and a hold a database.
+    /// #9994: a statement hold that spends more than the path's fixed cost before its statement sizes the hold after it with that as
+    /// its fixed cost and its statement's rate, the key pass having held the lock in a hold of its own. Twelve databases, the derived
+    /// path's fixed cost, a host whose holds spend 450 ms before their statement and 20 ms a row, a key pass of 1.64 s, and a first
+    /// statement hold that reads 8 rows. With the setup as the fixed cost, the first statement hold's rate is the host's, and the
+    /// second hold takes as many databases as that rate fits inside the one-sample limit (#10689) less the setup. Counted at the
+    /// path's fixed cost, the setup past it goes into the rate, which is more than twice the host's, and the second hold takes half
+    /// the databases. Every hold after the first ends inside the ceiling, and the read takes fewer holds than one and a hold a
+    /// database.
     /// </summary>
     [Fact]
     public async Task TheHoldsAfterTheFirst_AreSizedWithTheFirstHoldsSetupAsTheirFixedCost_WhenItIsPastThePathsFixedCost()
@@ -645,17 +649,17 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         var setup = holdFixedCost + TimeSpan.FromMilliseconds(200);
         var keyPass = TimeSpan.FromMilliseconds(1_640);
         var firstSpent = keyPass + setup;
-        var firstHold = firstSpent + TimeSpan.FromMicroseconds(TwelveSmallestRows * HostMicrosPerRow);
+        var firstHold = setup + TimeSpan.FromMicroseconds(TwelveSmallestRows * HostMicrosPerRow);
         var rowsAHold = new Dictionary<int, long>();
 
         var (holds, later, _) = await ReadTwelveAsync(
-            firstHold, keyPass, firstSpent, holdFixedCost, setup, HostMicrosPerRow, rowsAHold: rowsAHold, firstSetup: setup);
+            firstHold, keyPass, firstSpent, holdFixedCost, setup, HostMicrosPerRow, rowsAHold: rowsAHold, firstSetup: setup, laterSetup: setup);
 
         var ceiling = DuckDbFactCollector.PlanRegressionOneHoldCeiling;
         var oneSample = DuckDbFactCollector.PlanRegressionOneSampleHoldCeiling(DuckDbFactCollector.PlanRegressionComparePairHoldTarget);
         var secondHold = (int)((oneSample - setup).TotalMicroseconds / HostMicrosPerRow) / TwelveRowsADatabase;
         /* Not vacuous: at the first hold's rate with the setup past the path's fixed cost in it, the one-sample limit fits fewer. */
-        var rateWithSetup = (firstHold - keyPass - holdFixedCost).TotalMicroseconds / TwelveSmallestRows;
+        var rateWithSetup = (firstHold - holdFixedCost).TotalMicroseconds / TwelveSmallestRows;
         var secondHoldWithSetupInTheRate = (int)((oneSample - holdFixedCost).TotalMicroseconds / rateWithSetup) / TwelveRowsADatabase;
         Assert.InRange(secondHold, 2, 10);
         Assert.InRange(secondHoldWithSetupInTheRate, 1, secondHold - 1);
@@ -669,11 +673,12 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
     }
 
     /// <summary>
-    /// #9994: a first hold that is mostly its setup, with a cheap statement, sizes the second hold at the statement's rate. Twelve
-    /// databases, the derived path's fixed cost, a 1.64 s key pass, a host whose holds spend 1.2 s before their statement and 1 ms a
-    /// row, and a first hold of 8 rows. The rate's floor is a quarter of the hold less its setup, so the rate is the host's and the
-    /// second hold takes what the one-sample limit (#10689) fits less the setup. With the floor a quarter of the whole hold less its
-    /// key pass, the setup is back in the rate, at more than 37 times the host's, and the second hold takes one database.
+    /// #9994: a first statement hold that is mostly its setup, with a cheap statement, sizes the second hold at the statement's rate.
+    /// Twelve databases, the derived path's fixed cost, a 1.64 s key pass in a hold of its own, a host whose holds spend 1.2 s before
+    /// their statement and 1 ms a row, and a first statement hold of 8 rows. The rate's floor is a quarter of the hold less its
+    /// setup, so the rate is the host's and the second hold takes what the one-sample limit (#10689) fits less the setup. With the
+    /// floor a quarter of the whole hold, the setup is back in the rate, at more than 37 times the host's, and the second hold takes
+    /// one database.
     /// </summary>
     [Fact]
     public async Task TheSecondHold_IsSizedAtTheStatementsRate_WhenTheFirstHoldIsMostlyItsSetup()
@@ -684,16 +689,16 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         var setup = TimeSpan.FromMilliseconds(1_200);
         var keyPass = TimeSpan.FromMilliseconds(1_640);
         var firstSpent = keyPass + setup;
-        var firstHold = firstSpent + TimeSpan.FromMicroseconds(TwelveSmallestRows * HostMicrosPerRow);
+        var firstHold = setup + TimeSpan.FromMicroseconds(TwelveSmallestRows * HostMicrosPerRow);
         var rowsAHold = new Dictionary<int, long>();
 
         var (_, later, _) = await ReadTwelveAsync(
-            firstHold, keyPass, firstSpent, holdFixedCost, setup, HostMicrosPerRow, rowsAHold: rowsAHold, firstSetup: setup);
+            firstHold, keyPass, firstSpent, holdFixedCost, setup, HostMicrosPerRow, rowsAHold: rowsAHold, firstSetup: setup, laterSetup: setup);
 
         var ceiling = DuckDbFactCollector.PlanRegressionOneHoldCeiling;
         var oneSample = DuckDbFactCollector.PlanRegressionOneSampleHoldCeiling(DuckDbFactCollector.PlanRegressionComparePairHoldTarget);
-        /* Not vacuous: at a quarter of the hold less its key pass a row, setup included, the one-sample limit fits under two databases. */
-        var flooredWithSetup = DuckDbFactCollector.PlanRegressionStatementRateFloorShare * (firstHold - keyPass).TotalMicroseconds / TwelveSmallestRows;
+        /* Not vacuous: at a quarter of the hold a row, setup included, the one-sample limit fits under two databases. */
+        var flooredWithSetup = DuckDbFactCollector.PlanRegressionStatementRateFloorShare * firstHold.TotalMicroseconds / TwelveSmallestRows;
         Assert.True((oneSample - setup).TotalMicroseconds / flooredWithSetup < 2 * TwelveRowsADatabase);
         Assert.True(rowsAHold[2] >= 4 * TwelveRowsADatabase, $"the second hold read {rowsAHold[2]} rows");
         Assert.NotEmpty(later);
@@ -702,9 +707,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
 
     /// <summary>
     /// #9994: a later hold's setup is a fixed cost too, so the hold after it and the rule for the rest are sized from its statement,
-    /// as after the first hold. Twelve databases, the derived path's fixed cost, a 1.64 s key pass, a host whose every hold spends
-    /// 1.5 s before its statement and 10 ms a row, and the rest set against the 4 s ceiling. The second hold takes one database. After
-    /// it, the rule prices the rest with the same fixed cost and rate as after the first hold, so the 160 rows left fold into the
+    /// as after the first statement hold. Twelve databases, the derived path's fixed cost, a 1.64 s key pass in a hold of its own, a
+    /// host whose every hold spends 1.5 s before its statement and 10 ms a row, and the rest set against the 4 s ceiling. The second
+    /// hold takes one database. After it, the rule prices the rest with the same fixed cost and rate as after the first hold, so the 160 rows left fold into the
     /// third hold, which reads them in 3.1 s. Counted with no setup, the second hold's 1.5 s is in its rate, at 8.8 times the host's,
     /// the rest does not fold, and the third hold is cut to two databases.
     /// </summary>
@@ -717,7 +722,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         var setup = TimeSpan.FromMilliseconds(1_500);
         var keyPass = TimeSpan.FromMilliseconds(1_640);
         var firstSpent = keyPass + setup;
-        var firstHold = firstSpent + TimeSpan.FromMicroseconds(TwelveSmallestRows * HostMicrosPerRow);
+        var firstHold = setup + TimeSpan.FromMicroseconds(TwelveSmallestRows * HostMicrosPerRow);
         var ceiling = DuckDbFactCollector.PlanRegressionOneHoldCeiling;
         var rowsAHold = new Dictionary<int, long>();
 
@@ -728,7 +733,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         const long Left = 10 * TwelveRowsADatabase;
         /* The rest after the second hold, priced from the first hold's own figures, takes one hold, and the 176 rows after the first
            hold do not. */
-        var atTheFirstHoldsFigures = DuckDbFactCollector.RemainderEstimate(Left, TwelveSmallestRows, firstHold - keyPass, setup, setup, setup).Estimate;
+        var atTheFirstHoldsFigures = DuckDbFactCollector.RemainderEstimate(Left, TwelveSmallestRows, firstHold, setup, setup, setup).Estimate;
         Assert.True(DuckDbFactCollector.RemainderTakesOneHold(atTheFirstHoldsFigures, ceiling), $"estimated {atTheFirstHoldsFigures}");
         Assert.Equal(TwelveRowsADatabase, rowsAHold[2]);
         Assert.Equal(Left, rowsAHold[3]);
@@ -776,11 +781,13 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
 
     /// <summary>
     /// #10689: a cheap first database cannot lift the second hold past the ceiling at the slower rate of the databases after it.
-    /// Twelve databases, the derived path's fixed cost, a first hold whose key pass takes 1.64 s and whose 8 rows cost 50 ms each,
-    /// and later databases whose rows cost 90 ms each, the 5 and 9 microseconds of #10689's figures scaled to the test's rows. At the
-    /// first hold's rate the ceiling fits four databases, and four at the later rate take 6.01 s, past the writers' 5 s budget. The
-    /// second hold, sized from that one rate, takes only what it fits inside the one-sample limit, and every hold after the first
-    /// ends inside the ceiling at the later rate.
+    /// Twelve databases, the derived path's fixed cost, a key pass hold of 1.64 s, a first statement hold whose 8 rows cost 50 ms
+    /// each, and later databases whose rows cost 90 ms each, the 5 and 9 microseconds of #10689's figures scaled to the test's rows.
+    /// The key pass's rate would fit the eleven larger databases in the first statement hold, 15.8 s at the later rate; the first
+    /// statement hold has no stored fit, and the key pass hold has spent more than the compare's target, so the cap of the first
+    /// hold's sizing holds it to the smallest database. At the first statement hold's rate the ceiling fits four databases, and four
+    /// at the later rate take 6.01 s, past the writers' 5 s budget. The second hold, sized from that one rate, takes only what it
+    /// fits inside the one-sample limit, and every hold after the first ends inside the ceiling at the later rate.
     /// </summary>
     [Fact]
     public async Task TheSecondHold_StaysInsideTheCeilingAtTheLaterRate_WhenTheFirstDatabaseIsCheap()
@@ -791,11 +798,20 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         var holdFixedCost = DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost;
         var keyPass = TimeSpan.FromMilliseconds(1_640);
         var firstSpent = keyPass + holdFixedCost;
-        var firstHold = firstSpent + TimeSpan.FromMicroseconds(TwelveSmallestRows * FirstMicrosPerRow);
+        var firstHold = holdFixedCost + TimeSpan.FromMicroseconds(TwelveSmallestRows * FirstMicrosPerRow);
+        var rowsAHold = new Dictionary<int, long>();
 
-        var (holds, later, _) = await ReadTwelveAsync(firstHold, keyPass, firstSpent, holdFixedCost, holdFixedCost, LaterMicrosPerRow);
+        var (holds, later, _) = await ReadTwelveAsync(
+            firstHold, keyPass, firstSpent, holdFixedCost, holdFixedCost, LaterMicrosPerRow, rowsAHold: rowsAHold);
 
         var ceiling = DuckDbFactCollector.PlanRegressionOneHoldCeiling;
+        /* Not vacuous: the key pass's rate alone fits the eleven larger databases in a hold, a hold the later rate puts far past the
+           ceiling, and the first statement hold read the smallest database alone. */
+        const long ListedRows = TwelveSmallestRows + 11 * TwelveRowsADatabase;
+        var keyPassRowsFit = ceiling.TotalMicroseconds / (keyPass.TotalMicroseconds / ListedRows * DuckDbFactCollector.PlanRegressionStatementReadsPerKeyPassRow);
+        Assert.True(keyPassRowsFit >= 11 * TwelveRowsADatabase, $"the key pass's rate fits {keyPassRowsFit} rows");
+        Assert.True(holdFixedCost + TimeSpan.FromMicroseconds(11 * TwelveRowsADatabase * LaterMicrosPerRow) > ceiling);
+        Assert.False(rowsAHold.ContainsKey(1), "the first statement hold read more than the smallest database");
         /* Not vacuous: at the first hold's rate the ceiling fits four databases, a hold the later rate puts past the writers' budget. */
         var liftedAtTheFirstRate = (int)((ceiling - holdFixedCost).TotalMicroseconds / FirstMicrosPerRow) / TwelveRowsADatabase;
         Assert.Equal(4, liftedAtTheFirstRate);
@@ -828,7 +844,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         var holdFixedCost = DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost;
         var keyPass = TimeSpan.FromMilliseconds(1_640);
         var firstSpent = keyPass + holdFixedCost;
-        var firstHold = firstSpent + TimeSpan.FromMicroseconds(TwelveSmallestRows * slowMicrosPerRow);
+        var firstHold = holdFixedCost + TimeSpan.FromMicroseconds(TwelveSmallestRows * slowMicrosPerRow);
         /* The shipped 1 s tail, which this host's initializers start past (HostWriteLockPark). */
         if (configuredTail) _duckDb.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
         double Rate(int hold) => hold == cheapHold ? cheapMicrosPerRow : slowMicrosPerRow;
@@ -868,35 +884,36 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
     }
 
     /// <summary>
-    /// #10673 on the fold: with the key pass taken out of the first hold, what is left is estimated inside the writers' configured
-    /// park tail and goes in one final hold, where the estimate from the whole first hold is past it. Twelve databases, no fixed cost
-    /// a hold, a host whose rows cost 2 ms each, and a first hold that reads 8 rows after a key pass of 1.8 s, which leaves no room
-    /// for the first batch's pricing, with the remainder set against the configured tail, as in the product. The read is two holds,
-    /// and the line on the first hold's remainder says it reads the rest in one hold.
+    /// #10673 on the fold: the key pass holds alone, so what is left after the first statement hold is estimated from that hold's
+    /// own time, inside the writers' configured park tail, and goes in one final hold, where an estimate that carried the key pass
+    /// is past it. Twelve databases, no fixed cost a hold, a host whose rows cost 2 ms each, and a first statement hold that reads
+    /// 8 rows after a key pass hold of 1.8 s, which leaves no room for the first batch's pricing, with the remainder set against
+    /// the configured tail, as in the product. The read is two statement holds after the key pass hold, and the line on the
+    /// first statement hold's remainder says it reads the rest in one hold.
     /// </summary>
     [Fact]
-    public async Task TheRestGoesInOneFinalHold_WhenTheEstimateLessTheKeyPassIsInsideTheConfiguredTail_AndTheWholeHoldsEstimateIsPastIt()
+    public async Task TheRestGoesInOneFinalHold_WhenTheStatementHoldsEstimateIsInsideTheConfiguredTail_AndTheKeyPassCarryingEstimateIsPastIt()
     {
         const double HostMicrosPerRow = 2_000;
         SeedTwelve();
         var holdFixedCost = TimeSpan.Zero;
         var keyPass = TimeSpan.FromMilliseconds(1_800);
         var firstSpent = keyPass;
-        var firstHold = firstSpent + TimeSpan.FromMicroseconds(TwelveSmallestRows * HostMicrosPerRow);
+        var firstHold = holdFixedCost + TimeSpan.FromMicroseconds(TwelveSmallestRows * HostMicrosPerRow);
         /* The shipped 1 s tail, which this host's initializers start past (HostWriteLockPark). */
         _duckDb.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
 
         var (holds, later, lines) = await ReadTwelveAsync(
             firstHold, keyPass, firstSpent, holdFixedCost, holdFixedCost, HostMicrosPerRow, configuredTail: true);
 
-        /* Not vacuous: the eleven databases left are estimated inside the configured tail from the first hold less its key pass, and
-           past it from the whole first hold. */
+        /* Not vacuous: the eleven databases left are estimated inside the configured tail from the statement hold's own time, and
+           past it from a time that carried the key pass. */
         var tail = DuckDbFactCollector.RemainderCeiling(_duckDb);
         const long Left = 11 * TwelveRowsADatabase;
-        var adjusted = DuckDbFactCollector.RemainderCeilingEstimate(Left, TwelveSmallestRows, firstHold - keyPass, holdFixedCost, holdFixedCost);
-        var unadjusted = DuckDbFactCollector.RemainderCeilingEstimate(Left, TwelveSmallestRows, firstHold, holdFixedCost, holdFixedCost);
-        Assert.True(adjusted <= tail, $"the estimate less the key pass is {adjusted} against a tail of {tail}");
-        Assert.True(unadjusted > tail, $"the whole hold's estimate is {unadjusted} against a tail of {tail}");
+        var adjusted = DuckDbFactCollector.RemainderCeilingEstimate(Left, TwelveSmallestRows, firstHold, holdFixedCost, holdFixedCost);
+        var unadjusted = DuckDbFactCollector.RemainderCeilingEstimate(Left, TwelveSmallestRows, keyPass + firstHold, holdFixedCost, holdFixedCost);
+        Assert.True(adjusted <= tail, $"the statement hold's estimate is {adjusted} against a tail of {tail}");
+        Assert.True(unadjusted > tail, $"the key-pass-carrying estimate is {unadjusted} against a tail of {tail}");
         Assert.Equal(2, holds);
         Assert.NotEmpty(later);
         Assert.All(later, held => Assert.Equal(holdFixedCost + TimeSpan.FromMicroseconds(Left * HostMicrosPerRow), held));
@@ -905,12 +922,12 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
     }
 
     /// <summary>
-    /// #10673: with the key pass taken out of the first hold, a host whose rows are slow and whose holds cost more than the path's
+    /// #10673: with the key pass in a hold of its own, a host whose rows are slow and whose holds cost more than the path's
     /// fixed cost still takes no hold past the one-hold ceiling. Twelve databases, the derived path's fixed cost, a host whose holds
-    /// each cost 870 ms and 100 ms a row, and a first hold that reads 8 rows after a key pass of 1 s. Two databases a hold would pass
-    /// the ceiling at the host's cost, so every hold after the first reads one database. The hold's time past the key pass, its
+    /// each cost 870 ms and 100 ms a row, and a first statement hold that reads 8 rows after a key pass hold of 1 s. Two databases
+    /// a hold would pass the ceiling at the host's cost, so every statement hold reads one database. The statement hold's time, its
     /// fixed cost included, is what the rate is made from: a rate from the statement's time alone, with the path's fixed cost in
-    /// place of the host's, sizes the second hold at two databases.
+    /// place of the host's, sizes the second statement hold at two databases.
     /// </summary>
     [Fact]
     public async Task TheHoldsAfterTheFirst_StayInsideTheCeiling_WhenTheKeyPassIsTakenOut_OnAHostWhoseHoldsCostMoreThanTheFixedCost()
@@ -920,7 +937,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         var hostFixed = TimeSpan.FromMilliseconds(870);
         var keyPass = TimeSpan.FromSeconds(1);
         var firstSpent = keyPass + hostFixed;
-        var firstHold = firstSpent + TimeSpan.FromMicroseconds(TwelveSmallestRows * HostMicrosPerRow);
+        var firstHold = hostFixed + TimeSpan.FromMicroseconds(TwelveSmallestRows * HostMicrosPerRow);
 
         var (holds, later, _) = await ReadTwelveAsync(
             firstHold, keyPass, firstSpent, DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost, hostFixed, HostMicrosPerRow);
@@ -934,9 +951,10 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
     }
 
     /// <summary>
-    /// The keys are read once, in the first hold, and the holds after it read their databases' keys from there: a query with two plans
-    /// stored in a database between the first hold and that database's hold is not a key, so the read returns no row of it, while a
-    /// read that starts after it finds it. Db3 is the smallest of three databases, so the first hold reads it alone. A hold a database.
+    /// The keys are read once, in the key pass hold, and the statement holds after it read their databases' keys from there: a query
+    /// with two plans stored in a database between the key pass hold and that database's hold is not a key, so the read returns no
+    /// row of it, while a read that starts after it finds it. Db3 is the smallest of three databases, so the first statement hold
+    /// reads it alone. A hold a database.
     /// </summary>
     [Fact]
     public async Task AKeyStoredAfterTheFirstHold_IsNotReadByALaterHold()
@@ -954,7 +972,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         var paired = Counted(_duckDb, TimeSpan.Zero, () => Interlocked.Increment(ref holds));
         paired.AfterPlanRegressionDatabaseReadForTests = () =>
         {
-            /* After the first hold and before the second, with no lock held. */
+            /* After the first statement hold and before the second, with no lock held. */
             if (Interlocked.Increment(ref between) == 1) Execute(Query("Db2", 99, Shape.InBoth, 900_000));
         };
         DuckDbFactCollector.SetHoldFixedCostForTests(TimeSpan.Zero);
@@ -985,5 +1003,186 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
             Assert.Contains(own, c => c.DatabaseName == "Db2" && c.QueryId == 99);
             Assert.Equal(own.Where(c => c.QueryId != 99), fromPair);
         }
+    }
+
+    /// <summary>
+    /// #9994: the keyed statement adds <c>AND query_id IN (...)</c> over its batch's keyed query ids, so a scan drops the rows of every
+    /// other query early, and the semi join on the keys stays, so the rows are the statement's own. Queries of one plan share every
+    /// keyed database here, 15 of them in each, and the statement returns the same rows with the filter as the statement that finds
+    /// its own queries of two plans does, for every batch. The filter lists a batch's distinct keyed query ids, in order, each
+    /// replica of a query once.
+    /// </summary>
+    [Fact]
+    public async Task TheKeyedStatement_ReturnsTheSameRowsWithItsQueryIdFilter_WhenOtherQueriesShareItsDatabases()
+    {
+        SeedMixed();
+        var others = new List<string>();
+        for (var q = 0; q < 15; q++)
+        {
+            others.AddRange(Query("Db1", 700 + q, Shape.OnePlan, 0));
+            others.AddRange(Query("Db2", 800 + q, Shape.OnePlan, 0));
+            others.AddRange(Query("Db3", 900 + q, Shape.OnePlan, 0));
+        }
+        Execute(others);
+        var token = TestContext.Current.CancellationToken;
+        var context = Baseline();
+        var first = DuckDbFactCollector.PlanRegressionCostWindow.Exact(Baseline());
+        var second = DuckDbFactCollector.PlanRegressionCostWindow.Exact(Comparison());
+        var both = new DuckDbFactCollector.PlanRegressionCostWindow(first.ScanStart, second.ScanEnd);
+        var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", both.ScanStart, token);
+
+        using var readLock = _duckDb.AcquireReadLock(token);
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(token);
+        var keys = new DuckDbFactCollector.PlanRegressionKeyPass(first, second);
+        var listed = await keys.ReadAsync(connection, context, plan, both, null);
+
+        /* Not vacuous: each keyed database holds rows of queries with one plan beside its keyed queries' rows, and the key pass lists
+           all of them. */
+        Assert.Equal(8L * (DuckDbFactCollector.PlanRegressionCandidateLimit + 10 + 15), listed.Single(d => d.Name == "Db1").Rows);
+        Assert.Equal("AND query_id IN (301, 302, 303, 304, 305)", keys.QueryIdFilter(["Db3"]));
+        Assert.Equal("AND query_id IN (201, 202, 203, 204, 205, 206, 207, 208, 301, 302, 303, 304, 305)", keys.QueryIdFilter(["Db2", "Db3"]));
+        Assert.DoesNotContain("700", keys.QueryIdFilter(["Db1"]), StringComparison.Ordinal);
+
+        var batches = new IReadOnlyList<string>?[] { null, ["Db1"], ["Db2"], ["Db3"], ["Db2", "Db3"], ["Db1", "Db4"], ["Db3", "Db5"] };
+        foreach (var batch in batches)
+        {
+            var own = await DuckDbFactCollector.ReadRankedPlanRegressionPairAsync(connection, context, plan, batch, both, first, second);
+            var fromKeys = await DuckDbFactCollector.ReadRankedPlanRegressionPairAsync(connection, context, plan, batch, both, first, second, keys: keys);
+            Assert.Equal(own, fromKeys);
+        }
+
+        var all = await DuckDbFactCollector.ReadRankedPlanRegressionPairAsync(connection, context, plan, null, both, first, second);
+        Assert.NotEmpty(all);
+        Assert.DoesNotContain(all, r => r.Row.Candidate.QueryId >= 700);
+    }
+
+    /// <summary>
+    /// #9994: a batch of databases that holds no key adds no query id filter, so a read that finds no key reads as it did, and a read
+    /// that names no database (every database) adds none either. The filter of a batch of keyed and unkeyed databases is the keyed
+    /// ones' alone.
+    /// </summary>
+    [Fact]
+    public async Task AKeyedBatchOfDatabasesWithNoKey_AddsNoQueryIdFilter()
+    {
+        SeedMixed();
+        var token = TestContext.Current.CancellationToken;
+        var context = Baseline();
+        var first = DuckDbFactCollector.PlanRegressionCostWindow.Exact(Baseline());
+        var second = DuckDbFactCollector.PlanRegressionCostWindow.Exact(Comparison());
+        var both = new DuckDbFactCollector.PlanRegressionCostWindow(first.ScanStart, second.ScanEnd);
+        var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", both.ScanStart, token);
+
+        using var readLock = _duckDb.AcquireReadLock(token);
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(token);
+        var keys = new DuckDbFactCollector.PlanRegressionKeyPass(first, second);
+        await keys.ReadAsync(connection, context, plan, both, null);
+
+        Assert.Equal("", keys.QueryIdFilter(["Db4", "Db5"]));
+        Assert.Equal("", keys.QueryIdFilter(["NoSuchDatabase"]));
+        Assert.Equal("", keys.QueryIdFilter([]));
+        Assert.Equal(keys.QueryIdFilter(["Db3"]), keys.QueryIdFilter(["Db3", "Db4", "Db5"]));
+        Assert.Empty(await DuckDbFactCollector.ReadRankedPlanRegressionPairAsync(connection, context, plan, ["Db4", "Db5"], both, first, second, keys: keys));
+        var own = await DuckDbFactCollector.ReadRankedPlanRegressionPairAsync(connection, context, plan, null, both, first, second);
+        var fromKeys = await DuckDbFactCollector.ReadRankedPlanRegressionPairAsync(connection, context, plan, null, both, first, second, keys: keys);
+        Assert.Equal(own, fromKeys);
+    }
+
+    /// <summary>
+    /// The rows of the first statement hold of one compare read over <see cref="SeedTwelve"/>, whose key pass lists 184 rows (the
+    /// 8 of Db01 and 16 of each of Db02 to Db12), with a key pass that takes <paramref name="keyPass"/>, a first hold that has spent
+    /// <paramref name="firstSpent"/> when its first batch is priced from the list, and with <paramref name="storedFit"/> the fit the
+    /// store's cost reads measured. A hold has no fixed cost and the remainder is never set inside the park tail. Returns the rows
+    /// and the statements the read ran, and asserts that each window's candidates are its own statement's.
+    /// </summary>
+    private async Task<(long FirstRows, int Statements)> ReadTheFirstStatementHoldAsync(
+        TimeSpan keyPass, TimeSpan firstSpent, DuckDbFactCollector.PlanRegressionHoldFit? storedFit)
+    {
+        SeedTwelve();
+        if (storedFit is { } fit) DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, fit);
+        long? firstRows = null;
+        var statements = 0;
+        var price = PlanRegressionHoldPrice.ReplaceForTests(_duckDb, new global::Lite.Tests.PlanRegressionHoldPriceTests.ManualTime());
+        var paired = Counted(_duckDb, DuckDbFactCollector.PlanRegressionComparePairHoldTarget, () => Interlocked.Increment(ref statements));
+        DuckDbFactCollector.SetRowPriceForTests(_ => 1.0);
+        DuckDbFactCollector.SetHoldFixedCostForTests(TimeSpan.Zero);
+        DuckDbFactCollector.SetRemainderCeilingForTests(TimeSpan.Zero);
+        DuckDbFactCollector.SetFirstHoldSpentForTests(firstSpent);
+        DuckDbFactCollector.SetKeyPassTimeForTests(keyPass);
+        DuckDbFactCollector.SetFirstHoldSetupForTests(TimeSpan.Zero);
+        DuckDbFactCollector.SetHoldTimeForTests((rows, _) =>
+        {
+            /* The first time a hold's time is asked for is when the first statement hold is reported: the key pass hold reads no row. */
+            firstRows ??= rows;
+            return TimeSpan.FromMilliseconds(10);
+        });
+
+        try
+        {
+            Assert.True(await paired.ReadPlanRegressionCostForBothAsync(Baseline(), Comparison()));
+        }
+        finally
+        {
+            DuckDbFactCollector.SetRowPriceForTests(null);
+            DuckDbFactCollector.SetHoldFixedCostForTests(null);
+            DuckDbFactCollector.SetRemainderCeilingForTests(null);
+            DuckDbFactCollector.SetFirstHoldSpentForTests(null);
+            DuckDbFactCollector.SetKeyPassTimeForTests(null);
+            DuckDbFactCollector.SetFirstHoldSetupForTests(null);
+            DuckDbFactCollector.SetHoldTimeForTests(null);
+            PlanRegressionHoldPrice.ReplaceForTests(_duckDb);
+        }
+
+        Assert.Equal(1.0, price.Factor);
+        Assert.Equal(1, paired.KeyPassReadsForTests);
+        var token = TestContext.Current.CancellationToken;
+        foreach (var context in new[] { Baseline(), Comparison() })
+        {
+            var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-15), token);
+            var (fromPair, pairTime) = await paired.ReadPlanRegressionCostAsync(context, plan);
+            var (own, _) = await new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() }.ReadPlanRegressionCostAsync(context, plan);
+            Assert.True(pairTime.FromKeep);
+            Assert.NotEmpty(own);
+            Assert.Equal(own, fromPair);
+        }
+
+        return (firstRows!.Value, statements);
+    }
+
+    /// <summary>
+    /// #9994: the first statement hold of a read of batches is sized after the key pass hold from the key pass's time per row times
+    /// <see cref="DuckDbFactCollector.PlanRegressionStatementReadsPerKeyPassRow"/>, never above the rows the store's stored fit says
+    /// fit the one-hold ceiling at its rate times <see cref="DuckDbFactCollector.PlanRegressionRemainderRateMargin"/>, and with no
+    /// stored fit never above the rows a first hold priced from the list takes. The hold takes, largest first, the databases that
+    /// fit those rows. Twelve databases of 184 rows: a 20 ms key pass fits every row (14,720), and a 3 s key pass 98 rows.
+    /// A fit of 250 ms and 40 ms a row (60 ms with the margin) fits 62 rows, so the hold takes three databases of 16 rows and the
+    /// 8-row one, 56. A first hold that has spent past its one-hold limit has no room, so it reads the smallest database alone, 8
+    /// rows, and one that has spent nothing takes the whole read, 184, when the key pass allows. Where the cap is looser than the
+    /// key pass's rows, the key pass's rows decide: 98 rows take six databases, 96.
+    /// </summary>
+    [Theory]
+    [InlineData(20, 250, 40_000d, 0, 56)]
+    [InlineData(20, -1, 0d, 1_950, 8)]
+    [InlineData(20, -1, 0d, 0, 184)]
+    [InlineData(3_000, 100, 10d, 0, 96)]
+    [InlineData(3_000, -1, 0d, 0, 96)]
+    public async Task TheFirstStatementHold_TakesNoMoreThanTheKeyPassRateFits_NorMoreThanTheStoredFitOrTheFirstHoldPricingAllow(
+        int keyPassMilliseconds, int fitFixedMilliseconds, double fitMicrosPerRow, int firstSpentMilliseconds, long expectedRows)
+    {
+        var fit = fitFixedMilliseconds < 0
+            ? (DuckDbFactCollector.PlanRegressionHoldFit?)null
+            : new DuckDbFactCollector.PlanRegressionHoldFit(fitFixedMilliseconds * 1_000d, fitMicrosPerRow);
+
+        var (firstRows, statements) = await ReadTheFirstStatementHoldAsync(
+            TimeSpan.FromMilliseconds(keyPassMilliseconds), TimeSpan.FromMilliseconds(firstSpentMilliseconds), fit);
+
+        Assert.Equal(expectedRows, firstRows);
+        /* A hold that takes every row is the only statement, and one that does not leaves rows for another. */
+        Assert.Equal(expectedRows == 184, statements == 1);
+        /* Not vacuous: the key pass's rows alone fit every row of the 20 ms key pass, so it is the stored fit or the first hold's
+           pricing that cuts the hold. */
+        if (keyPassMilliseconds == 20)
+            Assert.True(DuckDbFactCollector.PlanRegressionOneHoldCeiling.TotalMicroseconds / (20_000d / 184 * 2.5) > 184);
     }
 }

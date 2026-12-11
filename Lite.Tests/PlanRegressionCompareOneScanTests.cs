@@ -305,10 +305,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
     [Fact]
     public async Task ABudgetedWriterThatArrivesAtTheStartOfThePairRead_GetsTheLockBetweenItsDatabaseBatches()
     {
-        /* Three databases and a hold target of zero, so the pair read is a batch per database: the largest under the hold that listed
-           them, then the others in turn. The writer arrives inside the first batch's hold with the 5 s budget of the housekeeping
-           writers and parks at once (a park tail as long as its budget), so it gets the lock where that hold ends and the next batch
-           waits for it. A read over every database in one hold lets it in only after the read's last statement, however long that takes. */
+        /* Three databases and a hold target of zero, so the pair read is a batch per database: the key pass in a hold of its own,
+           then the first statement hold, then the others in turn. The writer arrives inside the first statement hold with the 5 s
+           budget of the housekeeping writers and parks at once (a park tail as long as its budget), so it gets the lock where that
+           hold ends and the next batch waits for it. A read over every database in one hold lets it in only after the read's last
+           statement, however long that takes. */
         Seed(Regresses.InBoth, queries: 20, databases: 3);
         /* #10330: a hold's fixed cost and the park tail a remainder is set against count as none, so the read splits into the batches
            its target sizes. */
