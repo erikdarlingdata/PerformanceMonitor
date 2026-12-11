@@ -200,9 +200,9 @@ public sealed class QueryStoreRegressionsDerivedFilesTests : IDisposable
     private void AssertTheSeedIsWorthComparing(string expected)
     {
         /* The seed must list the three reasons, or an equal answer proves nothing about the Aborted and Exception rows. */
-        Assert.Contains("\"RegressionReason\":\"cost\"", expected);
-        Assert.Contains("timeouts", expected);
-        Assert.Contains("errors", expected);
+        Assert.True(expected.Contains("\"RegressionReason\":\"cost", StringComparison.Ordinal), expected);
+        Assert.True(expected.Contains("timeouts", StringComparison.Ordinal), expected);
+        Assert.True(expected.Contains("errors", StringComparison.Ordinal), expected);
     }
 
     /// <summary>Every source has its derived file: the read takes the derived rows, reads the raw rows of the keys the window's end cuts, and returns the rows,
