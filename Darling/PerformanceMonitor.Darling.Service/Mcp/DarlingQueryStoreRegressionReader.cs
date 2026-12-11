@@ -127,8 +127,11 @@ internal static class DarlingQueryStoreRegressionReader
     /// its own per-hour rates divide by. <see cref="BelowRawFloor"/> is true only when the table read reached below raw's floor (raw's
     /// floor is after the requested baseline start): the answer then names these starts and the tables that served them. Otherwise
     /// (raw served, or raw holds the whole baseline) the answer keeps raw's notice, and both starts are raw's effective start.
-    /// <see cref="EdgeMargin"/> is the first_execution_time margin the read itself used (the measured one when the read resolved it,
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> otherwise), so the coverage probe scans no wider than the read.
+    /// <see cref="EdgeMargin"/> is the edge margin the read resolved (the measured one when the read resolved it,
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> otherwise), which is now wider than the floor the live arms use
+    /// (<c>QueryStoreRegressionBaseline.LiveFloorFor</c>, #11220). The coverage probe still reads on it, so it
+    /// can scan wider than the live arms do. That is fine: the probe asks about the table's cost arms, which place their ranges
+    /// by the edge margin, and the live arms' narrower floor does not apply to it.
     /// </summary>
     public sealed record RegressionSpans(DateTime CostStart, DateTime FailureStart, bool BelowRawFloor, bool CostFromLatest, TimeSpan EdgeMargin);
 
@@ -421,13 +424,19 @@ internal static class DarlingQueryStoreRegressionReader
                (three hours at 60-minute intervals), so the day before the baseline start and the day before the window are not
                read whole (#5882, the same lookup as get_query_store_top and the aborts read). A server with no trustworthy
                measurement keeps the 26 hours. The lookup is one extra round trip, 5 to 9 ms warm. */
-            var edgeMargin = await QueryStoreIntervalWide.ResolveEdgeMarginAsync(
+            var (edgeMargin, longestSpan) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(
                 connection, serverId, spans.RegularStart < spans.FailureStart ? spans.RegularStart : spans.FailureStart, endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
             wideSql = WithMeasuredMargin(wideSql, edgeMargin);
 
-            /* #5506: on the latest form the high live range starts at the next midnight minus the same margin, not at the last
+            /* #11220: the live arms keep a row by its last execution and floor its first execution below the edge, and the two lie inside one
+               interval, so the floor is the longest interval and not the margin above, which adds the collector's catch-up for reads placed by
+               collection_time (QueryStoreRegressionBaseline.LiveFloorFor). The as-of probe keeps the margin. */
+            var liveFloor = QueryStoreRegressionBaseline.LiveFloorFor(longestSpan);
+            wideSql = QueryStoreRegressionBaseline.WithLiveFloor(wideSql, liveFloor);
+
+            /* #5506: on the latest form the high live range starts at the next midnight minus the same floor, not at the last
                run day's midnight, so that day's rows are not read only to be dropped. */
-            plan = QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, edgeMargin);
+            plan = QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, liveFloor);
 
             await using (var workMem = new NpgsqlCommand(TableReadWorkMemSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
             {

@@ -39,6 +39,8 @@ public sealed class QueueTableTuningLiveTests
         ("collect.collector_state", new[] { "fillfactor=80" }),
         ("collect.query_text_dim", new[] { "autovacuum_vacuum_scale_factor=0.02", "autovacuum_vacuum_threshold=1000" }),
         ("collect.pg_statement_text", new[] { "autovacuum_vacuum_scale_factor=0.02", "autovacuum_vacuum_threshold=1000" }),
+        /* #11220: the self-keys table is read index-only on every regressions call, so its visibility map has to stay current. */
+        ("collect.query_store_self_keys", new[] { "autovacuum_vacuum_scale_factor=0.01", "autovacuum_vacuum_insert_scale_factor=0.01", "autovacuum_vacuum_threshold=1000" }),
     };
 
     [Fact]
