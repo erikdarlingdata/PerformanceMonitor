@@ -151,8 +151,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 10, 500000, 1000000, 1000,
         await connection.OpenAsync(TestContext.Current.CancellationToken);
         using var cmd = connection.CreateCommand();
         cmd.CommandText = @"
-INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, cpu_count, physical_memory_mb)
-VALUES (-1, $1, $2, $3, 'Enterprise Edition', '16.0.4215.2', 'RTM', 16, 65536)";
+INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, cpu_count, physical_memory_mb, engine_edition)
+VALUES (-1, $1, $2, $3, 'Enterprise Edition', '16.0.4215.2', 'RTM', 16, 65536, 3)";
         cmd.Parameters.Add(new DuckDBParameter { Value = WindowEnd.AddHours(-1) });
         cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
