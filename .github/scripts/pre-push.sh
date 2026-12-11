@@ -38,6 +38,11 @@
 # Outcomes: GATE GREEN (exit 0). GATE RED (exit 1): a build, a run or a class listing failed, or a run reported
 # Total: 0 (it matched nothing, which the runner does not count as a failure). GATE STOP (exit 3): the selection is
 # the whole suite (over PRE_PUSH_MAX_CLASSES, or CI's map answers FULL), which the laptop never runs; the Guard stage still ran, and a red in it wins over the stop.
+# A selected class that ran no test at all (0 passed, 0 failed, 0 skipped) is a GATE RED as well (#11349).
+# Each selected batch also writes the runner's XML results; after the batches the gate writes class-counts.txt in its log
+# folder (one line per class: full name, passed, failed, skipped), prints its path, one line per class with a failure, one per
+# class that ran no test and an info line per class whose tests were all skipped. A class that passed has no line, so nobody
+# reruns the classes one by one to show each ran (#11349).
 # Live classes in the selection skip without a rig; the Skipped count is printed so you see it.
 set -uo pipefail
 DRY=0; BUILD=1; MAP=1; CAP=${PRE_PUSH_CAP:-250}; MAXC=${PRE_PUSH_MAX_CLASSES:-400}; BUDGET=${PRE_PUSH_ARG_BUDGET:-30000}
@@ -325,9 +330,9 @@ for suite in darling lite; do
       if (n > 0 && len + cost > budget) { close(pre b ".txt"); b++; len = 0; n = 0 }
       print > (pre b ".txt"); len += cost; n++ }' "$SCRATCH/selected-$suite.txt"
 done
-nbatch=0
+nbatch=0; declare -a result_pairs=()
 run_batches() { # run_batches <suite> <project>: every batch of the suite, even after one fails
-  local suite=$1 proj=$2 i nb f c len; local -a names args
+  local suite=$1 proj=$2 i nb f c len x; local -a names args
   nb=$(ls "$SCRATCH"/batch-$suite-*.txt 2>/dev/null | wc -l | tr -d ' ')
   for ((i = 1; i <= nb; i++)); do
     f="$SCRATCH/batch-$suite-$i.txt"; mapfile -t names < "$f"; args=(); len=0
@@ -336,9 +341,61 @@ run_batches() { # run_batches <suite> <project>: every batch of the suite, even 
     if [ $DRY -eq 1 ]; then
       echo "  [classes-$suite] batch $i of $nb: ${#names[@]} classes, $len characters of -class arguments"
     else
-      run_suite "classes-$suite-$i" "batch $i of $nb (${#names[@]} classes)" "$proj" "${args[@]}"
+      # #11349: the runner's own results (xUnit XML, one test element per test with its class and result) give every class's
+      # counts, so nobody reruns the classes one by one to show each ran; class_report reads them after the batches
+      x="$SCRATCH/results-classes-$suite-$i.xml"; result_pairs+=("$f" "$x")
+      run_suite "classes-$suite-$i" "batch $i of $nb (${#names[@]} classes)" "$proj" "${args[@]}" -result-xml "$x"
     fi
   done
+}
+
+# #11349: one line per selected class (full name, passed, failed, skipped) in a file under the gate's log folder, summed from the
+# batches' result XML by element and attribute. Standard output gets the path, each class with a failure, each class that ran no
+# test at all (RED, as a batch with Total: 0 is, #5868) and an info line for a class whose tests were all skipped (a timing harness
+# without its variable). A class that passed has no line. Each kind prints at most 25 lines: a batch that ran nothing would name
+# every class of it, and the file holds them all.
+class_report() {
+  local file="$SCRATCH/class-counts.txt"
+  python -c '
+import sys, xml.etree.ElementTree as ET
+sys.stdout.reconfigure(newline="\n")
+out, none_out = sys.argv[1], sys.argv[2]
+pairs = list(zip(sys.argv[3::2], sys.argv[4::2]))
+counts, missing = {}, []
+for names_file, xml_file in pairs:
+    names = [l.strip() for l in open(names_file, encoding="utf-8") if l.strip()]
+    try:
+        root = ET.parse(xml_file).getroot()
+    except (OSError, ET.ParseError):
+        missing.append(xml_file)
+        continue
+    batch = {n: [0, 0, 0] for n in names}
+    for t in root.iter("test"):
+        slot = {"Pass": 0, "Fail": 1, "Skip": 2}.get(t.get("result"))
+        if slot is not None and t.get("type") in batch:
+            batch[t.get("type")][slot] += 1
+    counts.update(batch)
+with open(out, "w", encoding="utf-8", newline="\n") as f:
+    for n in sorted(counts):
+        f.write("%s passed=%d failed=%d skipped=%d\n" % ((n,) + tuple(counts[n])))
+none = [n for n in sorted(counts) if counts[n] == [0, 0, 0]]
+open(none_out, "w", encoding="utf-8", newline="\n").write("".join(n + "\n" for n in none))
+tot = [sum(c[i] for c in counts.values()) for i in range(3)]
+print("class counts: %s (%d classes: %d passed, %d failed, %d skipped)" % (out, len(counts), tot[0], tot[1], tot[2]))
+def show(label, rows):
+    for r in rows[:25]:
+        print("  [class-counts] " + label + r)
+    if len(rows) > 25:
+        print("  [class-counts] ... %d more of: %s, see %s" % (len(rows) - 25, label.strip(": "), out))
+show("FAILED: ", ["%s: %d passed, %d failed, %d skipped" % ((n,) + tuple(counts[n])) for n in sorted(counts) if counts[n][1] > 0])
+show("RAN NO TEST: ", none)
+show("info, all skipped: ", ["%s: %d skipped" % (n, counts[n][2]) for n in sorted(counts) if counts[n][0] == 0 and counts[n][1] == 0 and counts[n][2] > 0])
+for m in missing:
+    print("  [class-counts] no results file %s (its run ended before writing one)" % m)
+' "$file" "$SCRATCH/class-none.txt" "${result_pairs[@]}"
+  if [ -s "$SCRATCH/class-none.txt" ]; then
+    red+=("class-counts $(wc -l < "$SCRATCH/class-none.txt" | tr -d ' ') selected class(es) ran no test (e.g. $(head -n 1 "$SCRATCH/class-none.txt" | tr -d '\r'); list in $file)")
+  fi
 }
 
 stopline="GATE STOP: selection is the whole suite (darling ${sel_n[darling]}, lite ${sel_n[lite]}): run the brief's classes; CI decides"
@@ -353,6 +410,7 @@ fi
 # a red Guard stage or listing already decides the gate, and a STOP runs no selected class at all
 if [ ${#red[@]} -eq 0 ] && [ $stop -eq 0 ]; then
   run_batches darling "$DARLING"; run_batches lite "$LITE"
+  [ ${#result_pairs[@]} -gt 0 ] && class_report
 fi
 
 if [ ${#red[@]} -gt 0 ]; then echo "GATE RED: ${red[*]}"; exit 1; fi
