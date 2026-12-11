@@ -1625,6 +1625,12 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         {
             /* #11347: the table halves first (the split reads the statement as written), then the bound on the rows stored at or before the end. */
             regressedSql = EndingAtTheWindow(readsTable ? SplittingAtTheWindow(regressedSql, readsDays) : regressedSql);
+            if (readsTable)
+            {
+                /* #11358: the late set's table half starts at the measured edge margin below the end, as the fact's does. */
+                regressedSql = await QueryStoreAsOfSplit.WithMeasuredLateFloorAsync(
+                    regressedSql, connection, context.ServerId, AsNaive(context.TimeRangeEnd), DateTime.UtcNow, DrillDownCommandTimeoutSeconds, context.CancellationToken);
+            }
         }
 
         using var cmd = new NpgsqlCommand(

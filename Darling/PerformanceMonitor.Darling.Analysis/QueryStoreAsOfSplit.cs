@@ -6,7 +6,11 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Analysis;
@@ -38,6 +42,46 @@ internal static class QueryStoreAsOfSplit
     /// <summary>True when raw holds any snapshot of the server in the margin before <paramref name="end"/>.</summary>
     internal static string ReachesTheEnd(string rawRelation, string server, string end) =>
         $"EXISTS (SELECT 1 FROM {rawRelation} WHERE server_id = {server} AND collection_time <= {end} AND collection_time >= {LowerBound(end)})";
+
+    /// <summary>
+    /// #11358: the margin the late set's table half floors <c>first_execution_time</c> by, below the end. As written it is
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>, the margin that holds for any server, so a statement run as written
+    /// answers as it would with no floor. A caller that measured the server's interval length hands the statement through
+    /// <see cref="WithMeasuredLateFloorAsync"/>, which writes the measured margin in its place.
+    /// </summary>
+    private static readonly string LateFloorMarginSql = QueryStoreIntervalWide.PurgeEdgeMarginSql + " /* late floor */";
+
+    /// <summary>
+    /// #11358: <paramref name="sql"/> (a statement built with <see cref="LateCte"/>) with the late set's floor margin written as
+    /// <paramref name="margin"/> (<see cref="QueryStoreIntervalWide.EdgeMarginSqlFor"/>). Every stored row keeps
+    /// <c>first_execution_time &gt; collection_time - margin</c>, a late row has <c>collection_time &gt; end</c>, so a late row's interval
+    /// began after <c>end - margin</c>. The statement's other uses of the full margin are untouched.
+    /// </summary>
+    internal static string WithLateFloorMargin(string sql, TimeSpan margin) =>
+        sql.Replace(LateFloorMarginSql, QueryStoreIntervalWide.EdgeMarginSqlFor(margin), StringComparison.Ordinal);
+
+    /// <summary>
+    /// #11358: <paramref name="sql"/> with the late set's floor margin measured for the server, on the read's own connection (and its
+    /// snapshot, when it holds one). The margin is <see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/>'s, which falls back to the
+    /// full margin whenever the server's longest interval length cannot be trusted. A late row's interval can have begun a full margin
+    /// before the end, so the trust test is asked for that read start, and not at all when the days it reaches into are older than
+    /// <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/>: it lists databases from the wide table, which no longer holds them,
+    /// so it cannot vouch (the same guard the daily read's live floor keeps). A resolve that throws is the caller's fault path.
+    /// </summary>
+    internal static async Task<string> WithMeasuredLateFloorAsync(
+        string sql, NpgsqlConnection connection, int serverId, DateTime end, DateTime utcNow, int commandTimeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        var readStart = end - QueryStoreIntervalWide.PurgeEdgeMargin;
+        if (readStart < utcNow.AddDays(-QueryStoreIntervalPartitions.WideHorizonDays))
+        {
+            return WithLateFloorMargin(sql, QueryStoreIntervalWide.PurgeEdgeMargin);
+        }
+
+        var margin = await QueryStoreIntervalWide.ResolveEdgeMarginAsync(
+            connection, serverId, readStart, end, commandTimeoutSeconds, cancellationToken);
+        return WithLateFloorMargin(sql, margin);
+    }
 
     /// <summary>
     /// The late rows of an anchored table read, as <c>late_reach</c> and <c>late</c> CTEs (no leading WITH, no trailing comma).
@@ -73,6 +117,7 @@ late AS MATERIALIZED
         WHERE server_id = {server}
         AND   collection_time > {end}
         AND   first_execution_time <= {end} + {QueryStoreIntervalWide.AsOfProbeClockSlackSql}
+        AND   first_execution_time >= {end} - {LateFloorMarginSql} - {QueryStoreIntervalWide.AsOfProbeClockSlackSql}
         AND   {tableFilter}
     ) AS t
     LEFT JOIN LATERAL

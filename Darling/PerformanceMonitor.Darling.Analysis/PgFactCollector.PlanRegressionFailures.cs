@@ -175,11 +175,17 @@ public sealed partial class PgFactCollector
 
         /* A pass anchored at an instant reads nothing stored after its window's end. */
         var anchored = context.AsOfUtc is not null;
-        using var cmd = new NpgsqlCommand(
-            anchored
-                ? (useWide ? PlanRegressionFailureWideAsOfSql : PlanRegressionFailureRawAsOfSql)
-                : useWide ? PlanRegressionFailureWideSql : PlanRegressionFailureRawSql,
-            connection)
+        var failureSql = anchored
+            ? (useWide ? PlanRegressionFailureWideAsOfSql : PlanRegressionFailureRawAsOfSql)
+            : useWide ? PlanRegressionFailureWideSql : PlanRegressionFailureRawSql;
+        if (anchored && useWide)
+        {
+            /* #11358: the late set's table half starts at the measured edge margin below the end, not at the window start's floor. */
+            failureSql = await QueryStoreAsOfSplit.WithMeasuredLateFloorAsync(
+                failureSql, connection, context.ServerId, AsNaive(context.TimeRangeEnd), DateTime.UtcNow, FactCommandTimeoutSeconds, context.CancellationToken);
+        }
+
+        using var cmd = new NpgsqlCommand(failureSql, connection)
         {
             CommandTimeout = FactCommandTimeoutSeconds
         };
