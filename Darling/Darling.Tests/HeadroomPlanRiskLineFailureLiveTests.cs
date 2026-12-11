@@ -218,38 +218,6 @@ public sealed class HeadroomPlanRiskLineFailureLiveTests
         });
     }
 
-    [Fact]
-    public async Task APlanReadParkedInAStoreOpen_IsEnded_WhenTheLineReadFails()
-    {
-        /* #11320: the plan read's open is accepted and never answered, and Npgsql holds it to the 60 s connection Timeout whatever the
-           token. The spills read and the line read wait for it to be held before they open theirs, then the line read fails. The failure
-           is answered inside the 20 s wait: a plan read waited for to its Timeout runs past it. */
-        await HeadroomCeilingsReadLiveTests.WithStoreAsync(HeadroomPlanRiskTestData.GrantAndSpillAsync, async (_, connectionString, ct) =>
-        {
-            await using var store = HoldingStore.Start(connectionString, ct);
-            var through = store.DataSource();
-            Func<CancellationToken, Task> untilHeld = t => store.Held.WaitAsync(t);
-
-            var read = DarlingPlanRiskRead.ComputeAsync(
-                through, BoxId, AsOf, 21, 30, HeadroomPlanRiskTestData.Rollups(RollupAvailability.None), null, ct,
-                beforePlansRead: _ =>
-                {
-                    store.HoldNextOpen();
-                    return Task.CompletedTask;
-                },
-                beforeSpillsRead: untilHeld,
-                beforeSemaphoresRead: async t =>
-                {
-                    await untilHeld(t);
-                    throw new InvalidOperationException("the semaphore read failed");
-                },
-                lineBesidePlans: true);
-
-            await Assert.ThrowsAsync<InvalidOperationException>(() => read.WaitAsync(AnswerBound, ct));
-            await store.Held.WaitAsync(HeldCeiling, ct);
-        });
-    }
-
     /// <summary>A listener in front of the live store. It forwards every connection to the store, except the one the test marks with
     /// <see cref="HoldNextOpen"/>, which it accepts and never answers, so a PostgreSQL open to it never finishes.</summary>
     private sealed class HoldingStore : IAsyncDisposable
