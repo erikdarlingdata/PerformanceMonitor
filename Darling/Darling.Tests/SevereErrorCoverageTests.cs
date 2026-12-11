@@ -90,7 +90,7 @@ public sealed class SevereErrorCoverageEvaluateTests
     public void TheTabLine_NamesWhatIsCovered_AndIsEmptyWithoutCoverage()
     {
         Assert.Equal(
-            "Covered by the Severe Error alert: severity 20, 21, 22, 23, 24, 25; error 823, 824.",
+            "Covered by the Severe Error alert: severity 20, 21, 22, 23, 24, 25 and error 823, 824.",
             ViewerAgentAlertsText.CoveredLine(AgentAlertStatus.Evaluate([], severeErrorCoverage: true)));
         Assert.Equal("", ViewerAgentAlertsText.CoveredLine(AgentAlertStatus.Evaluate([])));
     }
@@ -152,6 +152,13 @@ VALUES ($1, $2, now() AT TIME ZONE 'utc', $3, $4, $5, $6, 'test', 'mute')",
             await Exec(connection, ct, "UPDATE config.config_alert_settings SET severe_error_enabled = TRUE WHERE id = 1");
             Assert.True(await Covered());
             Assert.Contains(ServerId, await SevereErrorCoverage.ReadCoveredServerIdsAsync(postgres, now, cancellationToken: ct));
+
+            /* The master alerts switch: with alerts off the engine returns before any check, so nothing pages whatever severe_error_enabled says. */
+            await Exec(connection, ct, "UPDATE config.config_alert_settings SET enabled = FALSE WHERE id = 1");
+            Assert.False(await Covered());
+            Assert.DoesNotContain(ServerId, await SevereErrorCoverage.ReadCoveredServerIdsAsync(postgres, now, cancellationToken: ct));
+            await Exec(connection, ct, "UPDATE config.config_alert_settings SET enabled = TRUE WHERE id = 1");
+            Assert.True(await Covered());
 
             /* A mute that cannot reach the Severe Error alert, or is switched off, changes nothing. */
             await Mute(connection, ct, "other-metric", "Blocking", ServerId);

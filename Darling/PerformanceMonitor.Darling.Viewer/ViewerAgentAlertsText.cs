@@ -77,18 +77,11 @@ public static class ViewerAgentAlertsText
     public static string CoveredLine(AgentAlertInstanceStatus status)
     {
         ArgumentNullException.ThrowIfNull(status);
-        var parts = new List<string>();
-        if (status.CoveredSeverities.Count > 0)
-        {
-            parts.Add("severity " + string.Join(", ", status.CoveredSeverities));
-        }
-
-        if (status.CoveredErrors.Count > 0)
-        {
-            parts.Add("error " + string.Join(", ", status.CoveredErrors));
-        }
-
-        return parts.Count == 0 ? "" : "Covered by the Severe Error alert: " + string.Join("; ", parts) + ".";
+        var severities = status.CoveredSeverities.Count > 0 ? "severity " + string.Join(", ", status.CoveredSeverities) : "";
+        var errors = status.CoveredErrors.Count > 0 ? "error " + string.Join(", ", status.CoveredErrors) : "";
+        // One sentence with an "and" between the two lists, no semicolon.
+        var covered = severities.Length > 0 && errors.Length > 0 ? severities + " and " + errors : severities + errors;
+        return covered.Length == 0 ? "" : "Covered by the Severe Error alert: " + covered + ".";
     }
 
     /// <summary>

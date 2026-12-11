@@ -262,6 +262,39 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
         });
     }
 
+    [Fact]
+    public async Task TheWebRead_NamesWhatTheSevereErrorAlertCovers_OnlyWhileItWouldPage()
+    {
+        await WithStoreAsync(async (connection, ct) =>
+        {
+            /* An Agent alert for severity 19 and one for error 825, each telling an operator: the rest of the required list has none. */
+            var at = DateTime.UtcNow.AddMinutes(-10);
+            await InsertAsync(connection, ct, at, 1, "Sev 19", true, 19, 0, 0, 1, 1);
+            await InsertAsync(connection, ct, at, 2, "Err 825", true, 0, 825, 0, 1, 1);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO config.config_alert_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING");
+        }, async (postgres, cs, ct) =>
+        {
+            /* The Severe Error alert is off on a fresh store: nothing is covered and the gaps stand. */
+            var off = await WebReadAsync(postgres);
+            Assert.False(off.GetProperty("covered_by_severe_error_alert").GetBoolean());
+            Assert.Empty(off.GetProperty("covered_severities").EnumerateArray());
+            Assert.Empty(off.GetProperty("covered_errors").EnumerateArray());
+            Assert.Equal("gaps", off.GetProperty("instance_status").GetString());
+
+            await using (var command = postgres.CreateCommand("UPDATE config.config_alert_settings SET severe_error_enabled = TRUE WHERE id = 1"))
+            {
+                await command.ExecuteNonQueryAsync(ct);
+            }
+
+            var on = await WebReadAsync(postgres);
+            Assert.True(on.GetProperty("covered_by_severe_error_alert").GetBoolean());
+            Assert.Equal([20, 21, 22, 23, 24, 25], on.GetProperty("covered_severities").EnumerateArray().Select(e => e.GetInt32()).ToArray());
+            Assert.Equal([823, 824], on.GetProperty("covered_errors").EnumerateArray().Select(e => e.GetInt32()).ToArray());
+            Assert.Equal("ok", on.GetProperty("instance_status").GetString());
+            return 0;
+        });
+    }
+
     [Theory]
     [InlineData(5)]  // Azure SQL Database
     [InlineData(8)]  // Azure SQL Managed Instance
