@@ -31,6 +31,8 @@ namespace Darling.Tests;
 /// saw and an EXPLAIN (ANALYZE, BUFFERS) of the family statements. It asserts no defect and seeds a large store, so it does
 /// nothing unless PM_TIMING_HARNESS=1. The reading goes to the test output and, when PM_TIMING_OUT names a file, to it.
 /// </summary>
+/* #1776 own-store: this class mints its own scratch database through ScratchPostgres and never touches another test's rows.
+   It runs in the timing collection, alone, and only when PM_TIMING_HARNESS=1. */
 [Collection("timing")]
 public sealed class AnalyzeServerAsOfBudgetTimingHarness
 {
@@ -58,7 +60,7 @@ public sealed class AnalyzeServerAsOfBudgetTimingHarness
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
 
-        var now = DateTime.UtcNow;
+        var now = LiveClock.Now(); // the census wants a live test that reads plans to anchor through the live clock (#5608)
         var anchor = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerMinute), DateTimeKind.Unspecified);
         var asOf = DateTime.SpecifyKind(anchor.AddHours(-1), DateTimeKind.Utc);
         var asOfText = asOf.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
