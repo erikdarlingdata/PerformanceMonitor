@@ -59,7 +59,7 @@ public sealed class PlanRegressionFailuresArchiveReadTests : IDisposable
     }
 
     /// <summary>Chunk <c>i</c> of <c>files</c> holds one collection every 15 minutes of its slice of the 30 days before <paramref name="end"/>, then is reset to Parquet.</summary>
-    private async Task SeedArchiveAsync(DateTime end, int files, int plansPerCollection)
+    private async Task SeedArchiveAsync(DateTime end, int files, int plansPerCollection, string failureRows)
     {
         await _duckDb.InitializeFromTemplateAsync();
         var archiver = new ArchiveService(_duckDb, _archiveDir);
@@ -77,7 +77,7 @@ public sealed class PlanRegressionFailuresArchiveReadTests : IDisposable
     execution_type_desc, first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_cpu_time_us, avg_duration_us,
     query_plan_hash, is_forced_plan, force_failure_count)
 SELECT {-1000000000L * (i + 1)} - (c * 1000 + q), TIMESTAMP '{t0}' + to_minutes(c * 15), {ServerId}, '{ServerName}', 'Db' || (q % 5), q / 3, q,
-       CASE WHEN q % 50 = 0 THEN 'Aborted' WHEN q % 77 = 0 THEN 'Exception' ELSE 'Regular' END,
+       {failureRows},
        TIMESTAMP '{t0}', TIMESTAMP '{t0}' + to_minutes(c * 15), 'SELECT 1', '0xQH' || q,
        100, 1000 + ((c * 7 + q) % 500), 2000 + ((c * 3 + q) % 700), '0xPLAN' || q, false, 0
 FROM range(0, {collections}) AS cc(c) CROSS JOIN range(0, {plansPerCollection}) AS qq(q)";
@@ -94,8 +94,12 @@ FROM range(0, {collections}) AS cc(c) CROSS JOIN range(0, {plansPerCollection}) 
     public async Task Harness_HowMuchOfTheArchiveTheFailuresStatementScans()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness for #11246: set PM_TIMING_HARNESS=1 to run it.");
+        var scenario = Environment.GetEnvironmentVariable("PM_FAIL_SCENARIO") ?? "none";
+        var failureRows = scenario == "none"
+            ? "'Regular'"
+            : "CASE WHEN c % 500 = 3 AND q = 7 THEN 'Aborted' ELSE 'Regular' END";
         var end = DateTime.UtcNow.AddMinutes(-10);
-        await SeedArchiveAsync(end, files: 6, plansPerCollection: 400);
+        await SeedArchiveAsync(end, files: 6, plansPerCollection: 1500, failureRows);
 
         /* A 4 hour window about 21 hours back, as in the field. */
         var context = new AnalysisContext
@@ -115,44 +119,46 @@ FROM range(0, {collections}) AS cc(c) CROSS JOIN range(0, {plansPerCollection}) 
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(TestContext.Current.CancellationToken);
 
-        foreach (var variant in new[] { "params", "literal" })
+        foreach (var variant in new[] { "not-equal", "in-list", "not-equal", "in-list" })
         {
-            using var cmd = connection.CreateCommand();
-            string sql;
-            if (variant == "params")
+            foreach (var explain in new[] { false, true })
             {
+                if (explain && variant == "not-equal" && report.Length > 0 && report.ToString().Contains("rows scanned not-equal")) continue;
+                using var cmd = connection.CreateCommand();
                 cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = windowStart });
                 cmd.Parameters.Add(new DuckDBParameter { Value = recentStart });
                 cmd.Parameters.Add(new DuckDBParameter { Value = PlanRegressionFailureRule.RecentHours });
                 cmd.Parameters.Add(new DuckDBParameter { Value = baselineHours });
                 cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
-                sql = DuckDbFactCollector.PlanRegressionFailureSql;
-            }
-            else
-            {
-                sql = DuckDbFactCollector.PlanRegressionFailureSql
-                    .Replace("$6", Literal(context.TimeRangeEnd), StringComparison.Ordinal)
-                    .Replace("$5", baselineHours.ToString("R", CultureInfo.InvariantCulture), StringComparison.Ordinal)
-                    .Replace("$4", PlanRegressionFailureRule.RecentHours.ToString("R", CultureInfo.InvariantCulture), StringComparison.Ordinal)
-                    .Replace("$3", Literal(recentStart), StringComparison.Ordinal)
-                    .Replace("$2", Literal(windowStart), StringComparison.Ordinal)
-                    .Replace("$1", ServerId.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
-            }
+                var sql = DuckDbFactCollector.PlanRegressionFailureSql;
+                if (variant == "in-list")
+                    sql = sql.Replace("execution_type_desc <> 'Regular'", "execution_type_desc IN ('Aborted', 'Exception')", StringComparison.Ordinal);
+                sql = plan.Apply(SecondaryReplicaScope.Apply(sql, cmd, context, "PLAN_REGRESSION", "database_name", 7));
+                cmd.CommandText = (explain ? "EXPLAIN ANALYZE " : "") + sql;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken);
+                var text = new StringBuilder();
+                var rows = 0;
+                while (await reader.ReadAsync(TestContext.Current.CancellationToken))
+                {
+                    rows++;
+                    if (explain) text.AppendLine(reader.GetString(1));
+                }
 
-            sql = plan.Apply(SecondaryReplicaScope.Apply(sql, cmd, context, "PLAN_REGRESSION", "database_name", 7));
-            cmd.CommandText = "EXPLAIN ANALYZE " + sql;
-            var started = System.Diagnostics.Stopwatch.GetTimestamp();
-            using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken);
-            var text = new StringBuilder();
-            while (await reader.ReadAsync(TestContext.Current.CancellationToken)) text.AppendLine(reader.GetString(1));
-            var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
-            report.AppendLine($"{variant}: {(long)elapsed.TotalMilliseconds} ms, archive files {Directory.GetFiles(_archiveDir, "*query_store_stats*.parquet").Length}");
-            foreach (var line in text.ToString().Split('\n').Select(l => l.Trim(' ', '\r', '│', '┌', '└', '┐', '┘', '─', '┬', '┴')).Where(l =>
-                         l.Contains("READ_PARQUET", StringComparison.Ordinal) || l.Contains("Filters", StringComparison.Ordinal)
-                         || l.Contains("Files Read", StringComparison.Ordinal) || l.Contains("rows", StringComparison.Ordinal)
-                         || l.Contains("SEQ_SCAN", StringComparison.Ordinal) || l.Contains("Total Time", StringComparison.Ordinal)))
-                report.AppendLine("    " + line);
+                var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+                if (!explain)
+                {
+                    report.AppendLine($"{scenario} {variant}: {(long)elapsed.TotalMilliseconds} ms, {rows} rows");
+                    continue;
+                }
+
+                report.AppendLine($"rows scanned {variant}: {string.Join(" | ", text.ToString().Split('\n').Where(l => l.Contains("rows", StringComparison.Ordinal) && l.Contains("READ_PARQUET", StringComparison.Ordinal)).Select(l => l.Trim()))}");
+                var all = text.ToString().Split('\n').Select(l => l.Trim(' ', '\r', '│', '┌', '└', '┐', '┘', '─', '┬', '┴')).ToList();
+                var scanAt = all.FindIndex(l => l.Contains("READ_PARQUET", StringComparison.Ordinal));
+                foreach (var line in all.Where(l => l.Contains(" rows", StringComparison.Ordinal) && l.Length > 0).Where(l => System.Text.RegularExpressions.Regex.IsMatch(l, @"^[\d,]{4,} rows")).Take(3))
+                    report.AppendLine("    scan-ish " + line);
+            }
         }
 
         var path = Environment.GetEnvironmentVariable("PM_PHASE_OUT");
