@@ -5313,7 +5313,7 @@ internal sealed class DarlingSelfAlertEvaluator
 
         var key = Key(serverId);
         var now = _utcNow();
-        var status = AgentAlertStatus.Evaluate(read.Alerts, severeErrorCoverage);
+        var status = AgentAlertStatus.Evaluate(read.Alerts, !severeErrorCoverage);
         if (status.Gaps.Count > 0)
         {
             _activeAgentAlertGaps[key] = true;

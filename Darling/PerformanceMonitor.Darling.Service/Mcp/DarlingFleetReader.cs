@@ -1947,7 +1947,7 @@ AND   {SqlServerCollectedTargetSql}";
         var map = new Dictionary<int, IReadOnlyList<FleetAgentAlertGap>>();
         foreach (var (serverId, list) in facts)
         {
-            var status = AgentAlertStatus.Evaluate(list, covered.Contains(serverId));
+            var status = AgentAlertStatus.Evaluate(list, !covered.Contains(serverId));
             if (status.Gaps.Count > 0)
             {
                 map[serverId] = status.Gaps.Select(g => new FleetAgentAlertGap(g.Code, g.Message)).ToList();
