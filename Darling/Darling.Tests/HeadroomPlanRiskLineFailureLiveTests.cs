@@ -174,10 +174,12 @@ public sealed class HeadroomPlanRiskLineFailureLiveTests
     }
 
     [Fact]
-    public async Task ACallerThatCancelsWhileBothReadsRun_EndsBothReads_AndOnlyItsOwnCancelEscapes()
+    public async Task ACallerThatCancelsWhileBothReadsRun_EndsBothReads_AndACancelEscapes()
     {
-        /* #11320: both hooks hold until their token ends. The caller cancels once both are inside. The section throws the caller's own
-           cancel and nothing else, and the catch that awaits both reads ends the plan read and the line read. */
+        /* #11320: both hooks hold until their token ends. The caller cancels once both are inside. The section throws a cancel
+           (an OperationCanceledException) and no other exception, and the catch that awaits both reads ends the plan read and the line
+           read. The section rethrows every cancel once the caller's token is cancelled, so the test does not tell the caller's own
+           cancel from an internal deadline's. */
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(HeadroomPlanRiskTestData.GrantAndSpillAsync, async (postgres, ct) =>
         {
             var plansEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
