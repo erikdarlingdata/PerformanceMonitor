@@ -352,13 +352,12 @@ public static class QueryStoreRegressionBaseline
     /// <paramref name="edgeMargin"/> (#5506), on the latest form only. A row of the high range has its last execution on a
     /// day after the run, so at or after that next midnight, and its first execution is within one interval before its last
     /// (both inside one Query Store interval, on the monitored server's clock). The callers pass <see cref="LiveFloorFor"/>
-    /// (#11220): the server's longest interval itself, which no row of the high range starts below the raised bound of. Before
-    /// #11220 they passed the measured edge margin (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/>), the longest
-    /// interval plus the collector's catch-up, look-back and cadence (250 minutes at a 60-minute interval), which a read
-    /// placed by <c>collection_time</c> needs and this one does not: where no interval crosses midnight, every row of those
-    /// 250 minutes ended on a run day, and the statement read each one only to drop it. Any margin at or above the longest
-    /// interval is correct, so a caller that still passes the wider one reads more rows and returns the same. Never below today's bound, so the full 26-hour margin leaves it as it
-    /// is. Not applied to the wide form: measured on a production store, the narrower range flipped the wide table's plan
+    /// (#11220): the server's longest interval itself. That is enough because a row of the high range starts no further below
+    /// the next midnight than one interval, so no row starts below the raised bound. A read placed by <c>collection_time</c>
+    /// needs more (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/>: the interval plus the collector's catch-up,
+    /// look-back and cadence), and this one does not, since it places the range by <c>last_execution_time</c>. Any margin at or
+    /// above the longest interval returns the same rows, and a wider one only reads more of them. Never below today's bound, so
+    /// the full 27 hour 10 minute margin leaves it as it is. Not applied to the wide form: measured on a production store, the narrower range flipped the wide table's plan
     /// from a bitmap scan to a slower plain index scan, while on latest it cut the last run day's node from about 116 MB to
     /// 12 MB read cold, the plan unchanged.
     /// </summary>
@@ -403,7 +402,7 @@ public static class QueryStoreRegressionBaseline
     /// #11220: the <c>first_execution_time</c> floor of the live arms (the baseline's low arm, the recent arm and the failure arm, and
     /// the recent days' text probe), written as seconds so it is text of its own. <see cref="QueryStoreIntervalWide.WithEdgeMargin"/>
     /// rewrites <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> and leaves this alone, and <see cref="WithLiveFloor"/> rewrites
-    /// this and nothing else. Unrewritten it is the same 26 hours and 10 minutes as <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>,
+    /// this and nothing else. Unrewritten it is the same 27 hours and 10 minutes as <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>,
     /// so a statement that never meets <see cref="WithLiveFloor"/> reads what it read before.
     /// </summary>
     public static readonly string LiveFloorMarginSql =

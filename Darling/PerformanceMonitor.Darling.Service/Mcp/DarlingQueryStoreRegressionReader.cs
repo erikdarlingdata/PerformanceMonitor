@@ -127,8 +127,11 @@ internal static class DarlingQueryStoreRegressionReader
     /// its own per-hour rates divide by. <see cref="BelowRawFloor"/> is true only when the table read reached below raw's floor (raw's
     /// floor is after the requested baseline start): the answer then names these starts and the tables that served them. Otherwise
     /// (raw served, or raw holds the whole baseline) the answer keeps raw's notice, and both starts are raw's effective start.
-    /// <see cref="EdgeMargin"/> is the first_execution_time margin the read itself used (the measured one when the read resolved it,
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> otherwise), so the coverage probe scans no wider than the read.
+    /// <see cref="EdgeMargin"/> is the edge margin the read resolved (the measured one when the read resolved it,
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> otherwise), which is now wider than the floor the live arms use
+    /// (<c>QueryStoreRegressionBaseline.LiveFloorFor</c>, #11220). The coverage probe still reads on it, so it
+    /// can scan wider than the live arms do. That is fine: the probe asks about the table's cost arms, which place their ranges
+    /// by the edge margin, and the live arms' narrower floor does not apply to it.
     /// </summary>
     public sealed record RegressionSpans(DateTime CostStart, DateTime FailureStart, bool BelowRawFloor, bool CostFromLatest, TimeSpan EdgeMargin);
 
