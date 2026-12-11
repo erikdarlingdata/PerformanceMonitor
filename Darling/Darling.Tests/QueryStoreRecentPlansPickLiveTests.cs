@@ -150,6 +150,9 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         ("dbD", 3, 421),    /* unmapped, text on two compressed snapshots and none on the newest: the newest snapshot holding text wins */
         ("dbD", 4, 432),    /* unmapped without text, while the group's older plan 431 holds text: another plan's text must not leak in */
         ("dbD", 5, 441),    /* unmapped, text on the uncompressed snapshot only */
+        /* #11333: unmapped plans with text before and after a bound at end - 20 h (the second test), the newest snapshot of each holding none */
+        ("dbF", 1, 601),
+        ("dbF", 2, 611),
         ("dbE", 1, 501), ("dbE", 2, 502), ("dbE", 3, 503), ("dbE", 4, 504), ("dbE", 5, 505), ("dbE", 6, 506), ("dbE", 7, 507),
                             /* unmapped without text in compressed history: the measured shape, where the per-group read found nothing for every group */
     ];
@@ -177,24 +180,12 @@ public sealed class QueryStoreRecentPlansPickLiveTests
 
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
-        var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
         var end = LiveClock.AnchoredEnd();
         var start = end.AddHours(-168);
+        await using var connection = await OpenSeededAsync(scratch, start, end, ct);
 
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, null, ct);
-        if (scratch.TimescaleEnabled)
-        {
-            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
-        /* The service's own order: the tuning list creates idx_query_store_stats_server_db_query_plan_time, the index the pair filter reads. */
-        await PgTableTuning.ApplyAsync(connection, null, ct);
-        await SeedAsync(connection, start, end, ct);
-        await CompressOlderChunksAsync(connection, scratch.TimescaleEnabled, end, ct);
+        /* #11333: the bound sits at the window end, so every seeded text row is before it and the shipped read answers as the old one. */
+        await SetInlineTextBoundAsync(connection, end, ct);
 
         var databases = Groups.Select(g => g.Database).Append("dbA").ToArray();
         var queries = Groups.Select(g => g.QueryId).Append(1L).ToArray();
@@ -209,6 +200,119 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         Assert.Equal(expected, before);
         Assert.Equal(before, withFilters);
         Assert.Equal(before, shipped);
+    }
+
+    /// <summary>
+    /// #11333: the inline text read stops at the stamp of the rung that first ran with the plan map, plus an hour. A row collected before
+    /// the bound still answers (dbF 2, an older snapshot of an unmapped plan). A row collected after it does not (dbF 1). Such a row cannot
+    /// exist in a store, because no build that applied the rung writes inline text, so the second half pins the bound, not a field shape.
+    /// The picks (plan and XML) do not depend on the bound.
+    /// </summary>
+    [Fact]
+    public async Task TheInlineTextRead_StopsAtTheRungsStamp()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var end = LiveClock.AnchoredEnd();
+        var start = end.AddHours(-168);
+        await using var connection = await OpenSeededAsync(scratch, start, end, ct);
+
+        /* The stamp is end - 21 h, so the bound is end - 20 h: dbF 2's text (end - 50 h) is before it, dbF 1's (end - 10 h) after it. */
+        await SetInlineTextBoundAsync(connection, end.AddHours(-21), ct);
+
+        var databases = Groups.Select(g => g.Database).Append("dbA").ToArray();
+        var queries = Groups.Select(g => g.QueryId).Append(1L).ToArray();
+        var shipped = await RunAsync(connection, DarlingStoredPlanReader.QueryStoreRecentPlansSql, databases, queries, start, end, ct);
+        var before = await RunAsync(connection, OldRecentPlansSql, databases, queries, start, end, ct);
+
+        Assert.Contains("dbF|2|611|plan-text-611|", shipped);
+        Assert.Contains("dbF|1|601||", shipped);
+        Assert.Equal(before.Select(Picked).ToList(), shipped.Select(Picked).ToList());
+
+        static string Picked(string row)
+        {
+            var cells = row.Split('|');
+            return $"{cells[0]}|{cells[1]}|{cells[2]}|{cells[4]}";
+        }
+    }
+
+    [Fact]
+    public async Task TmpExplain()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var end = LiveClock.AnchoredEnd();
+        var start = end.AddHours(-168);
+        await using var connection = await OpenSeededAsync(scratch, start, end, ct);
+        var databases = Groups.Select(g => g.Database).Append("dbA").ToArray();
+        var queries = Groups.Select(g => g.QueryId).Append(1L).ToArray();
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("timescale=" + scratch.TimescaleEnabled);
+        foreach (var (label, at) in new[] { ("unbounded (as before)", end.AddYears(10)), ("bound before window start", start.AddDays(-2)), ("bound at end", end) })
+        {
+            await SetInlineTextBoundAsync(connection, at, ct);
+            sb.AppendLine("=== " + label);
+            for (var run = 0; run < 2; run++)
+            {
+                await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) " + DarlingStoredPlanReader.QueryStoreRecentPlansSql, connection);
+                command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = databases });
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = queries });
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
+                sb.AppendLine("--- run " + run);
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    sb.AppendLine(reader.GetString(0));
+                }
+            }
+        }
+
+        System.IO.File.WriteAllText("C:/runner/explain-11333.txt", sb.ToString());
+    }
+
+    /// <summary>Opens a connection on the scratch store, migrates and tunes it as the service does, seeds it and compresses the older chunks.</summary>
+    private static async Task<NpgsqlConnection> OpenSeededAsync(ScratchPostgres scratch, DateTime start, DateTime end, CancellationToken ct)
+    {
+        var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
+        var connection = new NpgsqlConnection(connectionString);
+        try
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, null, ct);
+            if (scratch.TimescaleEnabled)
+            {
+                await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+                await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
+                await stop.ExecuteNonQueryAsync(ct);
+            }
+
+            /* The service's own order: the tuning list creates idx_query_store_stats_server_db_query_plan_time, the index the pair filter reads. */
+            await PgTableTuning.ApplyAsync(connection, null, ct);
+            await SeedAsync(connection, start, end, ct);
+            await CompressOlderChunksAsync(connection, scratch.TimescaleEnabled, end, ct);
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>#11333: stamps the rung the inline text read bounds on. The scratch store applied it when it was built, long before the seeded window.</summary>
+    private static async Task SetInlineTextBoundAsync(NpgsqlConnection connection, DateTime appliedAt, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("UPDATE darling_schema_version SET applied_at = $1 WHERE version = $2", connection);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(appliedAt, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = DarlingStoredPlanReader.InlineTextLastRung });
+        Assert.Equal(1, await command.ExecuteNonQueryAsync(ct));
     }
 
     /// <summary>
@@ -327,6 +431,10 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         Row("dbD", 4, 431, end.AddHours(-50), end.AddHours(-50));
         Row("dbD", 4, 432, end.AddHours(-2), end.AddHours(-2), text: null);
         Row("dbD", 5, 441, end.AddHours(-1), end.AddHours(-1));
+        Row("dbF", 1, 601, end.AddHours(-10), end.AddHours(-10));
+        Row("dbF", 1, 601, end.AddHours(-2), end.AddHours(-2), text: null);
+        Row("dbF", 2, 611, end.AddHours(-50), end.AddHours(-50));
+        Row("dbF", 2, 611, end.AddHours(-3), end.AddHours(-3), text: null);
         for (var q = 1; q <= 7; q++)
         {
             Row("dbE", q, 500 + q, end.AddHours(-80), end.AddHours(-80), text: null);

@@ -326,6 +326,15 @@ internal static class DarlingStoredPlanReader
     public const string RecentSliceClockSlackSql = "interval '1 hour'";
 
     /// <summary>
+    /// #11333: the first store migration a build containing #2210 applies (the Query Store plan map, V72, merged 2026-08-14 in 53878d000).
+    /// #2210 moved plan XML out of <c>query_store_stats.query_plan_text</c>, so a snapshot collected by a build that applied this rung
+    /// carries no inline text. The inline text read stops at this rung's <c>darling_schema_version.applied_at</c> plus
+    /// <see cref="RecentSliceClockSlackSql"/>: a build that applies the rung already contains #2210, so the stamp is never before the
+    /// time the store stopped receiving inline text, and a store installed later has no inline row at all.
+    /// </summary>
+    public const int InlineTextLastRung = 72;
+
+    /// <summary>
     /// #10842: the plan each of a page of (database, query_id) groups ran under LAST in the recent window, with its stored text, in ONE
     /// statement (get_query_store_regressions reads this for every row it returns, so a read per row would grow with the page). The
     /// recent plan of a group is the plan_id of its newest <c>last_execution_time</c> at or after the window start, among snapshots
@@ -354,6 +363,9 @@ internal static class DarlingStoredPlanReader
     /// the unmapped groups to the window's snapshots on (database, query_id, plan_id), carries the same two <c>= ANY</c> filters as the
     /// pick, and takes the newest snapshot holding text for each plan. An EXISTS gate on the unmapped groups means a page whose groups all
     /// have a map row reads no snapshot. A mapped group's <c>inline_plan_text</c> stays NULL, as before.
+    /// The <c>inline_text</c> read is also bounded above by <see cref="InlineTextLastRung"/>'s stamp (#11333): no snapshot collected after the
+    /// store began running a build with the plan map carries inline text, so a bound before the window start reads no snapshot at all. A
+    /// store with no stamp for that rung has no bound.
     /// The interval pick is gated on an uncorrelated EXISTS (some wanted group has no raw row), so PostgreSQL evaluates it once as a
     /// one-time filter and the default path, where raw answers every group, never reads the interval table (#10861 item B).
     /// </para>
@@ -486,6 +498,13 @@ internal static class DarlingStoredPlanReader
             WHERE t.server_id = $1
             AND   t.collection_time >= $4
             AND   t.collection_time <= $5
+            AND   t.collection_time <= COALESCE
+                  (
+                      (SELECT v.applied_at + {{RecentSliceClockSlackSql}}
+                       FROM darling_schema_version AS v
+                       WHERE v.version = {{InlineTextLastRung}}),
+                      'infinity'::timestamp
+                  )
             AND   t.query_plan_text IS NOT NULL
             AND   t.query_id = ANY($3::bigint[])
             AND   t.database_name = ANY($2::text[])
