@@ -2648,7 +2648,7 @@ public sealed class McpQueryTools
         return points.OrderBy(p => p.BucketStart).ToList();
     }
 
-    [McpServerTool(Name = "get_query_trend"), Description("Gets a time-series of performance metrics for a specific query identified by its query_hash. Use this after identifying a problematic query from get_top_queries_by_cpu or get_query_store_top to see how it has changed over time. Points are time buckets (bucket, bucket_minutes, aggregate_note) sized to the window unless bucket_minutes names a width: each point sums the collections it holds across the query's plans and handles, collection_count says how many, and avg_cpu_ms and avg_elapsed_ms are weighted by executions. min_dop and max_dop are each plan's cached extremes across the plans that ran in the bucket (a bucket where nothing ran leaves both blank), plan_count says how many plans, and query_plan_hash is null when that is more than one or no hash was captured. The answer is held to the 32,768-byte response budget: when points were left off the start (the oldest, so the newest are kept and the points stay oldest first), budget_truncated is true and budget_note says how many fit, which bucket_minutes reads the whole window, and the as_of that reads the points before the first one returned." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_query_trend"), Description("Gets a time-series of performance metrics for a specific query identified by its query_hash. Use this after identifying a problematic query from get_top_queries_by_cpu or get_query_store_top to see how it has changed over time. Points are time buckets (bucket, bucket_minutes, aggregate_note) sized to the window unless bucket_minutes names a width: each point sums the collections it holds across the query's plans and handles, collection_count says how many, and avg_cpu_ms and avg_elapsed_ms are weighted by executions. min_dop and max_dop are each plan's cached extremes across the plans that ran in the bucket (a bucket where nothing ran leaves both blank), plan_count says how many plans, and query_plan_hash is null when that is more than one or no hash was captured. The answer is held to the 32,768-byte response budget: when points were left off the start (the oldest, so the newest are kept and the points stay oldest first), budget_truncated is true and budget_note says how many fit, which bucket_minutes reads the whole window, and the as_of that reads the points before the first one returned. When the query_hash belongs to a host object (a procedure or function) in the window, host_object names it, and host_object_note says dynamic SQL can split one statement across many hashes and where to read the procedure's whole CPU; the keys are absent for an ad-hoc hash." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static async Task<string> GetQueryTrend(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -2730,6 +2730,24 @@ public sealed class McpQueryTools
             /* #3653 A5: the window's baseline discontinuities as the trailing key — see BaselineDiscontinuities. */
             envelope[BaselineDiscontinuities.PayloadKey] = BaselineDiscontinuities.ToPayload(
                 await dataService.GetBaselineDiscontinuitiesAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd));
+
+            /* #11325: Darling's twin, same keys. A hash that dynamic SQL splits across many hashes shows only its own share here, so a
+               hash that belongs to a host object says which one. Lite has no read that ranks a host object's hashes together:
+               get_top_queries_by_cpu ranks per (database, query_hash, host_object) with no host-object filter or grouping, so the
+               fragments usually fall below its cutoff. get_top_procedures_by_cpu reads procedure_stats, which is keyed on the procedure,
+               so a stored procedure's row is its whole CPU in one row (a function or trigger host has no row there). The note
+               says exactly that and nothing more. The read has no try/catch: it is an index-sized read, and an error there is an
+               error, not an answer without the keys. A hash with no host object adds nothing. */
+            var hostObject = await dataService.GetHostObjectAsync(resolved.ServerId, database_name, query_hash, hours_back, asOfUtc: windowEnd);
+            if (hostObject is not null)
+            {
+                envelope["host_object"] = hostObject;
+                envelope["host_object_note"] =
+                    $"This query_hash belongs to {hostObject}. "
+                    + "Dynamic SQL with per-value literals splits one statement across many hashes, so this trend shows only this hash's share. "
+                    + "Lite has no read that ranks a host object's hashes together. If the host object is a stored procedure, get_top_procedures_by_cpu "
+                    + "(database_name, then find full_name) has the procedure's whole CPU in one row, not split by hash.";
+            }
 
 
             /* #8812: an answer over the response budget keeps the NEWEST points that fit it, still oldest first, and says so
