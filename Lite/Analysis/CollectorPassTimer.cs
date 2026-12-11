@@ -46,14 +46,17 @@ internal sealed class CollectorPassTimer
         _logSource = logSource;
     }
 
-    /// <summary>Runs one collector and logs how long it took. A collector that throws (the pass was cancelled) logs nothing and rethrows.</summary>
-    internal async Task RunAsync(string collectorName, Func<Task> collect)
+    /// <summary>Runs one collector and logs how long it took. A collector that throws (the pass was cancelled) logs nothing and rethrows.
+    /// A step that is not one of the pass's parts (the detector's baseline gate and archive read plan) passes <paramref name="isPart"/>
+    /// false: it gets its Debug line and is left out of the part count and the slowest list (#11246).</summary>
+    internal async Task RunAsync(string collectorName, Func<Task> collect, bool isPart = true)
     {
         var started = Stopwatch.GetTimestamp();
         await collect();
         var elapsed = Stopwatch.GetElapsedTime(started);
 
-        lock (_timings) _timings.Add((collectorName, elapsed));
+        if (isPart)
+            lock (_timings) _timings.Add((collectorName, elapsed));
         AppLogger.Debug(_logSource,
             $"{collectorName} took {FormatMs(elapsed)} ms for {_serverName} (server {_serverId})");
     }

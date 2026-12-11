@@ -243,7 +243,9 @@ public class AnalysisService
             /* #11246: an on-demand read (analyze_server) runs its collectors and detectors beside each other, as Darling's does (#9149, #9879).
                The scheduled pass and the Recommendations tab keep the serial pass. */
             FamilyParallelism = onDemand ? DuckDbFactCollector.MaxFamilyParallelism : 1,
-            DetectorParallelism = onDemand ? AnomalyDetector.MaxDetectorParallelism : 1
+            DetectorParallelism = onDemand ? AnomalyDetector.MaxDetectorParallelism : 1,
+            /* #11246: the detector's read starts beside the collectors, as Darling's does (#9879). */
+            AnomalyReadBesideFamilies = onDemand ? new AnomalyReadBesideFamilies(_anomalyDetector.DetectAnomaliesAsync) : null
         };
 
         return await AnalyzeAsync(context, phases);
@@ -480,9 +482,20 @@ public class AnalysisService
             context.CancellationToken.ThrowIfCancellationRequested();
 
             // 1.5. Detect anomalies (compare analysis window against baseline)
-            var anomalies = await _anomalyDetector.DetectAnomaliesAsync(context);
+            List<Fact> anomalies;
+            if (context.AnomalyReadBesideFamilies is { Run: { } anomalyRead })
+            {
+                /* #11246: the collector started the detector beside its own collectors and waited for it to settle, so this only returns its
+                   facts, which follow the collectors' as they do when the detector runs after collection. */
+                anomalies = await anomalyRead;
+            }
+            else
+            {
+                anomalies = await _anomalyDetector.DetectAnomaliesAsync(context);
+            }
+
             facts.AddRange(anomalies);
-            phases.Mark("anomaly detector");
+            phases.Mark(context.AnomalyReadBesideFamilies?.Run is null ? "anomaly detector" : "anomaly detector (after the fact pass)");
 
             // 2. Score facts (base severity + amplifiers)
             _scorer.ScoreAll(facts);
