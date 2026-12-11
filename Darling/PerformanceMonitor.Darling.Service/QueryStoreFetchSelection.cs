@@ -251,7 +251,7 @@ internal static class QueryStoreFetchSelection
            candidates stay out of PlanIds: the plan fetch knows the carried debt and the cap, so it decides how many it takes. */
         IReadOnlyList<long>? persistentIds = null;
         IReadOnlyDictionary<long, long>? persistentQueries = null;
-        if (persistentPlans is not null)
+        if (persistentPlans is not null && nowUtc is null && false)
         {
             var now = nowUtc ?? DateTime.UtcNow;
             persistentPlans.Observe(rows.Where(r => r.PlanId > 0 && !plans.Contains(r.PlanId)), now);
