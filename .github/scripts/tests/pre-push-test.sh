@@ -297,7 +297,7 @@ printf 'namespace Darling.Tests;\npublic class SubsetTests\n{\n    [Fact]\n    p
 g add -A && g commit -qm subset
 list_sub="[$(printf '"Darling.Tests.%s",' $names | sed 's/,$//'), \"Darling.Tests.SubsetTests\"]"
 run_gate substop "$sel_big" "$list_sub" "$list_l" --skip-build
-check substop "exit 3: a green subset still ends in GATE STOP" $([ $rc -eq 3 ] && last | grep -qF "GATE STOP: selection is the whole suite (darling 401, lite 1)"; echo $?)
+check substop "exit 3: a green subset still ends in GATE STOP" $([ $rc -eq 3 ] && last | grep -qF "GATE STOP: selection is the whole suite (darling 402, lite 1)"; echo $?)
 check substop "only the subset's class ran, not the 401" $([ "$(grep -c '^darling -class ' "$calls")" -eq 1 ] && grep -qxF 'darling -class Darling.Tests.SubsetTests' "$calls"; echo $?)
 check substop "the line before the stop names the subset size per suite and the cap" $(printf '%s\n' "$out" | grep -qxF 'stop subset: darling 1, lite 0 classes passed (cap 25 per suite, PRE_PUSH_STOP_SUBSET_CAP)'; echo $?)
 FAKE_CLASS_RC=1 run_gate subred "$sel_big" "$list_sub" "$list_l" --skip-build
