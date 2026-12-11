@@ -255,9 +255,9 @@ internal static class DarlingPlanRiskRead
             /* #11320: the plan read stops being waited for when plansToken is cancelled, even on an open the store has not answered, as the
                line read's is, so a line read that fails while the plan read is parked in an open is answered then, not at the connection
                Timeout. The abandoned open goes on to that Timeout and closes through its own disposal. */
-            return await StoreReadDeadline.WithinAsync(t => DarlingHeadroomReader.ReadPlanRiskPlansAsync(
-                postgres, serverId, top.Select(x => (x.QueryHash, x.DatabaseName)).ToList(), start, end,
-                QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes, commandTimeoutSeconds, t), plansToken);
+            return await DarlingHeadroomReader.ReadPlanRiskPlansAsync(
+                postgres, serverId, top.Select(t => (t.QueryHash, t.DatabaseName)).ToList(), start, end,
+                QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes, commandTimeoutSeconds, plansToken);
         }
 
         var (spillsRead, spillFloor, spills) = await spillsTask;
