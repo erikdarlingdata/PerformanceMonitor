@@ -60,9 +60,13 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
         DetectorParallelism = detectorParallelism
     };
 
+    /// <summary>The bad actor collector keeps the top rows of a read whose seeded rows tie on the ranking value, and which of the tied rows
+    /// it keeps is the store's to pick, so two serial passes already name different ones. Those facts are compared by count.</summary>
+    private static bool IsBadActor(Fact fact) => fact.Key.StartsWith("BAD_ACTOR_", StringComparison.Ordinal);
+
     /// <summary>Every fact: its source, key, value and each metadata entry by name, sorted. A collector's own statement has no ORDER BY, so
     /// two serial passes can already return one collector's rows in a different order, and the order is not what this compares.</summary>
-    private static List<string> Describe(IEnumerable<Fact> facts) => [.. facts.Select(f => string.Create(CultureInfo.InvariantCulture,
+    private static List<string> Describe(IEnumerable<Fact> facts) => [.. facts.Where(f => !IsBadActor(f)).Select(f => string.Create(CultureInfo.InvariantCulture,
         $"{f.Source}|{f.Key}|{f.Value:R}|{f.ServerId}|{string.Join(",", f.Metadata.OrderBy(m => m.Key, StringComparer.Ordinal).Select(m => $"{m.Key}={m.Value:R}"))}"))
         .Order(StringComparer.Ordinal)];
 
@@ -105,6 +109,7 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
         Assert.True(overlap.Happened, "no second collector started while the first was running: the pass ran its collectors one after another");
         Assert.True(serial.Count > 10, $"the seeded store should raise facts, saw {serial.Count}");
         Assert.Equal(Describe(serial), Describe(parallel));
+        Assert.Equal(serial.Count(IsBadActor), parallel.Count(IsBadActor));
         Assert.Equal(
             serialContext.CollectionFailures.Select(f => f.Family + "|" + f.Read + "|" + f.Outcome),
             parallelContext.CollectionFailures.Select(f => f.Family + "|" + f.Read + "|" + f.Outcome));
