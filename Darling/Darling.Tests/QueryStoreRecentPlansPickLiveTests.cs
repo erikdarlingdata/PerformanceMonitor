@@ -256,20 +256,27 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         var queries = Groups.Select(g => g.QueryId).Append(1L).ToArray();
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("timescale=" + scratch.TimescaleEnabled);
-        foreach (var (label, at) in new[] { ("unbounded (as before)", end.AddYears(10)), ("bound before window start", start.AddDays(-2)), ("bound at end", end) })
+        var noBoundSql = DarlingStoredPlanReader.QueryStoreRecentPlansSql.Replace(
+            "AND   t.collection_time <= COALESCE($6::timestamp, 'infinity'::timestamp)", "", StringComparison.Ordinal);
+        Assert.NotEqual(noBoundSql, DarlingStoredPlanReader.QueryStoreRecentPlansSql);
+        foreach (var (label, at, noBound) in new[] { ("PRE-CHANGE statement, no bound clause", end.AddYears(10), true), ("unbounded param (far future)", end.AddYears(10), false), ("bound before window start", start.AddDays(-2), false), ("bound at end", end, false) })
         {
             await SetInlineTextBoundAsync(connection, at, ct);
             var boundValue = await ReadBoundAsync(scratch, ct);
             sb.AppendLine("=== " + label + " bound=" + boundValue);
             for (var run = 0; run < 2; run++)
             {
-                await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) " + DarlingStoredPlanReader.QueryStoreRecentPlansSql, connection);
+                await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) " + (noBound ? noBoundSql : DarlingStoredPlanReader.QueryStoreRecentPlansSql), connection);
                 command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
                 command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = databases });
                 command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = queries });
                 command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
                 command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
-                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = boundValue is { } bv ? DateTime.SpecifyKind(bv, DateTimeKind.Unspecified) : (object)DBNull.Value });
+                if (!noBound)
+                {
+                    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = boundValue is { } bv ? DateTime.SpecifyKind(bv, DateTimeKind.Unspecified) : (object)DBNull.Value });
+                }
+
                 sb.AppendLine("--- run " + run);
                 await using var reader = await command.ExecuteReaderAsync(ct);
                 while (await reader.ReadAsync(ct))
