@@ -24,29 +24,33 @@ public sealed class ProbeCheckpointTemp
             cmd.ExecuteNonQuery();
         }
 
-        var result = "";
-        using var w = db.CreateConnection();
-        w.Open();
-        using (var b = w.CreateCommand()) { b.CommandText = "BEGIN TRANSACTION"; b.ExecuteNonQuery(); }
-        using (var d = w.CreateCommand()) { d.CommandText = "DELETE FROM overlap_probe WHERE id < 5"; d.ExecuteNonQuery(); }
-
-        var t = Task.Run(() =>
+        var report = "";
+        foreach (var stmt in new[] { "DELETE FROM overlap_probe WHERE id < 5", "UPDATE overlap_probe SET id = id + 100 WHERE id = 7", "CREATE TABLE probe_ddl (x INTEGER)", "CREATE TABLE IF NOT EXISTS overlap_probe (id INTEGER)", "INSERT INTO overlap_probe VALUES (99)", "DROP TABLE IF EXISTS nothere" })
         {
-            try
+            using var w = db.CreateConnection();
+            w.Open();
+            using (var b = w.CreateCommand()) { b.CommandText = "BEGIN TRANSACTION"; b.ExecuteNonQuery(); }
+            using (var d = w.CreateCommand()) { d.CommandText = stmt; d.ExecuteNonQuery(); }
+            var t = Task.Run(() =>
             {
-                using var c = db.CreateConnection();
-                c.Open();
-                using var cmd = c.CreateCommand();
-                cmd.CommandText = "CHECKPOINT";
-                cmd.ExecuteNonQuery();
-                return "OK";
-            }
-            catch (Exception ex) { return ex.GetType().FullName + " :: " + ex.Message; }
-        });
-        var done = await Task.WhenAny(t, Task.Delay(15000));
-        result = ReferenceEquals(done, t) ? await t : "BLOCKED 15s";
-        using (var r = w.CreateCommand()) { r.CommandText = "ROLLBACK"; r.ExecuteNonQuery(); }
-        if (!ReferenceEquals(done, t)) { result += " then " + await Task.WhenAny(t, Task.Delay(5000)).ContinueWith(_ => t.IsCompleted ? t.Result : "still blocked"); }
+                try
+                {
+                    using var c = db.CreateConnection();
+                    c.Open();
+                    using var cmd = c.CreateCommand();
+                    cmd.CommandText = "CHECKPOINT";
+                    cmd.ExecuteNonQuery();
+                    return "OK";
+                }
+                catch (Exception ex) { return ex.GetType().FullName + " :: " + ex.Message; }
+            });
+            var done = await Task.WhenAny(t, Task.Delay(8000));
+            var result = ReferenceEquals(done, t) ? await t : "BLOCKED 8s";
+            using (var r = w.CreateCommand()) { r.CommandText = "ROLLBACK"; r.ExecuteNonQuery(); }
+            report += " || [" + stmt + "] => " + result;
+            if (!ReferenceEquals(done, t)) { await Task.WhenAny(t, Task.Delay(5000)); }
+        }
+        var result = report;
         Assert.Fail("PROBE: " + result);
     }
 }
