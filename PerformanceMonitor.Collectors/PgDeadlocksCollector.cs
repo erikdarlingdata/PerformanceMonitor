@@ -62,11 +62,6 @@ public sealed class PgDeadlocksCollector : PostgresCollectorDefinitionBase<PgDea
         string? VictimStatement,
         string GraphText);
 
-    /* Same tail size as plan capture, for the same reason and with the same trade: large enough that a busy
-       server's reports survive between cycles, small enough not to move the whole file every time. ONE
-       spelling, PgServerLogTail's, shared by every pg_read_file reader (#3601). */
-    private const string TailBytesLiteral = PgServerLogTail.TailBytesLiteral;
-
     /* The tailer — pg_ls_logdir() for the CURRENT file, current_setting('log_directory') for where it is
        (#3410), the logging_collector gate — is PgServerLogTail.TailCteSql, shared byte-for-byte with
        PgPlanCaptureCollector and PgLogEventsCollector (#3601); its header carries the full argument, and

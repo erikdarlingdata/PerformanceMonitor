@@ -1250,19 +1250,6 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// Returns the static block for <paramref name="key"/> with the current max-server-memory sentence
-    /// appended to its remediation. Falls back to the static block when the cap was not collected.
-    /// </summary>
-    private static AdviceBlock ComposeWithMaxMemorySuffix(string key, IReadOnlyDictionary<string, Fact> facts)
-    {
-        var fallback = _byKey[key];
-        var sentence = MaxMemorySentence(facts);
-        return sentence.Length == 0
-            ? fallback
-            : fallback with { Remediation = fallback.Remediation + " " + sentence };
-    }
-
-    /// <summary>
     /// The "N databases have RCSI off" sentence, read from the co-fired DB_CONFIG fact's
     /// `rcsi_off_count`. Empty when DB_CONFIG did not co-fire or no database has RCSI off (nothing
     /// concrete to state). Shared by the blocking / deadlock composers.
