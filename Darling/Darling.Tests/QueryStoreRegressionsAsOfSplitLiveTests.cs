@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -42,7 +43,7 @@ public sealed class QueryStoreRegressionsAsOfSplitLiveTests
 
     private sealed record Store(ScratchPostgres Scratch, NpgsqlConnection Connection, NpgsqlDataSource Postgres, DateTime Start, DateTime BaselineStart, DateTime End, DateTime AsOf);
 
-    private static async Task<Store> SeedAsync(string baseCs, CancellationToken ct)
+    private static async Task<Store> SeedAsync(string baseCs, CancellationToken ct, bool regularFromLatest = false)
     {
         var scratch = await ScratchPostgres.CreateAsync(baseCs, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
@@ -130,6 +131,12 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         end = end.AddTicks(-(end.Ticks % TimeSpan.TicksPerSecond)).AddSeconds(1);
         await QueryStoreIntervalWideBelowFloorLiveTests.SeedQueryStoreLogAsync(connection, ServerId, baselineStart.AddDays(-5), end, null, null, ct);
         await QueryStoreIntervalWideBelowFloorLiveTests.ForceFilledSinceAsync(connection, baselineStart.AddDays(-3), ct);
+        if (regularFromLatest)
+        {
+            /* #11340: the latest table's own coverage claim, older than the baseline, so the Regular arms read query_store_interval_latest. */
+            await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(connection,
+                "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @cutoff WHERE server_id = @server_id", baselineStart.AddDays(-3), ct);
+        }
 
         /* Between the hour-10 interval's two snapshots (20 and 50 minutes in). */
         var asOf = start.AddHours(10).AddMinutes(35);
@@ -149,12 +156,24 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         r.BaselineExecCount, r.RecentExecCount, r.BaselinePlanCount, r.RecentPlanCount, r.Severity, r.QueryTextSample, r.LastExecutionTime);
 
     [Fact]
-    public async Task AnAsOfEndBeforeAppliedThrough_ReadsTheIntervalTable_AndAnswersWithTheAsOfCounts()
+    public async Task AnAsOfEndBeforeAppliedThrough_ReadsTheIntervalTable_AndAnswersWithTheAsOfCounts() =>
+        await AssertAsOfAnswerEqualsRawAsync(regularFromLatest: false);
+
+    /// <summary>
+    /// The same read with the Regular arms on <c>query_store_interval_latest</c>. Latest keeps the same newest snapshot per interval as the wide
+    /// table (one upsert rule, <c>(collection_time, execution_count)</c> running maximum, written in the same transaction as the wide upsert), so
+    /// the arms drop the hour-10 row collected after the end and <c>asof_late</c> re-adds it from raw once: no interval is lost or counted twice.
+    /// </summary>
+    [Fact]
+    public async Task AnAsOfEndBeforeAppliedThrough_WithTheRegularArmsOnLatest_AnswersWithTheAsOfCounts() =>
+        await AssertAsOfAnswerEqualsRawAsync(regularFromLatest: true);
+
+    private static async Task AssertAsOfAnswerEqualsRawAsync(bool regularFromLatest)
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11340 live tests.");
         var ct = TestContext.Current.CancellationToken;
-        var store = await SeedAsync(baseCs!, ct);
+        var store = await SeedAsync(baseCs!, ct, regularFromLatest);
         await using var _ = new AsyncDisposeAction(() => DisposeAsync(store));
 
         /* The raw read of that end, where raw holds the whole window: the answer an as-of read must give. */
@@ -173,6 +192,11 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         var served = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
             store.Postgres, ServerId, store.Start, store.AsOf, DatabaseFilter.One(Db), 50, store.BaselineStart, null, ct);
         Assert.Equal(ReadScope.SourceIntervalTable, served.Source);
+        if (regularFromLatest)
+        {
+            Assert.True(served.Spans!.CostFromLatest, "the Regular arms should have read query_store_interval_latest");
+        }
+
         /* Raw held the as-of snapshot of the one late interval, so no interval stands on a snapshot collected after the end. */
         Assert.Equal(0, served.AsOfAfterEnd);
     }
@@ -197,6 +221,70 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         Assert.Equal(1, served.AsOfAfterEnd);
         var row = Assert.Single(served.Rows);
         Assert.Equal(36, row.RecentExecCount);
+
+        /* The tool's note, word for word: the field timer reads it. One interval takes the singular form. */
+        var asOfText = store.AsOf.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+        var payload = JsonDocument.Parse(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(
+            store.Postgres, "qsasof", 11, as_of: asOfText, cancellationToken: ct)).RootElement;
+        Assert.Equal("interval_table", payload.GetProperty("history_source").GetString());
+        Assert.Contains(
+            "1 interval is counted from a snapshot collected after as_of, because the snapshot as of that time is no longer kept, so its figures can include runs after as_of.",
+            payload.GetProperty("truncation_note").GetString()!, StringComparison.Ordinal);
+    }
+
+    /// <summary>Two or more intervals take the plural form, with no "(s)".</summary>
+    [Fact]
+    public void TheNoteForSeveralIntervals_IsThePluralSentence()
+    {
+        Assert.Equal(
+            "2 intervals are counted from a snapshot collected after as_of, because the snapshot as of that time is no longer kept, so their figures can include runs after as_of.",
+            DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(2));
+    }
+
+    /// <summary>
+    /// The field case: a 168 hour window whose baseline reaches below raw's floor (raw keeps less than the recent window, the tables keep the
+    /// baseline), read with an <c>as_of</c> end before the interval table's applied point. The baseline comes from the table, and the spans
+    /// (cost_baseline_start, failure_baseline_start, baseline_is) and the rows equal the same window read with its end at or after the applied
+    /// point, which is the read that never needed the split. On the gate before #11340 the end before applied_through sent the read to raw,
+    /// which has no baseline: history_source was raw and the cost regression was missing.
+    /// </summary>
+    [Fact]
+    public async Task AnAsOfWindowBelowRawsFloor_TakesItsBaselineFromTheTable_AsTheReadWithoutTheSplitDoes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await QueryStoreRegressionsPerArmStartLiveTests.StartAsync(ct);
+        var asOf = rig.Now.AddMinutes(-2);
+        var asOfText = asOf.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+
+        var applied = (DateTime)(await QueryStoreIntervalWideBelowFloorLiveTests.ScalarAsync(rig.Connection,
+            "SELECT applied_through FROM collect.query_store_interval_wide_coverage WHERE server_id = " + ServerId.ToString(CultureInfo.InvariantCulture), ct))!;
+        Assert.True(asOf < applied, $"the as_of end {asOf:o} should be before the table's applied point {applied:o}");
+
+        var split = JsonDocument.Parse(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(
+            rig.Postgres, QueryStoreRegressionsPerArmStartLiveTests.ServerName, 168, limit: 30, as_of: asOfText, cancellationToken: ct)).RootElement;
+
+        /* The same window with the applied point moved before its end: the gate takes the table without the split. */
+        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection,
+            "UPDATE collect.query_store_interval_wide_coverage SET applied_through = @cutoff WHERE server_id = @server_id", asOf.AddHours(-1), ct);
+        var plain = JsonDocument.Parse(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(
+            rig.Postgres, QueryStoreRegressionsPerArmStartLiveTests.ServerName, 168, limit: 30, as_of: asOfText, cancellationToken: ct)).RootElement;
+
+        Assert.Equal("interval_table", plain.GetProperty("history_source").GetString());
+        Assert.Equal("interval_table", split.GetProperty("history_source").GetString());
+        foreach (var key in new[] { "baseline_start", "baseline_end", "cost_baseline_start", "failure_baseline_start", "baseline_is", "effective_start", "window_truncated", "regression_count" })
+        {
+            Assert.Equal(plain.GetProperty(key).ToString(), split.GetProperty(key).ToString());
+        }
+
+        Assert.StartsWith("Cost: Query Store Regular runs from cost_baseline_start", split.GetProperty("baseline_is").GetString()!, StringComparison.Ordinal);
+        static string Shape(JsonElement r) => string.Join("|", r.GetProperty("query_id").GetInt64(), r.GetProperty("regression_reason").GetString(),
+            r.GetProperty("baseline_cpu_ms").GetDouble(), r.GetProperty("recent_cpu_ms").GetDouble(), r.GetProperty("recent_exec_count").GetInt64());
+        Assert.Equal(plain.GetProperty("regressions").EnumerateArray().Select(Shape).ToList(), split.GetProperty("regressions").EnumerateArray().Select(Shape).ToList());
+
+        /* The baseline is the table's: the cost query was flagged against its 1 ms baseline, which raw (floor after the window start) does not hold. */
+        var cost = Assert.Single(split.GetProperty("regressions").EnumerateArray(), r => r.GetProperty("query_id").GetInt64() == QueryStoreRegressionsPerArmStartLiveTests.CostQuery);
+        Assert.Equal("cost", cost.GetProperty("regression_reason").GetString());
+        Assert.InRange(cost.GetProperty("baseline_cpu_ms").GetDouble(), 0.99, 1.01);
     }
 
     /// <summary>Runs an async action when disposed, so a test's store is dropped on every exit.</summary>
