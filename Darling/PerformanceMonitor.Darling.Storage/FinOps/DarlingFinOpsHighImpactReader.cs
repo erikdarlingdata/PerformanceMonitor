@@ -561,6 +561,12 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
     /// that length or less it is the busiest row of the whole window. A hash with no such row in the span takes its newest row that has
     /// one: in its last hour of the window when $5 names it (one hour of one chunk), else anywhere in the window before the span. A pick
     /// over the whole window reads every raw row of every kept hash, which on compressed chunks is every segment of the window.</para>
+    ///
+    /// <para><b>Ties (#11213).</b> The text pick is ordered by execution count, collection time, plan creation time, then inline text before a dimension digest, the
+    /// smallest digest, and the text itself. The plan pick is ordered by execution count, collection time, inline plan before a dimension digest, the largest
+    /// digest, and the plan itself. Before #11213 the text pick ended at the digest in the text's own order and the plan pick at the execution count alone, so two
+    /// plan rows equal on execution count answered whichever the sort returned first, and a repeat read could return a different plan. The pick rollup's keys
+    /// (<see cref="PickHourlyRollup"/>) are these orders, so <see cref="HighImpactSampleLookupSqlForPickRollup"/> answers the row this statement answers.</para>
     /// </summary>
     public const string HighImpactSampleLookupSql = @"
 SELECT
@@ -582,7 +588,7 @@ LEFT JOIN LATERAL (
     AND   qs.collection_time >= $4
     AND   ((qs.query_text IS NOT NULL AND qs.query_text != '') OR qs.query_text_digest IS NOT NULL)
     ORDER BY qs.delta_execution_count DESC NULLS LAST, qs.collection_time DESC, qs.creation_time DESC NULLS LAST,
-             qs.query_text, qs.query_text_digest
+             (qs.query_text IS NOT NULL) DESC, qs.query_text_digest ASC NULLS LAST, qs.query_text
     LIMIT 1) AS ts ON true
 -- No text in the span: the newest row that has one, in the hash's last hour of the window, or before the span when that hour is not known.
 LEFT JOIN LATERAL (
@@ -603,7 +609,8 @@ LEFT JOIN LATERAL (
     AND   qs.query_hash = h.query_hash
     AND   qs.collection_time >= $4
     AND   ((qs.query_plan_xml IS NOT NULL AND qs.query_plan_xml != '') OR qs.query_plan_digest IS NOT NULL)
-    ORDER BY qs.delta_execution_count DESC NULLS LAST
+    ORDER BY qs.delta_execution_count DESC NULLS LAST, qs.collection_time DESC,
+             (qs.query_plan_xml IS NOT NULL) DESC, qs.query_plan_digest DESC NULLS LAST, qs.query_plan_xml
     LIMIT 1) AS ps ON true
 LEFT JOIN LATERAL (
     SELECT qs.query_plan_xml, qs.query_plan_digest FROM collect.query_stats AS qs
@@ -617,6 +624,177 @@ LEFT JOIN LATERAL (
     LIMIT 1) AS pf ON true
 LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.query_plan_digest)";
 
+    /// <summary>
+    /// <see cref="HighImpactSampleLookupSql"/> with the span's whole hours below the pick rollup's ceiling read from <c>collect.query_stats_pick_hourly</c>
+    /// (#11213, <see cref="PickHourlyRollup"/>) instead of from every raw row of every kept hash. One more parameter, $6, the ceiling: whole hours, after the hour
+    /// that holds $4. Raw rows are read only for the span's first partial hour (from $4 to the end of its hour) and for the hours at or past $6, as the same sortable
+    /// keys the rollup holds. The pick of each hash is the largest key over the edges and the rollup's buckets, a key leading with execution count, collection time and
+    /// the tie keys of <see cref="HighImpactSampleLookupSql"/>, so the row it names is that statement's row. The key is decoded to find the picked raw row, or the
+    /// dimension row its digest names. A hash with no pick falls back to its last hour exactly as <see cref="HighImpactSampleLookupSql"/> does. The caller gates the
+    /// statement on <see cref="ResolvePickRollupCeilingAsync"/>.
+    ///
+    /// <para>The digests are <c>bytea</c> (SHA-256, 32 bytes), written into the key as <c>encode(.., 'hex')</c>, which is lowercase and 64 characters wide, so the key
+    /// needs no padding. The text key mirrors each hex digit so that the largest key is the smallest digest.</para>
+    ///
+    /// <para><b>The decode names one row (#11213).</b> An inline pick is found by every field the key holds: the collection time, the execution count, the text's plan
+    /// creation time, the raw statement's eligibility test (text that is not empty, or a digest) and the digest. A row at the same instant with another count is not the
+    /// pick, and neither is an empty inline row without a digest. Every <c>MAX</c> over a key is <c>COLLATE "C"</c>, because the key is a byte-ordered string
+    /// (see <see cref="PickHourlyRollup.TextPickKeySql"/>).</para>
+    /// </summary>
+    public static readonly string HighImpactSampleLookupSqlForPickRollup = $@"
+WITH h AS
+(
+    SELECT u.query_hash, ($5::timestamp[])[u.position] AS last_hour, u.position
+    FROM unnest($3::text[]) WITH ORDINALITY AS u(query_hash, position)
+),
+edges AS MATERIALIZED
+(
+    -- The span's first partial hour and the hours past the pick rollup's ceiling ($6): their rows, as the same keys the rollup holds.
+    SELECT query_hash,
+           {PickHourlyRollup.TextPickKeySql} AS text_pick,
+           {PickHourlyRollup.PlanPickKeySql} AS plan_pick
+    FROM collect.query_stats
+    WHERE server_id = $1
+    AND   query_hash = ANY($3::text[])
+    AND   ((collection_time >= $4 AND collection_time < LEAST(date_trunc('hour', $4) + INTERVAL '1 hour', $6)) OR collection_time >= $6)
+    GROUP BY query_hash
+),
+hours AS
+(
+    -- The span's whole hours below the ceiling: each hour's picks.
+    SELECT p.query_hash, p.text_pick, p.plan_pick
+    FROM collect.{PickHourlyRollup.View} AS p
+    WHERE p.server_id = $1
+    AND   p.query_hash = ANY($3::text[])
+    AND   p.bucket >= date_trunc('hour', $4) + INTERVAL '1 hour'
+    AND   p.bucket <  $6
+),
+picks AS
+(
+    SELECT u.query_hash, MAX(u.text_pick COLLATE ""C"") AS text_pick, MAX(u.plan_pick COLLATE ""C"") AS plan_pick
+    FROM (SELECT query_hash, text_pick, plan_pick FROM edges UNION ALL SELECT query_hash, text_pick, plan_pick FROM hours) AS u
+    GROUP BY u.query_hash
+),
+dec AS
+(
+    -- Text key: 20 digits of execution count, 17 of collection time, 17 of plan creation time, the inline flag (character 55), then the mirrored hex digest.
+    -- Plan key: 20 digits of execution count, 17 of collection time, the inline flag (character 38), then the hex digest.
+    SELECT h.query_hash, h.last_hour, h.position,
+           pk.text_pick IS NOT NULL AS has_text, pk.plan_pick IS NOT NULL AS has_plan,
+           substr(pk.text_pick, 55, 1) = '1' AS text_inline,
+           CAST(substr(pk.text_pick, 1, 20) AS numeric) AS text_count,
+           CAST(substr(pk.text_pick, 38, 17) AS bigint) AS text_created,
+           decode(NULLIF(translate(substr(pk.text_pick, 56), 'fedcba9876543210', '0123456789abcdef'), ''), 'hex') AS text_digest,
+           TIMESTAMP '1970-01-01' + CAST(substr(pk.text_pick, 21, 17) AS bigint) * INTERVAL '1 microsecond' AS text_time,
+           substr(pk.plan_pick, 38, 1) = '1' AS plan_inline,
+           CAST(substr(pk.plan_pick, 1, 20) AS numeric) AS plan_count,
+           decode(NULLIF(substr(pk.plan_pick, 39), ''), 'hex') AS plan_digest,
+           TIMESTAMP '1970-01-01' + CAST(substr(pk.plan_pick, 21, 17) AS bigint) * INTERVAL '1 microsecond' AS plan_time
+    FROM h
+    LEFT JOIN picks AS pk ON pk.query_hash = h.query_hash
+)
+SELECT
+    d.query_hash,
+    LEFT(COALESCE(tx.query_text, tf.query_text, td.query_text), 200) AS sample_query_text,
+    COALESCE(tx.query_text, tf.query_text, td.query_text) AS full_query_text,
+    COALESCE(px.query_plan_xml, pf.query_plan_xml, pd.query_plan_xml) AS query_plan_xml,
+    pd.query_plan_gz
+FROM dec AS d
+LEFT JOIN LATERAL (
+    SELECT qs.query_text FROM collect.query_stats AS qs
+    WHERE d.text_inline
+    AND   qs.server_id = $1
+    AND   qs.query_hash = d.query_hash
+    AND   qs.collection_time = d.text_time
+    -- The row the key names, not any inline row of the instant (#11213): the key's execution count and plan creation time (each in the key's own
+    -- encoding), the raw statement's eligibility test, an inline text and the digest. Rows equal on all of those tie on the text, as the raw statement's last key.
+    AND   COALESCE(qs.delta_execution_count, -9223372036854775807)::numeric + 9223372036854775808 = d.text_count
+    AND   COALESCE(CAST(EXTRACT(EPOCH FROM qs.creation_time) * 1000000 AS bigint), -1) + 1 = d.text_created
+    AND   qs.query_text IS NOT NULL
+    AND   ((qs.query_text IS NOT NULL AND qs.query_text != '') OR qs.query_text_digest IS NOT NULL)
+    AND   qs.query_text_digest IS NOT DISTINCT FROM d.text_digest
+    ORDER BY qs.query_text
+    LIMIT 1) AS tx ON true
+LEFT JOIN LATERAL (
+    SELECT qs.query_text, qs.query_text_digest FROM collect.query_stats AS qs
+    WHERE NOT d.has_text
+    AND   qs.server_id = $1
+    AND   qs.query_hash = d.query_hash
+    AND   qs.collection_time >= GREATEST(COALESCE(d.last_hour, $2), $2)
+    AND   qs.collection_time <  COALESCE(d.last_hour + INTERVAL '1 hour', $4)
+    AND   ((qs.query_text IS NOT NULL AND qs.query_text != '') OR qs.query_text_digest IS NOT NULL)
+    ORDER BY qs.collection_time DESC, qs.creation_time DESC NULLS LAST, qs.delta_execution_count DESC NULLS LAST,
+             qs.query_text, qs.query_text_digest
+    LIMIT 1) AS tf ON true
+LEFT JOIN query_text_dim AS td ON td.digest = COALESCE(d.text_digest, tf.query_text_digest)
+LEFT JOIN LATERAL (
+    SELECT qs.query_plan_xml FROM collect.query_stats AS qs
+    WHERE d.plan_inline
+    AND   qs.server_id = $1
+    AND   qs.query_hash = d.query_hash
+    AND   qs.collection_time = d.plan_time
+    AND   COALESCE(qs.delta_execution_count, -9223372036854775807)::numeric + 9223372036854775808 = d.plan_count
+    AND   qs.query_plan_xml IS NOT NULL
+    AND   ((qs.query_plan_xml IS NOT NULL AND qs.query_plan_xml != '') OR qs.query_plan_digest IS NOT NULL)
+    AND   qs.query_plan_digest IS NOT DISTINCT FROM d.plan_digest
+    ORDER BY qs.query_plan_xml
+    LIMIT 1) AS px ON true
+LEFT JOIN LATERAL (
+    SELECT qs.query_plan_xml, qs.query_plan_digest FROM collect.query_stats AS qs
+    WHERE NOT d.has_plan
+    AND   qs.server_id = $1
+    AND   qs.query_hash = d.query_hash
+    AND   qs.collection_time >= GREATEST(COALESCE(d.last_hour, $2), $2)
+    AND   qs.collection_time <  COALESCE(d.last_hour + INTERVAL '1 hour', $4)
+    AND   ((qs.query_plan_xml IS NOT NULL AND qs.query_plan_xml != '') OR qs.query_plan_digest IS NOT NULL)
+    ORDER BY qs.collection_time DESC, qs.creation_time DESC NULLS LAST, qs.delta_execution_count DESC NULLS LAST
+    LIMIT 1) AS pf ON true
+LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(d.plan_digest, pf.query_plan_digest)
+ORDER BY d.position";
+
+    /// <summary>
+    /// #11213: the ceiling <see cref="HighImpactSampleLookupSqlForPickRollup"/> reads <c>collect.query_stats_pick_hourly</c> up to, or null when the lookup must
+    /// run <see cref="HighImpactSampleLookupSql"/>. The ceiling is the smaller of the rollup's own materialized ceiling (its watermark, in whole hours) and
+    /// <paramref name="route"/>'s when a route exists, and it is null until it reaches the hour after the one that holds <paramref name="spanStartUtc"/>: below
+    /// that the rollup would hold none of the span's whole hours. A store without the rollup (no TimescaleDB, a <c>query_stats</c> that is not a hypertable, or a
+    /// rung not yet applied) has no watermark and gets null. A missing hour never drops a pick: every hour at or past the ceiling is read from raw.
+    /// </summary>
+    public static async Task<DateTime?> ResolvePickRollupCeilingAsync(
+        NpgsqlDataSource dataSource, HighImpactRoute? route, DateTime spanStartUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+
+        DateTime? watermark = null;
+        try
+        {
+            await using var probe = dataSource.CreateCommand(RollupMaterializationWatermark.WatermarkSql(PickHourlyRollup.View));
+            probe.CommandTimeout = commandTimeoutSeconds;
+            watermark = await probe.ExecuteScalarAsync(cancellationToken) as DateTime?;
+        }
+        catch (Exception ex) when (ex is PostgresException or InvalidCastException)
+        {
+            /* A store whose catalog cannot be read, or an older TimescaleDB whose catalog differs: the lookup without the rollup answers. */
+            _ = ex;
+        }
+
+        if (watermark is not DateTime materialized)
+        {
+            return null;
+        }
+
+        var ceiling = FloorHour(materialized);
+        if (route is not null && route.HourlyEndUtc < ceiling)
+        {
+            ceiling = route.HourlyEndUtc;
+        }
+
+        return ceiling >= FloorHour(spanStartUtc).AddHours(1) ? ceiling : null;
+    }
+
+    /// <summary>The sample lookup that answers when the pick rollup's ceiling is <paramref name="pickCeilingUtc"/>: the rollup statement when it has one, else <see cref="HighImpactSampleLookupSql"/>.</summary>
+    public static string SampleLookupSqlFor(DateTime? pickCeilingUtc) =>
+        pickCeilingUtc is null ? HighImpactSampleLookupSql : HighImpactSampleLookupSqlForPickRollup;
+
     /// <summary>Where the sample span and the hourly route's grant span start: <see cref="GrantSpanHours"/> hours before
     /// <paramref name="nowUtc"/>, never earlier than the cutoff.</summary>
     public static DateTime SpanStart(DateTime cutoffUtc, DateTime nowUtc)
@@ -625,8 +803,8 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.
         return start > cutoffUtc ? start : cutoffUtc;
     }
 
-    /// <summary>Binds <see cref="HighImpactSampleLookupSql"/>'s five parameters for the kept rows.</summary>
-    public static void BindSampleLookup(NpgsqlCommand lookup, int serverId, DateTime cutoffUtc, DateTime nowUtc, IReadOnlyList<HighImpactQuery> kept)
+    /// <summary>Binds <see cref="HighImpactSampleLookupSql"/>'s five parameters for the kept rows, and <see cref="HighImpactSampleLookupSqlForPickRollup"/>'s sixth, the pick rollup's ceiling, when <paramref name="pickCeilingUtc"/> is given.</summary>
+    public static void BindSampleLookup(NpgsqlCommand lookup, int serverId, DateTime cutoffUtc, DateTime nowUtc, IReadOnlyList<HighImpactQuery> kept, DateTime? pickCeilingUtc = null)
     {
         ArgumentNullException.ThrowIfNull(lookup);
         ArgumentNullException.ThrowIfNull(kept);
@@ -643,6 +821,10 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.
         lookup.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = hashes });
         lookup.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(SpanStart(cutoffUtc, nowUtc), DateTimeKind.Unspecified) });
         lookup.Parameters.Add(new NpgsqlParameter<DateTime?[]> { TypedValue = lastHours, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Timestamp });
+        if (pickCeilingUtc is DateTime ceiling)
+        {
+            lookup.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(ceiling, DateTimeKind.Unspecified) });
+        }
     }
 
     /// <summary>Reads the window's scorable query_hash aggregates for one server and returns the scored high-impact set.</summary>
@@ -677,9 +859,10 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.
             return kept;
 
         /* The text and plan lookups run for the kept rows only (#6803), over the sample span (#10095). */
-        await using var lookup = dataSource.CreateCommand(HighImpactSampleLookupSql);
+        var pickCeiling = await ResolvePickRollupCeilingAsync(dataSource, route, SpanStart(cutoff, nowUtc), commandTimeoutSeconds, cancellationToken);
+        await using var lookup = dataSource.CreateCommand(SampleLookupSqlFor(pickCeiling));
         lookup.CommandTimeout = commandTimeoutSeconds;
-        BindSampleLookup(lookup, serverId, cutoff, nowUtc, kept);
+        BindSampleLookup(lookup, serverId, cutoff, nowUtc, kept, pickCeiling);
 
         var byHash = new Dictionary<string, HighImpactQuery>(kept.Count, StringComparer.Ordinal);
         foreach (var q in kept) byHash[q.QueryHash] = q;

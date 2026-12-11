@@ -595,8 +595,13 @@ plan_agg AS
     private const string PlanRegressionTablePrefix = PlanRegressionTableHead + PlanRegressionTableTail;
 
     /// <summary><see cref="PlanRegressionTablePrefix"/> up to the end of the snapshot filter, where a read that ends at an instant adds its bound.</summary>
-    private const string PlanRegressionTableHead = @"
-WITH plan_agg AS
+    private const string PlanRegressionTableHead = PlanRegressionTableWith + PlanRegressionTablePlanAggSelect + PlanRegressionTableFrom + PlanRegressionTableWhere;
+
+    private const string PlanRegressionTableWith = @"
+WITH ";
+
+    /// <summary>The table read's <c>plan_agg</c> down to its select list, which the anchored form (<see cref="PlanRegressionTableAsOfSql"/>) shares.</summary>
+    private const string PlanRegressionTablePlanAggSelect = @"plan_agg AS
 (
     -- #3953: the table twin. query_store_interval_latest already holds each interval's latest snapshot -- the
     -- raw twin's deduped CTE, maintained as raw is written -- so this aggregates it directly. $2/$3 are the raw
@@ -635,8 +640,12 @@ WITH plan_agg AS
         MAX(last_execution_time) AS last_exec,
         bool_or(is_forced_plan) AS is_forced_plan,
         MAX(force_failure_count) AS force_failure_count
-    FROM query_store_interval_latest
-    WHERE server_id = $1
+";
+
+    private const string PlanRegressionTableFrom = @"    FROM query_store_interval_latest
+";
+
+    private const string PlanRegressionTableWhere = @"    WHERE server_id = $1
     AND   last_execution_time >= $2
     AND   collection_time >= $3
     AND   first_execution_time >= $4
@@ -654,25 +663,64 @@ WITH plan_agg AS
 " + PlanRegressionRawTail + PlanRegressionSuffix;
 
     /// <summary>
-    /// <see cref="PlanRegressionTableSql"/> for a pass anchored at an instant. $5 is the window's end. The table holds one snapshot
-    /// of each interval, the newest, so an interval whose snapshot was stored after the window's end is left out whole.
+    /// The columns the anchored interval table reads take from the late set (#11347): what <c>plan_agg</c> and the daily live half read, and the
+    /// two columns the daily live half filters on.
     /// </summary>
-    internal const string PlanRegressionTableAsOfSql = PlanRegressionTableHead + @"    AND   collection_time <= $5
-" + PlanRegressionTableTail + PlanRegressionSuffix;
+    private static readonly string[] s_planRegressionLateColumns =
+    [
+        "database_name", "query_id", "plan_id", "replica_role", "query_plan_hash", "query_hash", "execution_count", "avg_cpu_time_us",
+        "avg_duration_us", "avg_rowcount", "last_execution_time", "is_forced_plan", "force_failure_count", "first_execution_time"
+    ];
+
+    /// <summary>
+    /// <see cref="PlanRegressionTableSql"/> for a pass anchored at an instant. $5 is the window's end. The table holds one snapshot
+    /// of each interval, the newest, so a row stored after the window's end is read as raw's newest snapshot of that interval at or before
+    /// the end (#11347, <see cref="QueryStoreAsOfSplit"/>), and the rows stored at or before it stand as they are.
+    /// </summary>
+    internal static readonly string PlanRegressionTableAsOfSql = PlanRegressionTableWith
+        + QueryStoreAsOfSplit.LateCte("v_query_store_stats", "query_store_interval_latest", s_planRegressionLateColumns, false,
+            "$1", "$5", "last_execution_time >= $2 AND first_execution_time >= $4",
+            "s.execution_type_desc = 'Regular' AND s.last_execution_time >= $2 AND s.collection_time >= $3")
+        + ",\n" + PlanRegressionTablePlanAggSelect
+        + "    FROM\n    (\n        SELECT " + string.Join(", ", s_planRegressionLateColumns) + "\n        FROM query_store_interval_latest\n"
+        + PlanRegressionTableWhere + "        AND   collection_time <= $5\n"
+        + "        UNION ALL\n        SELECT " + string.Join(", ", s_planRegressionLateColumns) + "\n        FROM late\n    ) AS q\n"
+        + PlanRegressionTableTail + PlanRegressionSuffix;
+
+    /// <summary>The caveat read's first half (#11347): whether raw holds a snapshot in the margin before the window's end ($1 server, $2 end).</summary>
+    internal static readonly string PlanRegressionRawReachesTheEndSql = "SELECT " + QueryStoreAsOfSplit.ReachesTheEnd("v_query_store_stats", "$1", "$2");
+
+    /// <summary>The caveat read's second half (#11347): whether the table holds a row stored after the window's end that the late set carries ($1 server, $2 window start, $3 end, $4 first-execution bound).</summary>
+    internal static readonly string PlanRegressionLateRowsSql = QueryStoreAsOfSplit.LateRowsExist(
+        "query_store_interval_latest", "$1", "$3", "last_execution_time >= $2 AND first_execution_time >= $4");
+
+    /// <summary>The live half's late rows (#11347): $2 and $5 are the daily read's window start and collection bound, $4 its live floor, and <paramref name="end"/> the window's end.</summary>
+    private static string DailyLateCte(string end) => QueryStoreAsOfSplit.LateCte(
+        "v_query_store_stats", "query_store_interval_latest", s_planRegressionLateColumns, false,
+        "$1::integer", end, "last_execution_time >= $2::timestamp AND first_execution_time >= $4::timestamp",
+        "s.execution_type_desc = 'Regular' AND s.last_execution_time >= $2::timestamp AND s.collection_time >= $5::timestamp");
+
+    /// <summary>The daily read's live half, anchored (#11347): the table rows stored at or before the end, and the late rows.</summary>
+    private static string DailyLiveFromAsOf(string end) =>
+        "        FROM\n        (\n            SELECT " + string.Join(", ", s_planRegressionLateColumns.Select(c => "l." + c)) + "\n            FROM query_store_interval_latest AS l\n"
+        + PlanRegressionDailyLiveWhere + "            AND   l.collection_time <= " + end + "::timestamp\n"
+        + "            UNION ALL\n            SELECT " + string.Join(", ", s_planRegressionLateColumns) + "\n            FROM late\n        ) AS l\n        WHERE TRUE\n";
 
     /// <summary>
     /// <see cref="PlanRegressionDailySql"/> for a pass anchored at an instant. $7 is the window's end, the bound of the interval
     /// table half; the caller hands $3 only the days that were whole by that instant.
     /// </summary>
-    internal const string PlanRegressionDailyAsOfSql = PlanRegressionDailyHead + @"        AND   l.collection_time <= $7::timestamp
-" + PlanRegressionDailyTail + PlanRegressionSuffix;
+    internal static readonly string PlanRegressionDailyAsOfSql = PlanRegressionDailyStatementSplit + DailyLateCte("$7::timestamp") + ",\n"
+        + PlanRegressionDailyPlanAggTop + "$3" + PlanRegressionDailyDaysEnd + PlanRegressionDailyLiveSelect + DailyLiveFromAsOf("$7")
+        + PlanRegressionDailyTail + PlanRegressionSuffix;
 
     /// <summary>
     /// <see cref="PlanRegressionDailyBlocksSql"/> for a pass anchored at an instant (#9225). The window's end is $9: $7 and $8 are the day and
     /// block lists, which the anchored read of whole days does not carry.
     /// </summary>
-    internal const string PlanRegressionDailyBlocksAsOfSql = PlanRegressionDailyBlocksHead + @"        AND   l.collection_time <= $9::timestamp
-" + PlanRegressionDailyTail + PlanRegressionSuffix;
+    internal static readonly string PlanRegressionDailyBlocksAsOfSql = PlanRegressionDailyStatementSplit + DailyLateCte("$9::timestamp") + ",\n"
+        + PlanRegressionDailyPlanAggTop + "$7" + PlanRegressionDailyDaysEnd + PlanRegressionBlockHalf + PlanRegressionDailyLiveSelect + DailyLiveFromAsOf("$9")
+        + PlanRegressionDailyTail + PlanRegressionSuffix;
 
     /// <summary>
     /// PLAN_REGRESSION over per-day totals for the closed days and the interval table for the rest (#5448):
@@ -719,7 +767,10 @@ WITH plan_agg AS
     private const string PlanRegressionDailyBlocksHead = PlanRegressionDailyHeadTop + "$7" + PlanRegressionDailyDaysEnd + PlanRegressionBlockHalf + PlanRegressionDailyLiveHalf;
 
     /// <summary>The start of <c>plan_agg</c> up to the daily half's day list, which is the one place the block read differs.</summary>
-    private const string PlanRegressionDailyHeadTop = @"
+    private const string PlanRegressionDailyHeadTop = PlanRegressionDailyStatementSplit + PlanRegressionDailyPlanAggTop;
+
+    /// <summary>The daily read's <c>statement_split</c> CTE, up to the comma that precedes <c>plan_agg</c>. The anchored forms put the late rows' CTEs after it.</summary>
+    private const string PlanRegressionDailyStatementSplit = @"
 WITH statement_split AS
 (
     -- #10262: whether the read keys by statement. Not while any built day it takes ($3) still awaits its rebuild with the statement hash
@@ -735,7 +786,9 @@ WITH statement_split AS
         AND   h.rehash_due
     ) AS split
 ),
-plan_agg AS
+";
+
+    private const string PlanRegressionDailyPlanAggTop = @"plan_agg AS
 (
     -- #5448: built days from collect.plan_regression_daily (summed totals, so days recombine exactly), every other row
     -- from the interval table with the daily builder's own aggregate, taken in double precision (#8570). A row is in
@@ -802,7 +855,9 @@ plan_agg AS
 ";
 
     /// <summary>The interval table half of <c>plan_agg</c>, up to the end of its snapshot filter, where a read that ends at an instant adds its bound.</summary>
-    private const string PlanRegressionDailyLiveHalf = @"
+    private const string PlanRegressionDailyLiveHalf = PlanRegressionDailyLiveSelect + PlanRegressionDailyLiveFrom + PlanRegressionDailyLiveWhere;
+
+    private const string PlanRegressionDailyLiveSelect = @"
         UNION ALL
 
         SELECT
@@ -814,8 +869,12 @@ plan_agg AS
             MAX(l.last_execution_time),
             bool_or(l.is_forced_plan),
             MAX(l.force_failure_count)
-        FROM query_store_interval_latest AS l
-        WHERE l.server_id = $1::integer
+";
+
+    private const string PlanRegressionDailyLiveFrom = @"        FROM query_store_interval_latest AS l
+";
+
+    private const string PlanRegressionDailyLiveWhere = @"        WHERE l.server_id = $1::integer
         AND   l.last_execution_time >= $2::timestamp
         AND   l.collection_time >= $5::timestamp
         AND   l.first_execution_time >= $4::timestamp
@@ -1219,6 +1278,56 @@ LEFT JOIN query_store_text AS x
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", c.database_name, c.query_id, c.query_hash NULLS LAST, c.replica_role NULLS LAST";
 
     /// <summary>
+    /// #11347: the caveat of an anchored read of an interval table. <paramref name="reachSql"/> ($1 server, $2 end) says whether raw holds a
+    /// snapshot in the margin before the end, and <paramref name="lateSql"/> ($1 server, $2 window start, $3 end, and $4 when
+    /// <paramref name="firstBound"/> is set) whether the table holds a row stored after the end that the read counts. Raw that does not
+    /// reach the end leaves every such row standing, so the caveat is recorded when both hold; the second read runs only then.
+    ///
+    /// <para>Best effort, like the failure read beside it: the candidates are already read, so a timeout or a transient error here
+    /// logs and records no caveat, and the fact stands. A shutdown's abandonment is not swallowed.</para>
+    /// </summary>
+    private async Task RecordLateSnapshotCaveatAsync(
+        NpgsqlConnection connection, AnalysisContext context, string reachSql, string lateSql, DateTime windowStart, DateTime? firstBound, string read)
+    {
+        try
+        {
+            var end = AsNaive(context.TimeRangeEnd);
+            bool reaches;
+            await using (var reach = new NpgsqlCommand(reachSql, connection) { CommandTimeout = FactCommandTimeoutSeconds })
+            {
+                reach.Parameters.AddWithValue(context.ServerId);
+                reach.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, end);
+                reaches = (bool)(await reach.ExecuteScalarAsync(context.CancellationToken))!;
+            }
+
+            if (reaches)
+                return;
+
+            await using var late = new NpgsqlCommand(lateSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+            late.Parameters.AddWithValue(context.ServerId);
+            late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, windowStart);
+            late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, end);
+            if (firstBound is { } bound)
+                late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, bound);
+
+            if ((bool)(await late.ExecuteScalarAsync(context.CancellationToken))!)
+            {
+                context.RecordCollectionCaveat(
+                    CollectionFailure.FamilyOf(nameof(CollectPlanRegressionFactsAsync)), read,
+                    "Some intervals were counted from a snapshot stored after the window's end, because raw Query Store history no longer reaches the end.");
+            }
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            _logger?.LogWarning(ex, "[PgFactCollector] The late-snapshot caveat read for {Read} failed for server {ServerId}: the fact stands and a caveat says the check did not finish", read, context.ServerId);
+            // #11347: a failed check is otherwise indistinguishable from "nothing to caveat". Fixed text, never the exception's.
+            context.RecordCollectionCaveat(
+                CollectionFailure.FamilyOf(nameof(CollectPlanRegressionFactsAsync)), read,
+                "Whether some intervals were counted from a snapshot stored after the window's end could not be checked.");
+        }
+    }
+
+    /// <summary>
     /// Detects plan regressions: a query whose currently-active plan has per-execution
     /// cost >= 2x the best plan that query is known to perform well with. Emits one
     /// aggregate PLAN_REGRESSION fact. Sourced from Query Store (v_query_store_stats);
@@ -1344,6 +1453,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             }
 
             var readsDays = builtDays.Count > 0;
+            /* #11347: the daily read's live floor, set below when the pass reads days. The caveat's second read binds it, as the late set does. */
+            var liveFloor = default(DateTime);
             if (snapshot is null)
             {
                 /* #5812 (M2): the exact-bound reads (the table read while no day is built or after a failed built-days read,
@@ -1371,6 +1482,14 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                     : anchored ? PlanRegressionDailyAsOfSql : PlanRegressionDailySql)
                 : anchored ? (readsTable ? PlanRegressionTableAsOfSql : PlanRegressionAsOfSql)
                 : readsTable ? PlanRegressionTableSql : PlanRegressionSql, context.CancellationToken);
+            if (anchored && readsTable)
+            {
+                /* #11358: the late set's table half starts at the measured edge margin below the end, not at the live floor. Resolved once,
+                   on this read's connection, in its transaction. A fault is this read's own (the catch below). */
+                regressionSql = await QueryStoreAsOfSplit.WithMeasuredLateFloorAsync(
+                    regressionSql, connection, context.ServerId, AsNaive(context.TimeRangeEnd), DateTime.UtcNow, FactCommandTimeoutSeconds, context.CancellationToken);
+            }
+
             using var cmd = new NpgsqlCommand(regressionSql, connection, snapshot)
             { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
@@ -1384,7 +1503,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                     Value = builtDays.Select(b => b.Day).ToArray()
                 });
                 /* #9225: one interval length below the first unbuilt day, not a day, where the server's interval length can be trusted. */
-                var liveFloor = await ResolvePlanRegressionLiveFloorAsync(
+                liveFloor = await ResolvePlanRegressionLiveFloorAsync(
                     connection, snapshot, context.ServerId, windowFloor, builtDays, AsNaive(context.TimeRangeEnd), DateTime.UtcNow, FactCommandTimeoutSeconds, context.CancellationToken);
                 TestOnlyLiveFloorBound.Value?.Invoke(liveFloor);
                 cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, liveFloor);
@@ -1508,6 +1627,16 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             {
                 await snapshot.DisposeAsync();
                 snapshot = null;
+            }
+
+            /* #11347: an anchored read of the interval table counts a row stored after the window's end as raw's newest snapshot of its
+               interval at or before the end, and where raw no longer reaches the end it counts the stored row itself (see
+               QueryStoreAsOfSplit). Only that last case is a caveat: two small reads, the second only when raw does not reach. */
+            if (anchored && readsTable)
+            {
+                await RecordLateSnapshotCaveatAsync(
+                    connection, context, PlanRegressionRawReachesTheEndSql, PlanRegressionLateRowsSql,
+                    readsDays ? windowFloor : rawWindowStart, readsDays ? liveFloor : collectionBound, nameof(CollectPlanRegressionFactsAsync));
             }
 
             /* #6267: the queries whose timeouts or errors rose. The cost read above counts Regular runs only, so a plan that

@@ -25,6 +25,11 @@ public sealed class IoLatencyBaselineScanTests : IClassFixture<SharedDuckDbFixtu
     private const int ServerId = TestDataSeeder.TestServerId;
     private const string ServerName = TestDataSeeder.TestServerName;
 
+    /* DuckDB sums doubles in no fixed order across threads (#11246), so the same rows give a mean that differs in the last bits from one read to the next.
+       The seeded read series sits near 5.2 and the write series at 2.0, so 1e-9 hides the rounding and still tells the two series apart. A median is a
+       quantile over the same rows and stays exact. */
+    private const double MeanTolerance = 1e-9;
+
     private readonly DuckDbInitializer _duckDb;
 
     public IoLatencyBaselineScanTests(SharedDuckDbFixture fixture)
@@ -68,10 +73,10 @@ public sealed class IoLatencyBaselineScanTests : IClassFixture<SharedDuckDbFixtu
         Assert.True(read.SampleCount > 0);
         Assert.True(write.SampleCount > 0);
         Assert.Equal(read.SampleCount, readAgain.SampleCount);
-        Assert.Equal(read.Mean, readAgain.Mean);
+        Assert.Equal(read.Mean, readAgain.Mean, MeanTolerance);
         Assert.Equal(read.Median, readAgain.Median);
         Assert.Equal(write.SampleCount, writeAgain.SampleCount);
-        Assert.Equal(write.Mean, writeAgain.Mean);
+        Assert.Equal(write.Mean, writeAgain.Mean, MeanTolerance);
         Assert.Equal(write.Median, writeAgain.Median);
         Assert.NotEqual(read.Mean, write.Mean);
     }
