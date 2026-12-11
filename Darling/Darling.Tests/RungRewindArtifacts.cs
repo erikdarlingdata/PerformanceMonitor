@@ -1184,6 +1184,8 @@ DO $$ BEGIN IF to_regclass('collect.collection_log') IS NOT NULL THEN CREATE OR 
         // V357 (#11213): the pick hourly rollup, a continuous aggregate, the probe's sentinel. The rewind drops it when it is one (a no-op without it), so a re-run of V357 builds it again.
         new(357, "hasPickHourlyRollup",
             DropContinuousAggregateIfPresent("query_stats_pick_hourly")),
+        // V358 (#11247): the stored per-day count table, the probe's sentinel. The rewind drops it, so a re-run of V358 creates it empty again.
+        new(358, "hasQueryStatsIoDailyCount", "DROP TABLE IF EXISTS collect.query_stats_io_daily_cnt;"),
     ];
 
     /// <summary>

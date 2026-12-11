@@ -1015,6 +1015,46 @@ AND   ca.user_view_name = '{view}'";
         Func<CancellationToken, Task<IReadOnlyList<DateTime>>>? readPartialDays = null, IReadOnlyList<DateTime>? knownPartialDays = null,
         DateTime? utcNow = null)
     {
+        if (!string.Equals(view, QueryStatsIoDailyCount.SourceView, StringComparison.Ordinal))
+        {
+            return await RefreshUnclampedCoreAsync(
+                connection, view, fromUtc, toUtc, force, disclosure, concurrentRefreshAttempts, budgetLeft, concurrentWait,
+                floorFrom, readPartialDays, knownPartialDays, utcNow, cancellationToken);
+        }
+
+        /* #11247: the io daily's closed days carry a stored count (QueryStatsIoDailyCount). A refresh is the one path that rewrites a closed day, so it holds
+           the count lock exclusively (the writer recounts only under the shared lock and skips its pass while this is held) and deletes the range's count rows
+           BEFORE the CALL and again after it. Deleting first keeps a crash between the CALL and the second delete safe: the rows are already gone and the writer
+           recounts the days afterwards. The second delete runs when the CALL throws too, since a refresh cut short may have committed part of the range. */
+        await QueryStatsIoDailyCount.AcquireLockAsync(connection, cancellationToken);
+        try
+        {
+            await QueryStatsIoDailyCount.DeleteRangeAsync(connection, fromUtc, toUtc, cancellationToken);
+            try
+            {
+                return await RefreshUnclampedCoreAsync(
+                    connection, view, fromUtc, toUtc, force, disclosure, concurrentRefreshAttempts, budgetLeft, concurrentWait,
+                    floorFrom, readPartialDays, knownPartialDays, utcNow, cancellationToken);
+            }
+            finally
+            {
+                await QueryStatsIoDailyCount.DeleteRangeAsync(connection, fromUtc, toUtc, CancellationToken.None);
+            }
+        }
+        finally
+        {
+            await QueryStatsIoDailyCount.ReleaseLockAsync(connection);
+        }
+    }
+
+    private static async Task<(bool Ran, DateTime From, bool PartialDayMoved)> RefreshUnclampedCoreAsync(
+        NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
+        RefreshDisclosure disclosure,
+        int concurrentRefreshAttempts, Func<TimeSpan>? budgetLeft,
+        Action<TimeSpan>? concurrentWait, Func<DateTime, DateTime, CancellationToken, Task<DateTime>>? floorFrom,
+        Func<CancellationToken, Task<IReadOnlyList<DateTime>>>? readPartialDays, IReadOnlyList<DateTime>? knownPartialDays,
+        DateTime? utcNow, CancellationToken cancellationToken)
+    {
         for (var attempt = 1; ; attempt++)
         {
             /* #10720: a retry after a concurrent refresh reads the floor again. The wait can be 50 seconds, long enough for the interval

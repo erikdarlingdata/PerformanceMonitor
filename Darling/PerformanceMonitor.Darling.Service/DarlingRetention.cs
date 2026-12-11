@@ -1528,6 +1528,22 @@ public static class DarlingRetention
                     }
                 }
             }
+            /* collect.query_stats_io_daily_cnt (#11247, V358): the stored per-day unique-query count of the io daily's closed days. NOT in
+               CollectorCatalog.All (the store-maintenance pass writes it). The io daily has no purge of its own, so the count follows the io daily's oldest
+               chunk, read from chunk metadata: a row older than the oldest chunk is deleted, and every row when the io daily is missing or empty. Failure-isolated
+               like every sibling. */
+            try
+            {
+                var ioDailyCountDeleted = await QueryStatsIoDailyCount.PruneAsync(postgres, cancellationToken);
+                tablesPurged++;
+                totalRowsDeleted += (int)Math.Min(ioDailyCountDeleted, int.MaxValue);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger?.LogWarning(ex, "Retention purge: pruning the io daily's stored unique-query counts failed: {Message}", ex.Message);
+                tablesFailed++;
+            }
+
             /* collect.oversized_plan_backlog (#3392) purges on last_seen_at at
                OversizedPlanBacklogRetentionDays. NOT in CollectorCatalog.All (it is written by the collector
                runner's post-write hook and by the backlog sweep, not by a collector definition), so the loop
