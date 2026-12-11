@@ -180,13 +180,13 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
     }
 
     /// <summary>
-    /// The late probe's bounds allow <see cref="QueryStoreIntervalWide.FirstExecUpperSlack"/> between a snapshot's <c>collection_time</c> and its
-    /// interval's <c>first_execution_time</c> (#11340): a monitored clock 3 hours ahead of the service's, or a later database of the cycle read
+    /// The late probe's bounds allow <see cref="QueryStoreIntervalWide.AsOfProbeClockSlack"/> between a snapshot's <c>collection_time</c> and its
+    /// interval's <c>first_execution_time</c> (#11340): a monitored clock 30 minutes ahead of the service's, or a later database of the cycle read
     /// 10 minutes after the stamp, puts the as-of snapshot before its interval's first execution, which is then after the end. Raw holds that
     /// snapshot, so the as-of read finds it: the raw rows are the answer and nothing is counted as after the end.
     /// </summary>
     [Theory]
-    [InlineData(-180)]
+    [InlineData(-30)]
     [InlineData(-10)]
     public async Task AnAsOfSnapshotStampedBeforeItsFirstExecution_IsStillFoundInRaw(int snapshotMinutesAfterFirstExecution)
     {

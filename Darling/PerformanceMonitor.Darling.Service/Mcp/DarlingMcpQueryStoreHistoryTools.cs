@@ -141,9 +141,10 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     /// <c>from_after_end</c> marks it, which the read's note counts. Where raw reaches the end and holds none, the interval had not been
     /// collected in the window by the end and is left out, as the raw read leaves it out. The same rules as
     /// <see cref="QueryStoreRegressionBaseline.AsOfLateSelectSql"/>, on this read's columns and its one query, including the probe's two
-    /// lower bounds: the literal floor <c>$5 - margin - FirstExecUpperSlack</c> and the per-row floor <c>w.first_execution_time - FirstExecUpperSlack</c>
+    /// lower bounds: the literal floor <c>$5 - margin - AsOfProbeClockSlack</c> and the per-row floor <c>w.first_execution_time - AsOfProbeClockSlack</c>
     /// (a snapshot is not collected before its interval's first execution by more than the slack, since the cycle stamps <c>collection_time</c> by
-    /// the service's clock and <c>first_execution_time</c> is the monitored server's). The per-row floor is an outer-row parameter, so raw chunks are
+    /// the service's clock and <c>first_execution_time</c> is the monitored server's. Both are stored as UTC, so the slack is one hour, not the
+    /// wide gate's twelve, which made a cold first call read two older raw chunks per probed row). The per-row floor is an outer-row parameter, so raw chunks are
     /// excluded at run time. Columns 9 to 11 are the
     /// interval id, the outcome and the flag; the first eight are <see cref="HistoryTableSql"/>'s.
     /// </summary>
@@ -181,8 +182,8 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 AND   s.execution_type_desc IS NOT DISTINCT FROM w.execution_type_desc
                 AND   s.replica_role IS NOT DISTINCT FROM w.replica_role
                 AND   s.collection_time > $4
-                AND   s.collection_time >= $5 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}} - {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
-                AND   s.collection_time >= w.first_execution_time - {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
+                AND   s.collection_time >= $5 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}} - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
+                AND   s.collection_time >= w.first_execution_time - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
                 AND   s.collection_time <= $5
                 ORDER BY s.collection_time DESC, s.execution_count DESC
                 LIMIT 1
@@ -190,7 +191,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
             WHERE w.server_id = $1 AND w.database_name = $2 AND w.query_id = $3
             AND   w.collection_time > $5
             AND   w.first_execution_time >= $5 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
-            AND   w.first_execution_time <= $5 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
+            AND   w.first_execution_time <= $5 + {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
             AND   (r.found OR (NOT c.covers AND w.first_execution_time <= $5))
         )
         SELECT plan_id, collection_time, execution_count,
