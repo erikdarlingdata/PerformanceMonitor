@@ -21,15 +21,21 @@ namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
 /// #11174: on a host whose every hold costs about its floor of 1 s whatever it reads, the plan regression reads size their holds
-/// from a fit of the holds' floor and time per row, and the store keeps the fit its last one-window cost read measured, so its next
-/// cost read sizes its first hold from it. A compare's keyed read sizes its holds as it does without a fit. Each test forgets the
-/// store's fit in its setup. Hold times are given to the reads through their seams, never timed.
+/// from a fit of the holds' floor and time per row, and the store keeps, for each server, the fit that server's last one-window cost
+/// read measured, so that server's next cost read sizes its first hold from it (#11345). A fit sizes only the read that measured it
+/// on the server it measured: a compare's keyed read, and another server's cost read, size their holds as they do without a fit.
+/// Each test forgets the server's fit in its setup. Hold times are given to the reads through their seams, never timed.
 /// </summary>
 [Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public sealed class PlanRegressionHoldFitTests : IDisposable
 {
     private const string ServerName = "HoldFitServer";
     private const int ServerId = 111740;
+
+    /// <summary>A second server of the same store.</summary>
+    private const int OtherServerId = ServerId + 1;
+
+    private const DuckDbFactCollector.PlanRegressionFitRead CostRead = DuckDbFactCollector.PlanRegressionFitRead.OneWindowCost;
     private const int HoursBack = 4;
     private const int BaselineHoursBack = 28;
 
@@ -47,13 +53,16 @@ public sealed class PlanRegressionHoldFitTests : IDisposable
     private readonly DuckDbInitializer _duckDb;
     private long _nextId = 1;
 
+    /// <summary>The server the rows being seeded belong to.</summary>
+    private int _seedServerId = ServerId;
+
     public PlanRegressionHoldFitTests()
     {
         Directory.CreateDirectory(Path.Combine(_tempDir, "archive"));
         _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "test.duckdb"));
         _duckDb.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         global::Lite.Tests.RawQueryStoreReads.Mark(_duckDb);
-        DuckDbFactCollector.PlanRegressionHoldFit.Forget(_duckDb);
+        DuckDbFactCollector.PlanRegressionHoldFit.Forget(_duckDb, ServerId, CostRead);
     }
 
     public void Dispose()
@@ -68,7 +77,7 @@ public sealed class PlanRegressionHoldFitTests : IDisposable
         $@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
      execution_type_desc, first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_cpu_time_us,
      avg_duration_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, interval_start_time_utc, avg_rowcount, replica_role)
-VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', {query}, {plan}, 'Regular', {Ts(lastExec.AddHours(-1))}, {Ts(lastExec)},
+VALUES ({_nextId++}, {Ts(collected)}, {_seedServerId}, '{ServerName}', '{database}', {query}, {plan}, 'Regular', {Ts(lastExec.AddHours(-1))}, {Ts(lastExec)},
      'SELECT {query} FROM dbo.t{query}', '0xQ{query}', {execs}, {cpu}, {cpu + 20000}, '{hash}', false, 0, {interval}, {Ts(lastExec.AddHours(-1))}, 10, NULL)";
 
     /// <summary>Two intervals of one plan, each collected twice (the newer snapshot holds more executions), starting at <paramref name="from"/>.</summary>
@@ -111,17 +120,17 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         }
     }
 
-    private static AnalysisContext Window(DateTime start, DateTime end) => new()
+    private static AnalysisContext Window(DateTime start, DateTime end, int serverId = ServerId) => new()
     {
-        ServerId = ServerId,
+        ServerId = serverId,
         ServerName = ServerName,
         TimeRangeStart = start,
         TimeRangeEnd = end,
     };
 
-    private static AnalysisContext Comparison() => Window(Anchor.AddHours(-HoursBack), Anchor);
+    private static AnalysisContext Comparison(int serverId = ServerId) => Window(Anchor.AddHours(-HoursBack), Anchor, serverId);
 
-    private static AnalysisContext Baseline() => Window(Anchor.AddHours(-BaselineHoursBack), Anchor.AddHours(-BaselineHoursBack + HoursBack));
+    private static AnalysisContext Baseline(int serverId = ServerId) => Window(Anchor.AddHours(-BaselineHoursBack), Anchor.AddHours(-BaselineHoursBack + HoursBack), serverId);
 
     /// <summary>One cost read by a collector of its own keep, so it runs its statement, and the holds it took.</summary>
     private async Task<(List<DuckDbFactCollector.PlanRegressionCandidate> Rows, int Holds)> CostReadAsync(AnalysisContext context, ArchiveReadPlan plan)
@@ -204,15 +213,22 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
     }
 
     /// <summary>
-    /// A compare's keyed read sizes its holds as it does with no fit, on a store that holds a fit of a host whose every hold costs 1 s
-    /// (#11174): seven databases of eight rows, a row price of <see cref="DuckDbFactCollector.PlanRegressionStatementRowMicroseconds"/>,
-    /// and a target that prices two databases and four rows more, which the keyed sizing turns into five holds (#9994, #10689). A fit
-    /// applied to the compare would size its first hold at the one-hold ceiling and read the seven databases in one or two holds. The
-    /// compare takes the five holds and leaves the store's fit as the cost read measured it.
+    /// A compare's keyed read sizes its holds as it does with no fit of its own, whatever fit the store holds for another read or
+    /// another server (#11345): seven databases of eight rows, a row price of
+    /// <see cref="DuckDbFactCollector.PlanRegressionStatementRowMicroseconds"/>, and a target that prices two databases and four rows
+    /// more, which the keyed sizing turns into five holds (#9994, #10689). A fit applied to the compare would size its first hold at
+    /// the one-hold ceiling and read the seven databases in one or two holds. The fit is one this server's own one-window cost read
+    /// measured, or one another server's cost read or compare measured. The compare takes the five holds and leaves that fit as it
+    /// was measured.
     /// </summary>
-    [Fact]
-    public async Task TheCompare_OnAStoreHoldingAFit_TakesTheHoldsItsKeyedSizingGives_AndLeavesTheFitAsItWas()
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    public async Task TheCompare_OnAServerWithNoFitOfItsOwn_TakesTheHoldsItsKeyedSizingGives_AndLeavesTheOtherFitAsItWas(
+        int serverOffset, bool taughtByACompare)
     {
+        var taughtRead = taughtByACompare ? DuckDbFactCollector.PlanRegressionFitRead.Compare : CostRead;
         const int Databases = 7;
         const int DatabasesAHold = 2;
         var statements = new List<string>();
@@ -220,7 +236,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
             statements.AddRange(Query("Db" + q, q, regressed: true, 300_000));
         Execute(statements);
         var taught = new DuckDbFactCollector.PlanRegressionHoldFit(Floor.TotalMicroseconds, 0.1);
-        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, taught);
+        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, ServerId + serverOffset, taughtRead, taught);
         var target = TimeSpan.FromMicroseconds(DuckDbFactCollector.PlanRegressionStatementRowMicroseconds * (8 * DatabasesAHold + 4));
         var holds = 0;
         var price = PlanRegressionHoldPrice.ReplaceForTests(_duckDb, new global::Lite.Tests.PlanRegressionHoldPriceTests.ManualTime());
@@ -254,7 +270,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         Assert.Equal(2 + (Databases - 2 + DatabasesAHold - 1) / DatabasesAHold, holds);
         Assert.Equal(5, holds);
         Assert.Equal(1.0, price.Factor);
-        Assert.Equal<DuckDbFactCollector.PlanRegressionHoldFit?>(taught, DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb));
+        Assert.Equal<DuckDbFactCollector.PlanRegressionHoldFit?>(
+            taught, DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb, ServerId + serverOffset, taughtRead));
+        /* The compare learns its own fit under its own key and leaves the cost read's fit of this server alone. */
+        Assert.NotNull(DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb, ServerId, DuckDbFactCollector.PlanRegressionFitRead.Compare));
+        Assert.Equal(serverOffset == 0, DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb, ServerId, CostRead) is not null);
     }
 
     private const int FifteenDatabases = 15;
@@ -263,8 +283,10 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
     private const long FifteenDatabasesRows = 8 * FifteenDatabases * (FifteenDatabases + 1) / 2;
 
     /// <summary>Fifteen databases of 8 to 120 rows, each with one regression, the read's window and plan, and the one statement's answer.</summary>
-    private async Task<(AnalysisContext Context, ArchiveReadPlan Plan, List<DuckDbFactCollector.PlanRegressionCandidate> OneStatement)> SeedFifteenDatabasesAsync()
+    private async Task<(AnalysisContext Context, ArchiveReadPlan Plan, List<DuckDbFactCollector.PlanRegressionCandidate> OneStatement)> SeedFifteenDatabasesAsync(
+        int serverId = ServerId)
     {
+        _seedServerId = serverId;
         var statements = new List<string>();
         for (var d = 1; d <= FifteenDatabases; d++)
         {
@@ -273,7 +295,8 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
                 statements.AddRange(Query($"Db{d:00}", d * 100 + q, regressed: false, 0));
         }
         Execute(statements);
-        var context = Comparison();
+        _seedServerId = ServerId;
+        var context = Comparison(serverId);
         var token = TestContext.Current.CancellationToken;
         var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-15), token);
         List<DuckDbFactCollector.PlanRegressionCandidate> oneStatement;
@@ -332,14 +355,14 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
     public async Task AStaleFit_IsForgottenByTheOneHoldReadItSized_AndTheNextReadLearnsTheSlowerHost()
     {
         var (context, plan, oneStatement) = await SeedFifteenDatabasesAsync();
-        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, new DuckDbFactCollector.PlanRegressionHoldFit(Floor.TotalMicroseconds, 0.1));
+        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, ServerId, CostRead, new DuckDbFactCollector.PlanRegressionHoldFit(Floor.TotalMicroseconds, 0.1));
         var slow = TimeSpan.FromSeconds(3);
         var firstSpent = DuckDbFactCollector.PlanRegressionHoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance;
 
         var stale = await CostReadWithHoldTimesAsync(context, plan, firstSpent, _ => slow);
-        var afterStale = DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb);
+        var afterStale = DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb, ServerId, CostRead);
         var next = await CostReadWithHoldTimesAsync(context, plan, firstSpent, _ => slow);
-        var learned = DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb);
+        var learned = DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb, ServerId, CostRead);
 
         Assert.Equal(1, stale.Holds);
         Assert.Equal(oneStatement, stale.Rows);
@@ -360,14 +383,14 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
     {
         var (context, plan, oneStatement) = await SeedFifteenDatabasesAsync();
         var taught = new DuckDbFactCollector.PlanRegressionHoldFit(Floor.TotalMicroseconds, 0.1);
-        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, taught);
+        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, ServerId, CostRead, taught);
         var firstSpent = DuckDbFactCollector.PlanRegressionHoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance;
 
         var read = await CostReadWithHoldTimesAsync(context, plan, firstSpent, rows => Floor + TimeSpan.FromMicroseconds(rows * 0.1));
 
         Assert.Equal(1, read.Holds);
         Assert.Equal(oneStatement, read.Rows);
-        Assert.Equal<DuckDbFactCollector.PlanRegressionHoldFit?>(taught, DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb));
+        Assert.Equal<DuckDbFactCollector.PlanRegressionHoldFit?>(taught, DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb, ServerId, CostRead));
     }
 
     /// <summary>
@@ -382,7 +405,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         var (context, plan, oneStatement) = await SeedFifteenDatabasesAsync();
         const double MicrosPerRow = 5_000;
         var floor = TimeSpan.FromMilliseconds(100);
-        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, new DuckDbFactCollector.PlanRegressionHoldFit(floor.TotalMicroseconds, MicrosPerRow));
+        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, ServerId, CostRead, new DuckDbFactCollector.PlanRegressionHoldFit(floor.TotalMicroseconds, MicrosPerRow));
 
         var read = await CostReadWithHoldTimesAsync(context, plan, TimeSpan.Zero, rows => floor + TimeSpan.FromMicroseconds(rows * MicrosPerRow));
 
@@ -403,7 +426,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         var (context, plan, oneStatement) = await SeedFifteenDatabasesAsync();
         const double MicrosPerRow = 5_000;
         var floor = TimeSpan.FromMilliseconds(950);
-        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, new DuckDbFactCollector.PlanRegressionHoldFit(floor.TotalMicroseconds, MicrosPerRow));
+        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, ServerId, CostRead, new DuckDbFactCollector.PlanRegressionHoldFit(floor.TotalMicroseconds, MicrosPerRow));
 
         var read = await CostReadWithHoldTimesAsync(context, plan, TimeSpan.Zero, rows => floor + TimeSpan.FromMicroseconds(rows * MicrosPerRow));
 
@@ -424,7 +447,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         const double FittedMicrosPerRow = 5_000;
         const double RealMicrosPerRow = FittedMicrosPerRow * DuckDbFactCollector.PlanRegressionRemainderRateMargin;
         var floor = TimeSpan.FromMilliseconds(950);
-        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, new DuckDbFactCollector.PlanRegressionHoldFit(floor.TotalMicroseconds, FittedMicrosPerRow));
+        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, ServerId, CostRead, new DuckDbFactCollector.PlanRegressionHoldFit(floor.TotalMicroseconds, FittedMicrosPerRow));
 
         var read = await CostReadWithHoldTimesAsync(context, plan, TimeSpan.Zero, rows => floor + TimeSpan.FromMicroseconds(rows * RealMicrosPerRow));
 
@@ -452,10 +475,10 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         TimeSpan Hold(long rows) => TimeSpan.FromMilliseconds(200) + TimeSpan.FromMicroseconds(rows * 1_000);
 
         var withList = await CostReadWithHoldTimesAsync(context, plan, firstSpent, rows => rows == smallest ? Hold(rows) + list : Hold(rows), list);
-        var fitWithList = DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb);
-        DuckDbFactCollector.PlanRegressionHoldFit.Forget(_duckDb);
+        var fitWithList = DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb, ServerId, CostRead);
+        DuckDbFactCollector.PlanRegressionHoldFit.Forget(_duckDb, ServerId, CostRead);
         var withoutList = await CostReadWithHoldTimesAsync(context, plan, firstSpent, Hold);
-        var fitWithoutList = DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb);
+        var fitWithoutList = DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb, ServerId, CostRead);
 
         Assert.True(withList.Holds >= 3, $"the read took {withList.Holds} holds");
         Assert.Equal(withoutList.Holds, withList.Holds);
@@ -484,9 +507,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         (List<DuckDbFactCollector.PlanRegressionCandidate> Rows, int Holds) first, second;
         try
         {
-            DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, taught);
+            DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, ServerId, CostRead, taught);
             first = await CostReadAsync(context, plan);
-            DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, taught);
+            DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, ServerId, CostRead, taught);
             second = await CostReadAsync(context, plan);
         }
         finally
@@ -516,7 +539,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         const double StoredMicrosPerRow = 5_000;
         const double RealMicrosPerRow = 2_500;
         var floor = TimeSpan.FromMilliseconds(100);
-        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, new DuckDbFactCollector.PlanRegressionHoldFit(floor.TotalMicroseconds, StoredMicrosPerRow));
+        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, ServerId, CostRead, new DuckDbFactCollector.PlanRegressionHoldFit(floor.TotalMicroseconds, StoredMicrosPerRow));
 
         var read = await CostReadWithHoldTimesAsync(context, plan, TimeSpan.Zero, rows => floor + TimeSpan.FromMicroseconds(rows * RealMicrosPerRow));
 
@@ -524,6 +547,40 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         /* The seam is asked for the first hold more than once, so the second hold is the first row count that is not the first's. */
         Assert.Equal(112, read.Given.First(given => given.Rows != 120 + 56).Rows);
         Assert.Equal(oneStatement, read.Rows);
+    }
+
+    /// <summary>
+    /// A fit one server's one-window cost read learned sizes that server's next cost read and no other server's (#11345). Two servers
+    /// hold the same fifteen databases on a host whose every hold costs 1 s and 0.1 us a row. Server A's first read takes three holds
+    /// and learns the fit. Server B has none, so its first read, given the same hold times, also takes three holds, where a fit
+    /// applied to it would have read it in one. Server A's next read takes one hold from its own fit, and B's fit is still its own.
+    /// </summary>
+    [Fact]
+    public async Task AFitOneServersCostReadLearned_SizesThatServersNextCostRead_AndNotAnotherServers()
+    {
+        var (contextA, plan, oneStatementA) = await SeedFifteenDatabasesAsync();
+        var (contextB, _, oneStatementB) = await SeedFifteenDatabasesAsync(OtherServerId);
+        var firstSpent = DuckDbFactCollector.PlanRegressionHoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance;
+        TimeSpan Hold(long rows) => Floor + TimeSpan.FromMicroseconds(rows * 0.1);
+
+        var firstOnA = await CostReadWithHoldTimesAsync(contextA, plan, firstSpent, Hold);
+        var fitOfA = DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb, ServerId, CostRead);
+        var fitOfBBefore = DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb, OtherServerId, CostRead);
+        var firstOnB = await CostReadWithHoldTimesAsync(contextB, plan, firstSpent, Hold);
+        var fitOfB = DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb, OtherServerId, CostRead);
+        var nextOnA = await CostReadWithHoldTimesAsync(contextA, plan, firstSpent, Hold);
+
+        Assert.Equal(oneStatementA, firstOnA.Rows);
+        Assert.Equal(oneStatementB, firstOnB.Rows);
+        Assert.Equal(oneStatementA, nextOnA.Rows);
+        Assert.NotNull(fitOfA);
+        Assert.Null(fitOfBBefore);
+        Assert.Equal(3, firstOnA.Holds);
+        Assert.Equal(3, firstOnB.Holds);
+        Assert.NotNull(fitOfB);
+        Assert.Equal(1, nextOnA.Holds);
+        /* The two compares of one server's reads are two fits: the cost read learned none for the compare. */
+        Assert.Null(DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb, ServerId, DuckDbFactCollector.PlanRegressionFitRead.Compare));
     }
 
     /// <summary>
