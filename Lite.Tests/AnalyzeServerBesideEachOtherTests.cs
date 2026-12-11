@@ -194,6 +194,7 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
         var detectorsRunning = 0;
         var collectorsRunning = 0;
         var sawBoth = 0;
+        var startedCollectors = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
         using var release = new ManualResetEventSlim(false);
         using var atTheLimit = new ManualResetEventSlim(false);
 
@@ -230,9 +231,16 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
         context.AnomalyReadBesideFamilies = new AnomalyReadBesideFamilies(detector.DetectAnomaliesAsync);
         var collector = new DuckDbFactCollector(_duckDb)
         {
-            CollectorStartedForTests = (_, _) => Entered(isDetector: false),
-            CollectorFinishedForTests = (_, _) =>
+            CollectorStartedForTests = (_, name) =>
             {
+                startedCollectors[name] = true;
+                Entered(isDetector: false);
+            },
+            /* The finished hook also runs for the collectors that run ahead of the others, which have no start hook. */
+            CollectorFinishedForTests = (_, name) =>
+            {
+                if (!startedCollectors.TryRemove(name, out _))
+                    return;
                 Interlocked.Decrement(ref running);
                 Interlocked.Decrement(ref collectorsRunning);
             }
