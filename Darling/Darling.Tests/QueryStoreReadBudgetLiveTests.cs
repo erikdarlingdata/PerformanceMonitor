@@ -1125,7 +1125,7 @@ public sealed class QueryStoreReadBudgetLiveTests
         SeedPersistentPlan(rig, Alpha, 50);
         var target = new Target();
         /* One interval for the three plans, so the top 2 of it are plans 1 and 2 (ties on executions break on the lower id) and plan 50 never ranks. */
-        target.Rows[Alpha] = [1L, 2L, 50L].Select(id => { var row = Row(id, now.AddMinutes(-8)); row[53] = 7L; return row; }).ToList();
+        target.Rows[Alpha] = new[] { 1L, 2L, 50L }.Select(id => { var row = Row(id, now.AddMinutes(-8)); row[53] = 7L; return row; }).ToList();
         target.FailPlanIds.Add(50);
 
         for (var pass = 0; pass < DarlingCollectorRunner.MaxFetchThrowAttempts; pass++)
