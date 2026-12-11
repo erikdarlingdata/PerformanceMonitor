@@ -100,7 +100,7 @@ public sealed class PostCollectionCheckpointOverlapTests : IDisposable
 
             Assert.False(ran);
             Assert.Equal(1, collector.ConsecutiveSkippedCheckpoints);
-            var line = Assert.Single(AppLogger.DrainBufferedLines().Where(l => l.Contains(SkipMarker, StringComparison.Ordinal)));
+            var line = Assert.Single(AppLogger.DrainBufferedLines(), l => l.Contains(SkipMarker, StringComparison.Ordinal));
             Assert.Contains("(1 skipped in a row)", line);
             Assert.Contains("The next round retries", line);
         }
@@ -143,6 +143,6 @@ public sealed class PostCollectionCheckpointOverlapTests : IDisposable
         Assert.True(ran);
         Assert.Equal(2, tries);
         Assert.Equal(0, collector.ConsecutiveSkippedCheckpoints);
-        Assert.Empty(AppLogger.DrainBufferedLines().Where(l => l.Contains(SkipMarker, StringComparison.Ordinal)));
+        Assert.DoesNotContain(AppLogger.DrainBufferedLines(), l => l.Contains(SkipMarker, StringComparison.Ordinal));
     }
 }
