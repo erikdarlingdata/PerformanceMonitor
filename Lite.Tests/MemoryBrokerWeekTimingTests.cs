@@ -25,8 +25,8 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #11244: <c>get_health_parser_memory_broker</c> at 168 hours took about ten seconds on a busy server whose window held 582,973 broker
-/// events. This seeds a week of that size (about 580,000 broker events, a SHRINK among about a hundred, the XML in the shape SQL Server
+/// #11244: <c>get_health_parser_memory_broker</c> at 168 hours was slow on a busy server with a week of broker events at about one per second.
+/// This seeds a week of that size (about 580,000 broker events, a SHRINK among about a hundred, the XML in the shape SQL Server
 /// writes, with a few events that only a full parse can read, and other event types beside them), times the tool's first call and a
 /// repeat, then alternates the read as it was before the count moved into the store with the read now, so a busy build machine
 /// moves both alike. It prints the phases of each and the statement apart from its transfer. It asserts no time. It asserts that every
@@ -164,6 +164,83 @@ ORDER BY event_time DESC";
         return (significant, SystemHealthSignificance.CountBrokerNotifications(records), xmls.Count, readTime, count.Elapsed);
     }
 
+    /// <summary>The statement as it was before the materialized CTE kept the XML only of the events read back (the CTE selected every event's
+    /// XML), run and folded the way <c>GetMemoryBrokerWithCountsAsync</c> does, so the store-read phase and the whole call can be compared with it.</summary>
+    private async Task<(int Raw, SortedDictionary<string, int> Counts, List<(DateTime? EventTime, long? BrokerId, string? Notification)> Significant, TimeSpan Read)> CteBeforeReadAsync(
+        int serverId, DateTime start, DateTime end)
+    {
+        var timer = Stopwatch.StartNew();
+        var counted = new List<(string Notification, int Events)>();
+        var xmls = new List<string>();
+        using (var readLock = _duckDb!.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            using var cmd = connection.CreateCommand();
+            var events = StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL");
+            cmd.CommandText = $@"
+WITH c AS MATERIALIZED
+(
+    SELECT
+        ev.event_time,
+        CASE WHEN contains(ev.event_xml, '<data name=""notification"">') AND regexp_full_match(ev.event_xml, $5)
+             THEN regexp_extract(ev.event_xml, $6, 1) END AS n,
+        ev.event_xml
+    FROM {events} AS ev
+)
+SELECT n, COUNT(*) AS events, NULL AS event_xml, NULL AS event_time
+FROM c
+WHERE n IS NOT NULL
+AND   n <> 'SHRINK'
+GROUP BY n
+UNION ALL
+SELECT NULL, NULL, event_xml, event_time
+FROM c
+WHERE n IS NULL
+OR    n = 'SHRINK'
+ORDER BY event_time DESC NULLS LAST";
+            cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = start });
+            cmd.Parameters.Add(new DuckDBParameter { Value = end });
+            cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
+            cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.PlainBrokerEventPattern });
+            cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.PlainBrokerNotificationPattern });
+            using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken);
+            while (await reader.ReadAsync(TestContext.Current.CancellationToken))
+            {
+                if (reader.IsDBNull(2))
+                    counted.Add((reader.GetString(0), (int)reader.GetInt64(1)));
+                else
+                    xmls.Add(reader.GetString(2));
+            }
+        }
+
+        var read = timer.Elapsed;
+        var records = new List<MemoryBrokerRecord>();
+        foreach (var xml in xmls)
+        {
+            if (SystemHealthSignificance.ShredBrokerForCounting(xml, SystemHealthParser.ParseMemoryBroker) is { } record)
+                records.Add(record);
+        }
+
+        var counts = SystemHealthSignificance.CountBrokerNotifications(records);
+        var raw = xmls.Count;
+        foreach (var (notification, events) in counted)
+        {
+            SystemHealthSignificance.AddBrokerNotificationCount(counts, notification, events);
+            raw += events;
+        }
+
+        return (raw, counts, records.Where(SystemHealthSignificance.IsSignificant).Select(r => (r.EventTime, r.BrokerId, r.Notification)).ToList(), read);
+    }
+
+    /// <summary>The milliseconds a phase took, from the phase line the slow-read message carries.</summary>
+    private static long PhaseMs(ReadPhaseSplit phases, string phase)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(phases.Describe(phases.Total), phase + @" (\d+) ms");
+        return m.Success ? long.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) : -1;
+    }
+
     /// <summary>One statement run to completion, three times, so a build machine's spread shows: the store's own time with and without
     /// the event copies rule, and with and without the XML text crossing into .NET.</summary>
     private async Task TimeStatementAsync(StringBuilder report, string label, string sql, int serverId, DateTime start, DateTime end, bool readRows)
@@ -225,10 +302,10 @@ ORDER BY event_time DESC";
         {
             var started = Stopwatch.GetTimestamp();
             var json = await McpHealthParserTools.GetMemoryBroker(service, serverManager, ServerName, HoursBack);
-            report.AppendLine($"tool {call}: {(long)Stopwatch.GetElapsedTime(started).TotalMilliseconds} ms, {json.Length} chars, events_in_window {Between(json, "\"events_in_window\":", ",")}, event_count {Between(json, "\"event_count\":", ",")}");
+            report.AppendLine($"KEEP: tool {call}: {(long)Stopwatch.GetElapsedTime(started).TotalMilliseconds} ms, {json.Length} chars, events_in_window {Between(json, "\"events_in_window\":", ",")}, event_count {Between(json, "\"event_count\":", ",")}");
             toolAnswers.Add(json);
             foreach (var line in AppLogger.DrainBufferedLines().Where(l => l.Contains("Memory broker read took", StringComparison.Ordinal)))
-                report.AppendLine("log: " + line);
+                report.AppendLine("KEEP: log: " + line);
         }
 
         ReadLockWaitTally.SlowReadThreshold = slowThreshold;
@@ -257,6 +334,9 @@ ORDER BY event_time DESC";
         var rounds = EnvInt("PM_BROKER_ROUNDS", 4);
         var oldTotals = new List<long>();
         var newTotals = new List<long>();
+        var cteBeforeTotals = new List<long>();
+        var cteBeforeReads = new List<long>();
+        var newReads = new List<long>();
         for (var round = 1; round <= rounds; round++)
         {
             var end = DateTime.UtcNow;
@@ -268,10 +348,19 @@ ORDER BY event_time DESC";
             report.AppendLine($"round {round} before: {timer.ElapsedMilliseconds} ms (store read {Ms(old.Read)} ms, count and shred {Ms(old.Count)} ms)");
             AssertSame("before", reference, (old.Significant.Select(r => (r.EventTime, r.BrokerId, r.Notification)).ToList(), old.Counts, old.Raw));
 
+            /* The statement whose CTE kept every event's XML, then the one that keeps only what is read back. */
+            timer.Restart();
+            var cteBefore = await CteBeforeReadAsync(serverId, start, end);
+            cteBeforeTotals.Add(timer.ElapsedMilliseconds);
+            cteBeforeReads.Add((long)cteBefore.Read.TotalMilliseconds);
+            report.AppendLine($"round {round} CTE keeps every XML: {timer.ElapsedMilliseconds} ms (store read {Ms(cteBefore.Read)} ms)");
+            AssertSame("CTE keeps every XML", reference, (cteBefore.Significant, cteBefore.Counts, cteBefore.Raw));
+
             var phases = new ReadPhaseSplit();
             timer.Restart();
             var (rows, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(serverId, HoursBack, asOfUtc: end, phases: phases);
             newTotals.Add(timer.ElapsedMilliseconds);
+            newReads.Add(PhaseMs(phases, "store read"));
             report.AppendLine($"round {round} now: {timer.ElapsedMilliseconds} ms, {phases.Describe(phases.Total)}");
             AssertSame("now", reference, (rows.Select(r => (r.EventTime, r.BrokerId, r.Notification)).ToList(), counts, raw));
         }
@@ -283,14 +372,18 @@ ORDER BY event_time DESC";
         {
             var started = Stopwatch.GetTimestamp();
             await McpHealthParserTools.GetMemoryBroker(service, serverManager, ServerName, HoursBack);
-            report.AppendLine($"tool {call}: {(long)Stopwatch.GetElapsedTime(started).TotalMilliseconds} ms");
+            report.AppendLine($"KEEP: tool {call}: {(long)Stopwatch.GetElapsedTime(started).TotalMilliseconds} ms");
             foreach (var line in AppLogger.DrainBufferedLines().Where(l => l.Contains("Memory broker read took", StringComparison.Ordinal)))
-                report.AppendLine("log: " + line);
+                report.AppendLine("KEEP: log: " + line);
         }
 
         ReadLockWaitTally.SlowReadThreshold = slowThreshold;
         report.AppendLine($"before: median {Median(oldTotals)} ms, range {oldTotals.Min()} to {oldTotals.Max()} ms");
         report.AppendLine($"now: median {Median(newTotals)} ms, range {newTotals.Min()} to {newTotals.Max()} ms");
+        report.AppendLine($"KEEP: rounds {rounds}, {brokerEvents} broker events, {HoursBack} hours");
+        report.AppendLine($"KEEP: CTE keeps every XML, store read median {Median(cteBeforeReads)} ms range {cteBeforeReads.Min()} to {cteBeforeReads.Max()}, whole call median {Median(cteBeforeTotals)} ms range {cteBeforeTotals.Min()} to {cteBeforeTotals.Max()}");
+        report.AppendLine($"KEEP: CTE keeps needed XML, store read median {Median(newReads)} ms range {newReads.Min()} to {newReads.Max()}, whole call median {Median(newTotals)} ms range {newTotals.Min()} to {newTotals.Max()}");
+        report.AppendLine($"KEEP: before the count moved into the store, whole call median {Median(oldTotals)} ms range {oldTotals.Min()} to {oldTotals.Max()}");
 
         /* Every tool call answered with the rows and the counts the reference has, so a fast wrong answer fails here. */
         foreach (var json in toolAnswers)

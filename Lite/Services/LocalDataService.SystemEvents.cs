@@ -508,7 +508,7 @@ ORDER BY event_time DESC";
     /// is read in the store. A materialized CTE keeps the XML only of an event that is not in the plain shape, has no notification node or is
     /// SHRINK, and the statement returns the count of every other notification value (grouped) and the XML of those, newest first.
     /// </summary>
-    private async Task<(List<(string Notification, int Events)> Counted, List<string> Xmls)> ReadBrokerEventsForCountingAsync(
+    internal async Task<(List<(string Notification, int Events)> Counted, List<string> Xmls)> ReadBrokerEventsForCountingAsync(
         int serverId, DateTime startUtc, DateTime endUtc)
     {
         using var connection = await OpenConnectionAsync();
