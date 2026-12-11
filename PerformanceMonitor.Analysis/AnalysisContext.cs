@@ -516,11 +516,11 @@ public class AnalysisContext
 
     /// <summary>
     /// #11347: records a read that answered, with a caveat on what it counted, as a collection caveat. <paramref name="message"/> is
-    /// fixed text the caller owns, never an exception's. The family is a partial answer, not an unread one, so the outcome is Error
-    /// only for the caveat's own renderers, which carry the message as it is.
+    /// fixed text the caller owns, never an exception's. The family answered, so the entry has the <see cref="CollectionFailureOutcome.Caveat"/>
+    /// outcome: the renderers carry its message as it is, and nothing that counts unread families counts it.
     /// </summary>
     public void RecordCollectionCaveat(string family, string read, string message) =>
-        (_failureBuffer.Value ?? CollectionFailures).Add(new CollectionFailure(family, read, CollectionFailureOutcome.Error, message));
+        (_failureBuffer.Value ?? CollectionFailures).Add(new CollectionFailure(family, read, CollectionFailureOutcome.Caveat, message));
 
     /// <summary>
     /// How many family reads a collector may run at the same time on this pass (#9149). 1, the default, is the serial
@@ -650,13 +650,22 @@ public enum CollectionFailureOutcome
     MissingSchema,
 
     /// <summary>Anything else. A fault until someone says otherwise.</summary>
-    Error
+    Error,
+
+    /// <summary>#11347: not a failure. The family answered, and the entry says what the answer counted
+    /// (<see cref="AnalysisContext.RecordCollectionCaveat"/>). It is never an unread family: <see cref="CollectionCaveats.Describe"/>
+    /// and <see cref="CollectionCaveats.ToPayload"/> keep it out of the unread count, and the unread-family writes skip it
+    /// (<see cref="CollectionFailure.IsUnread"/>).</summary>
+    Caveat
 }
 
 /// <summary>One failed read: which family, which read of it, how it failed, and <see cref="Describe"/>'s
 /// non-message text for it — never the exception's own message (#4316).</summary>
 public sealed record CollectionFailure(string Family, string Read, CollectionFailureOutcome Outcome, string Message)
 {
+    /// <summary>True for a read that did not complete (every outcome but <see cref="CollectionFailureOutcome.Caveat"/>, #11347).</summary>
+    public bool IsUnread => Outcome != CollectionFailureOutcome.Caveat;
+
     /// <summary>#4316: the only text a collection-failure record carries: the exception's type, plus its SQLSTATE
     /// when it is a database error, and where the full error is. Never the message: a PostgreSQL or DuckDB message
     /// can name roles, hosts and relations, and this record is served to MCP clients.</summary>
@@ -731,6 +740,7 @@ public sealed record CollectionFailure(string Family, string Read, CollectionFai
         CollectionFailureOutcome.Timeout => "timeout",
         CollectionFailureOutcome.Cancelled => "cancelled",
         CollectionFailureOutcome.MissingSchema => "missing_schema",
+        CollectionFailureOutcome.Caveat => "caveat",
         _ => "error"
     };
 }
@@ -852,13 +862,21 @@ public static class CollectionCaveats
     public static string? Describe(IReadOnlyList<CollectionFailure> failures, int familiesTotal)
     {
         if (failures is null || failures.Count == 0) return null;
+
+        /* #11347: a caveat is a family that answered, so its message goes after the unread sentence as it is, and it
+           is not in the unread count. A pass with only caveats has no unread sentence. */
+        var caveats = string.Join(" ", failures.Where(f => !f.IsUnread).Select(f => f.Message).Distinct(StringComparer.Ordinal));
         var byFamily = failures
+            .Where(f => f.IsUnread)
             .GroupBy(f => f.Family, StringComparer.Ordinal)
             .Select(g => $"{g.Key} ({string.Join("/", g.Select(f => CollectionFailure.Label(f.Outcome)).Distinct())})")
             .ToList();
+        if (byFamily.Count == 0) return caveats;
+
         var list = string.Join(", ", byFamily);
         var total = familiesTotal > 0 ? familiesTotal.ToString(System.Globalization.CultureInfo.InvariantCulture) : "an unknown number of";
-        return $"{byFamily.Count} of {total} fact families could not be read ({list}), the absence of findings is not evidence: nothing from those families was scored this pass, and a finding they would have rooted or corroborated is simply missing. The service log carries each failure; check get_collection_health for the store.";
+        var unread = $"{byFamily.Count} of {total} fact families could not be read ({list}), the absence of findings is not evidence: nothing from those families was scored this pass, and a finding they would have rooted or corroborated is simply missing. The service log carries each failure; check get_collection_health for the store.";
+        return caveats.Length == 0 ? unread : unread + " " + caveats;
     }
 
     /// <summary>The structured block: <c>families_failed</c> (DISTINCT families — a family whose two reads both
@@ -869,7 +887,7 @@ public static class CollectionCaveats
         if (failures is null || failures.Count == 0) return null;
         return new
         {
-            families_failed = failures.Select(f => f.Family).Distinct(StringComparer.Ordinal).Count(),
+            families_failed = failures.Where(f => f.IsUnread).Select(f => f.Family).Distinct(StringComparer.Ordinal).Count(),
             families_total = familiesTotal,
             entries = failures.Select(f => new
             {

@@ -1247,34 +1247,44 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
     /// snapshot in the margin before the end, and <paramref name="lateSql"/> ($1 server, $2 window start, $3 end, and $4 when
     /// <paramref name="firstBound"/> is set) whether the table holds a row stored after the end that the read counts. Raw that does not
     /// reach the end leaves every such row standing, so the caveat is recorded when both hold; the second read runs only then.
+    ///
+    /// <para>Best effort, like the failure read beside it: the candidates are already read, so a timeout or a transient error here
+    /// logs and records no caveat, and the fact stands. A shutdown's abandonment is not swallowed.</para>
     /// </summary>
-    private static async Task RecordLateSnapshotCaveatAsync(
+    private async Task RecordLateSnapshotCaveatAsync(
         NpgsqlConnection connection, AnalysisContext context, string reachSql, string lateSql, DateTime windowStart, DateTime? firstBound, string read)
     {
-        var end = AsNaive(context.TimeRangeEnd);
-        bool reaches;
-        await using (var reach = new NpgsqlCommand(reachSql, connection) { CommandTimeout = FactCommandTimeoutSeconds })
+        try
         {
-            reach.Parameters.AddWithValue(context.ServerId);
-            reach.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, end);
-            reaches = (bool)(await reach.ExecuteScalarAsync(context.CancellationToken))!;
+            var end = AsNaive(context.TimeRangeEnd);
+            bool reaches;
+            await using (var reach = new NpgsqlCommand(reachSql, connection) { CommandTimeout = FactCommandTimeoutSeconds })
+            {
+                reach.Parameters.AddWithValue(context.ServerId);
+                reach.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, end);
+                reaches = (bool)(await reach.ExecuteScalarAsync(context.CancellationToken))!;
+            }
+
+            if (reaches)
+                return;
+
+            await using var late = new NpgsqlCommand(lateSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+            late.Parameters.AddWithValue(context.ServerId);
+            late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, windowStart);
+            late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, end);
+            if (firstBound is { } bound)
+                late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, bound);
+
+            if ((bool)(await late.ExecuteScalarAsync(context.CancellationToken))!)
+            {
+                context.RecordCollectionCaveat(
+                    CollectionFailure.FamilyOf(nameof(CollectPlanRegressionFactsAsync)), read,
+                    "Some intervals were counted from a snapshot stored after the window's end, because raw Query Store history no longer reaches the end.");
+            }
         }
-
-        if (reaches)
-            return;
-
-        await using var late = new NpgsqlCommand(lateSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
-        late.Parameters.AddWithValue(context.ServerId);
-        late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, windowStart);
-        late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, end);
-        if (firstBound is { } bound)
-            late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, bound);
-
-        if ((bool)(await late.ExecuteScalarAsync(context.CancellationToken))!)
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
-            context.RecordCollectionCaveat(
-                CollectionFailure.FamilyOf(nameof(CollectPlanRegressionFactsAsync)), read,
-                "Some intervals were counted from a snapshot stored after the window's end, because raw Query Store history no longer reaches the end.");
+            _logger?.LogWarning(ex, "[PgFactCollector] The late-snapshot caveat read for {Read} failed for server {ServerId}: no caveat is recorded and the fact stands", read, context.ServerId);
         }
     }
 
@@ -1404,6 +1414,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             }
 
             var readsDays = builtDays.Count > 0;
+            /* #11347: the daily read's live floor, set below when the pass reads days. The caveat's second read binds it, as the late set does. */
+            var liveFloor = default(DateTime);
             if (snapshot is null)
             {
                 /* #5812 (M2): the exact-bound reads (the table read while no day is built or after a failed built-days read,
@@ -1444,7 +1456,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                     Value = builtDays.Select(b => b.Day).ToArray()
                 });
                 /* #9225: one interval length below the first unbuilt day, not a day, where the server's interval length can be trusted. */
-                var liveFloor = await ResolvePlanRegressionLiveFloorAsync(
+                liveFloor = await ResolvePlanRegressionLiveFloorAsync(
                     connection, snapshot, context.ServerId, windowFloor, builtDays, AsNaive(context.TimeRangeEnd), DateTime.UtcNow, FactCommandTimeoutSeconds, context.CancellationToken);
                 TestOnlyLiveFloorBound.Value?.Invoke(liveFloor);
                 cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, liveFloor);
@@ -1577,7 +1589,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             {
                 await RecordLateSnapshotCaveatAsync(
                     connection, context, PlanRegressionRawReachesTheEndSql, PlanRegressionLateRowsSql,
-                    readsDays ? windowFloor : rawWindowStart, collectionBound, nameof(CollectPlanRegressionFactsAsync));
+                    readsDays ? windowFloor : rawWindowStart, readsDays ? liveFloor : collectionBound, nameof(CollectPlanRegressionFactsAsync));
             }
 
             /* #6267: the queries whose timeouts or errors rose. The cost read above counts Regular runs only, so a plan that

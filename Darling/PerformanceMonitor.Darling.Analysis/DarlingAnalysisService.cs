@@ -705,9 +705,11 @@ public sealed class DarlingAnalysisService
                log line below. Recorded on EVERY pass, clean ones included: a clean pass is the only evidence
                that a family recovered. Failure-free by construction (a bounded in-memory ring), so it needs
                no isolation wrap of its own. */
+            /* #11347: only the reads that did not complete. A caveat on what an answered read counted is not a family the pass lacks. */
+            var unreadReads = context.CollectionFailures.Where(f => f.IsUnread).ToList();
             CollectionCaveatLedger.Shared.Record(
                 context.ServerId, context.ServerName, DateTime.UtcNow,
-                context.CollectionFailures, context.CollectionFamilyCount);
+                unreadReads, context.CollectionFamilyCount);
 
             /* #3691 part a1: the store side, so a separate Viewer process reading only the store learns what
                only the in-process ledger above knew. Best-effort by construction (ApplyPassAsync never
@@ -715,7 +717,7 @@ public sealed class DarlingAnalysisService
                pass, but the pass still finishes writing it before moving on, matching the ledger call above.
                Only the failed families are named; "every other family this server had a row for" is read as
                "read successfully" and cleared — see ApplyPassAsync for why there is no separate read list. */
-            var unreadFamilies = context.CollectionFailures
+            var unreadFamilies = unreadReads
                 .GroupBy(f => f.Family, StringComparer.Ordinal)
                 .Select(g => new CollectionCaveatStore.UnreadFamily(g.Key, CollectionFailure.Label(g.Last().Outcome)))
                 .ToArray();
