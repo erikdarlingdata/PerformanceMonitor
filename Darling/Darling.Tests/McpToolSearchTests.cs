@@ -195,6 +195,27 @@ public sealed class McpToolSearchTests
         Assert.Equal(plain.RootElement.GetProperty("matched").GetInt32(), typed.RootElement.GetProperty("matched").GetInt32());
     }
 
+    /// <summary>#11317: an underscore or a digit at a word's edge is part of the word. "get_" lists only the tool whose name holds "get_",
+    /// not widgetry, which a word trimmed to "get" would list too, and "v2" lists only the tool whose name holds "v2", not xv_vacuum,
+    /// which a word trimmed to "v" would list too.</summary>
+    [Theory]
+    [InlineData("get_", "get_alpha")]
+    [InlineData("v2", "xv2_stats")]
+    public void AnUnderscoreOrDigitAtAWordsEdge_StaysInTheWord(string query, string only)
+    {
+        var served = new[]
+        {
+            Tool("get_alpha", "Alpha totals."),
+            Tool("widgetry", "Gadget totals."),
+            Tool("xv2_stats", "Version totals."),
+            Tool("xv_vacuum", "Vacuum totals."),
+        };
+
+        using var answer = Answer(served, query, "names");
+
+        Assert.Equal(new[] { only }, NamesOf(answer));
+    }
+
     /// <summary>#11237: a query with no letter, digit or underscore in it has no words, so it is answered exactly as an empty query.</summary>
     [Theory]
     [InlineData("?")]

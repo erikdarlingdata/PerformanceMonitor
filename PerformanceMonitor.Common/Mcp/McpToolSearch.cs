@@ -65,13 +65,14 @@ public static class McpToolSearch
     /// <paramref name="skuNote"/> when the SKU has a way round a stale client tool list. The empty-query error names no tool and carries no note.
     /// Tools rank by how many query words their names hold. <paramref name="featureNames"/> maps a tool name to the feature names it answers
     /// to (#11219): a query word equal to one of them counts as a word in that tool's name, once, even when the name holds it too (#11237).
-    /// A tie goes, in this order, to the tool with more words that are a whole part of its name (bounded by underscores or the name's
-    /// ends, so <c>save</c> is whole in <c>save_perfcast_projection</c> and not in <c>get_saved_perfcast_projections</c>), where a word
-    /// that is a feature name of any tool is not counted, so a feature name inside another tool's name never lifts that tool over the
-    /// feature's own tool and a whole name hit on another word of the query does (#11237), then to the one with more feature-name words,
-    /// then to more words in the description head, then to name order. So the feature's own name alone lists its main tool first, and a
+    /// A tie goes, in this order, to the tool with more words that are a whole part of its name, then to the one with more feature-name
+    /// words, then to more words in the description head, then to name order. A name part is whole when underscores or the name's ends
+    /// bound it, so <c>save</c> is whole in <c>save_perfcast_projection</c> and not in <c>get_saved_perfcast_projections</c>. A word that is
+    /// a feature name of any tool does not count in that first step, so a feature name inside another tool's name never lifts that tool
+    /// over the feature's own tool, and a whole name hit on another word of the query does (#11237). So the feature's own name alone lists its main tool first, and a
     /// tool with more of the query's words in its name still comes before it. A query with no feature word ranks exactly as without the map.
     /// A query word is trimmed of leading and trailing punctuation first, so <c>perfcast?</c> searches as <c>perfcast</c> (#11237).
+    /// Letters outside the Basic Multilingual Plane count as punctuation at a word's edge (#11317).
     /// </summary>
     public static string Render(
         IEnumerable<McpServerTool>? served,
@@ -217,7 +218,9 @@ public static class McpToolSearch
     /// <summary>The distinct, lower-cased query words. Words split on spaces, tabs, line breaks, commas and semicolons, so a part of a
     /// tool name such as <c>wait_stats</c> stays one word. Each word loses the punctuation on both ends (#11237), so <c>PerfCast?</c> and
     /// <c>(blocking)</c> search as <c>perfcast</c> and <c>blocking</c>. Letters, digits and underscores stay, so a tool name still
-    /// matches whole, and a word with nothing left is dropped: a query of only punctuation has no words.</summary>
+    /// matches whole, and a word with nothing left is dropped: a query of only punctuation has no words. The trim reads UTF-16 chars, so
+    /// a letter outside the Basic Multilingual Plane (a surrogate pair) counts as punctuation at a word's edge, and a query made only of
+    /// such letters is answered as an empty query (#11317). No tool name or description holds one.</summary>
     private static List<string> Words(string? query) =>
         (query ?? string.Empty)
             .Split(new[] { ' ', '\t', '\r', '\n', ',', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)

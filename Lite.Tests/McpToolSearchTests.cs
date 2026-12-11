@@ -129,6 +129,20 @@ public sealed class McpToolSearchTests
         Assert.Equal(plain, typed);
     }
 
+    /// <summary>#11317: an underscore or a digit at a word's edge is part of the word. No Lite tool holds "get_wait_stats_" or
+    /// "get_wait_stats2", so each finds nothing, where a word trimmed to "get_wait_stats" would list get_wait_stats.</summary>
+    [Theory]
+    [InlineData("get_wait_stats_")]
+    [InlineData("get_wait_stats2")]
+    public void AnUnderscoreOrDigitAtAWordsEdge_StaysInTheWord(string query)
+    {
+        var tools = McpToolsListBudgetTests.BuildServedTools().Tools;
+
+        using var answer = JsonDocument.Parse(McpToolSearch.Render(tools, query, "names", null));
+
+        Assert.Equal("no_match", answer.RootElement.GetProperty("status").GetString());
+    }
+
     /// <summary>#11237: a query with no letter, digit or underscore in it has no words, so it is answered exactly as an empty query.</summary>
     [Theory]
     [InlineData("?")]

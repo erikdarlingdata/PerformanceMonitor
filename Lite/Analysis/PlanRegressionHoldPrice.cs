@@ -12,8 +12,9 @@ namespace PerformanceMonitorLite.Analysis;
 /// price is noted, and the factor rises only when the hold before it overran too, to the smaller of the two ratios (never past
 /// <see cref="MaxFactor"/>): one stalled hold on a busy host says nothing of what a row costs, and a slow host overruns again. Only a
 /// call's first hold teaches the price, the one priced from the rows the list returns: the holds after it are sized from its measured
-/// rate and only age it, and so does a first hold that had no room for any database and read the smallest alone. A first hold that
-/// did not overrun, or that overran but took no longer than its price, ends that run of
+/// rate and only age it, and so does a first hold that had no room for any database and read the smallest alone, and a first hold
+/// sized from the read's stored fit, which is planned longer than the price would plan it (#11314). A first hold priced from the list
+/// that did not overrun, or that overran but took no longer than its price, ends that run of
 /// overruns and moves the factor back toward 1 by <see cref="FitDecay"/> of what is left. The
 /// clock moves it too: the excess over 1 halves for every <see cref="Memory"/> that passes, and an overrun older than that is not the
 /// hold before the next one. The factor is never below 1: it can only make a first hold smaller. It is kept for the store's
