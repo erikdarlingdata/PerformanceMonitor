@@ -190,7 +190,9 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         var databases = Groups.Select(g => g.Database).Append("dbA").ToArray();
         var queries = Groups.Select(g => g.QueryId).Append(1L).ToArray();
 
-        var shipped = await RunAsync(connection, DarlingStoredPlanReader.QueryStoreRecentPlansSql, databases, queries, start, end, ct);
+        var bound = await ReadBoundAsync(scratch, ct);
+        Assert.True(bound is { } at && Math.Abs((at - end.AddHours(1)).TotalMilliseconds) < 1, "the bound is the stamp plus one hour");
+        var shipped = await RunAsync(connection, DarlingStoredPlanReader.QueryStoreRecentPlansSql, databases, queries, start, end, ct, shipped: true, inlineTextBound: bound);
         var before = await RunAsync(connection, OldRecentPlansSql, databases, queries, start, end, ct);
         var withFilters = await RunAsync(connection, FiltersOnlyRecentPlansSql, databases, queries, start, end, ct);
 
@@ -225,7 +227,8 @@ public sealed class QueryStoreRecentPlansPickLiveTests
 
         var databases = Groups.Select(g => g.Database).Append("dbA").ToArray();
         var queries = Groups.Select(g => g.QueryId).Append(1L).ToArray();
-        var shipped = await RunAsync(connection, DarlingStoredPlanReader.QueryStoreRecentPlansSql, databases, queries, start, end, ct);
+        var shipped = await RunAsync(
+            connection, DarlingStoredPlanReader.QueryStoreRecentPlansSql, databases, queries, start, end, ct, shipped: true, inlineTextBound: await ReadBoundAsync(scratch, ct));
         var before = await RunAsync(connection, OldRecentPlansSql, databases, queries, start, end, ct);
 
         Assert.Contains("dbF|2|611|plan-text-611|", shipped);
@@ -256,7 +259,8 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         foreach (var (label, at) in new[] { ("unbounded (as before)", end.AddYears(10)), ("bound before window start", start.AddDays(-2)), ("bound at end", end) })
         {
             await SetInlineTextBoundAsync(connection, at, ct);
-            sb.AppendLine("=== " + label);
+            var boundValue = await ReadBoundAsync(scratch, ct);
+            sb.AppendLine("=== " + label + " bound=" + boundValue);
             for (var run = 0; run < 2; run++)
             {
                 await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) " + DarlingStoredPlanReader.QueryStoreRecentPlansSql, connection);
@@ -265,6 +269,7 @@ public sealed class QueryStoreRecentPlansPickLiveTests
                 command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = queries });
                 command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
                 command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = boundValue is { } bv ? DateTime.SpecifyKind(bv, DateTimeKind.Unspecified) : (object)DBNull.Value });
                 sb.AppendLine("--- run " + run);
                 await using var reader = await command.ExecuteReaderAsync(ct);
                 while (await reader.ReadAsync(ct))
@@ -275,6 +280,48 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         }
 
         System.IO.File.WriteAllText("C:/runner/explain-11333.txt", sb.ToString());
+    }
+
+    /// <summary>
+    /// #11333: a store with no stamp for the rung has NO bound, never a bound that drops every row. The read answers as the unbounded one,
+    /// including the row after where a stamp would have cut it.
+    /// </summary>
+    [Fact]
+    public async Task TheInlineTextRead_WithNoStampForTheRung_HasNoBound()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var end = LiveClock.AnchoredEnd();
+        var start = end.AddHours(-168);
+        await using var connection = await OpenSeededAsync(scratch, start, end, ct);
+
+        await using (var delete = new NpgsqlCommand("DELETE FROM darling_schema_version WHERE version = $1", connection))
+        {
+            delete.Parameters.Add(new NpgsqlParameter<int> { TypedValue = DarlingStoredPlanReader.InlineTextLastRung });
+            Assert.Equal(1, await delete.ExecuteNonQueryAsync(ct));
+        }
+
+        var bound = await ReadBoundAsync(scratch, ct);
+        Assert.Null(bound);
+
+        var databases = Groups.Select(g => g.Database).Append("dbA").ToArray();
+        var queries = Groups.Select(g => g.QueryId).Append(1L).ToArray();
+        var shipped = await RunAsync(connection, DarlingStoredPlanReader.QueryStoreRecentPlansSql, databases, queries, start, end, ct, shipped: true, inlineTextBound: bound);
+        var before = await RunAsync(connection, OldRecentPlansSql, databases, queries, start, end, ct);
+
+        Assert.Contains("dbF|1|601|plan-text-601|", shipped);
+        Assert.Equal(before, shipped);
+    }
+
+    /// <summary>The bound the product reads before the statement, through its own reader on a data source over the scratch store.</summary>
+    private static async Task<DateTime?> ReadBoundAsync(ScratchPostgres scratch, CancellationToken ct)
+    {
+        var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
+        await using var dataSource = NpgsqlDataSource.Create(connectionString);
+        return await DarlingStoredPlanReader.ReadInlineTextBoundAsync(dataSource, ct);
     }
 
     /// <summary>Opens a connection on the scratch store, migrates and tunes it as the service does, seeds it and compresses the older chunks.</summary>
@@ -345,7 +392,8 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         StringComparison.Ordinal);
 
     private static async Task<List<string>> RunAsync(
-        NpgsqlConnection connection, string sql, string[] databases, long[] queries, DateTime start, DateTime end, CancellationToken ct)
+        NpgsqlConnection connection, string sql, string[] databases, long[] queries, DateTime start, DateTime end, CancellationToken ct,
+        bool shipped = false, DateTime? inlineTextBound = null)
     {
         NpgsqlCommand Command(string text)
         {
@@ -355,6 +403,16 @@ public sealed class QueryStoreRecentPlansPickLiveTests
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = queries });
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
+            if (shipped)
+            {
+                /* #11333: the shipped statement's $6, the bound the product read before it (null: no bound). */
+                command.Parameters.Add(new NpgsqlParameter
+                {
+                    NpgsqlDbType = NpgsqlDbType.Timestamp,
+                    Value = inlineTextBound is { } b ? DateTime.SpecifyKind(b, DateTimeKind.Unspecified) : (object)DBNull.Value,
+                });
+            }
+
             return command;
         }
 

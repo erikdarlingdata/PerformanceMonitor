@@ -331,8 +331,32 @@ internal static class DarlingStoredPlanReader
     /// carries no inline text. The inline text read stops at this rung's <c>darling_schema_version.applied_at</c> plus
     /// <see cref="RecentSliceClockSlackSql"/>: a build that applies the rung already contains #2210, so the stamp is never before the
     /// time the store stopped receiving inline text, and a store installed later has no inline row at all.
+    /// <para>Every rung writes its own <c>darling_schema_version</c> row, with the time it was applied, in the rung's own transaction
+    /// (<c>PgMigrations.MigrateAsync</c>, the <c>INSERT INTO darling_schema_version</c> after <c>apply.ExecuteNonQueryAsync</c>). There is no
+    /// baseline script that stamps rungs it did not apply, so a store built fresh has a real <c>applied_at</c> for this rung too (its install
+    /// time). When the row is missing anyway, <see cref="InlineTextBoundSql"/> answers no row and the read runs with NO bound, as it did before.</para>
+    /// <para>No guard stops an older build from running against a newer store: <c>PgMigrations.WarnIfStoreNewerThanBuild</c> (#5773) only logs
+    /// a warning, because refusing would break the documented rollback. So a rollback to a build older than this rung could write inline
+    /// text again after the stamp, and the bound would not read it. The plan map rows such a build never writes make that text the only
+    /// copy of its plans, so rolling back past this rung loses those plans from this read.</para>
     /// </summary>
     public const int InlineTextLastRung = 72;
+
+    /// <summary>
+    /// #11333: the upper bound of the <c>inline_text</c> read, read once before the statement and passed as its $6: the stamp of
+    /// <see cref="InlineTextLastRung"/> plus <see cref="RecentSliceClockSlackSql"/> (the store's clock against the collectors'). Both columns are
+    /// naive UTC <c>timestamp</c>. No row means no bound.
+    /// </summary>
+    public static readonly string InlineTextBoundSql =
+        $"SELECT applied_at + {RecentSliceClockSlackSql} FROM darling_schema_version WHERE version = {InlineTextLastRung}";
+
+    /// <summary>#11333: the bound <see cref="InlineTextBoundSql"/> reads, or null when this store has no stamp for the rung (no bound).</summary>
+    public static async Task<DateTime?> ReadInlineTextBoundAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand(InlineTextBoundSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime at ? at : null;
+    }
 
     /// <summary>
     /// #10842: the plan each of a page of (database, query_id) groups ran under LAST in the recent window, with its stored text, in ONE
@@ -363,9 +387,9 @@ internal static class DarlingStoredPlanReader
     /// the unmapped groups to the window's snapshots on (database, query_id, plan_id), carries the same two <c>= ANY</c> filters as the
     /// pick, and takes the newest snapshot holding text for each plan. An EXISTS gate on the unmapped groups means a page whose groups all
     /// have a map row reads no snapshot. A mapped group's <c>inline_plan_text</c> stays NULL, as before.
-    /// The <c>inline_text</c> read is also bounded above by <see cref="InlineTextLastRung"/>'s stamp (#11333): no snapshot collected after the
-    /// store began running a build with the plan map carries inline text, so a bound before the window start reads no snapshot at all. A
-    /// store with no stamp for that rung has no bound.
+    /// The <c>inline_text</c> read is also bounded above by $6 (#11333), the stamp of <see cref="InlineTextLastRung"/> read by
+    /// <see cref="ReadInlineTextBoundAsync"/>: no snapshot collected after the store began running a build with the plan map carries inline
+    /// text, so a bound before the window start reads no snapshot at all. NULL ($6 of a store with no stamp for that rung) means no bound.
     /// The interval pick is gated on an uncorrelated EXISTS (some wanted group has no raw row), so PostgreSQL evaluates it once as a
     /// one-time filter and the default path, where raw answers every group, never reads the interval table (#10861 item B).
     /// </para>
@@ -498,13 +522,7 @@ internal static class DarlingStoredPlanReader
             WHERE t.server_id = $1
             AND   t.collection_time >= $4
             AND   t.collection_time <= $5
-            AND   t.collection_time <= COALESCE
-                  (
-                      (SELECT v.applied_at + {{RecentSliceClockSlackSql}}
-                       FROM darling_schema_version AS v
-                       WHERE v.version = {{InlineTextLastRung}}),
-                      'infinity'::timestamp
-                  )
+            AND   t.collection_time <= COALESCE($6::timestamp, 'infinity'::timestamp)
             AND   t.query_plan_text IS NOT NULL
             AND   t.query_id = ANY($3::bigint[])
             AND   t.database_name = ANY($2::text[])
@@ -909,6 +927,7 @@ internal static class DarlingStoredPlanReader
             return found;
         }
 
+        var inlineTextBound = await ReadInlineTextBoundAsync(postgres, cancellationToken);
         await using var command = postgres.CreateCommand(QueryStoreRecentPlansSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
@@ -916,6 +935,7 @@ internal static class DarlingStoredPlanReader
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = groups.Select(g => g.QueryId).ToArray() });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = inlineTextBound is { } b ? DateTime.SpecifyKind(b, DateTimeKind.Unspecified) : (object)DBNull.Value });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
