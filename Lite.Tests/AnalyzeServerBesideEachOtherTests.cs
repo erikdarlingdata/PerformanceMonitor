@@ -181,8 +181,13 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
     }
 
     /// <summary>
-    /// The detectors run beside the collectors (#11246), and the two share one limit. Every part waits at its start until the test lets
-    /// it go. The pass reaches the limit with collectors and a detector running together, and no part of either kind starts beyond it.
+    /// The detectors run beside the collectors (#11246), and the two share one limit. The test asserts only what holds in every schedule
+    /// the gate allows. The anomaly read takes one slot before any collector queues, and the detector's other workers queue for slots
+    /// beside the collectors, so which of them gets a free slot is the gate's to pick: a pass may reach its limit with one detector
+    /// and three collectors, or with three detectors and one collector, and a schedule with detectors in every slot but the read's own is
+    /// legal too. So the test holds the collectors and at most <c>MaxFamilyParallelism - 1</c> detectors, lets any further detector run
+    /// through, and so leaves a slot for a collector in every schedule. It checks that no more than the limit is ever held, and that a
+    /// detector and a collector are held together at one moment, before the test lets any part go.
     /// </summary>
     [Fact]
     public async Task TheDetectorsRunBesideTheCollectors_AndTheyShareTheCollectorsLimit()
@@ -191,29 +196,32 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
 
         var running = 0;
         var peak = 0;
-        var detectorsRunning = 0;
-        var collectorsRunning = 0;
-        var sawBoth = 0;
+        var detectorsEntered = 0;
+        var heldDetectors = 0;
+        var heldCollectors = 0;
         var startedCollectors = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
         using var release = new ManualResetEventSlim(false);
         using var atTheLimit = new ManualResetEventSlim(false);
 
-        void Entered(bool isDetector)
+        /* A held part waits at its start until the test lets it go. A part that is not held still counts as running until it ends, so the
+           limit is checked against every part that holds a slot. */
+        void Entered(bool holds, bool isDetector)
         {
             var now = Interlocked.Increment(ref running);
-            if (isDetector)
-                Interlocked.Increment(ref detectorsRunning);
-            else
-                Interlocked.Increment(ref collectorsRunning);
-
             int seen;
             while (now > (seen = Volatile.Read(ref peak)) && Interlocked.CompareExchange(ref peak, now, seen) != seen)
             {
             }
 
-            if (Volatile.Read(ref detectorsRunning) > 0 && Volatile.Read(ref collectorsRunning) > 0)
-                Volatile.Write(ref sawBoth, 1);
-            if (now >= DuckDbFactCollector.MaxFamilyParallelism)
+            if (!holds)
+                return;
+
+            if (isDetector)
+                Interlocked.Increment(ref heldDetectors);
+            else
+                Interlocked.Increment(ref heldCollectors);
+
+            if (Volatile.Read(ref heldDetectors) + Volatile.Read(ref heldCollectors) >= DuckDbFactCollector.MaxFamilyParallelism)
                 atTheLimit.Set();
             release.Wait(TimeSpan.FromSeconds(30));
         }
@@ -221,12 +229,9 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
         var context = Window(DuckDbFactCollector.MaxFamilyParallelism, AnomalyDetector.MaxDetectorParallelism);
         var detector = new AnomalyDetector(_duckDb, new BaselineProvider(_duckDb))
         {
-            DetectorStartedForTests = _ => Entered(isDetector: true),
-            DetectorFinishedForTests = _ =>
-            {
-                Interlocked.Decrement(ref running);
-                Interlocked.Decrement(ref detectorsRunning);
-            }
+            DetectorStartedForTests = _ =>
+                Entered(holds: Interlocked.Increment(ref detectorsEntered) < DuckDbFactCollector.MaxFamilyParallelism, isDetector: true),
+            DetectorFinishedForTests = _ => Interlocked.Decrement(ref running)
         };
         context.AnomalyReadBesideFamilies = new AnomalyReadBesideFamilies(detector.DetectAnomaliesAsync);
         var collector = new DuckDbFactCollector(_duckDb)
@@ -234,7 +239,7 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
             CollectorStartedForTests = (_, name) =>
             {
                 startedCollectors[name] = true;
-                Entered(isDetector: false);
+                Entered(holds: true, isDetector: false);
             },
             /* The finished hook also runs for the collectors that run ahead of the others, which have no start hook. */
             CollectorFinishedForTests = (_, name) =>
@@ -242,26 +247,39 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
                 if (!startedCollectors.TryRemove(name, out var wasStarted))
                     return;
                 Interlocked.Decrement(ref running);
-                Interlocked.Decrement(ref collectorsRunning);
             }
         };
 
-        var pass = Task.Run(() => collector.CollectFactsAsync(context));
-        Assert.True(atTheLimit.Wait(TimeSpan.FromSeconds(30)), "the pass never had its limit of parts running at once");
+        try
+        {
+            var pass = Task.Run(() => collector.CollectFactsAsync(context));
+            Assert.True(atTheLimit.Wait(TimeSpan.FromSeconds(30)), "the pass never had its limit of parts held at once");
 
-        /* Held at the limit: a part that started beyond it would be counted by now, because a free slot starts one at once. */
-        await Task.Delay(300, TestContext.Current.CancellationToken);
-        Assert.Equal(DuckDbFactCollector.MaxFamilyParallelism, Volatile.Read(ref running));
-        Assert.Equal(1, Volatile.Read(ref detectorsRunning));
-        release.Set();
+            /* Beside each other, measured while every held part is still held. The read holds a slot from the start of the pass and
+               its first detector is held, so a pass that runs the read beside the collectors reaches its limit with a detector and a
+               collector held. A pass that runs the read after the collectors reaches it with collectors alone. */
+            var detectorsHeld = Volatile.Read(ref heldDetectors);
+            var collectorsHeld = Volatile.Read(ref heldCollectors);
+            Assert.True(detectorsHeld > 0 && collectorsHeld > 0,
+                $"the limit was reached with {detectorsHeld} detectors and {collectorsHeld} collectors held: the detectors did not run beside the collectors");
 
-        var facts = await pass;
-        var anomalies = await context.AnomalyReadBesideFamilies.Run!;
-        Assert.True(Volatile.Read(ref sawBoth) == 1, "no detector ran while a collector did: the detectors waited for the collectors");
-        Assert.Equal(DuckDbFactCollector.MaxFamilyParallelism, Volatile.Read(ref peak));
-        Assert.NotEmpty(facts);
-        Assert.NotEmpty(anomalies);
-        Assert.DoesNotContain(facts, f => f.Source == "anomaly");
+            /* The shared limit: a part that started beyond it would be counted by now, because a free slot starts one at once. */
+            await Task.Delay(300, TestContext.Current.CancellationToken);
+            Assert.Equal(DuckDbFactCollector.MaxFamilyParallelism, Volatile.Read(ref heldDetectors) + Volatile.Read(ref heldCollectors));
+            Assert.True(Volatile.Read(ref running) <= DuckDbFactCollector.MaxFamilyParallelism, $"{Volatile.Read(ref running)} parts running at once");
+            release.Set();
+
+            var facts = await pass;
+            var anomalies = await context.AnomalyReadBesideFamilies.Run!;
+            Assert.Equal(DuckDbFactCollector.MaxFamilyParallelism, Volatile.Read(ref peak));
+            Assert.NotEmpty(facts);
+            Assert.NotEmpty(anomalies);
+            Assert.DoesNotContain(facts, f => f.Source == "anomaly");
+        }
+        finally
+        {
+            release.Set();
+        }
     }
 
     /// <summary>
