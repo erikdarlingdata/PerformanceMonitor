@@ -82,9 +82,12 @@ public sealed class AnalyzeServerAsOfBudgetTimingHarness
 
         /* The shipped budgets, a cold service (no baseline cache, no pooled connection beyond the seed's). */
         var service = new DarlingAnalysisService(postgres);
+        using var log = new StatementLog();
+        var passStart = DateTime.UtcNow;
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var reply = await DarlingMcpTools.AnalyzeServer(service, postgres, ServerName, 168, asOfText, null, ct);
         var budgetMs = watch.ElapsedMilliseconds;
+        log.Print("budgeted pass", passStart, Say);
         Say($"PASS shipped budgets: {budgetMs} ms, facts {service.LastFactCount}, families {service.LastCollectionFamilyCount}");
         Say("families left out: " + string.Join(",", service.LastFamiliesLeftOutForTime));
         Say("stage cuts: " + service.LastStageCuts);
@@ -96,9 +99,12 @@ public sealed class AnalyzeServerAsOfBudgetTimingHarness
         if (statementsAvailable)
             await ExecAsync(connection, "SELECT pg_stat_statements_reset()", ct);
         var open = new DarlingAnalysisService(postgres).WithNoStageBudgets();
+        log.Rows.Clear();
+        passStart = DateTime.UtcNow;
         watch.Restart();
         _ = await DarlingMcpTools.AnalyzeServer(open, postgres, ServerName, 168, asOfText, null, ct);
         Say($"PASS no budgets: {watch.ElapsedMilliseconds} ms, facts {open.LastFactCount}, families {open.LastCollectionFamilyCount}");
+        log.Print("unbudgeted pass", passStart, Say);
         if (statementsAvailable)
             await PrintStatementsAsync(connection, "after the unbudgeted pass", Say, ct);
 
@@ -121,6 +127,59 @@ public sealed class AnalyzeServerAsOfBudgetTimingHarness
 
         if (Environment.GetEnvironmentVariable("PM_TIMING_OUT") is { Length: > 0 } path)
             await File.WriteAllTextAsync(path, report.ToString(), ct);
+    }
+
+    /// <summary>Every Npgsql command the process runs while it is alive: start, duration and the text as Npgsql sends it (with its $n placeholders).</summary>
+    private sealed class StatementLog : IDisposable
+    {
+        private readonly System.Diagnostics.ActivityListener _listener;
+
+        public List<(DateTime Start, double Ms, string Sql)> Rows { get; } = [];
+
+        public StatementLog()
+        {
+            _listener = new System.Diagnostics.ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Npgsql",
+                Sample = (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) => System.Diagnostics.ActivitySamplingResult.AllDataAndRecorded,
+                ActivityStopped = activity =>
+                {
+                    foreach (var tag in activity.TagObjects)
+                    {
+                        if (tag.Key == "db.query.text" && tag.Value is string sql)
+                        {
+                            lock (Rows)
+                                Rows.Add((activity.StartTimeUtc, activity.Duration.TotalMilliseconds, sql));
+                        }
+                    }
+                }
+            };
+            System.Diagnostics.ActivitySource.AddActivityListener(_listener);
+        }
+
+        public void Print(string label, DateTime passStart, Action<string> say)
+        {
+            List<(DateTime Start, double Ms, string Sql)> rows;
+            lock (Rows)
+                rows = Rows.OrderBy(r => r.Start).ToList();
+            say($"--- {label}: {rows.Count} statements, start offset ms / duration ms / first 200 chars");
+            foreach (var (start, ms, sql) in rows.Where(r => r.Ms >= 40))
+            {
+                var flat = Regex.Replace(sql, @"\s+", " ").Trim();
+                say($"+{(start - passStart).TotalMilliseconds,6:F0} {ms,6:F0} ms  {(flat.Length > 200 ? flat[..200] : flat)}");
+            }
+
+            say($"=====FULLTEXT {label} (statements of 200 ms or more)");
+            foreach (var (start, ms, sql) in rows.Where(r => r.Ms >= 200))
+            {
+                say($"##### +{(start - passStart).TotalMilliseconds:F0} ms, {ms:F0} ms");
+                say(sql);
+            }
+
+            say("=====END FULLTEXT");
+        }
+
+        public void Dispose() => _listener.Dispose();
     }
 
     private static async Task ExecAsync(NpgsqlConnection c, string sql, System.Threading.CancellationToken ct)
