@@ -788,9 +788,9 @@ public partial class RemoteCollectorService
 
     /// <summary>
     /// #11264: whether <paramref name="ex"/> is DuckDB refusing a plain CHECKPOINT because another connection holds an open write
-    /// transaction. The text comes from the engine's transaction manager: "Cannot CHECKPOINT: there are other write transactions active.
-    /// Use FORCE CHECKPOINT to abort the other transactions and force a checkpoint". The engine gives no error code for it, so the stable
-    /// part of the message is matched, on the driver's own exception type only. A change of wording in a DuckDB upgrade turns this into
+    /// transaction. The text comes from the engine's transaction manager: "TransactionContext Error: Cannot CHECKPOINT: there are other
+    /// write transactions active. Try using FORCE CHECKPOINT to wait until all active transactions are finished" (DuckDB.NET 1.5.5). The
+    /// engine gives no error code for it, so the stable part of the message is matched, on the driver's own exception type only. A change of wording in a DuckDB upgrade turns this into
     /// the skipped-at-Debug handling of any other failure, and the test of this class fails first.
     /// </summary>
     internal static bool IsOtherWriteTransactionsActive(Exception ex) =>

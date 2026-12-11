@@ -539,10 +539,12 @@ public partial class DuckDbInitializer : IDisposable
     /// CHECKPOINT still wait for it) and shared with readers, so a UI read that starts inside the CHECKPOINT does not wait for it.
     ///
     /// <para>What it does not exclude: a writer that runs at the read level. <c>ObjectUsageChainBuilder</c> (UPDATE and DELETE),
-    /// <c>FindingStore.CleanupOldFindingsAsync</c> (DELETE, #2455) and the Query Store backfill (DELETE and UPDATE) do, on purpose, so a
-    /// row-changing transaction of theirs can be open when the CHECKPOINT starts. DuckDB then refuses the CHECKPOINT with "other write
-    /// transactions active", and <c>RemoteCollectorService.RunPostCollectionCheckpointAsync</c> releases this lock, waits one second,
-    /// retries once and otherwise skips the round with an Info line that counts the skips in a row.</para>
+    /// <c>FindingStore.CleanupOldFindingsAsync</c> (DELETE, #2455), the Query Store backfill (DELETE and UPDATE) and the Query Store
+    /// slice repair's marker tables (CREATE TABLE IF NOT EXISTS) do, on purpose, so a transaction of theirs can be open when the CHECKPOINT
+    /// starts. Measured on DuckDB.NET 1.5.5 with the other transaction held open: an UPDATE or any CREATE TABLE (also with IF NOT EXISTS on a
+    /// table that exists) makes DuckDB refuse the CHECKPOINT with "other write transactions active", and an INSERT or a DELETE does not.
+    /// <c>RemoteCollectorService.RunPostCollectionCheckpointAsync</c> then releases this lock, waits one second, retries once and otherwise
+    /// skips the round with an Info line that counts the skips in a row.</para>
     ///
     /// <para>Why that is enough for this statement: a plain DuckDB <c>CHECKPOINT</c> takes the engine's exclusive checkpoint lock, which only
     /// a transaction that updates rows, changes the catalog or uses a sequence holds (the write-lock writers this level excludes, and the

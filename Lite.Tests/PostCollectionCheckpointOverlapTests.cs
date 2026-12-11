@@ -20,8 +20,7 @@ namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
 /// #11264: the post-collection CHECKPOINT takes the store lock's upgradeable-read level, which keeps out every write-lock holder and
-/// admits readers. A few writers run at the read level on purpose (the object usage chain, the old-findings DELETE, the Query Store
-/// backfill), so a transaction that has deleted rows can be open when the CHECKPOINT starts, and DuckDB refuses a plain CHECKPOINT then
+/// admits readers. A few writers run at the read level on purpose (the object usage chain, the Query Store backfill), so a transaction that has updated rows can be open when the CHECKPOINT starts, and DuckDB refuses a plain CHECKPOINT then
 /// with "other write transactions active". The CHECKPOINT retries once and otherwise skips the round and says so at Info with a count.
 ///
 /// <para>The open transaction here is held by a <see cref="ManualResetEventSlim"/>, so the overlap is the test's and not the machine's.</para>
@@ -62,10 +61,10 @@ public sealed class PostCollectionCheckpointOverlapTests : IDisposable
     }
 
     /// <summary>
-    /// Opens a transaction at the store's read level that has deleted rows and holds it at the gate. It runs on its own thread from the
+    /// Opens a transaction at the store's read level that has updated rows and holds it at the gate. It runs on its own thread from the
     /// read lock to the release, because the lock is thread-affine.
     /// </summary>
-    private Task ReadLevelDeleteHeldOpenAsync(ManualResetEventSlim deleted, ManualResetEventSlim gate) =>
+    private Task ReadLevelUpdateHeldOpenAsync(ManualResetEventSlim updated, ManualResetEventSlim gate) =>
         Task.Factory.StartNew(() =>
         {
             using var readLock = _duckDb!.AcquireReadLock();
@@ -74,10 +73,10 @@ public sealed class PostCollectionCheckpointOverlapTests : IDisposable
             using var begin = connection.CreateCommand();
             begin.CommandText = "BEGIN TRANSACTION";
             begin.ExecuteNonQuery();
-            using var delete = connection.CreateCommand();
-            delete.CommandText = "DELETE FROM overlap_probe WHERE id < 5";
-            delete.ExecuteNonQuery();
-            deleted.Set();
+            using var update = connection.CreateCommand();
+            update.CommandText = "UPDATE overlap_probe SET id = id + 100 WHERE id = 7";
+            update.ExecuteNonQuery();
+            updated.Set();
             gate.Wait();
             using var rollback = connection.CreateCommand();
             rollback.CommandText = "ROLLBACK";
@@ -88,12 +87,12 @@ public sealed class PostCollectionCheckpointOverlapTests : IDisposable
     public async Task AReadLevelWriterOpenAcrossBothTries_SkipsTheRoundWithAnInfoLineAndACount_AndTheNextRoundRuns()
     {
         var collector = await OpenAsync();
-        var deleted = new ManualResetEventSlim();
+        var updated = new ManualResetEventSlim();
         var gate = new ManualResetEventSlim();
-        var writer = ReadLevelDeleteHeldOpenAsync(deleted, gate);
+        var writer = ReadLevelUpdateHeldOpenAsync(updated, gate);
         try
         {
-            await Task.Run(() => Assert.True(deleted.Wait(TimeSpan.FromSeconds(30)), "the writer never opened its transaction"), TestContext.Current.CancellationToken);
+            await Task.Run(() => Assert.True(updated.Wait(TimeSpan.FromSeconds(30)), "the writer never opened its transaction"), TestContext.Current.CancellationToken);
             AppLogger.DrainBufferedLines();
 
             var ran = await Task.Run(() => collector.RunPostCollectionCheckpointAsync(TimeSpan.FromSeconds(30), CancellationToken.None), TestContext.Current.CancellationToken);
@@ -120,10 +119,10 @@ public sealed class PostCollectionCheckpointOverlapTests : IDisposable
     public async Task AReadLevelWriterThatFinishesBetweenTheTries_LetsTheRetryRun()
     {
         var collector = await OpenAsync();
-        var deleted = new ManualResetEventSlim();
+        var updated = new ManualResetEventSlim();
         var gate = new ManualResetEventSlim();
-        var writer = ReadLevelDeleteHeldOpenAsync(deleted, gate);
-        await Task.Run(() => Assert.True(deleted.Wait(TimeSpan.FromSeconds(30)), "the writer never opened its transaction"), TestContext.Current.CancellationToken);
+        var writer = ReadLevelUpdateHeldOpenAsync(updated, gate);
+        await Task.Run(() => Assert.True(updated.Wait(TimeSpan.FromSeconds(30)), "the writer never opened its transaction"), TestContext.Current.CancellationToken);
         AppLogger.DrainBufferedLines();
 
         /* The first try fails with the writer still open. The seam of the second try, which runs inside that try's hold and before its
