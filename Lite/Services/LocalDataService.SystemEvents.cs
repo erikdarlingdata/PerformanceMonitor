@@ -522,7 +522,7 @@ WITH c AS MATERIALIZED
         ev.event_time,
         CASE WHEN contains(ev.event_xml, '<data name=""notification"">') AND regexp_full_match(ev.event_xml, $5)
              THEN regexp_extract(ev.event_xml, $6, 1) END AS n,
-        ev.event_xml
+        CASE WHEN n IS NULL OR n = 'SHRINK' THEN ev.event_xml END AS event_xml
     FROM {events} AS ev
 )
 SELECT n, COUNT(*) AS events, NULL AS event_xml, NULL AS event_time
