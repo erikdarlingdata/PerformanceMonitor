@@ -262,6 +262,10 @@ public sealed class PgDatabaseSizeStatsAndHostMemoryLivePostgresTests
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
 
+        /* #11307: the climb below replays every migration from the rewind up, and one that builds a continuous aggregate once its source is a
+           hypertable (V354) builds it on this shared store. Snapshot first so the cleanup removes what the replay added. */
+        var aggregatesBefore = await LiveStoreCleanup.ContinuousAggregatesAsync(connection, ct);
+
         var bodySucceeded = false;
         try
         {
@@ -428,6 +432,7 @@ public sealed class PgDatabaseSizeStatsAndHostMemoryLivePostgresTests
         {
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
             {
+                await LiveStoreCleanup.DropContinuousAggregatesAddedSinceAsync(cleanup, aggregatesBefore, cleanupCt);
                 await DeleteRowsAsync(cleanup, cleanupCt);
                 using var servers = new NpgsqlCommand("DELETE FROM servers WHERE server_id = $1", cleanup);
                 servers.Parameters.AddWithValue(ServerId);

@@ -94,11 +94,6 @@
         "resolved": "10.0.10",
         "contentHash": "TFI6OKYE1XZz4SGuTSH70c6SBdPpFktXsoa1gCxTr3mKrhmXirnvaS0tKz+J3ZWICEAmMpEGn59nO4ICtUpQXA=="
       },
-      "Microsoft.Bcl.Cryptography": {
-        "type": "Transitive",
-        "resolved": "10.0.15",
-        "contentHash": "hJw6ERV3MBPjI/nhGPAUQMLBhc0xu2UPxcUuKPgrhsGiV0uKEcZknXICvo14PL+v37U9SdZFCUYo19qbkvLg3A=="
-      },
       "Microsoft.Data.SqlClient.Extensions.Abstractions": {
         "type": "Transitive",
         "resolved": "8.0.0",
@@ -887,6 +882,7 @@
       "performancemonitor.plananalysis": {
         "type": "Project",
         "dependencies": {
+          "Microsoft.Bcl.Cryptography": "[10.0.16, )",
           "Microsoft.Data.SqlClient": "[8.0.0, )",
           "PerformanceMonitor.Common": "[3.15.0, )",
           "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
@@ -945,6 +941,12 @@
         "requested": "[2.0.1, )",
         "resolved": "2.0.1",
         "contentHash": "dtxmeZXzV2GzSm91aZ3hqzgoeVoARSkDPVCYfhVUNyyKBWYxMgNC0EcLiSYxD4Uc4alq/2qb3SmV8DgAENLRLQ=="
+      },
+      "Microsoft.Bcl.Cryptography": {
+        "type": "CentralTransitive",
+        "requested": "[10.0.16, )",
+        "resolved": "10.0.16",
+        "contentHash": "RwBTKBhOWE9vu8iX9RQPoEooRSaBwGdQMK+fRRjzan21cmjstnitC5d31xmxzdtXnpxXSFVhw1GZFOIo7NTHkA=="
       },
       "Microsoft.Data.SqlClient": {
         "type": "CentralTransitive",

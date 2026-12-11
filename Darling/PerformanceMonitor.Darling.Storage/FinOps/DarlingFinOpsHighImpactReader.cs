@@ -705,15 +705,11 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.
     /// hashes the window holds. <see cref="HighImpactScorer.Score"/> over these rows is the same result as over every
     /// hash in the window: a hash outside every measure's top <paramref name="topN"/> is never kept, and the shares and
     /// percent ranks are computed over the kept set alone.
-    /// </summary>
-    public static Task<List<HighImpactQuery>> ReadCandidatesAsync(
-        NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, int topN, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
-        ReadRoutedCandidatesAsync(dataSource, serverId, cutoffUtc, topN, commandTimeoutSeconds, route: null, nowUtc: DateTime.UtcNow, cancellationToken);
-
-    /// <summary>
-    /// <see cref="ReadCandidatesAsync"/> over <paramref name="route"/>: the hourly statement (<see cref="HighImpactQueriesSqlFor"/>) when it is
-    /// given, the raw statement when it is null. <paramref name="nowUtc"/> places the grant span of either statement (#11262): its newest
-    /// <see cref="GrantSpanHours"/> hours, never earlier than the cutoff.
+    ///
+    /// <para>Read over <paramref name="route"/>: the hourly statement (<see cref="HighImpactQueriesSqlFor"/>) when it is given, the raw
+    /// statement when it is null. <paramref name="nowUtc"/> places the grant span of either statement (#11262): its newest
+    /// <see cref="GrantSpanHours"/> hours, never earlier than the cutoff. There is no overload that takes the real clock for the caller: a test that seeds at a fixed
+    /// instant passes its own (#11322).</para>
     /// </summary>
     public static async Task<List<HighImpactQuery>> ReadRoutedCandidatesAsync(
         NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, int topN, int commandTimeoutSeconds, HighImpactRoute? route, DateTime nowUtc,

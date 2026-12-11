@@ -137,7 +137,7 @@
   </PropertyGroup>
 
   <!--
-    #10384: the same analyzer rules and the same warning level on every SDK. global.json lets any SDK from 10.0.404
+    #10384: the same analyzer rules and the same warning level on every SDK. global.json lets any SDK from 10.0.405
     up build this tree, and TreatWarningsAsErrors above turns each new warning into an error. The projects that
     ask for the recommended rule set write their level as the property below plus -recommended instead of
     latest-recommended, because latest means whatever analyzers the installed SDK ships, so a .NET 11 SDK would
