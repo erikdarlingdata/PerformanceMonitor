@@ -139,6 +139,48 @@ internal static class DarlingTrendReader
         bool StartOlderThanTier = false, int? TierKeepsDays = null);
 
     /// <summary>
+    /// #11325: the host object one query_hash belongs to, read the way <see cref="DarlingDataReader.TopQueriesByHostObjectSql"/>
+    /// reads it. The rollup is forced onto raw <c>query_stats</c> (the hourly rollups keep no host object), so this read uses the
+    /// same table, the same window edges and the same honest-row filter. A window raw no longer holds, or a hash with no host
+    /// object (ad-hoc rows keep host_object_name NULL), answers no row. A hash seen under more than one host object takes its
+    /// newest host object in the window. The hash is found through <c>idx_query_stats_server_hash_time</c>, a read of well under
+    /// a millisecond. The rollup's count of distinct hashes is not read here: no index bounds it, and it cost seconds on every
+    /// get_query_trend call for a proc-hosted hash.
+    /// </summary>
+    internal const string HostObjectSql = $"""
+        SELECT host_object_name
+        FROM query_stats
+        WHERE server_id = $1
+        AND   query_hash = $3
+        AND   database_name = $2
+        AND   collection_time > $4
+        AND   collection_time <= $5
+        AND   host_object_name IS NOT NULL
+        AND   {TimescaleSupport.IntervalHonestSourceFilter}
+        ORDER BY collection_time DESC, host_object_name
+        LIMIT 1
+        """;
+
+    /// <summary>
+    /// #11325: not wrapped in a try/catch. It is an index read, and a swallowed error would hide a broken read behind an
+    /// answer that just lacks the host_object keys.
+    /// </summary>
+    public static async Task<string?> GetHostObjectAsync(
+        NpgsqlDataSource postgres, int serverId, string databaseName, string queryHash, DateTime startUtc, DateTime endUtc,
+        CancellationToken cancellationToken = default)
+    {
+        await using var command = postgres.CreateCommand(HostObjectSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddInt(command, serverId);
+        DarlingMcpReadParameters.AddText(command, databaseName);
+        DarlingMcpReadParameters.AddText(command, queryHash);
+        DarlingMcpReadParameters.AddTimestamp(command, startUtc);
+        DarlingMcpReadParameters.AddTimestamp(command, endUtc);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) && !reader.IsDBNull(0) ? reader.GetString(0) : null;
+    }
+
+    /// <summary>
     /// The aggregate twin of <see cref="QueryHistorySql"/>, reading the hourly continuous aggregate (#2353).
     ///
     /// <para>Shaped to the SAME reader ordinals as the raw query so one mapper serves both. The nine columns
