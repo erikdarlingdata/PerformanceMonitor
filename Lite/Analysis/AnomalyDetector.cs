@@ -134,7 +134,13 @@ public class AnomalyDetector
            in the 30 days before now" while the baseline reads the 30 days before an anchored window was
            the one place the two could disagree. Identical for an unanchored pass, whose TimeRangeEnd IS
            now. */
-        if (!await HasBaselineDataAsync(context.ServerId, context.TimeRangeEnd, context.CancellationToken))
+        /* #11246: each part's own time is logged (Debug), and a slow pass names its three slowest (Info), the way the fact pass does. */
+        var timer = new CollectorPassTimer(context.ServerName, context.ServerId,
+            passName: "Anomaly detection", partWord: "detectors", logSource: "AnomalyDetector");
+        var hasBaselineData = false;
+        await timer.RunAsync("baseline gate", async () =>
+            hasBaselineData = await HasBaselineDataAsync(context.ServerId, context.TimeRangeEnd, context.CancellationToken));
+        if (!hasBaselineData)
             return anomalies;
 
         /* #9195: every window read below starts at TimeRangeStart, and a v_ view is the hot table UNION ALL every archive
@@ -143,22 +149,25 @@ public class AnomalyDetector
            its hot table alone (#7256), judged once here for all the statements. The span is cached per archive view
            generation, so only the first call after a start or an archive move reads the files. A table whose view removes
            copies on a natural key, or whose archive may hold the window, keeps its view. */
-        var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken,
-            [.. WindowReadTables.Select(t => new ArchiveWindow(t, "collection_time", context.TimeRangeStart))]);
+        ArchiveReadPlan plan = null!;
+        await timer.RunAsync("archive read plan", async () =>
+            plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken,
+                [.. WindowReadTables.Select(t => new ArchiveWindow(t, "collection_time", context.TimeRangeStart))]));
 
         // Existing detection methods (upgraded to time-bucketed baselines)
-        await DetectCpuAnomalies(context, anomalies, plan);
-        await DetectWaitAnomalies(context, anomalies, plan);
-        await DetectBlockingAnomalies(context, anomalies, plan);
-        await DetectIoAnomalies(context, anomalies, plan);
+        await timer.RunAsync(nameof(DetectCpuAnomalies), () => DetectCpuAnomalies(context, anomalies, plan));
+        await timer.RunAsync(nameof(DetectWaitAnomalies), () => DetectWaitAnomalies(context, anomalies, plan));
+        await timer.RunAsync(nameof(DetectBlockingAnomalies), () => DetectBlockingAnomalies(context, anomalies, plan));
+        await timer.RunAsync(nameof(DetectIoAnomalies), () => DetectIoAnomalies(context, anomalies, plan));
 
         // New detection methods
-        await DetectBatchRequestAnomalies(context, anomalies, plan);
-        await DetectSessionAnomalies(context, anomalies, plan);
-        await DetectQueryDurationAnomalies(context, anomalies, plan);
-        await DetectMemoryAnomalies(context, anomalies, plan);
-        await DetectObjectStatsAnomalies(context, anomalies);
+        await timer.RunAsync(nameof(DetectBatchRequestAnomalies), () => DetectBatchRequestAnomalies(context, anomalies, plan));
+        await timer.RunAsync(nameof(DetectSessionAnomalies), () => DetectSessionAnomalies(context, anomalies, plan));
+        await timer.RunAsync(nameof(DetectQueryDurationAnomalies), () => DetectQueryDurationAnomalies(context, anomalies, plan));
+        await timer.RunAsync(nameof(DetectMemoryAnomalies), () => DetectMemoryAnomalies(context, anomalies, plan));
+        await timer.RunAsync(nameof(DetectObjectStatsAnomalies), () => DetectObjectStatsAnomalies(context, anomalies));
 
+        timer.Finish();
         return anomalies;
     }
 

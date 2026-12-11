@@ -14,6 +14,7 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
@@ -146,16 +147,29 @@ FROM range(0, {collections}) AS cc(c) CROSS JOIN range(0, {plansPerCollection}) 
         await SeedArchivedStoreAsync();
 
         var report = new StringBuilder();
-        foreach (var (hoursBack, asOf) in new (int, DateTime?)[] { (168, null), (24, TestDataSeeder.TestPeriodEnd) })
+        var levelBefore = AppLogger.MinimumLevel;
+        AppLogger.SetMinimumLevel(LogLevel.Debug);
+        try
         {
-            BaselineCache.For(_duckDb).Clear();
-            foreach (var call in new[] { "first", "repeat" })
+            foreach (var (hoursBack, asOf) in new (int, DateTime?)[] { (168, null), (24, TestDataSeeder.TestPeriodEnd), (168, TestDataSeeder.TestPeriodEnd) })
             {
-                var (findings, split, total) = await RunAsync(asOf, hoursBack);
-                Assert.True(split.ReachedFindings);
-                report.AppendLine(string.Create(CultureInfo.InvariantCulture,
-                    $"archived {hoursBack} h {(asOf is null ? "now" : "as_of")} {call}: total {(long)total.TotalMilliseconds} ms, findings {findings.Count}, {split.Describe()}"));
+                BaselineCache.For(_duckDb).Clear();
+                foreach (var call in new[] { "first", "repeat" })
+                {
+                    AppLogger.DrainBufferedLines();
+                    var (findings, split, total) = await RunAsync(asOf, hoursBack);
+                    Assert.True(split.ReachedFindings);
+                    report.AppendLine(string.Create(CultureInfo.InvariantCulture,
+                        $"archived {hoursBack} h {(asOf is null ? "now" : "as_of")} {call}: total {(long)total.TotalMilliseconds} ms, findings {findings.Count}, {split.Describe()}"));
+                    /* #11246: the per-collector, per-detector and per-baseline Debug lines of this pass, which say where a phase's time went. */
+                    foreach (var line in AppLogger.DrainBufferedLines().Where(l => l.Contains(" took ", StringComparison.Ordinal) || l.Contains(" computed in ", StringComparison.Ordinal)))
+                        report.AppendLine("    " + line[24..]);
+                }
             }
+        }
+        finally
+        {
+            AppLogger.SetMinimumLevel(levelBefore);
         }
 
         foreach (var call in new[] { "first", "repeat" })
