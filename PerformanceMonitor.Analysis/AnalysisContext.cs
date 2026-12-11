@@ -515,6 +515,14 @@ public class AnalysisContext
         (_failureBuffer.Value ?? CollectionFailures).Add(new CollectionFailure(family, read, outcome, CollectionFailure.Describe(exception, outcome)));
 
     /// <summary>
+    /// #11347: records a read that answered, with a caveat on what it counted, as a collection caveat. <paramref name="message"/> is
+    /// fixed text the caller owns, never an exception's. The family is a partial answer, not an unread one, so the outcome is Error
+    /// only for the caveat's own renderers, which carry the message as it is.
+    /// </summary>
+    public void RecordCollectionCaveat(string family, string read, string message) =>
+        (_failureBuffer.Value ?? CollectionFailures).Add(new CollectionFailure(family, read, CollectionFailureOutcome.Error, message));
+
+    /// <summary>
     /// How many family reads a collector may run at the same time on this pass (#9149). 1, the default, is the serial
     /// pass every caller had before: the scheduled worker keeps it, because its sweeps already share the store's
     /// connection pool. An on-demand read (<c>analyze_server</c>, <c>get_analysis_facts</c>) sets it above 1 so a
