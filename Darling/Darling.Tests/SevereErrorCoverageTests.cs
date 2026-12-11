@@ -105,6 +105,9 @@ public sealed class SevereErrorCoverageEvaluateTests
     }
 }
 
+/* #1776 own-store: each fact mints its own scratch database through ScratchPostgres and never touches another test's rows, so it is
+   deliberately NOT [Collection("live-postgres")]. */
+
 /// <summary>#11361: the resolver over a live store, and the Viewer chip it changes.</summary>
 public sealed class SevereErrorCoverageLiveTests
 {

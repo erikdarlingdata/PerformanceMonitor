@@ -99,7 +99,7 @@ public sealed class DarlingMcpAgentAlertTools
             var notice = await NoticeAsync(emptyAnswer: false);
             /* #11361: the Severe Error alert covers severities 20 to 25 and errors 823 and 824 while it would page for this server. */
             var severeErrorCoverage = await SevereErrorCoverage.IsCoveredAsync(
-                postgres, resolved.ServerId, DateTime.UtcNow, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                postgres, resolved.ServerId, windowEnd, McpCommandDeadlines.ReadSeconds, cancellationToken);
             var status = AgentAlertStatus.Evaluate(read.Alerts, severeErrorCoverage);
             return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
             {

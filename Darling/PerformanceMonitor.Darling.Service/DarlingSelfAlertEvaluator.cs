@@ -1670,6 +1670,7 @@ internal sealed class DarlingSelfAlertEvaluator
                    one resolver the other surfaces use, so the alert and the card agree. A capture-less pass judges nothing, so it asks nothing. */
                 var severeCoverage = read is not null
                     && await SevereErrorCoverage.IsCoveredAsync(postgres, serverId, _utcNow(), DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, cancellationToken);
+                agentAlertReadClock.Restart();
                 await ApplyAgentAlertSetupAsync(serverId, serverName, read, cancellationToken, sweepGeneration: generation, severeErrorCoverage: severeCoverage);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
