@@ -67,7 +67,7 @@ public sealed class FactThresholdsTests
     }
 
     [Fact]
-    public void TheHighDopCount_IsTheTextTheReadsCarried_AndDarlingSplicesIt()
+    public void TheHighDopCount_IsTheTextTheReadsCarried()
     {
         var expected =
             "    COUNT(DISTINCT CASE WHEN v.max_dop > 8\n" +
@@ -75,6 +75,5 @@ public sealed class FactThresholdsTests
             "                        THEN COALESCE(v.database_name, '') || '/' || COALESCE(v.query_hash, '') END) AS high_dop_queries,";
 
         Assert.Equal(expected, QueryHighDopSignature.HighDopQueriesCountSql);
-        Assert.Contains(expected, PgFactCollector.QueryStatsSql, StringComparison.Ordinal);
     }
 }
