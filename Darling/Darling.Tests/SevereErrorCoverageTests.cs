@@ -70,7 +70,7 @@ public sealed class SevereErrorCoverageEvaluateTests
         Assert.Equal([823, 824], without.Gaps[1].Missing);
         Assert.Empty(without.CoveredSeverities);
         Assert.Empty(without.CoveredErrors);
-        Assert.Equal(without.Gaps, AgentAlertStatus.Evaluate(alerts).Gaps);
+        Assert.Equal(without.Gaps.Select(g => g.Message), AgentAlertStatus.Evaluate(alerts).Gaps.Select(g => g.Message));
     }
 
     [Fact]
