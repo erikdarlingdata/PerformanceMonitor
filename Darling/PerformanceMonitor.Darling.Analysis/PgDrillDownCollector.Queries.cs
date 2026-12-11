@@ -716,10 +716,12 @@ WHERE digest = ANY($1)";
     /// reads them (<c>PgFactCollector.PlanRegressionTableAsOfSql</c>). The rows stored at or before the end are bounded by
     /// <see cref="EndingAtTheWindow"/>, which the caller applies after this. Throws when the statement has no interval table half to split.
     /// </summary>
-    internal static string SplittingAtTheWindow(string sql, bool days) => WithLateLookups(SplitTableHalves(sql, days));
+    internal static string SplittingAtTheWindow(string sql, bool days) =>
+        days ? WithLateLookups(SplitTableHalves(sql, true)) : SplitTableHalves(sql, false);
 
     /// <summary>
-    /// The text and statement-hash lookups of the output rows read the interval table for the latest plan's group. A group whose rows were all
+    /// The daily twin's text and statement-hash lookups of the output rows read the interval table for the latest plan's group (the table twin's
+    /// tail reads the text table instead, so it has none and is not passed here). A group whose rows were all
     /// stored after the end reads as raw's snapshot at the end (the late set), presented as stored at the end, so the bound that ends those
     /// lookups at the window keeps it. Throws when no lookup matches, as <see cref="SplitTableHalves"/> does for a missing anchor: a lookup that
     /// stopped matching would leave the late rows out of the text and the statement hash without a sign.
