@@ -10,6 +10,7 @@ set -uo pipefail
 src=$(git rev-parse --show-toplevel) || exit 1
 work=$(mktemp -d "${TMPDIR:-/tmp}/pre-push-test.XXXXXX")
 fails=0
+unset PRE_PUSH_MAP
 
 # the fake dotnet: `build` passes; `run` answers -list from FAKE_LIST_<suite>, -trait with FAKE_GUARD_TOTAL and -class
 # with FAKE_CLASS_TOTAL, and appends its argument list (after --) to FAKE_LOG
@@ -54,6 +55,8 @@ esac
 exit 0
 FAKE
 chmod +x "$work/bin/dotnet"
+# the fake gh: no GitHub login, so the nightly run list is empty and nothing downloads (#11366); keeps the cases off the network
+printf '#!/usr/bin/env bash\nexit 1\n' > "$work/bin/gh"; chmod +x "$work/bin/gh"
 
 # a repository with the gate, both test folders, and one commit past origin/dev that changes no .cs file
 repo="$work/repo"
@@ -71,16 +74,18 @@ g init -q && g add -A && g commit -qm base && g update-ref refs/remotes/origin/d
 echo change > "$repo/notes.txt"; g add notes.txt && g commit -qm change
 
 # run_gate <case> <selection json> <darling listing json> <lite listing json> [args...]: the gate's output in $out, exit in $rc
+# NO_SEL=1 leaves PRE_PUSH_SELECTION empty, so the gate looks for a map itself (#11366); CACHE_DIR names another cache
 run_gate() {
   local name=$1; shift
   printf '%s\n' "$1" > "$work/$name-selection.json"
   printf '%s\n' "$2" > "$work/$name-list-darling.json"
   printf '%s\n' "$3" > "$work/$name-list-lite.json"
   shift 3
+  local sel="$work/$name-selection.json"; [ -n "${NO_SEL:-}" ] && sel=""
   : > "$work/$name-calls.log"; rm -f "$work/$name-calls.log.xml"
   out=$(cd "$repo" && PATH="$work/bin:$PATH" FAKE_LOG="$work/$name-calls.log" \
     FAKE_LIST_DARLING="$work/$name-list-darling.json" FAKE_LIST_LITE="$work/$name-list-lite.json" \
-    PRE_PUSH_SELECTION="$work/$name-selection.json" PRE_PUSH_CACHE="$work/cache" bash .github/scripts/pre-push.sh "$@" 2>&1)
+    PRE_PUSH_SELECTION="$sel" PRE_PUSH_CACHE="${CACHE_DIR:-$work/cache}" bash .github/scripts/pre-push.sh "$@" 2>&1)
   rc=$?
   calls="$work/$name-calls.log"
 }
@@ -228,6 +233,43 @@ check cs "exit 0 and the ordinary GATE GREEN line" $([ $rc -eq 0 ] && last | gre
 check cs "both projects built" $([ "$(grep -c '^build ' "$calls")" -eq 2 ]; echo $?)
 check cs "the Guard stage ran in both suites" $(grep -c -- '^[a-z]* -trait Stage=Guard' "$calls" | grep -qx 2; echo $?)
 g checkout -q "$main_br"
+
+# 3e. #11366: the map was wanted (no --no-map) and none could be used (the fake gh has no login, the cache is empty): a diff of
+# more than tests and documents ends in GATE STOP, not GATE GREEN on the symbol set alone. The Guard stage still ran and a red in it
+# wins; a diff of documents only, or of test files only, stays GATE GREEN; --no-map is the caller's own choice (nomapcode above)
+nomap_line="GATE STOP: no test map, so callers of the changed files and file-set sweeps were not selected; run the brief's classes, CI decides"
+FAKE_CLASS_TOTAL=3 NO_SEL=1 run_gate nostop "$sel_small" "$list_d" "$list_l" --skip-build
+check nostop "exit 3 and the exact GATE STOP line" $([ $rc -eq 3 ] && [ "$(last)" = "$nomap_line" ]; echo $?)
+check nostop "the map: line says none could be fetched" $(printf '%s\n' "$out" | grep -qxF 'map: no nightly test-map artifact could be fetched; symbol set only'; echo $?)
+check nostop "the Guard stage still ran in both suites" $(grep -c -- '^[a-z]* -trait Stage=Guard' "$calls" | grep -qx 2; echo $?)
+FAKE_GUARD_TOTAL=0 NO_SEL=1 run_gate nostopred "$sel_small" "$list_d" "$list_l" --skip-build
+check nostopred "a red Guard stage wins over the STOP: exit 1, GATE RED" $([ $rc -eq 1 ] && last | grep -q '^GATE RED: guard-darling'; echo $?)
+NO_SEL=1 run_gate nostopdry "$sel_small" "$list_d" "$list_l" --skip-build --dry-run
+check nostopdry "the dry run reports the STOP too, and runs nothing" $([ $rc -eq 3 ] && last | grep -qF "$nomap_line" && [ ! -s "$calls" ]; echo $?)
+g checkout -q docs-only
+NO_SEL=1 run_gate nostopdocs "$sel_small" "$list_d" "$list_l"
+check nostopdocs "a documentation-only diff with no map stays GATE GREEN, no dotnet call" $([ $rc -eq 0 ] && last | grep -q '^GATE GREEN: documentation-only diff' && [ ! -s "$calls" ]; echo $?)
+g checkout -q cs-change
+FAKE_CLASS_TOTAL=3 NO_SEL=1 run_gate nostoptest "$sel_small" "$list_d" "$list_l"
+check nostoptest "a test-file-only diff with no map stays GATE GREEN (the symbol set is what there is)" $([ $rc -eq 0 ] && last | grep -q '^GATE GREEN: guard stage of both suites'; echo $?)
+g checkout -q "$main_br"
+
+# 3f. #11366: the cached map. With the run list empty the newest cached map by numeric run id (100, not the lexically larger 9)
+# is used and the map: line names it; PRE_PUSH_MAP names a file directly and is named in the line; neither calls gh
+built=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+mkdir -p "$work/cache-fb/map-9" "$work/cache-fb/map-100" "$work/cache-fb/map-20"
+python -c 'import gzip, json, sys
+json.dump({"schema": 1, "sha": sys.argv[3], "built_at": sys.argv[2], "tool": "test", "files": [], "classes": {"darling": {}, "lite": {}}, "text_patterns": {}}, gzip.open(sys.argv[1], "wt"))' \
+  "$work/cache-fb/map-100/test-map.json.gz" "$built" "$(g rev-parse origin/dev)"
+cp "$work/cache-fb/map-100/test-map.json.gz" "$work/cache-fb/map-9/"; cp "$work/cache-fb/map-100/test-map.json.gz" "$work/cache-fb/map-20/"
+CACHE_DIR="$work/cache-fb" NO_SEL=1 run_gate cached "$sel_small" "$list_d" "$list_l" --skip-build
+check cached "the map: line names the newest cached run and says a newer map may exist" $(printf '%s\n' "$out" | grep -qxF "map: cached nightly run 100, built $built; the nightly list could not be read, so a newer map may exist"; echo $?)
+check cached "a map was used, so there is no no-map line" $(! printf '%s\n' "$out" | grep -qF 'symbol set only'; echo $?)
+PRE_PUSH_MAP="$work/cache-fb/map-20/test-map.json.gz" NO_SEL=1 run_gate pinned "$sel_small" "$list_d" "$list_l" --skip-build
+check pinned "the map: line names PRE_PUSH_MAP and its file" $(printf '%s\n' "$out" | grep -qxF "map: PRE_PUSH_MAP $work/cache-fb/map-20/test-map.json.gz, built $built"; echo $?)
+check pinned "it is no cached-run line" $(! printf '%s\n' "$out" | grep -qF 'cached nightly run'; echo $?)
+PRE_PUSH_MAP="$work/no-such-map.json.gz" NO_SEL=1 run_gate pinnedmissing "$sel_small" "$list_d" "$list_l" --skip-build
+check pinnedmissing "a PRE_PUSH_MAP that is no file is GATE RED" $([ $rc -eq 1 ] && last | grep -q '^GATE RED: cannot read PRE_PUSH_MAP '; echo $?)
 
 # 4. a whole-suite selection (401 darling classes over the 400 default) is a STOP: exit 3, no selected class runs
 names=$(seq -f 'C%03gTests' 1 401)
