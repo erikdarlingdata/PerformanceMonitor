@@ -32,7 +32,10 @@ public sealed class QueryStatsIoDailyCountLiveTests
     private const string IoDaily = TimescaleSupport.QueryStatsIoDailyView;
     private const string IoHourly = TimescaleSupport.QueryStatsIoHourlyView;
 
-    private sealed record Stored(int Server, DateTime Day, int Count);
+    internal sealed record Stored(int Server, DateTime Day, int Count);
+
+    internal const int ServerOne = ServerA;
+    internal const int ServerTwo = ServerB;
 
     /// <summary>The writer's rules, over one seed: a count for every server and closed day, NULL hashes skipped (a day of only NULL hashes stores 0), the same hash in two
     /// databases counted once, nothing stored at or after the boundary, a count row at or after it deleted, and a second pass changing nothing.</summary>
@@ -271,7 +274,7 @@ public sealed class QueryStatsIoDailyCountLiveTests
             Assert.Equal(await ReadLiveAsync(connection, days.ToArray(), ct), await ReadStoredAsync(connection, ct));
         });
 
-    private static async Task RepairAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct) =>
+    internal static async Task RepairAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct) =>
         await RollupBackfill.RepairAsync(connection, IoDaily, day, day.AddDays(1), new RefreshDisclosure(_ => { }), ct);
 
     /// <summary>TimescaleDB's own forced refresh, the call an older build or an operator makes without the product's count handling.</summary>
@@ -292,7 +295,7 @@ public sealed class QueryStatsIoDailyCountLiveTests
         await insert.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task<List<Stored>> ReadStoredAsync(NpgsqlConnection connection, CancellationToken ct)
+    internal static async Task<List<Stored>> ReadStoredAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand("SELECT server_id, bucket, unique_hashes FROM collect.query_stats_io_daily_cnt ORDER BY bucket, server_id", connection);
         await using var reader = await command.ExecuteReaderAsync(ct);
@@ -326,14 +329,14 @@ public sealed class QueryStatsIoDailyCountLiveTests
         return rows;
     }
 
-    private static Task SeedIoDailyAsync(NpgsqlConnection connection, int server, DateTime day, string? hash, string database, CancellationToken ct) =>
+    internal static Task SeedIoDailyAsync(NpgsqlConnection connection, int server, DateTime day, string? hash, string database, CancellationToken ct) =>
         SeedMaterializationAsync(connection, IoDaily, server, day, hash, database, ct);
 
-    private static Task SeedIoHourlyAsync(NpgsqlConnection connection, int server, DateTime hour, string? hash, CancellationToken ct) =>
+    internal static Task SeedIoHourlyAsync(NpgsqlConnection connection, int server, DateTime hour, string? hash, CancellationToken ct) =>
         SeedMaterializationAsync(connection, IoHourly, server, hour, hash, "Sales", ct);
 
     /// <summary>One row of a rollup's materialization: every column filled from its type, the key columns from the arguments.</summary>
-    private static async Task SeedMaterializationAsync(
+    internal static async Task SeedMaterializationAsync(
         NpgsqlConnection connection, string view, int server, DateTime bucket, string? hash, string database, CancellationToken ct)
     {
         var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, view, ct);
@@ -375,7 +378,7 @@ public sealed class QueryStatsIoDailyCountLiveTests
     }
 
     /// <summary>Mints a scratch TimescaleDB store with the continuous aggregates, and runs the body with today's UTC date.</summary>
-    private static async Task WithStoreAsync(Func<ScratchPostgres, NpgsqlConnection, DateTime, CancellationToken, Task> body)
+    internal static async Task WithStoreAsync(Func<ScratchPostgres, NpgsqlConnection, DateTime, CancellationToken, Task> body)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
