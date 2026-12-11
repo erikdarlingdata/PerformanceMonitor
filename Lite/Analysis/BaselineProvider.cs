@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -248,7 +249,12 @@ public class BaselineProvider
             return cached!;
         }
 
+        var computeStarted = Stopwatch.GetTimestamp();
         var (buckets, clock, utcOffsetMinutes, timeZoneId) = await ComputeBaselinesAsync(serverId, metricName, analysisTime, cancellationToken);
+        /* #11246: a cold baseline is the largest single read of an anomaly pass, and the pass's per-detector line cannot say which of
+           its reads that was. One Debug line per compute names the metric and how long it took. */
+        AppLogger.Debug("BaselineProvider",
+            $"Baseline {metricName} computed in {(long)Stopwatch.GetElapsedTime(computeStarted).TotalMilliseconds} ms (server {serverId})");
 
         var realTime = DateTime.UtcNow;
         var entry = new CachedBaseline

@@ -14,6 +14,7 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
@@ -128,12 +129,12 @@ FROM range(0, {collections}) AS cc(c) CROSS JOIN range(0, {plansPerCollection}) 
         return Convert.ToInt64(await cmd.ExecuteScalarAsync(TestContext.Current.CancellationToken));
     }
 
-    private async Task<(List<AnalysisFinding> Findings, AnalysisPhaseSplit Split, TimeSpan Total)> RunAsync(DateTime? asOf, int hoursBack)
+    private async Task<(List<AnalysisFinding> Findings, AnalysisPhaseSplit Split, TimeSpan Total)> RunAsync(DateTime? asOf, int hoursBack, bool onDemand)
     {
         var service = new AnalysisService(_duckDb, baselineCache: BaselineCache.For(_duckDb));
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var split = new AnalysisPhaseSplit();
-        var findings = await service.AnalyzeAsync(ServerId, ServerName, hoursBack, TestContext.Current.CancellationToken, asOf, split);
+        var findings = await service.AnalyzeAsync(ServerId, ServerName, hoursBack, TestContext.Current.CancellationToken, asOf, split, onDemand: onDemand);
         return (findings, split, System.Diagnostics.Stopwatch.GetElapsedTime(started));
     }
 
@@ -146,23 +147,35 @@ FROM range(0, {collections}) AS cc(c) CROSS JOIN range(0, {plansPerCollection}) 
         await SeedArchivedStoreAsync();
 
         var report = new StringBuilder();
-        foreach (var (hoursBack, asOf) in new (int, DateTime?)[] { (168, null), (24, TestDataSeeder.TestPeriodEnd) })
+        var levelBefore = AppLogger.MinimumLevel;
+        AppLogger.SetMinimumLevel(LogLevel.Debug);
+        try
         {
-            BaselineCache.For(_duckDb).Clear();
-            foreach (var call in new[] { "first", "repeat" })
+            foreach (var (hoursBack, asOf) in new (int, DateTime?)[] { (168, null), (24, TestDataSeeder.TestPeriodEnd), (168, TestDataSeeder.TestPeriodEnd) })
             {
-                /* #11246: the drill-down times each enricher call at Debug, so the report carries the split of its phase. */
-                AppLogger.SetMinimumLevel(Microsoft.Extensions.Logging.LogLevel.Debug);
-                AppLogger.DrainBufferedLines();
-                var (findings, split, total) = await RunAsync(asOf, hoursBack);
-                Assert.True(split.ReachedFindings);
-                report.AppendLine(string.Create(CultureInfo.InvariantCulture,
-                    $"archived {hoursBack} h {(asOf is null ? "now" : "as_of")} {call}: total {(long)total.TotalMilliseconds} ms, findings {findings.Count}, {split.Describe()}"));
-                var drillLines = AppLogger.DrainBufferedLines().Where(l => l.Contains("DrillDownCollector", StringComparison.Ordinal) && l.Contains(" took ", StringComparison.Ordinal)).ToList();
-                report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"    drill-down enricher calls: {drillLines.Count}, the 10 slowest:"));
-                foreach (var line in drillLines.OrderByDescending(l => int.Parse(l.Split(" took ")[1].Split(' ')[0], CultureInfo.InvariantCulture)).Take(10))
-                    report.AppendLine("    " + line[(line.IndexOf("] ", line.IndexOf("DrillDownCollector", StringComparison.Ordinal), StringComparison.Ordinal) + 2)..].Trim());
+                /* #11246: the serial pass first, then the on-demand pass the tool runs (its collectors and detectors beside each other), which
+                   must answer the same findings. */
+                string? serialFingerprint = null;
+                foreach (var (onDemand, call) in new[] { (false, "serial first"), (false, "serial repeat"), (true, "first"), (true, "repeat") })
+                {
+                    if (call is "serial first" or "first") BaselineCache.For(_duckDb).Clear();
+                    AppLogger.DrainBufferedLines();
+                    var (findings, split, total) = await RunAsync(asOf, hoursBack, onDemand);
+                    Assert.True(split.ReachedFindings);
+                    var fingerprint = AnalyzeServerAsOfPhaseTests.Fingerprint(findings);
+                    if (call == "serial first") serialFingerprint = fingerprint;
+                    else Assert.Equal(serialFingerprint, fingerprint);
+                    report.AppendLine(string.Create(CultureInfo.InvariantCulture,
+                        $"archived {hoursBack} h {(asOf is null ? "now" : "as_of")} {call}: total {(long)total.TotalMilliseconds} ms, findings {findings.Count}, {split.Describe()}"));
+                    /* #11246: the per-collector, per-detector and per-baseline Debug lines of this pass, which say where a phase's time went. */
+                    foreach (var line in AppLogger.DrainBufferedLines().Where(l => l.Contains(" took ", StringComparison.Ordinal) || l.Contains(" computed in ", StringComparison.Ordinal)))
+                        report.AppendLine("    " + line[24..]);
+                }
             }
+        }
+        finally
+        {
+            AppLogger.SetMinimumLevel(levelBefore);
         }
 
         foreach (var call in new[] { "first", "repeat" })

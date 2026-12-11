@@ -211,6 +211,8 @@ public class AnalysisService
     /// <param name="phases">#11246: the caller's own phase split. The pass marks its phases on it and sets
     /// <see cref="AnalysisPhaseSplit.ReachedFindings"/> when it gets to its findings, so a caller reads its own pass and not whichever
     /// pass on this shared service ended last. Null (every caller but <c>analyze_server</c>) times nothing a caller can read.</param>
+    /// <param name="onDemand">#11246: true for an interactive read (<c>analyze_server</c>), which runs its fact collectors and anomaly detectors
+    /// beside each other. False, the default, is the serial pass every other caller had before.</param>
     /// <param name="asOfUtc">#2506: moves the END of the window off "now" while
     /// <paramref name="hoursBack"/> stays its LENGTH, so an incident can be analyzed where it happened.
     /// Null — every caller but the anchored MCP tool — is the pre-#2506 behaviour exactly. Anchoring
@@ -224,7 +226,7 @@ public class AnalysisService
                         "do that, and the Darling twin keeps the same order so the two stay transplantable.")]
     public async Task<List<AnalysisFinding>> AnalyzeAsync(
         int serverId, string serverName, int hoursBack = 4, CancellationToken cancellationToken = default,
-        DateTime? asOfUtc = null, AnalysisPhaseSplit? phases = null)
+        DateTime? asOfUtc = null, AnalysisPhaseSplit? phases = null, bool onDemand = false)
     {
         var timeRangeEnd = asOfUtc ?? UtcNow;
         var timeRangeStart = timeRangeEnd.AddHours(-hoursBack);
@@ -237,7 +239,11 @@ public class AnalysisService
             TimeRangeEnd = timeRangeEnd,
             AsOfUtc = asOfUtc,
             WindowEndsAtClock = asOfUtc is null,
-            CancellationToken = cancellationToken
+            CancellationToken = cancellationToken,
+            /* #11246: an on-demand read (analyze_server) runs its collectors and detectors beside each other, as Darling's does (#9149, #9879).
+               The scheduled pass and the Recommendations tab keep the serial pass. */
+            FamilyParallelism = onDemand ? DuckDbFactCollector.MaxFamilyParallelism : 1,
+            DetectorParallelism = onDemand ? AnomalyDetector.MaxDetectorParallelism : 1
         };
 
         return await AnalyzeAsync(context, phases);
