@@ -39,7 +39,7 @@
 # (a map-select selection JSON used instead of the nightly map, for replays and the script's tests); PRE_PUSH_MAP (a test-map
 # file, test-map.json.gz, used instead of fetching one: for a box with no GitHub login, #11366); PRE_PUSH_CACHE
 # (test-map cache, default pre-push-cache in the repository's common .git directory, which every worktree shares and
-# git never commits); PRE_PUSH_STOP_SUBSET_CAP (the most classes per suite the stop subset runs, default 60, #11389).
+# git never commits); PRE_PUSH_STOP_SUBSET_CAP (the most classes per suite the stop subset runs, default 25, #11389).
 # Outcomes: GATE GREEN (exit 0). GATE RED (exit 1): a build, a run or a class listing failed, or a run reported
 # Total: 0 (it matched nothing, which the runner does not count as a failure). GATE STOP (exit 3): the selection is
 # the whole suite (over PRE_PUSH_MAX_CLASSES, or CI's map answers FULL), which the laptop never runs, or no test map could be
@@ -48,7 +48,7 @@
 # before it stops (#11389): ci-select.py stop-subset gives, per suite and in this order, the classes of a changed test file, the
 # map's classes whose text patterns match a changed file, the map's classes that cover a changed product file (the fewest covered
 # files first), then the classes that name a changed symbol (local-classes order). A class is taken once, at most
-# PRE_PUSH_STOP_SUBSET_CAP per suite (default 60, 0 turns the subset off), and Stage=Guard classes are left out (stage 2 ran them).
+# PRE_PUSH_STOP_SUBSET_CAP per suite (default 25, 0 turns the subset off), and Stage=Guard classes are left out (stage 2 ran them).
 # A failed class in the subset is a GATE RED. A green subset still ends in GATE STOP, after one line that names the subset size per
 # suite and the cap. Three classes CI ran first because the stop ran none: StorageCommandTimeoutTests and
 # RetentionCollectionYieldLiveTests (#11386), ComparisonWindowUtcTests (#11383).
@@ -380,7 +380,7 @@ fi
 # file's classes, the map's text-pattern classes, the map's classes that cover a changed product file, the symbol classes). It takes
 # the place of the whole-suite selection below, resolved against the build's own class listing like any selection. The no-map STOP
 # (nomap_stop, without a size or FULL stop) keeps running its symbol set as before.
-SUBCAP=${PRE_PUSH_STOP_SUBSET_CAP:-60}; subset_on=0; declare -A sub_n=([darling]=0 [lite]=0)
+SUBCAP=${PRE_PUSH_STOP_SUBSET_CAP:-25}; subset_on=0; declare -A sub_n=([darling]=0 [lite]=0)
 if [ $stop -eq 1 ] && [ "$SUBCAP" -gt 0 ]; then
   if timeout 300 python .github/scripts/ci-select.py stop-subset --base "$base" --cap "$SUBCAP" ${mapfile:+--map "$mapfile"} > "$SCRATCH/subset.tsv" 2> "$SCRATCH/subset.log"; then
     subset_on=1

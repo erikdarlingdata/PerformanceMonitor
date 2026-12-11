@@ -3273,7 +3273,8 @@ def local_filter(root: str, base: str, map_path: "str | None" = None, cap: "int 
 # the most specific classes the gate can still run before it stops, capped per suite.
 # ---------------------------------------------------------------------------------------------------------
 
-STOP_SUBSET_CAP = 60
+STOP_SUBSET_CAP = 25
+STOP_SUBSET_WORD_CLASSES = 60
 STOP_SUBSET_REASONS = ("own file changed", "text pattern", "covers a changed file", "names a changed symbol")
 
 
@@ -3285,33 +3286,50 @@ def _cover_rows(test_map: dict, changed: list[str], doc_patterns: "tuple[str, ..
     if not isinstance(universe, list) or not isinstance(classes, dict):
         return {}
     product = {f for f in changed if not _TEST_PROJECT_FILE.search(f) and not any(matches(p, f) for p in doc_patterns)}
-    out: dict[str, list[tuple[int, str]]] = {}
+    # A test class is named for what it tests: DarlingRetention.cs and RetentionCollectionYieldLiveTests share "Retention". A word
+    # of a changed file's name that few classes of the suite carry (STOP_SUBSET_WORD_CLASSES) puts the classes that carry it first,
+    # since a migration file that nearly every store test covers (2,185 of 4,400 classes) gives "fewest covered files" no signal.
+    words = {w for f in product for w in re.findall(r"[A-Z][a-z0-9]+|[A-Z]+(?![a-z])", os.path.basename(f).split(".")[0]) if len(w) >= 5}
+    out: dict[str, list[tuple[int, int, str]]] = {}
     for suite, entries in classes.items():
+        names = list(entries) if isinstance(entries, dict) else []
+        rare = {w for w in words if sum(1 for c in names if w in c) <= STOP_SUBSET_WORD_CLASSES}
         for cls, e in (entries.items() if isinstance(entries, dict) else ()):
             if not isinstance(e, dict):
                 continue
             covered = _ids(e.get("files"), universe) | _ids(e.get("own"), universe)
             if covered & product:
-                out.setdefault(suite, []).append((len(covered), cls))
-    return {s: sorted(rows) for s, rows in out.items()}
+                out.setdefault(suite, []).append((0 if any(w in cls for w in rare) else 1, len(covered), cls))
+    return {s: [(n, c) for _a, n, c in sorted(rows)] for s, rows in out.items()}
 
 
 def stop_subset_rows(own: "list[tuple[str, str]]", pattern: "list[tuple[str, str]]", cover: "list[tuple[str, str]]",
                      named: "list[tuple[str, str]]", cap: int) -> "list[tuple[str, str, str]]":
     """(suite, Class, reason) rows: the four lists in that order (a changed test file's own classes, the map's text-pattern
     classes, the classes that cover a changed product file, the classes that name a changed symbol), a class once, at its first
-    reason, and at most `cap` of each suite."""
-    rows: list[tuple[str, str, str]] = []
+    reason, and at most `cap` of each suite. The cap is shared out one class a group at a time (a round of the four groups, then
+    the next round), so a group of hundreds, as the covering classes of a widely covered file are, cannot take every slot from
+    the others; the rows come back in group order."""
     seen: set[tuple[str, str]] = set()
     taken: dict[str, int] = {}
-    for reason, group in zip(STOP_SUBSET_REASONS, (own, pattern, cover, named)):
-        for suite, cls in group:
-            if (suite, cls) in seen or taken.get(suite, 0) >= cap:
-                continue
-            seen.add((suite, cls))
-            taken[suite] = taken.get(suite, 0) + 1
-            rows.append((suite, cls, reason))
-    return rows
+    picked: list[list[tuple[str, str]]] = [[] for _ in STOP_SUBSET_REASONS]
+    cursor = [0] * len(STOP_SUBSET_REASONS)
+    groups = (own, pattern, cover, named)
+    progress = True
+    while progress:
+        progress = False
+        for i, group in enumerate(groups):
+            while cursor[i] < len(group):
+                suite, cls = group[cursor[i]]
+                cursor[i] += 1
+                if (suite, cls) in seen or taken.get(suite, 0) >= cap:
+                    continue
+                seen.add((suite, cls))
+                taken[suite] = taken.get(suite, 0) + 1
+                picked[i].append((suite, cls))
+                progress = True
+                break
+    return [(s, c, reason) for reason, rows in zip(STOP_SUBSET_REASONS, picked) for s, c in rows]
 
 
 def stop_subset(root: str, base: str, map_path: "str | None" = None, cap: int = STOP_SUBSET_CAP) -> "tuple[int, list[tuple[str, str, str]], list[str]]":
@@ -3347,9 +3365,11 @@ def stop_subset(root: str, base: str, map_path: "str | None" = None, cap: int = 
         if isinstance(test_map, dict):
             doc_patterns = selection_args(Rules())["doc_patterns"]
             hits = text_pattern_classes(test_map, paths, doc_patterns)
-            # a class with fewer text patterns reads fewer files, so it is the more specific; the name breaks a tie
+            # a class that names a changed file exactly reads it on purpose; one with a wider glob (Lite/**) reads a folder. Fewer
+            # patterns come next (a class that reads fewer files is the more specific), then the name.
             globs = test_map.get("text_patterns", {})
-            pattern = [(s, c) for s in sorted(hits) for c in sorted(hits[s], key=lambda c: (len(globs.get(c, ())), c))
+            exact = {c for s in hits for c in hits[s] if any(p in paths for p in globs.get(c, ()) if "*" not in p)}
+            pattern = [(s, c) for s in sorted(hits) for c in sorted(hits[s], key=lambda c: (c not in exact, len(globs.get(c, ())), c))
                        if runnable(s, c)]
             covers = _cover_rows(test_map, paths, doc_patterns)
             cover = [(s, c) for s in sorted(covers) for _n, c in covers[s] if runnable(s, c)]

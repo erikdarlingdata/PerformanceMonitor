@@ -32,13 +32,15 @@ rows = cs.stop_subset_rows(
     cover=[("darling", "OwnTests"), ("darling", "CoverTests"), ("darling", "WideTests")],
     named=[("darling", "NamedTests"), ("darling", "PatternTests")],
     cap=4)
-check("order, one reason a class, cap per suite", rows, [
+check("group order, one reason a class, the cap shared out a group at a time", rows, [
     ("darling", "OwnTests", "own file changed"),
     ("darling", "PatternTests", "text pattern"),
     ("lite", "LitePatternTests", "text pattern"),
     ("darling", "CoverTests", "covers a changed file"),
-    ("darling", "WideTests", "covers a changed file"),
+    ("darling", "NamedTests", "names a changed symbol"),
 ])
+check("a group of hundreds does not take every slot", [c for _s, c, _w in cs.stop_subset_rows(
+    [], [("darling", "P")], [("darling", f"C{i}") for i in range(300)], [("darling", "N")], 4)], ["P", "C0", "C1", "N"])
 check("cap 1 keeps the first of each suite", [(s, c) for s, c, _w in cs.stop_subset_rows(
     [], [("darling", "A"), ("darling", "B"), ("lite", "C")], [], [], 1)], [("darling", "A"), ("lite", "C")])
 
@@ -69,6 +71,7 @@ with tempfile.TemporaryDirectory() as root:
     write(root, "Darling/Darling.Tests/StorageReadTests.cs", test_class("StorageReadTests"))
     write(root, "Darling/Darling.Tests/SmallCoverTests.cs", test_class("SmallCoverTests"))
     write(root, "Darling/Darling.Tests/WideCoverTests.cs", test_class("WideCoverTests"))
+    write(root, "Darling/Darling.Tests/RetentionYieldTests.cs", test_class("RetentionYieldTests"))
     write(root, "Darling/Darling.Tests/NamesOnlyTests.cs", test_class("NamesOnlyTests", "Retention.BrandNewPurgeHelper();"))
     write(root, "Darling/Darling.Tests/GuardCoverTests.cs", test_class("GuardCoverTests", attr='[Trait("Stage", "Guard")]\n'))
     write(root, "Darling/Darling.Tests/EditedTests.cs", test_class("EditedTests"))
@@ -89,6 +92,7 @@ with tempfile.TemporaryDirectory() as root:
             "StorageReadTests": {"own": [], "files": [], "seconds": 1.0},
             "SmallCoverTests": {"own": [], "files": [0], "seconds": 1.0},
             "WideCoverTests": {"own": [], "files": [0, 1, 2], "seconds": 1.0},
+            "RetentionYieldTests": {"own": [], "files": [0, 1, 2], "seconds": 1.0},
             "GuardCoverTests": {"own": [], "files": [0], "seconds": 1.0},
             "EditedTests": {"own": [], "files": [], "seconds": 1.0},
             "NamesOnlyTests": {"own": [], "files": [], "seconds": 1.0},
@@ -104,12 +108,15 @@ with tempfile.TemporaryDirectory() as root:
     check("the subset in order, the Guard class left out", [(s, c, w) for s, c, w in got], [
         ("darling", "EditedTests", "own file changed"),
         ("darling", "StorageReadTests", "text pattern"),
+        ("darling", "RetentionYieldTests", "covers a changed file"),
         ("darling", "SmallCoverTests", "covers a changed file"),
         ("darling", "WideCoverTests", "covers a changed file"),
         ("darling", "NamesOnlyTests", "names a changed symbol"),
     ])
     _c, capped, _n = cs.stop_subset(root, "origin/dev", map_path, 2)
-    check("cap 2 keeps the first two", [c for _s, c, _w in capped], ["EditedTests", "StorageReadTests"])
+    check("cap 2 keeps the first of the first two groups", [c for _s, c, _w in capped], ["EditedTests", "StorageReadTests"])
+    check("the class named for a changed file leads the covering classes though it covers more files",
+          [c for _s, c, w in cs.stop_subset(root, "origin/dev", map_path, 3)[1] if w == "covers a changed file"], ["RetentionYieldTests"])
     _c, nomap, _n = cs.stop_subset(root, "origin/dev", None, 10)
     check("without a map only the test file's and the symbol's classes", [c for _s, c, _w in nomap], ["EditedTests", "NamesOnlyTests"])
 
