@@ -1118,19 +1118,19 @@ public sealed class QueryStoreReadBudgetLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #11334 persistent throw pin.");
         var token = TestContext.Current.CancellationToken;
-        await using var rig = await Rig.OpenAsync(token, topN: 2);
+        await using var rig = await Rig.OpenAsync(token, topN: 1);
         var collector = QueryStoreCollector.Instance.Name;
 
         var now = WholeSecondNow();
         SeedPersistentPlan(rig, Alpha, 50);
         var target = new Target();
-        target.Rows[Alpha] = [Row(1, now.AddMinutes(-8)), Row(2, now.AddMinutes(-8)), Row(50, now.AddMinutes(-8))];
+        target.Rows[Alpha] = [Row(1, now.AddMinutes(-8)), Row(50, now.AddMinutes(-8)), Row(100, now.AddMinutes(-8))];
         target.FailPlanIds.Add(50);
 
         for (var pass = 0; pass < DarlingCollectorRunner.MaxFetchThrowAttempts; pass++)
         {
             await PassAsync(rig, target, token, Alpha);
-            Assert.Equal([1L, 2L], rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
+            Assert.Equal([1L, 100L], rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
         }
 
         Assert.Equal(DarlingCollectorRunner.MaxFetchThrowAttempts, target.AskedPlanIds.Count(static id => id == 50));
@@ -1140,7 +1140,7 @@ public sealed class QueryStoreReadBudgetLiveTests
         await PassAsync(rig, target, token, Alpha);
 
         Assert.Equal(DarlingCollectorRunner.MaxFetchThrowAttempts, target.AskedPlanIds.Count(static id => id == 50));
-        Assert.Equal([1L, 2L], await StoredPlansAsync(rig, Alpha, token));
+        Assert.Equal([1L, 100L], await StoredPlansAsync(rig, Alpha, token));
         Assert.Empty(rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
     }
 
@@ -1168,7 +1168,7 @@ public sealed class QueryStoreReadBudgetLiveTests
         await using var connection = new NpgsqlConnection(rig.Scratch.ConnectionString);
         await connection.OpenAsync(token);
         await using var command = new NpgsqlCommand(
-            "SELECT plan_fetch_pending FROM collection_log WHERE server_id = @s AND collector_name = 'query_store' ORDER BY collection_time DESC, log_id DESC LIMIT 1", connection);
+            "SELECT coalesce(plan_fetch_pending, -1) FROM collection_log WHERE server_id = @s AND collector_name = 'query_store' ORDER BY collection_time DESC, log_id DESC LIMIT 1", connection);
         command.Parameters.AddWithValue("s", LiveServerId);
         Assert.Equal(2, Convert.ToInt32(await command.ExecuteScalarAsync(token), System.Globalization.CultureInfo.InvariantCulture));
     }
