@@ -212,7 +212,7 @@ public static partial class SystemHealthSignificance
     /// difference is the end anchor: an ARE has no <c>\z</c> (it is an invalid escape there), and its <c>\Z</c> is the end of the string, where .NET's
     /// <c>\Z</c> also lets a final newline through. <c>\A</c>, <c>\xHH</c> in a bracket, <c>(?:...)</c> and <c>\t \r \n</c> in a bracket mean the same in both.
     /// </summary>
-    public const string PostgresPlainBrokerEventPattern = PlainBrokerEventBody + "\\z";
+    public const string PostgresPlainBrokerEventPattern = PlainBrokerEventBody + "\\Z";
 
     private const string PlainBrokerEventBody =
         "\\A<event name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\" timestamp=\"[0-9TZ:.+-]+\">[ \\t\\r\\n]*"
