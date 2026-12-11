@@ -144,8 +144,10 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         ("dbC", 3, 321),    /* nothing in the slice, the plan is in the compressed history only */
         ("dbC", 4, 334),    /* a tie on last_execution_time between the slice and the older chunk: the higher plan_id (the slice's) wins */
         ("dbC", 5, 342),    /* the same tie with the higher plan_id in the older chunk */
-        /* #11220: the older step reads the OPEN groups' ids only. A settled group's older snapshots must not reach the answer, and an open group's newest snapshot may sit in a compressed chunk before the slice. */
-        ("dbG", 1, 701),    /* settled by a slice row, while an older compressed snapshot carries the higher plan_id 702: the slice's plan wins */
+        /* #11220: the older step reads the OPEN groups' ids only, and an open group's newest snapshot may sit in a compressed chunk before the slice. A settled
+           group's older snapshot cannot change the answer even if it were read: the join to open_groups drops it, and its last_execution_time is earlier than
+           the slice row's, which picked_raw orders by first. dbG 1 shows a settled group keeps its slice plan, not a leak. */
+        ("dbG", 1, 701),    /* settled by a slice row, with an older compressed snapshot (702): the slice's plan answers */
         ("dbG", 2, 711),    /* open: its newest snapshot (711) is in a compressed chunk before the slice, an older one carries the higher plan_id 712 */
         /* #11220: the inline plan text. Mapped and unmapped groups, with and without text, so the batched text read must name each one. */
         ("dbD", 1, 401),    /* mapped: the map's plan answers, and the inline text on its snapshot is ignored */
@@ -209,7 +211,7 @@ public sealed class QueryStoreRecentPlansPickLiveTests
 
     /// <summary>
     /// #11220: the older step reads only the groups the slice left open. A page of settled groups has no open group, so it reads no
-    /// older row, and the settled group whose older compressed snapshot carries a higher plan_id (dbG 1) keeps the slice's plan.
+    /// older row, and each group answers with its slice plan (dbG 1 included, whose older compressed snapshot is older than its slice row).
     /// </summary>
     [Fact]
     public async Task APageWithNoOpenGroup_ReadsNoOlderRow_AndNamesTheSlicePlans()
