@@ -57,8 +57,9 @@ public sealed class PickHourlyRollupLiveTests
             {
                 var spanStart = DarlingFinOpsHighImpactReader.SpanStart(cutoff, Now);
                 var ceiling = await DarlingFinOpsHighImpactReader.ResolvePickRollupCeilingAsync(source, null, spanStart, 60, ct);
-                Assert.Equal(Ceiling, ceiling);
-                Assert.Same(DarlingFinOpsHighImpactReader.HighImpactSampleLookupSqlForPickRollup, DarlingFinOpsHighImpactReader.SampleLookupSqlFor(ceiling));
+                /* TimescaleDB ends the materialization at the last bucket that holds data below the refresh end (12th 06:15 is the last such row), so the ceiling is the hour after it. */
+                Assert.Equal(At(12, 7, 0), ceiling);
+                Assert.Equal(DarlingFinOpsHighImpactReader.HighImpactSampleLookupSqlForPickRollup, DarlingFinOpsHighImpactReader.SampleLookupSqlFor(ceiling));
 
                 var raw = await RunAsync(source, DarlingFinOpsHighImpactReader.HighImpactSampleLookupSql, cutoff, null, ct);
                 var rolled = await RunAsync(source, DarlingFinOpsHighImpactReader.HighImpactSampleLookupSqlForPickRollup, cutoff, ceiling, ct);
@@ -126,7 +127,7 @@ public sealed class PickHourlyRollupLiveTests
             await RefreshAsync(connection, RollupFrom, At(11, 10, 0), ct);
             var ceiling = await DarlingFinOpsHighImpactReader.ResolvePickRollupCeilingAsync(source, null, spanStart, 60, ct);
             Assert.Null(ceiling);
-            Assert.Same(DarlingFinOpsHighImpactReader.HighImpactSampleLookupSql, DarlingFinOpsHighImpactReader.SampleLookupSqlFor(ceiling));
+            Assert.Equal(DarlingFinOpsHighImpactReader.HighImpactSampleLookupSql, DarlingFinOpsHighImpactReader.SampleLookupSqlFor(ceiling));
             var answered = await RunAsync(source, DarlingFinOpsHighImpactReader.SampleLookupSqlFor(ceiling), cutoff, ceiling, ct);
             Assert.Equal("aa tie", answered.Single(r => r.Hash == "0xTIE").Full);
 
