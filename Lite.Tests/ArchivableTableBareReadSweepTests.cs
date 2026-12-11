@@ -115,7 +115,7 @@ public class ArchivableTableBareReadSweepTests
            buckets a collection or a backfill since the build has made stale. Only the hot table can change after a build (archival moves
            rows older than a week and the archive's own files are signed separately), so this read is of the hot table on purpose. The rows
            of the buckets themselves come from the reduced source, which reads the archive. */
-        [("DuckDbFactCollector.PlanRegressionBuckets.cs", "query_store_stats")] = 1,
+        [("QueryStoreHotHours.cs", "query_store_stats")] = 1,
         [("RemoteCollectorService.QueryStoreBackfill.cs", "database_states")] = 3,
         [("RemoteCollectorService.cs", "collection_log")] = 1,
 

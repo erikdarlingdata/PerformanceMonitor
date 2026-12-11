@@ -739,24 +739,14 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
         /* Hold 1: the archive and hot signatures, the buckets they invalidate, and the narrow count of the buckets to build. The archive's
            files are listed before the hold, so a file that arrives after the listing is checked by the next read. */
         var archiveFiles = ArchiveFilesOf(duckDb);
-        var hotHours = new Dictionary<long, (long Count, long MaxId)>();
+        Dictionary<long, (long Count, long MaxId)> hotHours = [];
         var rawCounts = new Dictionary<long, long>();
         List<long> missingDays = [];
         List<long> missingHours = [];
         var buildTooLarge = false;
         await HoldAsync(async connection =>
         {
-            using (var cmd = connection.CreateCommand())
-            {
-                cmd.CommandText = @"SELECT CAST(floor(epoch(first_execution_time) / 3600.0) AS BIGINT) AS b, count(*)::BIGINT, max(collection_id)::BIGINT
-FROM query_store_stats WHERE server_id = $1 AND first_execution_time IS NOT NULL GROUP BY b";
-                cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
-                using var reader = await cmd.ExecuteReaderAsync(token);
-                while (await reader.ReadAsync(token))
-                {
-                    hotHours[Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture)] = (Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture), Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture));
-                }
-            }
+            hotHours = await QueryStoreHotHours.ReadAsync(connection, context.ServerId, token);
 
             (long Count, long MaxId) HotOfDay(long b)
             {
