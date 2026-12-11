@@ -268,10 +268,9 @@ public sealed partial class DarlingCollectorRunner
            every cycle is the cheaper failure. (Review caught me reintroducing exactly this: I read
            `hasFallback &&` as a redundant condition when it was there to DISABLE the throttle.)
 
-           The throttle machinery itself is left alone. It is tested behaviour from #857/#1506, and it is now
-           unreachable in production for a different reason than this one: its whole purpose was to stop
-           re-probing master for a registration that HAS a fallback, and such a registration no longer probes
-           master at all. Retiring it is its own change, with those tests. */
+           The per-server throttle that used to sit here was retired in #11372 because nothing read its verdict: its
+           whole purpose was to stop re-probing master for a registration that HAS a fallback, and such a
+           registration no longer probes master at all. */
 
         /* The query and the hop to master both come from the provider, so the enumeration set is defined
            in exactly one place per engine. What stays here is the failure policy below, which is the
@@ -292,13 +291,10 @@ public sealed partial class DarlingCollectorRunner
                 databases.Add(reader.GetString(0));
             }
 
-            _azureMasterInaccessibleSince.TryRemove(server.ServerId, out _);
             return databases;
         }
         catch (SqlException ex) when (ShouldFallBackToSingleDatabaseError(ex.Number))
         {
-            _azureMasterInaccessibleSince[server.ServerId] = DateTime.UtcNow;
-
             return FallbackDatabaseList(
                 server, targetDb, reason: $"master DB inaccessible (SQL error {ex.Number})",
                 errorNumber: ex.Number, serverMessage: ex.Message);

@@ -548,14 +548,6 @@ public sealed partial class DarlingCollectorRunner
     /// </summary>
     private readonly ConcurrentDictionary<(int ServerId, string Collector), long> _planCadenceCycles = new();
 
-    /* Azure SQL DB logins without master access fall back to single-database mode, throttled per
-       server so master isn't retried every cycle (#857 — mirrors Lite).
-
-       Stores WHEN the verdict was formed, not just that it was, and OnServerReconnected drops it outright.
-       That reset exists because this used to latch until the process was restarted, so a transient Azure error
-       could permanently demote a healthy server to single-database collection (#1506). */
-    private readonly ConcurrentDictionary<int, DateTime> _azureMasterInaccessibleSince = new();
-
     /// <summary>
     /// In-memory server-scoped watermark cache (#4197 part b): a hit here skips the store's watermark
     /// reads entirely for a (server, collector) that has one cached. Only definitions that declare a
@@ -565,7 +557,7 @@ public sealed partial class DarlingCollectorRunner
     /// <c>Targets/RdsCpuIngestor.cs</c>, can move its watermark without this runner's knowledge) always
     /// reads fresh, exactly as before. See <c>ServerWatermarkCache</c>'s own remarks for seed/advance/
     /// invalidate. Lives here rather than on a per-cycle type because the runner itself is constructed
-    /// once per service process (mirrors <see cref="_azureMasterInaccessibleSince"/>), so the cache
+    /// once per service process so the cache
     /// outlives every cycle it needs to.
     /// </summary>
     private readonly ServerWatermarkCache _watermarkCache = new();
