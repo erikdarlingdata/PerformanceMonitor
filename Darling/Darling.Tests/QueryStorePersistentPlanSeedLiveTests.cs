@@ -175,7 +175,7 @@ VALUES ($1, $2, $3, $4, $5, 'Regular', $6, $6, 1, $7, $8)",
             Assert.Contains((ServerId + 1).ToString(), warnings[0].Message, StringComparison.Ordinal);
 
             Assert.False(await runner.SeedPersistentPlansOnceAsync(connection, ServerId + 1, now, ct), "a failed seed is not retried");
-            Assert.Single(logger.Entries.Where(e => e.Level == LogLevel.Warning));
+            Assert.Single(logger.Entries, e => e.Level == LogLevel.Warning);
 
             await using var probe = new NpgsqlCommand("SELECT 1", connection);
             Assert.Equal(1, (int)(await probe.ExecuteScalarAsync(ct))!);
