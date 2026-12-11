@@ -455,7 +455,7 @@ ORDER BY event_time DESC";
     /// <c>RawEventCount</c> is the number of stored broker events read, parsed or not, which is what the empty reply's
     /// <c>events_in_window</c> counts and what Darling reports, so a broker XML that fails to shred cannot make the two paths differ.
     /// </summary>
-    public async Task<(List<MemoryBrokerRow> Rows, SortedDictionary<string, int> NotificationCounts, int RawEventCount)> GetMemoryBrokerWithCountsAsync(
+    internal async Task<(List<MemoryBrokerRow> Rows, SortedDictionary<string, int> NotificationCounts, int RawEventCount)> GetMemoryBrokerWithCountsAsync(
         int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null,
         Func<string, MemoryBrokerRecord?>? shred = null, ReadPhaseSplit? phases = null)
     {
