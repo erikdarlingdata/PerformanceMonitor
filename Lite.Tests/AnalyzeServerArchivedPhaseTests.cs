@@ -158,8 +158,10 @@ FROM range(0, {collections}) AS cc(c) CROSS JOIN range(0, {plansPerCollection}) 
                 Assert.True(split.ReachedFindings);
                 report.AppendLine(string.Create(CultureInfo.InvariantCulture,
                     $"archived {hoursBack} h {(asOf is null ? "now" : "as_of")} {call}: total {(long)total.TotalMilliseconds} ms, findings {findings.Count}, {split.Describe()}"));
-                foreach (var line in AppLogger.DrainBufferedLines().Where(l => l.Contains("DrillDownCollector", StringComparison.Ordinal) && l.Contains(" took ", StringComparison.Ordinal)))
-                    report.AppendLine("    " + line.Trim());
+                var drillLines = AppLogger.DrainBufferedLines().Where(l => l.Contains("DrillDownCollector", StringComparison.Ordinal) && l.Contains(" took ", StringComparison.Ordinal)).ToList();
+                report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"    drill-down enricher calls: {drillLines.Count}, the 10 slowest:"));
+                foreach (var line in drillLines.OrderByDescending(l => int.Parse(l.Split(" took ")[1].Split(' ')[0], CultureInfo.InvariantCulture)).Take(10))
+                    report.AppendLine("    " + line[(line.IndexOf("] ", line.IndexOf("DrillDownCollector", StringComparison.Ordinal), StringComparison.Ordinal) + 2)..].Trim());
             }
         }
 
