@@ -33,7 +33,9 @@ namespace PerformanceMonitorLite.Services;
 ///
 /// <para><b>Short lock holds.</b> One snapshot is one read (the store's read lock, released before the step) and one write transaction under the
 /// store's READ lock. This class is the only writer of the three chain tables and its gate keeps it to one pass at a time, so no other writer
-/// can collide with its UPDATEs and DELETEs, and the read lock keeps out what must not run beside it: archival, CHECKPOINT and a size reset.
+/// can collide with its UPDATEs and DELETEs, and the read lock keeps out what must not run beside it: archival and a size reset. The
+/// post-collection CHECKPOINT takes the lock's upgradeable-read level (#11264) and no longer waits for this read lock: a step's open transaction makes
+/// DuckDB refuse that CHECKPOINT with "other write transactions active", which retries once and then skips the round with an Info line (a step is short).
 /// The write lock would shut every collector append and every read out for the length of a step. The runs a step ends are closed by one
 /// statement over the whole set, never one statement per index. A pass that is stopped or fails part way leaves a chain that ends at the
 /// last whole snapshot, and the next pass carries on.</para>

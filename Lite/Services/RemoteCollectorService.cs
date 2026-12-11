@@ -773,37 +773,96 @@ public partial class RemoteCollectorService
     internal Action? InsideCheckpointHoldForTests { get; set; }
 
     /// <summary>
+    /// #11264: how long the post-collection CHECKPOINT waits, with the checkpoint lock released, before it retries once after DuckDB refused
+    /// it because a store writer at the read level was open. Test seam: a test shortens it. The shipped app leaves 1 second.
+    /// </summary>
+    internal TimeSpan CheckpointOverlapRetryDelay { get; set; } = TimeSpan.FromSeconds(1);
+
+    private int _consecutiveSkippedCheckpoints;
+
+    /// <summary>
+    /// #11264: post-collection CHECKPOINTs skipped in a row because a read-level row writer was open on both tries. Reset when a CHECKPOINT
+    /// runs. A run of skips lets the write-ahead log grow toward DuckDB's own automatic checkpoint, so the Info line carries this count.
+    /// </summary>
+    internal int ConsecutiveSkippedCheckpoints => Volatile.Read(ref _consecutiveSkippedCheckpoints);
+
+    /// <summary>
+    /// #11264: whether <paramref name="ex"/> is DuckDB refusing a plain CHECKPOINT because another connection holds an open write
+    /// transaction. The text comes from the engine's transaction manager: "Cannot CHECKPOINT: there are other write transactions active.
+    /// Use FORCE CHECKPOINT to abort the other transactions and force a checkpoint". The engine gives no error code for it, so the stable
+    /// part of the message is matched, on the driver's own exception type only. A change of wording in a DuckDB upgrade turns this into
+    /// the skipped-at-Debug handling of any other failure, and the test of this class fails first.
+    /// </summary>
+    internal static bool IsOtherWriteTransactionsActive(Exception ex) =>
+        ex is DuckDBException
+        && ex.Message.Contains("other write transactions active", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>One hold of the checkpoint lock: take it within <paramref name="lockBudget"/>, run CHECKPOINT, release it.</summary>
+    private async Task<(TimeSpan LockWait, TimeSpan Hold)> CheckpointOnceAsync(TimeSpan lockBudget, CancellationToken cancellationToken)
+    {
+        var clock = CheckpointClockForTests;
+        var waitStarted = clock.GetTimestamp();
+        using var checkpointLock = _duckDb.AcquireCheckpointLock(lockBudget);
+        var acquired = clock.GetTimestamp();
+        var lockWait = clock.GetElapsedTime(waitStarted, acquired);
+        InsideCheckpointHoldForTests?.Invoke();
+        using var conn = _duckDb.CreateConnection();
+        await conn.OpenAsync(cancellationToken);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "CHECKPOINT";
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+        return (lockWait, clock.GetElapsedTime(acquired, clock.GetTimestamp()));
+    }
+
+    /// <summary>
     /// Runs CHECKPOINT after a collection round, once all collector connections are closed. It holds the store's checkpoint lock
-    /// (<see cref="DuckDbInitializer.AcquireCheckpointLock"/>), which keeps every store writer out for the statement and lets UI reads
-    /// run beside it (#11264). A writer in flight is the case the lock is for: a plain DuckDB CHECKPOINT fails with "other write
-    /// transactions active" when a transaction that updates rows or changes the catalog is open.
+    /// (<see cref="DuckDbInitializer.AcquireCheckpointLock"/>), which keeps every store-lock writer out for the statement and lets UI reads
+    /// run beside it (#11264). A few writers run at the read level and can still be open: a plain DuckDB CHECKPOINT then fails with "other
+    /// write transactions active". That failure releases the lock, waits <see cref="CheckpointOverlapRetryDelay"/> and retries once within
+    /// what is left of the budget. A second failure of the same kind skips this round's CHECKPOINT and logs it at Info with the running
+    /// count of skips, and the next round retries.
     ///
     /// <para>#5371: the wait for that lock is bounded by <paramref name="writeLockBudget"/> (the same budget every
     /// other store write uses). The process-wide lock is a <see cref="System.Threading.ReaderWriterLockSlim"/>, and a
     /// waiting writer makes every NEW reader wait, so an unbounded wait behind one slow writer parked every UI read and
     /// the next collector behind it. On a timeout this round's CHECKPOINT is skipped and the next round retries.</para>
     /// </summary>
-    /// <returns>True when CHECKPOINT ran; false when it was skipped (lock budget spent) or failed.</returns>
+    /// <returns>True when CHECKPOINT ran; false when it was skipped (lock budget spent, or a read-level writer open twice) or failed.</returns>
     internal async Task<bool> RunPostCollectionCheckpointAsync(TimeSpan writeLockBudget, CancellationToken cancellationToken)
     {
         try
         {
-            var clock = CheckpointClockForTests;
-            var waitStarted = clock.GetTimestamp();
+            var budgetStarted = Stopwatch.GetTimestamp();
             TimeSpan lockWait;
             TimeSpan hold;
-            using (var checkpointLock = _duckDb.AcquireCheckpointLock(writeLockBudget))
+            try
             {
-                var acquired = clock.GetTimestamp();
-                lockWait = clock.GetElapsedTime(waitStarted, acquired);
-                InsideCheckpointHoldForTests?.Invoke();
-                using var conn = _duckDb.CreateConnection();
-                await conn.OpenAsync(cancellationToken);
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText = "CHECKPOINT";
-                await cmd.ExecuteNonQueryAsync(cancellationToken);
-                hold = clock.GetElapsedTime(acquired, clock.GetTimestamp());
+                (lockWait, hold) = await CheckpointOnceAsync(writeLockBudget, cancellationToken);
             }
+            catch (Exception ex) when (IsOtherWriteTransactionsActive(ex))
+            {
+                /* The lock was released on the way out of CheckpointOnceAsync, so the writer that was open can finish and so can any
+                   store write queued behind the first hold. */
+                await Task.Delay(CheckpointOverlapRetryDelay, cancellationToken);
+                var left = writeLockBudget - Stopwatch.GetElapsedTime(budgetStarted);
+                if (left < TimeSpan.Zero)
+                {
+                    left = TimeSpan.Zero;
+                }
+
+                try
+                {
+                    (lockWait, hold) = await CheckpointOnceAsync(left, cancellationToken);
+                }
+                catch (Exception retryEx) when (IsOtherWriteTransactionsActive(retryEx))
+                {
+                    var skipped = Interlocked.Increment(ref _consecutiveSkippedCheckpoints);
+                    AppLogger.Info("Collector", $"Post-collection CHECKPOINT skipped: another write transaction stayed open on the store across a retry {CheckpointOverlapRetryDelay.TotalSeconds:0.###}s later ({skipped} skipped in a row). The next round retries");
+                    return false;
+                }
+            }
+
+            Interlocked.Exchange(ref _consecutiveSkippedCheckpoints, 0);
 
             if (hold >= CheckpointHoldLogThreshold)
             {

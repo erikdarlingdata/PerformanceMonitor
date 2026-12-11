@@ -150,8 +150,9 @@ public partial class DuckDbInitializer : IDisposable
     /// maintenance</b> — you reorganize the file or the paths under it. <c>ArchiveService</c>,
     /// this class's own re-key, and <c>QueryStoreSliceRepairService</c>'s hot collapse and file promotion.
     /// Never in question. <c>RemoteCollectorService</c>'s post-collection CHECKPOINT is maintenance too, but it takes the
-    /// lock's upgradeable-read level (<see cref="AcquireCheckpointLock"/>, #11264): it excludes every writer and admits
-    /// readers, because the engine's checkpoint does not need the readers gone. (2)
+    /// lock's upgradeable-read level (<see cref="AcquireCheckpointLock"/>, #11264): it excludes every write-lock holder and admits
+    /// readers, because the engine's checkpoint does not need the readers gone. A writer that runs at the read level on purpose
+    /// can still overlap it, and the CHECKPOINT then retries once and skips with an Info line. (2)
     /// <b>Your statement can COLLIDE with another writer of the same rows.</b> DuckDB's concurrency
     /// control is optimistic: it does not queue the second writer, it FAILS it. An UPDATE, an upsert, or
     /// a delete-then-reinsert compound can lose that race; an append of new rows cannot. So the write
@@ -533,12 +534,19 @@ public partial class DuckDbInitializer : IDisposable
     }
 
     /// <summary>
-    /// #11264: the lock the post-collection CHECKPOINT takes. It is the lock's upgradeable-read level: exclusive against every writer
-    /// (<see cref="AcquireWriteLock"/>, so archive, compaction, the UPDATE and DELETE writers and a second CHECKPOINT still wait for it)
-    /// and shared with readers, so a UI read that starts inside the CHECKPOINT does not wait for it.
+    /// #11264: the lock the post-collection CHECKPOINT takes. It is the lock's upgradeable-read level: exclusive against every holder of
+    /// the write lock (<see cref="AcquireWriteLock"/>, so archive, compaction, the store-lock UPDATE and DELETE writers and a second
+    /// CHECKPOINT still wait for it) and shared with readers, so a UI read that starts inside the CHECKPOINT does not wait for it.
+    ///
+    /// <para>What it does not exclude: a writer that runs at the read level. <c>ObjectUsageChainBuilder</c> (UPDATE and DELETE),
+    /// <c>FindingStore.CleanupOldFindingsAsync</c> (DELETE, #2455) and the Query Store backfill (DELETE and UPDATE) do, on purpose, so a
+    /// row-changing transaction of theirs can be open when the CHECKPOINT starts. DuckDB then refuses the CHECKPOINT with "other write
+    /// transactions active", and <c>RemoteCollectorService.RunPostCollectionCheckpointAsync</c> releases this lock, waits one second,
+    /// retries once and otherwise skips the round with an Info line that counts the skips in a row.</para>
     ///
     /// <para>Why that is enough for this statement: a plain DuckDB <c>CHECKPOINT</c> takes the engine's exclusive checkpoint lock, which only
-    /// a transaction that updates rows, changes the catalog or uses a sequence holds (the writers this level excludes). A read transaction
+    /// a transaction that updates rows, changes the catalog or uses a sequence holds (the write-lock writers this level excludes, and the
+    /// read-level ones above, which the retry covers). A read transaction
     /// holds neither that lock nor anything the checkpoint waits for except, per table, a scan of the table being written, and the engine
     /// runs a concurrent-type checkpoint when a reader started before the last commit. Appends from a reader-level holder are the same
     /// case the engine's own automatic checkpoint handles on commit. The "Reached the end of the file" read failure that put the write
