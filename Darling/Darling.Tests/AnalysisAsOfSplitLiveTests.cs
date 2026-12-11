@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -276,6 +277,44 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", connection))
         Assert.NotNull(read.Fact);
         Assert.Equal(1, read.Fact!.Metadata["offender_count"]);
         Assert.Contains(read.Pass.CollectionFailures, f => f.Message.Contains("stored after the window's end", StringComparison.Ordinal));
+
+        /* The caveat is a family that answered, so no surface reads it as an unread family: the sentence carries its message and not
+           "could not be read", and the payload counts no failed family and keeps the entry. */
+        var sentence = CollectionCaveats.Describe(read.Pass.CollectionFailures, 16);
+        Assert.NotNull(sentence);
+        Assert.Contains("stored after the window's end", sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("could not be read", sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("nothing from those families was scored", sentence, StringComparison.Ordinal);
+        var block = JsonSerializer.SerializeToNode(CollectionCaveats.ToPayload(read.Pass.CollectionFailures, 16))!.AsObject();
+        Assert.Equal(0, block["families_failed"]!.GetValue<int>());
+        Assert.Contains(block["entries"]!.AsArray(), e => e!["message"]!.GetValue<string>().Contains("stored after the window's end", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ThePlanRegressionCaveat_OfAnAnchoredDailyRead_CountsOnlyTheRowsTheLiveHalfCarries()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await SeedAsync(ct);
+        var end = rig.End;
+
+        /* A row stored after the end for an interval of ten days before it: the built days answer for that day, and the live half reads from
+           the live floor, so the row is not one the read counts from a snapshot stored after the end. */
+        await rig.WriteAsync("Regular", 3, 31, end.AddDays(-10), end.AddDays(-10).AddMinutes(30), 100, 5000, end.AddMinutes(30), ct);
+        await rig.WriteAsync("Regular", 2, 21, end.AddDays(-16), end.AddDays(-16).AddMinutes(30), 100, 2000, end.AddDays(-16).AddMinutes(40), ct);
+        for (var d = -PgFactCollector.PlanRegressionWindowDays; d <= -3; d++)
+        {
+            await PlanRegressionDaily.BuildDayAsync(rig.Connection, ServerId, DateOnly.FromDateTime(end.Date.AddDays(d)), DateTime.UtcNow, ct);
+        }
+
+        await rig.ExecAsync("DELETE FROM collect.query_store_stats WHERE server_id = $1 AND collection_time <= $2", ct,
+            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = ServerId },
+            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = end });
+        await SetCoverageAsync(rig, end.AddDays(-40), ct);
+
+        var read = await ReadAsync(rig, end);
+        Assert.True(read.Pass.PlanRegressionReadsIntervalTable);
+        Assert.NotNull(read.Pass.PlanRegressionWindowStart);
+        Assert.DoesNotContain(read.Pass.CollectionFailures, f => f.Message.Contains("stored after the window's end", StringComparison.Ordinal));
     }
 
     [Fact]
