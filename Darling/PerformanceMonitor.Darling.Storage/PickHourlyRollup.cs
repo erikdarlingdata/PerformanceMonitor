@@ -58,13 +58,16 @@ public static class PickHourlyRollup
     public const string RefreshStartOffset = "1 day";
 
     /// <summary>
-    /// The text pick's key over a group of rows, as an aggregate. The sample lookup builds the same expression from raw rows for the hours the rollup does
+    /// The text pick's key over a group of rows, as an aggregate. The key is a byte-ordered string, so <c>MAX</c> compares it <c>COLLATE "C"</c> (#11213): in the
+    /// database's default collation an ICU collation with numeric ordering (<c>-u-kn</c>) reads each run of digits as a number, and the key's leading digit run
+    /// changes length with the digest's first hex character, so such a store would pick the wrong row.
+    /// The sample lookup builds the same expression from raw rows for the hours the rollup does
     /// not hold, so a rollup bucket and a raw edge compare under one order.
     /// </summary>
-    public const string TextPickKeySql = @"MAX(CASE WHEN ((query_text IS NOT NULL AND query_text <> '') OR query_text_digest IS NOT NULL) THEN lpad((COALESCE(delta_execution_count, -9223372036854775807)::numeric + 9223372036854775808)::text, 20, '0') || lpad(CAST(EXTRACT(EPOCH FROM collection_time) * 1000000 AS bigint)::text, 17, '0') || lpad((COALESCE(CAST(EXTRACT(EPOCH FROM creation_time) * 1000000 AS bigint), -1) + 1)::text, 17, '0') || CASE WHEN query_text IS NOT NULL THEN '1' ELSE '0' END || translate(COALESCE(encode(query_text_digest, 'hex'), ''), '0123456789abcdef', 'fedcba9876543210') END)";
+    public const string TextPickKeySql = @"MAX((CASE WHEN ((query_text IS NOT NULL AND query_text <> '') OR query_text_digest IS NOT NULL) THEN lpad((COALESCE(delta_execution_count, -9223372036854775807)::numeric + 9223372036854775808)::text, 20, '0') || lpad(CAST(EXTRACT(EPOCH FROM collection_time) * 1000000 AS bigint)::text, 17, '0') || lpad((COALESCE(CAST(EXTRACT(EPOCH FROM creation_time) * 1000000 AS bigint), -1) + 1)::text, 17, '0') || CASE WHEN query_text IS NOT NULL THEN '1' ELSE '0' END || translate(COALESCE(encode(query_text_digest, 'hex'), ''), '0123456789abcdef', 'fedcba9876543210') END) COLLATE ""C"")";
 
     /// <summary>The plan pick's key over a group of rows, as an aggregate (see <see cref="TextPickKeySql"/>).</summary>
-    public const string PlanPickKeySql = @"MAX(CASE WHEN ((query_plan_xml IS NOT NULL AND query_plan_xml <> '') OR query_plan_digest IS NOT NULL) THEN lpad((COALESCE(delta_execution_count, -9223372036854775807)::numeric + 9223372036854775808)::text, 20, '0') || lpad(CAST(EXTRACT(EPOCH FROM collection_time) * 1000000 AS bigint)::text, 17, '0') || CASE WHEN query_plan_xml IS NOT NULL THEN '1' ELSE '0' END || COALESCE(encode(query_plan_digest, 'hex'), '') END)";
+    public const string PlanPickKeySql = @"MAX((CASE WHEN ((query_plan_xml IS NOT NULL AND query_plan_xml <> '') OR query_plan_digest IS NOT NULL) THEN lpad((COALESCE(delta_execution_count, -9223372036854775807)::numeric + 9223372036854775808)::text, 20, '0') || lpad(CAST(EXTRACT(EPOCH FROM collection_time) * 1000000 AS bigint)::text, 17, '0') || CASE WHEN query_plan_xml IS NOT NULL THEN '1' ELSE '0' END || COALESCE(encode(query_plan_digest, 'hex'), '') END) COLLATE ""C"")";
 
     /// <summary>The aggregate's CREATE, materialized only and <c>WITH NO DATA</c>: the refresh policy from the ensure sweep fills it.</summary>
     public static readonly string CreateSql = $@"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.{View}

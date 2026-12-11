@@ -635,6 +635,11 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.
     ///
     /// <para>The digests are <c>bytea</c> (SHA-256, 32 bytes), written into the key as <c>encode(.., 'hex')</c>, which is lowercase and 64 characters wide, so the key
     /// needs no padding. The text key mirrors each hex digit so that the largest key is the smallest digest.</para>
+    ///
+    /// <para><b>The decode names one row (#11213).</b> An inline pick is found by every field the key holds: the collection time, the execution count, the text's plan
+    /// creation time, the raw statement's eligibility test (text that is not empty, or a digest) and the digest. A row at the same instant with another count is not the
+    /// pick, and neither is an empty inline row without a digest. Every <c>MAX</c> over a key is <c>COLLATE "C"</c>, because the key is a byte-ordered string
+    /// (see <see cref="PickHourlyRollup.TextPickKeySql"/>).</para>
     /// </summary>
     public static readonly string HighImpactSampleLookupSqlForPickRollup = $@"
 WITH h AS
@@ -666,7 +671,7 @@ hours AS
 ),
 picks AS
 (
-    SELECT u.query_hash, MAX(u.text_pick) AS text_pick, MAX(u.plan_pick) AS plan_pick
+    SELECT u.query_hash, MAX(u.text_pick COLLATE ""C"") AS text_pick, MAX(u.plan_pick COLLATE ""C"") AS plan_pick
     FROM (SELECT query_hash, text_pick, plan_pick FROM edges UNION ALL SELECT query_hash, text_pick, plan_pick FROM hours) AS u
     GROUP BY u.query_hash
 ),
@@ -677,9 +682,12 @@ dec AS
     SELECT h.query_hash, h.last_hour, h.position,
            pk.text_pick IS NOT NULL AS has_text, pk.plan_pick IS NOT NULL AS has_plan,
            substr(pk.text_pick, 55, 1) = '1' AS text_inline,
+           CAST(substr(pk.text_pick, 1, 20) AS numeric) AS text_count,
+           CAST(substr(pk.text_pick, 38, 17) AS bigint) AS text_created,
            decode(NULLIF(translate(substr(pk.text_pick, 56), 'fedcba9876543210', '0123456789abcdef'), ''), 'hex') AS text_digest,
            TIMESTAMP '1970-01-01' + CAST(substr(pk.text_pick, 21, 17) AS bigint) * INTERVAL '1 microsecond' AS text_time,
            substr(pk.plan_pick, 38, 1) = '1' AS plan_inline,
+           CAST(substr(pk.plan_pick, 1, 20) AS numeric) AS plan_count,
            decode(NULLIF(substr(pk.plan_pick, 39), ''), 'hex') AS plan_digest,
            TIMESTAMP '1970-01-01' + CAST(substr(pk.plan_pick, 21, 17) AS bigint) * INTERVAL '1 microsecond' AS plan_time
     FROM h
@@ -698,7 +706,12 @@ LEFT JOIN LATERAL (
     AND   qs.server_id = $1
     AND   qs.query_hash = d.query_hash
     AND   qs.collection_time = d.text_time
+    -- The row the key names, not any inline row of the instant (#11213): the key's execution count and plan creation time (each in the key's own
+    -- encoding), the raw statement's eligibility test, an inline text and the digest. Rows equal on all of those tie on the text, as the raw statement's last key.
+    AND   COALESCE(qs.delta_execution_count, -9223372036854775807)::numeric + 9223372036854775808 = d.text_count
+    AND   COALESCE(CAST(EXTRACT(EPOCH FROM qs.creation_time) * 1000000 AS bigint), -1) + 1 = d.text_created
     AND   qs.query_text IS NOT NULL
+    AND   ((qs.query_text IS NOT NULL AND qs.query_text != '') OR qs.query_text_digest IS NOT NULL)
     AND   qs.query_text_digest IS NOT DISTINCT FROM d.text_digest
     ORDER BY qs.query_text
     LIMIT 1) AS tx ON true
@@ -720,8 +733,10 @@ LEFT JOIN LATERAL (
     AND   qs.server_id = $1
     AND   qs.query_hash = d.query_hash
     AND   qs.collection_time = d.plan_time
-    AND   qs.query_plan_digest IS NOT DISTINCT FROM d.plan_digest
+    AND   COALESCE(qs.delta_execution_count, -9223372036854775807)::numeric + 9223372036854775808 = d.plan_count
     AND   qs.query_plan_xml IS NOT NULL
+    AND   ((qs.query_plan_xml IS NOT NULL AND qs.query_plan_xml != '') OR qs.query_plan_digest IS NOT NULL)
+    AND   qs.query_plan_digest IS NOT DISTINCT FROM d.plan_digest
     ORDER BY qs.query_plan_xml
     LIMIT 1) AS px ON true
 LEFT JOIN LATERAL (
