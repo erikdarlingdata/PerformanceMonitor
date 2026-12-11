@@ -144,7 +144,6 @@ public static class AgentAlertStatus
     /// </summary>
     public static AgentAlertInstanceStatus Evaluate(IReadOnlyList<AgentAlertFact> alerts, bool severeErrorCoverage)
     {
-        severeErrorCoverage = false; // REVERT PROOF
         ArgumentNullException.ThrowIfNull(alerts);
         var gaps = new List<AgentAlertGap>();
 
