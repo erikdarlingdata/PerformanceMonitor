@@ -75,10 +75,11 @@ with tempfile.TemporaryDirectory() as root:
     write(root, "Darling/Darling.Tests/NamesOnlyTests.cs", test_class("NamesOnlyTests", "Retention.BrandNewPurgeHelper();"))
     write(root, "Darling/Darling.Tests/GuardCoverTests.cs", test_class("GuardCoverTests", attr='[Trait("Stage", "Guard")]\n'))
     write(root, "Darling/Darling.Tests/EditedTests.cs", test_class("EditedTests"))
-    # "tree" classes (#11389): one enumerates the folder that holds the changed files, one a folder that holds none, one the repo root
+    # "tree" classes (#11389): one enumerates the folder that holds the changed files, one a folder that holds none, one a top-level folder, one the repo root
     walk = 'foreach (var f in Directory.EnumerateFiles({dir}, "*.cs", SearchOption.AllDirectories)) { }'
     write(root, "Darling/Darling.Tests/FolderTreeTests.cs", test_class("FolderTreeTests", 'var dir = Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Storage"); ' + walk.replace("{dir}", "dir")))
     write(root, "Darling/Darling.Tests/ElsewhereTreeTests.cs", test_class("ElsewhereTreeTests", walk.replace("{dir}", 'Path.Combine(RepoRoot(), "Lite", "Controls")')))
+    write(root, "Darling/Darling.Tests/TopFolderTreeTests.cs", test_class("TopFolderTreeTests", walk.replace("{dir}", 'Path.Combine(RepoRoot(), "Darling")')))
     write(root, "Darling/Darling.Tests/RootTreeTests.cs", test_class("RootTreeTests", walk.replace("{dir}", "RepoRoot()")))
     write(root, "Darling/Darling.Tests/ExactNameTests.cs", test_class("ExactNameTests"))
     git("add", "-A")
@@ -106,10 +107,11 @@ with tempfile.TemporaryDirectory() as root:
             "FolderTreeTests": {"own": [], "files": [], "seconds": 1.0},
             "ElsewhereTreeTests": {"own": [], "files": [], "seconds": 1.0},
             "RootTreeTests": {"own": [], "files": [], "seconds": 1.0},
+            "TopFolderTreeTests": {"own": [], "files": [], "seconds": 1.0},
             "ExactNameTests": {"own": [], "files": [], "seconds": 1.0},
         }, "lite": {}},
         "text_patterns": {"StorageReadTests": [f"{STORAGE}/**"], "FolderTreeTests": "tree", "ElsewhereTreeTests": "tree",
-                          "RootTreeTests": "tree", "ExactNameTests": [f"{STORAGE}/Retention.cs"]},
+                          "RootTreeTests": "tree", "TopFolderTreeTests": "tree", "ExactNameTests": [f"{STORAGE}/Retention.cs"]},
     }
     map_path = os.path.join(root, "test-map.json")
     with open(map_path, "w", encoding="utf-8") as fh:

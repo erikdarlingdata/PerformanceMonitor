@@ -3375,7 +3375,8 @@ def tree_class_folders(test_map: dict, root: str, index: list) -> "dict[tuple[st
             text = read_source(os.path.join(root, *rel.split("/")), "replace")
         except OSError:
             continue
-        folders = tree_read_folders(text, _RC_ROOT_LITE if suite == "lite" else _RC_ROOT_DARLING)
+        # a top-level folder (Darling, Lite) is nearly the repo root: any change under it could be the class's change, as for a root walk
+        folders = [f for f in tree_read_folders(text, _RC_ROOT_LITE if suite == "lite" else _RC_ROOT_DARLING) or () if "/" in f]
         if folders:
             out.update({(suite, c): folders for c in trees})
     return out
