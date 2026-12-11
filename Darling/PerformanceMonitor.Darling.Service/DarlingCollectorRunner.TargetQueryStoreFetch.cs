@@ -714,7 +714,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
             _planFetchOwedSince[carryKey] = since;
         }
 
-        var summary = persistentPlans.Summarize(now, debt);
+        var summary = persistentPlans.Summarize(now);
         var oldest = since.Count > 0 ? since.Values.Min() : (DateTime?)null;
         if (summary.OldestFirstSeen is { } persistentOldest && (oldest is null || persistentOldest < oldest))
         {
