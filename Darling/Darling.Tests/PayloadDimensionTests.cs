@@ -1516,21 +1516,26 @@ public sealed class PayloadDimensionTests
         var constants = typeof(TimescaleSupport)
             .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
             .Where(f => f.IsLiteral && f.FieldType == typeof(string) && f.Name.EndsWith("RetentionInterval", StringComparison.Ordinal))
-            .ToDictionary(f => (string)f.GetRawConstantValue()!, f => f.Name, StringComparer.Ordinal);
+            .GroupBy(f => (string)f.GetRawConstantValue()!, f => f.Name, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
 
         foreach (var horizon in TimescaleSupport.RetentionPolicies.Select(p => p.DropAfter).Distinct(StringComparer.Ordinal))
         {
-            Assert.True(constants.TryGetValue(horizon, out var constantName),
+            Assert.True(constants.TryGetValue(horizon, out var constantNames),
                 $"a retention policy uses the horizon \"{horizon}\", which no *RetentionInterval constant holds — " +
                 "the summary line cannot interpolate a number that has no name.");
 
-            Assert.True(arguments.Contains(constantName!, StringComparison.Ordinal),
-                $"the summary line never mentions {constantName} (\"{horizon}\"), so it describes a retention " +
-                "posture the store does not have. An operator cross-checking timescaledb_information.jobs finds " +
-                "the counterexample and has to work out whether it is a bug (#1958).");
+            /* Two rollups can share one horizon (the grant and pick hourlies keep 3 days, #11213), so every constant that holds it has to be named: the line describes each. */
+            foreach (var constantName in constantNames!)
+            {
+                Assert.True(arguments.Contains(constantName, StringComparison.Ordinal),
+                    $"the summary line never mentions {constantName} (\"{horizon}\"), so it describes a retention " +
+                    "posture the store does not have. An operator cross-checking timescaledb_information.jobs finds " +
+                    "the counterexample and has to work out whether it is a bug (#1958).");
+            }
 
             Assert.False(format.Contains(horizon, StringComparison.Ordinal),
-                $"the summary line writes \"{horizon}\" out as a literal instead of interpolating {constantName}. " +
+                $"the summary line writes \"{horizon}\" out as a literal instead of interpolating {string.Join(", ", constantNames)}. " +
                 "This line class has already drifted once that way (#1942) — a horizon changes in one place and " +
                 "the sentence describing it keeps the old number, which is worse than saying nothing.");
         }
