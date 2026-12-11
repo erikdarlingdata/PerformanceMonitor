@@ -23,7 +23,7 @@ namespace PerformanceMonitorLite.Tests;
 /// #11246: an on-demand <c>analyze_server</c> pass ran its 31 fact collectors and its nine anomaly detectors one after another, so
 /// a first call over an archived store paid the sum of every cold read. With <see cref="AnalysisContext.FamilyParallelism"/> and
 /// <see cref="AnalysisContext.DetectorParallelism"/> above 1 (what the tool sets, as Darling's does) they run beside each other, and
-/// the pass must still return the serial pass's facts in the serial pass's order. These tests hold both: the reads overlap, and the
+/// the pass must still return the serial pass's facts. These tests hold both: the reads overlap, and the
 /// answer is the same.
 /// </summary>
 public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuckDbFixture>
@@ -60,9 +60,11 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
         DetectorParallelism = detectorParallelism
     };
 
-    /// <summary>Every fact in order: its source, key, value and each metadata entry by name.</summary>
+    /// <summary>Every fact: its source, key, value and each metadata entry by name, sorted. A collector's own statement has no ORDER BY, so
+    /// two serial passes can already return one collector's rows in a different order, and the order is not what this compares.</summary>
     private static List<string> Describe(IEnumerable<Fact> facts) => [.. facts.Select(f => string.Create(CultureInfo.InvariantCulture,
-        $"{f.Source}|{f.Key}|{f.Value:R}|{f.ServerId}|{string.Join(",", f.Metadata.OrderBy(m => m.Key, StringComparer.Ordinal).Select(m => $"{m.Key}={m.Value:R}"))}"))];
+        $"{f.Source}|{f.Key}|{f.Value:R}|{f.ServerId}|{string.Join(",", f.Metadata.OrderBy(m => m.Key, StringComparer.Ordinal).Select(m => $"{m.Key}={m.Value:R}"))}"))
+        .Order(StringComparer.Ordinal)];
 
     /// <summary>A hook for a pass's start event: the first part to start waits for a second to start, and the answer says whether one did.
     /// A pass that runs its parts one after another never starts a second while the first waits, so the wait ends at its limit.</summary>
