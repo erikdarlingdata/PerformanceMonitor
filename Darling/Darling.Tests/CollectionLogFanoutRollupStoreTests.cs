@@ -334,8 +334,8 @@ public class CollectionLogFanoutRollupStoreTests
             .Select(f => System.IO.Path.GetFileNameWithoutExtension(f))
             .ToList();
 
-        /* 9 since #8784: object_inventory reuses the index and object stats enumeration. 10 since #8784 part 2: object_dependencies does too. */
-        Assert.Equal(10, enumerating.Count);
+        /* 9 since #8784: object_inventory reuses the index and object stats enumeration. 10 since #8784 part 2: object_dependencies does too. 11 since #1119: ssrs_execution_log enumerates the report server catalogs. */
+        Assert.Equal(11, enumerating.Count);
 
         foreach (var typeName in enumerating)
         {

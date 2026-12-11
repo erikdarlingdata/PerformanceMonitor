@@ -48,6 +48,11 @@ public static class DarlingThresholdKeys
     public const string LogBackupOverdueMinutes = "log_backup_overdue.threshold_minutes";
     public const string CheckDbOverdueHours = "checkdb_overdue.threshold_hours";
 
+    /// <summary>The Report Failure alert's lookback (#1119): a report server failure that ended longer ago than this many minutes when it was collected
+    /// is not announced (default 60). Darling's own, so no engine key. A per-server override replaces the global value; the report server catalog is not
+    /// a database the override can name, so it is server scope only. The shortest window is its off end, as for the Failed Job look-back.</summary>
+    public const string ReportFailureLookbackMinutes = "report_failure.lookback_minutes";
+
     private static readonly Entry[] All =
     [
         new("cpu.threshold_percent", AlertThresholdKey.CpuThresholdPercent, AlertThresholdScope.Server, 1, 100, "cpu_threshold_percent", 100),
@@ -84,6 +89,7 @@ public static class DarlingThresholdKeys
         new(BackupOverdueHours, null, AlertThresholdScope.ServerAndDatabase, 1, 1440, "backup_overdue_threshold_hours", null),
         new(LogBackupOverdueMinutes, null, AlertThresholdScope.ServerAndDatabase, 1, 86400, "log_backup_overdue_threshold_minutes", null),
         new(CheckDbOverdueHours, null, AlertThresholdScope.ServerAndDatabase, 1, 8760, "checkdb_overdue_threshold_hours", null),
+        new(ReportFailureLookbackMinutes, null, AlertThresholdScope.Server, ReportFailureLookback.MinMinutes, ReportFailureLookback.MaxMinutes, "report_failure_lookback_minutes", ReportFailureLookback.MinMinutes),
     ];
 
     private static readonly Dictionary<string, Entry> ByWire = BuildByWire();

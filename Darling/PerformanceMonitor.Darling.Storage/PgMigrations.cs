@@ -4295,6 +4295,10 @@ END $$;";
         /* V357 (#11213): collect.query_stats_pick_hourly, a continuous aggregate over query_stats (each hash's best text pick and best plan pick per server and hour, as sortable strings), created
            WITH NO DATA where query_stats is a hypertable and nothing elsewhere. The ensure sweep adds its refresh policy and retention. An older build never reads it, so no rollback line. */
         new Migration(PickHourlyRollup.Version, "pick-hourly-rollup", PickHourlyRollup.MigrationSql),
+        /* V358 (#1119): collect.ssrs_execution_log, the report server executions, a new plain table, and config.config_alert_settings.report_failure_enabled
+           (NOT NULL DEFAULT FALSE) and report_failure_lookback_minutes (NOT NULL DEFAULT 60), the Report Failure alert's settings. An older build never names
+           any of them, so no rollback line. */
+        new Migration(SsrsExecutionLogTable.Version, "ssrs-execution-log", SsrsExecutionLogTable.MigrationSql),
     };
 
     /// <summary>

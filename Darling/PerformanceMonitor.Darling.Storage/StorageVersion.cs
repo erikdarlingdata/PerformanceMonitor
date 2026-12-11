@@ -16,5 +16,5 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class StorageVersion
 {
-    public const int SchemaVersion = PickHourlyRollup.Version;
+    public const int SchemaVersion = SsrsExecutionLogTable.Version;
 }

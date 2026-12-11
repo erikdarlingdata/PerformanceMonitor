@@ -488,6 +488,7 @@ public sealed class DarlingMcpThresholdOverrideTools
         "wait_pileup.warning_requests" => WaitPileupEvaluator.ClampBars(read(wire), read("wait_pileup.critical_requests")).Warning,
         "wait_pileup.critical_requests" => WaitPileupEvaluator.ClampBars(read("wait_pileup.warning_requests"), read(wire)).Critical,
         "wait_pileup.window_minutes" => WaitPileupEvaluator.ClampWindow(read(wire)),
+        DarlingThresholdKeys.ReportFailureLookbackMinutes => ReportFailureAlert.ClampLookback(read(wire)),
         _ => read(wire),
     };
 
@@ -527,6 +528,7 @@ public sealed class DarlingMcpThresholdOverrideTools
         DarlingThresholdKeys.LogBackupOverdueMinutes => s.LogBackupOverdueThresholdMinutes,
         DarlingThresholdKeys.CheckDbOverdueHours => s.CheckDbOverdueThresholdHours,
         DarlingThresholdKeys.IdentityCapacityCritical => s.IdentityCapacityCriticalPercent,
+        DarlingThresholdKeys.ReportFailureLookbackMinutes => s.ReportFailureLookbackMinutes,
         _ => throw new ArgumentOutOfRangeException(nameof(wire), wire, "Not a tunable threshold."),
     };
 }

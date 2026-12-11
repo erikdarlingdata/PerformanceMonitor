@@ -401,8 +401,8 @@ public sealed class CollectorDatabaseScopeRungTests
             }
         }
 
-        /* The census count IS the get_collection_health description's census: ten enumerate (object_inventory
-           joined with #8784, object_dependencies with #8784 part 2). An eleventh name appearing here is the signal to extend that
+        /* The census count IS the get_collection_health description's census: eleven enumerate (object_inventory
+           joined with #8784, object_dependencies with #8784 part 2, ssrs_execution_log with #1119). A twelfth name appearing here is the signal to extend that
            description, not loosen this pin. */
         Assert.Equal(
             new[]
@@ -417,6 +417,7 @@ public sealed class CollectorDatabaseScopeRungTests
                 nameof(QueryStoreForcedPlansCollector),
                 nameof(QueryStoreHealthCollector),
                 nameof(QueryStoreHintsCollector),
+                nameof(SsrsExecutionLogCollector),
             },
             enumerators.OrderBy(n => n, StringComparer.Ordinal).ToArray());
 

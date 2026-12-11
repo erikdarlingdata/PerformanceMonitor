@@ -215,6 +215,23 @@ PerformanceMonitor.Darling.Service.exe --grant-script <server-name> --column-sta
 
 The service's connection test (`test_connect`) checks the grant only when `column_stats` is enabled for that server with an explicit database list, and only on SQL Server targets. It then names each listed database where the login has no `SELECT`, with the statements that add it. The CLI's `--test-connection` does not check it, because it reads no collector settings, and neither does the Viewer's Add Server dialog, which has none yet.
 
+### Report server execution log (optional)
+
+Darling only. Applies to SQL Server targets that host a Reporting Services or Power BI Report Server catalog database. Optional, for the `ssrs_execution_log` collector, which is off by default. The collector reads the view `dbo.ExecutionLog3` in each catalog database. With no database list for the collector it looks at the online databases whose name starts with `ReportServer` (not the `...TempDB` ones); with a list it looks only at the listed ones.
+
+The view reads the catalog's own tables through ownership chaining, so `SELECT` on the view is enough. In each catalog database:
+
+```sql
+USE [YourReportServerDatabase];
+IF DATABASE_PRINCIPAL_ID(N'YourLogin') IS NULL
+    CREATE USER [YourLogin] FOR LOGIN [YourLogin];
+GRANT SELECT ON dbo.ExecutionLog3 TO [YourLogin];
+```
+
+Without a user in the catalog database, the collection run notes that the login has no user there. With a user but without the grant, the run records a permissions failure (error 229). A database without the view is skipped.
+
+The view holds the report path, the user name and, for a failed execution, the report's parameters. Darling stores `parameters` and `additional_info` only for executions whose status is not `rsSuccess`, and judges each `name=value` pair of the parameters with the same filter that withholds sensitive statement text: a pair it names keeps its name and its value becomes `(withheld)`. The same filter judges `additional_info` (the execution's `AdditionalInfo` XML, which can carry a data source's connection details) whole: a document it names is stored as `(withheld)`.
+
 ### Error log read (CHECKDB)
 
 The CHECKDB part of the protection collector reads the SQL Server error log with `sp_readerrorlog` and `sp_enumerrorlogs`. Both run under `VIEW SERVER STATE`, which the grants above already include, so there is no new grant. A login without `VIEW SERVER STATE` cannot run the protection collector's main query at all. On SQL Server 2022, a login that has only `VIEW SERVER PERFORMANCE STATE` reads the backups but gets the error log read refused (error 27219). The database protection row then shows a `precondition` that names `VIEW SERVER STATE`. See [CHECKDB Overdue and Availability Groups](darling/alerts-and-notifications.md#checkdb-overdue-and-availability-groups).

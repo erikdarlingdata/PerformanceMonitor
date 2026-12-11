@@ -215,6 +215,9 @@ namespace PerformanceMonitor.Common
             /* #10153: Wait Pile-up carries the fewest active requests the worst wait type held in any collection of the window, and the bar it crossed. */
             "Wait Pile-up" => $"{value:F0} requests",
 
+            /* #1119: Report Failure carries the failed report executions the message counts. It has no numeric threshold. */
+            "Report Failure" => $"{value:F0} failures",
+
             /* #5640: Client Timeouts carries the attentions (client cancels and timeouts) per minute over the covered span, and the
                bar it crossed. This leaf assembly cannot see the constant (AlertFamily.ClientTimeoutsMetric), so the name is a
                literal here and a test pins it. */

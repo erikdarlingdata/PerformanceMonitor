@@ -182,6 +182,9 @@ public sealed class McpAlertSettingsKeyTests
     /// <summary>#6875: the Identity Capacity alert is Darling-only (the collector behind it has no Lite twin), so Lite reports no such group.</summary>
     private const string IdentityCapacityGroup = "identity_capacity";
 
+    /// <summary>#1119: the Report Failure alert is Darling-only (the report server execution log has no Lite twin), so Lite reports no such group.</summary>
+    private const string ReportFailureGroup = "report_failure";
+
     /// <summary>#7041: the Daily Health Report is Darling-only (Lite has no report scheduler or report builder), so Lite reports no such group.</summary>
     private const string DailyReportGroup = "daily_report";
 
@@ -353,7 +356,7 @@ public sealed class McpAlertSettingsKeyTests
         foreach (var (group, darlingKeys) in darling)
         {
             if (group == SelfAlertsGroup || group == HealthBandsGroup || group == FleetSweepGroup || group == AgentAlertGapsGroup
-                || DatabaseProtectionGroups.Contains(group, StringComparer.Ordinal) || group == IdentityCapacityGroup || group == DailyReportGroup) continue;
+                || DatabaseProtectionGroups.Contains(group, StringComparer.Ordinal) || group == IdentityCapacityGroup || group == ReportFailureGroup || group == DailyReportGroup) continue;
 
             if (!root.TryGetProperty(group, out var element))
             {

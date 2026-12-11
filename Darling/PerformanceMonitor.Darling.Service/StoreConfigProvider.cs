@@ -1698,11 +1698,12 @@ INSERT INTO config_alert_settings (
     self_store_growth_enabled, self_store_growth_floor_gb, self_store_growth_object_floor_gb,
     severe_error_enabled,
     wait_pileup_enabled, wait_pileup_warning_requests, wait_pileup_critical_requests, wait_pileup_window_minutes,
-    long_running_job_max_minutes)
+    long_running_job_max_minutes,
+    report_failure_enabled, report_failure_lookback_minutes)
 VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
         $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42,
         $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63,
-        $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76, $77, $78, $79, $80, $81, $82, $83, $84, $85, $86, $87, $88, $89, $90, $91, $92, $93, $94, $95, $96, $97, $98, $99, $100, $101, $102, $103, $104, $105, $106, $107, $108, $109, $110, $111, $112, $113)
+        $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76, $77, $78, $79, $80, $81, $82, $83, $84, $85, $86, $87, $88, $89, $90, $91, $92, $93, $94, $95, $96, $97, $98, $99, $100, $101, $102, $103, $104, $105, $106, $107, $108, $109, $110, $111, $112, $113, $114, $115)
 ON CONFLICT (id) DO NOTHING", connection) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds };
         command.Parameters.AddWithValue(a.Enabled);
         command.Parameters.AddWithValue(a.CpuEnabled);
@@ -1867,6 +1868,9 @@ ON CONFLICT (id) DO NOTHING", connection) { CommandTimeout = ServiceCommandDeadl
         command.Parameters.AddWithValue(a.WaitPileupCriticalRequests);
         command.Parameters.AddWithValue(a.WaitPileupWindowMinutes);
         command.Parameters.AddWithValue(a.LongRunningJobMaxMinutes);
+        /* #1119 (V358), bound last in the order the columns were appended. The switch seeds FALSE (darling.json's default): the alert ships off. */
+        command.Parameters.AddWithValue(a.ReportFailureEnabled);
+        command.Parameters.AddWithValue(a.ReportFailureLookbackMinutes);
         await command.ExecuteNonQueryAsync(ct);
     }
 
@@ -2564,7 +2568,8 @@ SELECT enabled, cpu_enabled, cpu_threshold_percent, cpu_mode, blocking_enabled, 
        self_store_growth_enabled, self_store_growth_floor_gb, self_store_growth_object_floor_gb,
        severe_error_enabled,
        wait_pileup_enabled, wait_pileup_warning_requests, wait_pileup_critical_requests, wait_pileup_window_minutes,
-       long_running_job_max_minutes
+       long_running_job_max_minutes,
+       report_failure_enabled, report_failure_lookback_minutes
 FROM config_alert_settings WHERE id = 1", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoopSeconds };
         using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))
@@ -2771,6 +2776,9 @@ FROM config_alert_settings WHERE id = 1", connection) { CommandTimeout = Service
             WaitPileupCriticalRequests = reader.GetInt32(110),
             WaitPileupWindowMinutes = reader.GetInt32(111),
             LongRunningJobMaxMinutes = reader.GetInt32(112),
+            /* #1119 (V358): the Report Failure switch and its lookback at 113-114. */
+            ReportFailureEnabled = reader.GetBoolean(113),
+            ReportFailureLookbackMinutes = reader.GetInt32(114),
         };
         var analysis = new AnalysisConfig
         {

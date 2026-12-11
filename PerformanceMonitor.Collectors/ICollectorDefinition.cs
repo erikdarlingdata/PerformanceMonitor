@@ -139,14 +139,16 @@ public interface ICollectorDefinition<TRow> : ICollectorSchemaInfo
 
     /// <summary>
     /// Table column that scopes <see cref="WatermarkColumn"/> per database when the collector
-    /// <see cref="RunsPerDatabase"/> (Azure SQL DB). Non-null means each per-database run gets its
-    /// own watermark (<c>MAX(WatermarkColumn) WHERE PerDatabaseWatermarkColumn = db</c>) and the
-    /// host rebuilds the query per database — one busy database's newer event can then never
-    /// watermark past another database's older event still sitting in its ring buffer (the XE
-    /// collectors' per-database sessions dispatch independently). Null (the common case) keeps the
-    /// single server-wide watermark and the build-once-per-cycle query. Ignored when
-    /// <see cref="RunsPerDatabase"/> is false for the target — the server-wide watermark is already
-    /// exact there.
+    /// <see cref="RunsPerDatabase"/> (Azure SQL DB) or enumerates (<see cref="BuildEnumerationQuery"/>).
+    /// Non-null means each per-database run or item gets its own watermark
+    /// (<c>MAX(WatermarkColumn) WHERE PerDatabaseWatermarkColumn = db</c>) and the host rebuilds the
+    /// query per database — one busy database's newer event can then never watermark past another
+    /// database's older event still sitting in its ring buffer (the XE collectors' per-database
+    /// sessions dispatch independently), and one database's read cannot move another's watermark
+    /// (query_store, ssrs_execution_log). Only query_store's per-item value is clamped to the catch-up
+    /// horizon. Null (the common case) keeps the single server-wide watermark and the
+    /// build-once-per-cycle query. Ignored when the collector neither runs per database nor
+    /// enumerates on the target: the server-wide watermark is already exact there.
     /// </summary>
     string? PerDatabaseWatermarkColumn { get; }
 
