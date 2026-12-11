@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
@@ -134,57 +135,119 @@ CROSS JOIN generate_series(0, $5::BIGINT - 1) AS h(k)";
     }
 
     /// <summary>
-    /// #11264: the post-collection CHECKPOINT holds the write lock (<c>RemoteCollectorService.RunPostCollectionCheckpointAsync</c>). Prints how long it
-    /// holds it on this store after a cycle's worth of new rows, and how long a Running Jobs first load that starts inside the hold takes.
+    /// #11264: the post-collection CHECKPOINT used to hold the write lock for the whole statement, so every read that started inside it waited it
+    /// out. Times the OLD lock (the write lock around the same statement, written inline here) and the NEW one (the product's
+    /// <c>RunPostCollectionCheckpointAsync</c>, which takes the checkpoint lock) in alternating rounds on one store, each after one 5-minute step of
+    /// new rows. Two reads start the moment the lock is held: Running Jobs (a table the step did not write) and the Query Heatmap (the table it
+    /// did). Prints each round and the median and range of each mode, and asserts no time. With PM_TIMING_OUT set, the lines also go to that file.
     /// </summary>
     [Theory]
     [InlineData(250)]
     [InlineData(1000)]
-    public async Task PostCollectionCheckpoint_HoldTime_AndTheRunningJobsLoadBehindIt(int hashesPerStep)
+    public async Task PostCollectionCheckpoint_OldWriteLockAgainstNewCheckpointLock_HoldAndTheReadsStartedInsideIt(int hashesPerStep)
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness for #11264: set PM_TIMING_HARNESS=1 to run it.");
         var from = End.AddHours(-24);
         await SeedAsync(from, End, hashesPerStep);
         _seed.Flush();
         var service = new LocalDataService(_duckDb);
-
-        var solo = await TimeAsync(4, () => service.ReadRunningJobsAsync(ServerId));
-        var lines = new List<string>();
-        for (var round = 0; round < 3; round++)
+        var collector = new RemoteCollectorService(_duckDb, new ServerManager(_tempDir), new ScheduleManager(_tempDir));
+        long rows;
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
         {
-            if (round > 0)
+            await connection.OpenAsync();
+            using var count = connection.CreateCommand();
+            count.CommandText = "SELECT COUNT(*) FROM query_stats";
+            rows = Convert.ToInt64(await count.ExecuteScalarAsync());
+        }
+
+        /* The first checkpoint after the seed writes the whole seed, so it is not a round. */
+        Assert.True(await collector.RunPostCollectionCheckpointAsync(TimeSpan.FromSeconds(60), CancellationToken.None));
+        var soloJobs = await TimeAsync(4, () => service.ReadRunningJobsAsync(ServerId));
+        var soloHeatmap = await TimeAsync(4, () => service.GetQueryHeatmapAsync(ServerId, HeatmapMetric.Duration, 24, from, End.AddHours(8), null));
+
+        var report = new List<string>
+        {
+            $"KEEP: query_stats rows {rows:N0} (hashes per 5-minute step {hashesPerStep}), reads with no CHECKPOINT: Running Jobs {Describe(soloJobs)}, Query Heatmap {Describe(soloHeatmap)}",
+        };
+        var holds = new Dictionary<string, List<double>> { ["old"] = [], ["new"] = [] };
+        var jobs = new Dictionary<string, List<double>> { ["old"] = [], ["new"] = [] };
+        var heat = new Dictionary<string, List<double>> { ["old"] = [], ["new"] = [] };
+        var jobsInside = new Dictionary<string, int> { ["old"] = 0, ["new"] = 0 };
+        var heatInside = new Dictionary<string, int> { ["old"] = 0, ["new"] = 0 };
+        const int RoundsPerMode = 4;
+        for (var round = 0; round < 2 * RoundsPerMode; round++)
+        {
+            var mode = round % 2 == 0 ? "old" : "new";
+            await SeedAsync(End.AddHours(1 + round), End.AddHours(1 + round).AddMinutes(5), hashesPerStep);
+            _seed.Flush();
+
+            var inside = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            long insideAt = 0, statementEnd = 0;
+            Task checkpoint;
+            if (mode == "old")
             {
-                await SeedAsync(End.AddHours(round), End.AddHours(round).AddMinutes(5), hashesPerStep);
-                _seed.Flush();
+                checkpoint = Task.Run(() =>
+                {
+                    using var writeLock = _duckDb.AcquireWriteLock(TimeSpan.FromSeconds(30));
+                    insideAt = Stopwatch.GetTimestamp();
+                    inside.SetResult();
+                    using var conn = _duckDb.CreateConnection();
+                    conn.Open();
+                    using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "CHECKPOINT";
+                    cmd.ExecuteNonQuery();
+                    statementEnd = Stopwatch.GetTimestamp();
+                });
+            }
+            else
+            {
+                collector.InsideCheckpointHoldForTests = () => { insideAt = Stopwatch.GetTimestamp(); inside.SetResult(); };
+                checkpoint = Task.Run(async () =>
+                {
+                    Assert.True(await collector.RunPostCollectionCheckpointAsync(TimeSpan.FromSeconds(60), CancellationToken.None));
+                    statementEnd = Stopwatch.GetTimestamp();
+                });
             }
 
-            var holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            double holdMs = 0;
-            var holder = Task.Run(() =>
-            {
-                using var writeLock = _duckDb.AcquireWriteLock();
-                var sw = Stopwatch.StartNew();
-                holding.SetResult();
-                using var conn = _duckDb.CreateConnection();
-                conn.Open();
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText = "CHECKPOINT";
-                cmd.ExecuteNonQuery();
-                holdMs = sw.Elapsed.TotalMilliseconds;
-            });
-            await holding.Task;
-            var waited = Stopwatch.StartNew();
-            await service.ReadRunningJobsAsync(ServerId);
-            var loadMs = waited.Elapsed.TotalMilliseconds;
-            await holder;
-            lines.Add($"{(round == 0 ? "first checkpoint, after the seed" : "checkpoint after one 5-minute step of new rows")}: write lock held {holdMs:F0} ms, Running Jobs read started inside the hold took {loadMs:F0} ms");
+            await inside.Task;
+            long jobsEnd = 0, heatEnd = 0;
+            var jobsRead = Task.Run(async () => { await service.ReadRunningJobsAsync(ServerId); jobsEnd = Stopwatch.GetTimestamp(); });
+            var heatRead = Task.Run(async () => { await service.GetQueryHeatmapAsync(ServerId, HeatmapMetric.Duration, 24, from, End.AddHours(8), null); heatEnd = Stopwatch.GetTimestamp(); });
+            await Task.WhenAll(jobsRead, heatRead, checkpoint);
+
+            var hold = Stopwatch.GetElapsedTime(insideAt, statementEnd).TotalMilliseconds;
+            var jobsMs = Stopwatch.GetElapsedTime(insideAt, jobsEnd).TotalMilliseconds;
+            var heatMs = Stopwatch.GetElapsedTime(insideAt, heatEnd).TotalMilliseconds;
+            holds[mode].Add(hold);
+            jobs[mode].Add(jobsMs);
+            heat[mode].Add(heatMs);
+            if (jobsEnd < statementEnd) jobsInside[mode]++;
+            if (heatEnd < statementEnd) heatInside[mode]++;
+            report.Add($"KEEP:   round {round + 1} {mode}: hold {hold:F0} ms, Running Jobs read done {jobsMs:F0} ms after the lock was taken, Query Heatmap read done {heatMs:F0} ms after it");
         }
 
-        _output.WriteLine($"hashes per 5-minute step: {hashesPerStep}, Running Jobs read with no writer: {Describe(solo)}");
-        foreach (var line in lines)
+        collector.InsideCheckpointHoldForTests = null;
+        foreach (var mode in new[] { "old", "new" })
         {
-            _output.WriteLine("  " + line);
+            report.Add($"KEEP: {mode} lock, {RoundsPerMode} rounds: hold {Spread(holds[mode])}, Running Jobs read finished {Spread(jobs[mode])} after the lock was taken ({jobsInside[mode]} of {RoundsPerMode} done before the hold ended), Query Heatmap read finished {Spread(heat[mode])} ({heatInside[mode]} of {RoundsPerMode} before the hold ended)");
         }
 
+        foreach (var line in report)
+        {
+            _output.WriteLine(line);
+        }
+
+        if (Environment.GetEnvironmentVariable("PM_TIMING_OUT") is { Length: > 0 } path)
+        {
+            File.AppendAllLines(path, report);
+        }
+    }
+
+    private static string Spread(IEnumerable<double> values)
+    {
+        var sorted = values.OrderBy(v => v).ToList();
+        return $"median {sorted[(sorted.Count - 1) / 2]:F0} (range {sorted[0]:F0} to {sorted[^1]:F0})";
     }
 }
