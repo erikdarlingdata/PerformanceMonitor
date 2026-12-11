@@ -635,7 +635,7 @@ ORDER BY s.database_name, s.plan_id, s.start_time;";
     internal async Task<bool> SeedPersistentPlansOnceAsync(
         NpgsqlConnection storeConnection, int serverId, DateTime collectionTime, CancellationToken cancellationToken)
     {
-        if (serverId != int.MinValue || !_persistentSeeded.TryAdd(serverId, 0))
+        if (!_persistentSeeded.TryAdd(serverId, 0))
         {
             return false;
         }

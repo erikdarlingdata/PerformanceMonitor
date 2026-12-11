@@ -213,7 +213,7 @@ internal sealed class QueryStorePersistentPlans
                         var qualifiedAt = entry.Intervals.Values
                             .Where(start => start >= floor)
                             .OrderBy(start => start)
-                            .First();
+                            .ElementAt(QueryStoreFetchSelection.PersistentMinIntervals - 1);
                         if (oldest is null || qualifiedAt < oldest)
                         {
                             oldest = qualifiedAt;
