@@ -52,7 +52,10 @@ public sealed class QueryStoreHistoryAsOfSplitLiveTests
         }
     }
 
-    private static async Task<Store> SeedAsync(string baseCs, CancellationToken ct)
+    /* #11340: <paramref name="lateFirstSnapshotAfter"/> (negative) collects the hour-10 interval's first snapshot, its as-of value, that long
+       BEFORE its first_execution_time (the monitored clock ahead of the service's, or a later database of the cycle read after the stamp), and
+       puts the as-of end 5 minutes after that snapshot, so the interval's first execution is after the end. */
+    private static async Task<Store> SeedAsync(string baseCs, CancellationToken ct, TimeSpan? lateFirstSnapshotAfter = null)
     {
         var scratch = await ScratchPostgres.CreateAsync(baseCs, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
@@ -103,10 +106,10 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         };
 
         /* One interval, collected twice: a first snapshot 20 minutes in (count k = 1) and the latest 50 minutes in (k = 3). */
-        async Task IntervalAsync(DateTime first, long planId, long baseRuns)
+        async Task IntervalAsync(DateTime first, long planId, long baseRuns, TimeSpan? firstSnapshotAfter = null)
         {
             intervalId++;
-            await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, [Row(QueryId, planId, first, baseRuns)], server, first.AddMinutes(20), context, ct);
+            await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, [Row(QueryId, planId, first, baseRuns)], server, first + (firstSnapshotAfter ?? TimeSpan.FromMinutes(20)), context, ct);
             await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, [Row(QueryId, planId, first, baseRuns * 3)], server, first.AddMinutes(50), context, ct);
         }
 
@@ -114,7 +117,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         intervalId++;
         await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, [Row(30, 301, start.AddDays(-5), 5)], server, start.AddDays(-5).AddMinutes(20), context, ct);
         await IntervalAsync(start.AddHours(2), 102, 6);
-        await IntervalAsync(start.AddHours(10), 102, 6);
+        await IntervalAsync(start.AddHours(10), 102, 6, lateFirstSnapshotAfter);
         /* Began after the end: collected only after it, so a read as of the end has not seen it. */
         await IntervalAsync(start.AddHours(11), 103, 4);
 
@@ -126,7 +129,8 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         await QueryStoreIntervalWideBelowFloorLiveTests.ForceFilledSinceAsync(connection, start.AddDays(-6), ct);
 
         /* Between the hour-10 interval's two snapshots (20 and 50 minutes in). */
-        return new Store(scratch, connection, postgres, start, start.AddHours(10).AddMinutes(35));
+        return new Store(scratch, connection, postgres, start,
+            lateFirstSnapshotAfter is { } early ? start.AddHours(10) + early + TimeSpan.FromMinutes(5) : start.AddHours(10).AddMinutes(35));
     }
 
     private static string AsOfText(DateTime asOf) => DateTime.SpecifyKind(asOf, DateTimeKind.Utc).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
@@ -172,6 +176,35 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         Assert.True(table.Value.Plan.SplitAtEnd);
         Assert.Equal(raw, table.Value.Rows.Select(r => (r.PlanId, r.CollectionTime, r.ExecutionCount)).ToList());
         /* Raw held the as-of snapshot of the one late interval, so no interval stands on a snapshot collected after the end. */
+        Assert.Equal(0, DarlingMcpQueryStoreHistoryTools.CountAsOfAfterEnd(table.Value.Rows));
+    }
+
+    /// <summary>
+    /// The late probe's bounds allow <see cref="QueryStoreIntervalWide.FirstExecUpperSlack"/> between a snapshot's <c>collection_time</c> and its
+    /// interval's <c>first_execution_time</c> (#11340): a monitored clock 3 hours ahead of the service's, or a later database of the cycle read
+    /// 10 minutes after the stamp, puts the as-of snapshot before its interval's first execution, which is then after the end. Raw holds that
+    /// snapshot, so the as-of read finds it: the raw rows are the answer and nothing is counted as after the end.
+    /// </summary>
+    [Theory]
+    [InlineData(-180)]
+    [InlineData(-10)]
+    public async Task AnAsOfSnapshotStampedBeforeItsFirstExecution_IsStillFoundInRaw(int snapshotMinutesAfterFirstExecution)
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11340 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        var store = await SeedAsync(baseCs!, ct, TimeSpan.FromMinutes(snapshotMinutesAfterFirstExecution));
+        await using var scratchStore = store;
+
+        var raw = await RawRowsAsync(store, ct);
+        Assert.Equal(2, raw.Count);
+        Assert.Equal(6, raw[1].Executions);
+
+        var table = await DarlingMcpQueryStoreHistoryTools.TryReadFromTableAsync(
+            store.Postgres, ServerId, Db, QueryId, store.AsOf.AddHours(-24), store.AsOf, ct);
+        Assert.NotNull(table);
+        Assert.True(table.Value.Plan.SplitAtEnd);
+        Assert.Equal(raw, table.Value.Rows.Select(r => (r.PlanId, r.CollectionTime, r.ExecutionCount)).ToList());
         Assert.Equal(0, DarlingMcpQueryStoreHistoryTools.CountAsOfAfterEnd(table.Value.Rows));
     }
 
