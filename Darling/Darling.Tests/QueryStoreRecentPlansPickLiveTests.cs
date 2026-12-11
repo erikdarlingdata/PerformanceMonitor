@@ -144,6 +144,9 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         ("dbC", 3, 321),    /* nothing in the slice, the plan is in the compressed history only */
         ("dbC", 4, 334),    /* a tie on last_execution_time between the slice and the older chunk: the higher plan_id (the slice's) wins */
         ("dbC", 5, 342),    /* the same tie with the higher plan_id in the older chunk */
+        /* #11220: the older step reads the OPEN groups' ids only. A settled group's older snapshots must not reach the answer, and an open group's newest snapshot may sit in a compressed chunk before the slice. */
+        ("dbG", 1, 701),    /* settled by a slice row, while an older compressed snapshot carries the higher plan_id 702: the slice's plan wins */
+        ("dbG", 2, 711),    /* open: its newest snapshot (711) is in a compressed chunk before the slice, an older one carries the higher plan_id 712 */
         /* #11220: the inline plan text. Mapped and unmapped groups, with and without text, so the batched text read must name each one. */
         ("dbD", 1, 401),    /* mapped: the map's plan answers, and the inline text on its snapshot is ignored */
         ("dbD", 2, 411),    /* unmapped, no snapshot holds text: the inline text is null */
@@ -201,6 +204,63 @@ public sealed class QueryStoreRecentPlansPickLiveTests
             .OrderBy(x => x, StringComparer.Ordinal).ToList();
         Assert.Equal(expected, before);
         Assert.Equal(before, withFilters);
+        Assert.Equal(before, shipped);
+    }
+
+    /// <summary>
+    /// #11220: the older step reads only the groups the slice left open. A page of settled groups has no open group, so it reads no
+    /// older row, and the settled group whose older compressed snapshot carries a higher plan_id (dbG 1) keeps the slice's plan.
+    /// </summary>
+    [Fact]
+    public async Task APageWithNoOpenGroup_ReadsNoOlderRow_AndNamesTheSlicePlans()
+    {
+        await AssertPageMatchesTheOldPickAsync(g => g.Database is "dbA" && g.QueryId is 1 or 2 or 5 || g.Database is "dbB" or "dbG" && g.QueryId is 1);
+    }
+
+    /// <summary>
+    /// #11220: a page where every group is open (no settled slice row) reads the older step for all of them, the compressed snapshots
+    /// included, and a group with no snapshot at all (dbA 6) stays out of the answer.
+    /// </summary>
+    [Fact]
+    public async Task APageWhereEveryGroupIsOpen_PicksFromTheCompressedHistory()
+    {
+        await AssertPageMatchesTheOldPickAsync(g => g.Database is "dbC" || g.Database is "dbG" && g.QueryId is 2 || g.Database is "dbA" && g.QueryId is 6 or 8);
+    }
+
+    /// <summary>
+    /// #11220: a page where some groups settle in the slice and some stay open (the older step carries only the open ones' ids).
+    /// </summary>
+    [Fact]
+    public async Task APageOfSettledAndOpenGroups_PicksEachGroupsOwnPlan()
+    {
+        await AssertPageMatchesTheOldPickAsync(g => g.Database is "dbA" or "dbB" or "dbC" or "dbG");
+    }
+
+    /// <summary>The shipped pick of a page (the groups <paramref name="onPage"/> keeps) equals the planted answer and the statement before #11220.</summary>
+    private static async Task AssertPageMatchesTheOldPickAsync(Func<(string Database, long QueryId, long? Plan), bool> onPage)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var end = LiveClock.AnchoredEnd();
+        var start = end.AddHours(-168);
+        await using var connection = await OpenSeededAsync(scratch, start, end, ct);
+        await SetInlineTextBoundAsync(connection, end, ct);
+
+        var page = Groups.Where(onPage).ToArray();
+        Assert.NotEmpty(page);
+        var databases = page.Select(g => g.Database).ToArray();
+        var queries = page.Select(g => g.QueryId).ToArray();
+        var bound = await ReadBoundAsync(scratch, ct);
+        var shipped = await RunAsync(connection, DarlingStoredPlanReader.QueryStoreRecentPlansSql, databases, queries, start, end, ct, shipped: true, inlineTextBound: bound);
+        var before = await RunAsync(connection, OldRecentPlansSql, databases, queries, start, end, ct);
+
+        var expected = page.Where(g => g.Plan is not null)
+            .Select(g => $"{g.Database}|{g.QueryId}|{g.Plan}|{ExpectedText(g.Plan!.Value)}|{ExpectedXml(g.Plan.Value)}")
+            .OrderBy(x => x, StringComparer.Ordinal).ToList();
+        Assert.Equal(expected, before);
         Assert.Equal(before, shipped);
     }
 
@@ -438,6 +498,11 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         Row("dbC", 4, 333, end.AddHours(-25), end.AddHours(-25.5));
         Row("dbC", 5, 341, end.AddHours(-2), end.AddHours(-25.5));
         Row("dbC", 5, 342, end.AddHours(-25), end.AddHours(-25.5));
+
+        Row("dbG", 1, 701, end.AddHours(-2), end.AddHours(-2));
+        Row("dbG", 1, 702, end.AddHours(-60), end.AddHours(-60));
+        Row("dbG", 2, 711, end.AddHours(-40), end.AddHours(-40));
+        Row("dbG", 2, 712, end.AddHours(-100), end.AddHours(-100));
 
         /* #11220: the inline text of groups with and without a map row. The older snapshots sit in compressed chunks. */
         Row("dbD", 1, 401, end.AddHours(-3), end.AddHours(-3));
