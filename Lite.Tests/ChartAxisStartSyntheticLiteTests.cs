@@ -37,9 +37,6 @@ public sealed class ChartAxisStartSyntheticLiteTests
     private static List<(double Time, double Value)> ThreeHours() =>
         Enumerable.Range(0, 37).Select(i => (DateTime.UtcNow.AddHours(-3).AddMinutes(i * 5).ToOADate(), 10.0 + i % 7)).ToList();
 
-    private static void Call(object target, string name, params object?[] args) =>
-        target.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(target, args);
-
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

@@ -80,12 +80,6 @@ public sealed class ParameterSensitivityFiringSignatureParityTests
     /// </summary>
     internal const int ExpectedSignatureCopies = 3;
 
-    /// <summary>Darling's guard, read as source because no test project references both SKUs.</summary>
-    private const string DarlingGuard = "Darling/Darling.Tests/ParameterSensitivityFiringSignatureParityTests.cs";
-
-    /// <summary>This file, read as source so the meta-pin's parser can be self-validated.</summary>
-    private const string ThisGuard = "Lite.Tests/ParameterSensitivityFiringSignatureParityTests.cs";
-
     /// <summary>
     /// The signature, per Lite file — a floor and a ceiling. Written out rather than globbed so that
     /// deleting a read, or moving one to a new file, fails here and has to be re-declared instead of
@@ -300,34 +294,6 @@ public sealed class ParameterSensitivityFiringSignatureParityTests
         {
             Assert.False(FiringSignature.IsMatch(sql), $"the discriminator dragged in a benign form: {sql}");
         }
-    }
-
-    /// <summary>
-    /// Reconstructs a <c>CanonicalFiringSignature</c> declaration from C# source, for the half of the pair
-    /// that cannot reference the other SKU's assembly.
-    /// </summary>
-    private static string ParseCanonicalFiringSignature(string source, string label)
-    {
-        var start = source.IndexOf("CanonicalFiringSignature =", StringComparison.Ordinal);
-        Assert.True(start >= 0, $"{label} no longer declares CanonicalFiringSignature.");
-
-        var end = source.IndexOf(';', start);
-        Assert.True(end > start, $"{label}'s CanonicalFiringSignature declaration is unterminated.");
-
-        var declaration = source[start..end];
-
-        /* The literal is deliberately escape-free on both sides, so the segment pattern below is exact
-           rather than approximate. A backslash appearing here means the declaration changed shape and the
-           parser is no longer reading what it thinks it is. */
-        Assert.DoesNotContain("\\", declaration, StringComparison.Ordinal);
-
-        var segments = Regex.Matches(declaration, "\"(?<s>[^\"]*)\"")
-            .Select(m => m.Groups["s"].Value)
-            .ToList();
-
-        Assert.True(segments.Count > 0, $"{label}'s CanonicalFiringSignature parsed to nothing.");
-
-        return string.Concat(segments);
     }
 
     /// <summary>
