@@ -715,7 +715,17 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         finally
         {
             /* #9994: the second window of a compare starts its plan check when the first window's has ended, however it ended. */
-            if (_compareOverlaps.TryGetValue(context, out var overlap)) overlap.PlanCheckEnded(context);
+            if (_compareOverlaps.TryGetValue(context, out var overlap))
+            {
+                overlap.PlanCheckEnded(context);
+            }
+            else
+            {
+                /* A scheduled pass's own reads are done: the buckets of the compare of its window against the day before are built or
+                   refreshed on a thread of their own, one group of days for each hold, so the pass never waits for them and no hold of
+                   theirs passes the one-hold ceiling (PlanRegressionBuckets). */
+                StartPlanRegressionBucketBuildAfterPass(context);
+            }
         }
     }
 
