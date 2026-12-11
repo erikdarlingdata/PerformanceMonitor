@@ -464,4 +464,92 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         Assert.NotNull(fitWithoutList);
         Assert.Equal(fitWithoutList, fitWithList);
     }
+
+    /// <summary>
+    /// A store holding a fit, whose cost reads each run their first hold past the overrun mark (#11314): the fit sized that hold, which
+    /// is planned longer than the price would plan it, so it teaches the price nothing. Two overruns in a row from the price's own
+    /// first holds raise the factor the compare's keyed read shares, and these two leave it at 1. The fit is taught again before the
+    /// second read because the first read, which learns nothing and overran its estimate, makes the store forget it.
+    /// </summary>
+    [Fact]
+    public async Task AFirstHoldTheFitSized_RunningPastTheOverrunMarkTwice_LeavesThePricesFactorAtOne()
+    {
+        var (context, plan, oneStatement) = await SeedFifteenDatabasesAsync();
+        var taught = new DuckDbFactCollector.PlanRegressionHoldFit(Floor.TotalMicroseconds, 0.1);
+        var slow = TimeSpan.FromSeconds(3);
+        var price = PlanRegressionHoldPrice.ReplaceForTests(_duckDb, new global::Lite.Tests.PlanRegressionHoldPriceTests.ManualTime());
+        DuckDbFactCollector.SetFirstHoldSpentForTests(DuckDbFactCollector.PlanRegressionHoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance);
+        DuckDbFactCollector.SetRemainderCeilingForTests(ProductParkTail);
+        DuckDbFactCollector.SetHoldTimeForTests((_, _) => slow);
+        (List<DuckDbFactCollector.PlanRegressionCandidate> Rows, int Holds) first, second;
+        try
+        {
+            DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, taught);
+            first = await CostReadAsync(context, plan);
+            DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, taught);
+            second = await CostReadAsync(context, plan);
+        }
+        finally
+        {
+            DuckDbFactCollector.SetFirstHoldSpentForTests(null);
+            DuckDbFactCollector.SetRemainderCeilingForTests(null);
+            DuckDbFactCollector.SetHoldTimeForTests(null);
+            PlanRegressionHoldPrice.ReplaceForTests(_duckDb);
+        }
+
+        Assert.Equal(1, first.Holds);
+        Assert.Equal(1, second.Holds);
+        Assert.Equal(oneStatement, second.Rows);
+        Assert.Equal(1.0, price.Factor);
+    }
+
+    /// <summary>
+    /// A read's second hold has one hold behind it, too few to fit, so it is sized from the fit the store holds (#11314). The stored fit
+    /// says a hold costs 100 ms and 5 ms a row, so the first hold takes 176 rows and the second, sized to the target at that rate, 180
+    /// rows, takes the 112 rows of the largest database left. The host is faster than the fit, 2.5 ms a row. Sized from that one
+    /// hold's measured rate instead, the second hold would take three or more databases.
+    /// </summary>
+    [Fact]
+    public async Task TheSecondHold_OnAStoreHoldingAFit_IsSizedFromTheStoredFit()
+    {
+        var (context, plan, oneStatement) = await SeedFifteenDatabasesAsync();
+        const double StoredMicrosPerRow = 5_000;
+        const double RealMicrosPerRow = 2_500;
+        var floor = TimeSpan.FromMilliseconds(100);
+        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, new DuckDbFactCollector.PlanRegressionHoldFit(floor.TotalMicroseconds, StoredMicrosPerRow));
+
+        var read = await CostReadWithHoldTimesAsync(context, plan, TimeSpan.Zero, rows => floor + TimeSpan.FromMicroseconds(rows * RealMicrosPerRow));
+
+        Assert.Equal(120 + 56, read.Given[0].Rows);
+        Assert.Equal(112, read.Given[1].Rows);
+        Assert.Equal(oneStatement, read.Rows);
+    }
+
+    /// <summary>
+    /// The fit's edge cases (#11314), each a pair of holds as (rows, seconds). Equal rows, or one hold, fit nothing. A slope that comes
+    /// out negative is raised to a tenth of the cheapest hold's time per row. A floor below zero is raised to zero, and one above the
+    /// shortest hold is lowered to it.
+    /// </summary>
+    [Theory]
+    [InlineData(100, 1.0, 100, 2.0, null, null)]
+    [InlineData(100, 1.0, 200, 0.9, 882_500.0, 450.0)]
+    [InlineData(1000, 1.0, 2000, 0.5, 500_000.0, 25.0)]
+    [InlineData(100, 1.0, 200, 3.0, 0.0, 20_000.0)]
+    public void TheFit_ClampsItsSlopeAndFloor_AndNeedsTwoDifferentRowCounts(long rowsA, double secondsA, long rowsB, double secondsB, double? fixedMicros, double? microsPerRow)
+    {
+        var holds = new List<(long Rows, TimeSpan Held)> { (rowsA, TimeSpan.FromSeconds(secondsA)), (rowsB, TimeSpan.FromSeconds(secondsB)) };
+
+        var fit = DuckDbFactCollector.PlanRegressionHoldFit.From(holds);
+
+        if (fixedMicros is null)
+        {
+            Assert.Null(fit);
+            Assert.Null(DuckDbFactCollector.PlanRegressionHoldFit.From(holds.Take(1).ToList()));
+            return;
+        }
+
+        Assert.NotNull(fit);
+        Assert.Equal(fixedMicros.Value, fit!.Value.FixedMicros, 3);
+        Assert.Equal(microsPerRow!.Value, fit.Value.MicrosPerRow, 3);
+    }
 }

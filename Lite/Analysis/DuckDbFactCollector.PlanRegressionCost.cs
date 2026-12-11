@@ -1664,6 +1664,7 @@ HAVING bool_or(two_plans)";
             var firstCovered = 0L;
             var firstKeyPassTime = TimeSpan.Zero;
             var firstSetupTime = TimeSpan.Zero;
+            var openAndSourceTime = TimeSpan.Zero;
             if (reducedWindows is null)
             {
                 Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, priceableCpu: listPriceableCpu));
@@ -1684,6 +1685,9 @@ HAVING bool_or(two_plans)";
                         /* #9994: a keyed read lists the databases its key pass found a two-plan query in, and keeps the keys. #10673:
                            the key pass is timed apart, so the holds after this one are sized from the hold less it (SizeNextHold). */
                         var keyPassFrom = Stopwatch.GetTimestamp();
+                        /* #11314: the connection and the source build, which ran before this callback. The stored fit's floor carries each
+                           hold's own, so the first hold's estimate from the fit leaves them out of what the hold has spent. */
+                        if (listPriceableCpu is not null && s_holdTime.Value is null) openAndSourceTime = Stopwatch.GetElapsedTime(heldFrom, keyPassFrom);
                         Listed(keyPass is null
                             ? await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source, listPriceableCpu)
                             : await keyPass.ReadAsync(connection, context, plan, window ?? PlanRegressionCostWindow.Exact(context), source));
@@ -1724,12 +1728,16 @@ HAVING bool_or(two_plans)";
                            ceiling also vetoes a price that would take it whole. */
                         double? fitRowMicros = null;
                         var fitFixedMicros = 0.0;
+                        /* #11314: the floor the fit stores holds the connection and the source build of every hold it was fitted over, so
+                           what the hold has spent is counted without them here, or the whole-read estimate counts them twice. The list
+                           still counts. A read with no timed setup (a test's injected hold time) counts what the hold has spent whole. */
+                        var spentBesideFloor = heldBefore - (openAndSourceTime < heldBefore ? openAndSourceTime : heldBefore);
                         if (listPriceableCpu is not null && PlanRegressionHoldFit.Learned(duckDb) is { } learned)
                         {
                             var rowMicros = learned.MicrosPerRow * PlanRegressionRemainderRateMargin;
                             fitRowMicros = rowMicros;
                             fitFixedMicros = learned.FixedMicros;
-                            var whole = heldBefore.TotalMicroseconds + learned.FixedMicros + listedRows * rowMicros;
+                            var whole = spentBesideFloor.TotalMicroseconds + learned.FixedMicros + listedRows * rowMicros;
                             if (whole <= PlanRegressionOneHoldCeiling.TotalMicroseconds) budget = long.MaxValue;
                             else
                             {
@@ -1737,7 +1745,7 @@ HAVING bool_or(two_plans)";
                                 var mostlyFloor = targetMicros - learned.FixedMicros < targetMicros / 3;
                                 var limit = mostlyFloor ? PlanRegressionOneHoldCeiling : target;
                                 var rate = mostlyFloor ? rowMicros : learned.MicrosPerRow;
-                                var room = (limit - heldBefore).TotalMicroseconds - learned.FixedMicros;
+                                var room = (limit - spentBesideFloor).TotalMicroseconds - learned.FixedMicros;
                                 var fits = room > 0 && rate > 0 ? room / rate : 0;
                                 budget = fits >= long.MaxValue ? long.MaxValue : (long)fits;
                             }
@@ -1759,7 +1767,7 @@ HAVING bool_or(two_plans)";
                         /* #11174: what the stored fit estimates this hold at, what the hold has spent, the floor and its rows at the rate
                            times the margin, which a hold that ran past it says the fit has gone stale by. */
                         if (fitRowMicros is double estimatedRowMicros)
-                            firstFitEstimateMicros = heldBefore.TotalMicroseconds + fitFixedMicros + covered * estimatedRowMicros;
+                            firstFitEstimateMicros = spentBesideFloor.TotalMicroseconds + fitFixedMicros + covered * estimatedRowMicros;
                         return await readOne(connection, batch, source);
                     },
                     context.CancellationToken));
@@ -1770,7 +1778,10 @@ HAVING bool_or(two_plans)";
             if (firstPriced)
             {
                 time.FirstBatch = new FirstBatchPricing(listedRows, firstEstimatedHold, time.Held, firstPriceFactor);
-                ReportHold(firstCovered, firstHeldBefore, time.Held, firstPriceFactor, firstHold: true, noRoom: firstNoRoom);
+                /* #11314: a first hold the stored fit sized is planned longer than the price would plan it, so it runs past the overrun mark
+                   more often, and two overruns in a row raise the factor the compare's keyed read shares. It is reported as a later hold
+                   is, so it teaches the price nothing. */
+                ReportHold(firstCovered, firstHeldBefore, time.Held, firstPriceFactor, firstHold: firstFitEstimateMicros is null, noRoom: firstNoRoom);
                 if (firstFitEstimateMicros is double fitEstimate && HoldActual(firstCovered, time.Held).TotalMicroseconds > fitEstimate) firstFitOverran = true;
             }
             if (!first)
