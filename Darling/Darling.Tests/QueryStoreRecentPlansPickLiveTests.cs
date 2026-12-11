@@ -242,53 +242,6 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         }
     }
 
-    [Fact]
-    public async Task TmpExplain()
-    {
-        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
-        var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
-        var end = LiveClock.AnchoredEnd();
-        var start = end.AddHours(-168);
-        await using var connection = await OpenSeededAsync(scratch, start, end, ct);
-        var databases = Groups.Select(g => g.Database).Append("dbA").ToArray();
-        var queries = Groups.Select(g => g.QueryId).Append(1L).ToArray();
-        var sb = new System.Text.StringBuilder();
-        sb.AppendLine("timescale=" + scratch.TimescaleEnabled);
-        var noBoundSql = DarlingStoredPlanReader.QueryStoreRecentPlansSql.Replace(
-            "AND   t.collection_time <= COALESCE($6::timestamp, 'infinity'::timestamp)", "", StringComparison.Ordinal);
-        Assert.NotEqual(noBoundSql, DarlingStoredPlanReader.QueryStoreRecentPlansSql);
-        foreach (var (label, at, noBound) in new[] { ("PRE-CHANGE statement, no bound clause", end.AddYears(10), true), ("unbounded param (far future)", end.AddYears(10), false), ("bound before window start", start.AddDays(-2), false), ("bound at end", end, false) })
-        {
-            await SetInlineTextBoundAsync(connection, at, ct);
-            var boundValue = await ReadBoundAsync(scratch, ct);
-            sb.AppendLine("=== " + label + " bound=" + boundValue);
-            for (var run = 0; run < 2; run++)
-            {
-                await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) " + (noBound ? noBoundSql : DarlingStoredPlanReader.QueryStoreRecentPlansSql), connection);
-                command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
-                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = databases });
-                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = queries });
-                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
-                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
-                if (!noBound)
-                {
-                    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = boundValue is { } bv ? DateTime.SpecifyKind(bv, DateTimeKind.Unspecified) : (object)DBNull.Value });
-                }
-
-                sb.AppendLine("--- run " + run);
-                await using var reader = await command.ExecuteReaderAsync(ct);
-                while (await reader.ReadAsync(ct))
-                {
-                    sb.AppendLine(reader.GetString(0));
-                }
-            }
-        }
-
-        System.IO.File.WriteAllText("C:/runner/explain-11333.txt", sb.ToString());
-    }
-
     /// <summary>
     /// #11333: a store with no stamp for the rung has NO bound, never a bound that drops every row. The read answers as the unbounded one,
     /// including the row after where a stamp would have cut it.

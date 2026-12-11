@@ -522,7 +522,7 @@ internal static class DarlingStoredPlanReader
             WHERE t.server_id = $1
             AND   t.collection_time >= $4
             AND   t.collection_time <= $5
-            AND   ($6::timestamp IS NULL OR TRUE)
+            AND   t.collection_time <= COALESCE($6::timestamp, 'infinity'::timestamp)
             AND   t.query_plan_text IS NOT NULL
             AND   t.query_id = ANY($3::bigint[])
             AND   t.database_name = ANY($2::text[])
