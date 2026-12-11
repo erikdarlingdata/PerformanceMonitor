@@ -125,7 +125,7 @@ FROM range(0, {minutes}) AS mm(m) CROSS JOIN range(0, 3) AS cc(c)",
         var service = new AnalysisService(_duckDb, baselineCache: BaselineCache.For(_duckDb));
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var split = new AnalysisPhaseSplit();
-        var findings = await service.AnalyzeAsync(ServerId, ServerName, hoursBack, TestContext.Current.CancellationToken, asOf, split);
+        var findings = await service.AnalyzeAsync(ServerId, ServerName, hoursBack, TestContext.Current.CancellationToken, asOf, split, onDemand: true);
         return (findings, split, System.Diagnostics.Stopwatch.GetElapsedTime(started));
     }
 
