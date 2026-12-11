@@ -17,12 +17,15 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #5371: the CHECKPOINT after a collection round waits for the process-wide write lock, and a waiting writer on a
-/// <see cref="ReaderWriterLockSlim"/> makes every NEW reader wait too. With no timeout, one slow read parked the
-/// CHECKPOINT, and the CHECKPOINT parked every UI read and the next collector behind it. The wait is now bounded by
+/// #5371: the CHECKPOINT after a collection round waits for the process-wide lock, and a waiting writer on a
+/// <see cref="ReaderWriterLockSlim"/> makes every NEW reader wait too. With no timeout, one slow writer parked the
+/// CHECKPOINT, and the CHECKPOINT parked the UI reads and the next collector behind it. The wait is bounded by
 /// the write-lock budget: on a timeout this round's CHECKPOINT is skipped and the next round retries.
 ///
-/// <para>In the reset-gate collection because the write lock is one per process: a test that holds a read lock for a
+/// <para>#11264: the CHECKPOINT holds the checkpoint lock, which keeps writers out and lets readers run beside it,
+/// so a read in flight no longer makes it wait or skip. A writer in flight still does.</para>
+///
+/// <para>In the reset-gate collection because the write lock is one per process: a test that holds a lock for a
 /// moment should not run beside the tests that take the write lock with a timeout.</para>
 /// </summary>
 [Collection("CollectionResetGate")]
@@ -44,30 +47,30 @@ public sealed class PostCollectionCheckpointBudgetTests : IDisposable
         return new RemoteCollectorService(_duckDb, new ServerManager(_dir), new ScheduleManager(_dir));
     }
 
-    /* A reader that holds the read lock until released. The lock is thread-affine, so it is taken and released on
+    /* A holder of the read lock or the write lock until released. The lock is thread-affine, so it is taken and released on
        one dedicated thread. */
-    private static (Thread Thread, ManualResetEventSlim Release) HoldReadLock(DuckDbInitializer duckDb)
+    private static (Thread Thread, ManualResetEventSlim Release) HoldLock(DuckDbInitializer duckDb, bool write)
     {
         var held = new ManualResetEventSlim();
         var release = new ManualResetEventSlim();
         var thread = new Thread(() =>
         {
-            using var readLock = duckDb.AcquireReadLock();
+            using var heldLock = write ? duckDb.AcquireWriteLock() : duckDb.AcquireReadLock();
             held.Set();
             release.Wait();
         })
         { IsBackground = true };
         thread.Start();
-        Assert.True(held.Wait(TimeSpan.FromSeconds(10)), "the reader never took the read lock");
+        Assert.True(held.Wait(TimeSpan.FromSeconds(10)), "the holder never took the lock");
         return (thread, release);
     }
 
     [Fact]
-    public async Task ASlowReader_MakesTheCheckpointGiveUpWithinTheBudget_NotWaitForTheReader()
+    public async Task ASlowWriter_MakesTheCheckpointGiveUpWithinTheBudget_NotWaitForTheWriter()
     {
         var service = await OpenAsync();
         var budget = TimeSpan.FromMilliseconds(300);
-        var (reader, release) = HoldReadLock(_duckDb!);
+        var (writer, release) = HoldLock(_duckDb!, write: true);
         try
         {
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
@@ -77,40 +80,28 @@ public sealed class PostCollectionCheckpointBudgetTests : IDisposable
                 .WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
             stopwatch.Stop();
 
-            Assert.False(ran, "the CHECKPOINT ran under a read lock it could not have had");
+            Assert.False(ran, "the CHECKPOINT ran under a write lock it could not have had");
             Assert.True(stopwatch.Elapsed >= budget - TimeSpan.FromMilliseconds(50), $"gave up after {stopwatch.ElapsedMilliseconds} ms, before the budget");
             Assert.True(stopwatch.Elapsed < budget + TimeSpan.FromSeconds(5), $"waited {stopwatch.ElapsedMilliseconds} ms for a {budget.TotalMilliseconds} ms budget");
         }
         finally
         {
             release.Set();
-            reader.Join(TimeSpan.FromSeconds(10));
+            writer.Join(TimeSpan.FromSeconds(10));
         }
     }
 
     [Fact]
-    public async Task AReaderStartedWhileTheCheckpointWaits_IsNotBlockedPastTheBudget()
+    public async Task AReadInFlight_DoesNotMakeTheCheckpointWaitOrSkip()
     {
         var service = await OpenAsync();
-        var budget = TimeSpan.FromMilliseconds(500);
-        var (reader, release) = HoldReadLock(_duckDb!);
+        var (reader, release) = HoldLock(_duckDb!, write: false);
         try
         {
-            var checkpoint = Task.Run(() => service.RunPostCollectionCheckpointAsync(budget, CancellationToken.None));
+            var ran = await Task.Run(() => service.RunPostCollectionCheckpointAsync(TimeSpan.FromMilliseconds(300), CancellationToken.None))
+                .WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
 
-            /* Let the CHECKPOINT start waiting, then start a reader behind it: a waiting writer holds back new
-               readers, so without a bound this reader waits for the slow one. */
-            await Task.Delay(100, TestContext.Current.CancellationToken);
-            var started = System.Diagnostics.Stopwatch.StartNew();
-            var late = Task.Run(() =>
-            {
-                using var readLock = _duckDb!.AcquireReadLock();
-                return started.Elapsed;
-            });
-
-            var waited = await late.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
-            Assert.True(waited < budget + TimeSpan.FromSeconds(5), $"the late reader waited {waited.TotalMilliseconds} ms behind a {budget.TotalMilliseconds} ms budget");
-            Assert.False(await checkpoint);
+            Assert.True(ran, "a read in flight made the CHECKPOINT skip this round");
         }
         finally
         {

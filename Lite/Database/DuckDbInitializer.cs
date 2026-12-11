@@ -530,6 +530,38 @@ public partial class DuckDbInitializer : IDisposable
         return new LockReleaser(s_dbLock, write: true, StoreLockHolders.Register(holderMember, holderFile, write: true), WriteHoldWarnAfter);
     }
 
+    /// <summary>
+    /// #11264: the lock the post-collection CHECKPOINT takes. It is the lock's upgradeable-read level: exclusive against every writer
+    /// (<see cref="AcquireWriteLock"/>, so archive, compaction, the UPDATE and DELETE writers and a second CHECKPOINT still wait for it)
+    /// and shared with readers, so a UI read that starts inside the CHECKPOINT does not wait for it.
+    ///
+    /// <para>Why that is enough for this statement: a plain DuckDB <c>CHECKPOINT</c> takes the engine's exclusive checkpoint lock, which only
+    /// a transaction that updates rows, changes the catalog or uses a sequence holds (the writers this level excludes). A read transaction
+    /// holds neither that lock nor anything the checkpoint waits for except, per table, a scan of the table being written, and the engine
+    /// runs a concurrent-type checkpoint when a reader started before the last commit. Appends from a reader-level holder are the same
+    /// case the engine's own automatic checkpoint handles on commit. The "Reached the end of the file" read failure that put the write
+    /// lock around this statement (#218, DuckDB 1.4.4) was a theory from one report, not a reproduction, and the stress test of
+    /// <c>PostCollectionCheckpointReadersTests</c> runs reads through checkpoints that follow appends and DELETEs.</para>
+    ///
+    /// <para>Not for a DELETE or a file move: those still take <see cref="AcquireWriteLock"/>, because the engine only keeps the old
+    /// file image readable for a checkpoint, not for a swap of the files under it. A caller that waits more than
+    /// <paramref name="timeout"/> gets a <see cref="StoreLockTimeoutException"/>, as a budgeted writer does.</para>
+    /// </summary>
+    public IDisposable AcquireCheckpointLock(
+        TimeSpan timeout, [CallerMemberName] string? holderMember = null, [CallerFilePath] string? holderFile = null)
+    {
+        var waitStarted = Stopwatch.GetTimestamp();
+        if (!s_dbLock.TryEnterUpgradeableReadLock(timeout))
+        {
+            throw new StoreLockTimeoutException(
+                Stopwatch.GetElapsedTime(waitStarted),
+                StoreLockHolders.Snapshot(),
+                StoreLockHolders.Name(holderMember, holderFile));
+        }
+
+        return new LockReleaser(s_dbLock, write: false, StoreLockHolders.Register(holderMember, holderFile, write: true), upgradeable: true);
+    }
+
     private static long ToTimestampTicks(TimeSpan duration) => (long)(duration.TotalSeconds * Stopwatch.Frequency);
 
     /// <summary>
@@ -776,15 +808,17 @@ public partial class DuckDbInitializer : IDisposable
         private readonly long _acquiredAt = Stopwatch.GetTimestamp();
         private readonly TimeSpan _warnAfter;
         private readonly DuckDbInitializer? _readOwner;
+        private readonly bool _upgradeable;
         private bool _disposed;
 
-        public LockReleaser(ReaderWriterLockSlim rwLock, bool write, long holdId, TimeSpan warnAfter = default, DuckDbInitializer? readOwner = null)
+        public LockReleaser(ReaderWriterLockSlim rwLock, bool write, long holdId, TimeSpan warnAfter = default, DuckDbInitializer? readOwner = null, bool upgradeable = false)
         {
             _lock = rwLock;
             _write = write;
             _holdId = holdId;
             _warnAfter = warnAfter;
             _readOwner = readOwner;
+            _upgradeable = upgradeable;
         }
 
         public void Dispose()
@@ -813,6 +847,7 @@ public partial class DuckDbInitializer : IDisposable
             if (_readOwner is { NotesNoMeasuredReadHoldForTests: false } owner) owner.RecordReadHold(Stopwatch.GetElapsedTime(_acquiredAt));
             StoreLockHolders.Unregister(_holdId);
             if (_write) _lock.ExitWriteLock();
+            else if (_upgradeable) _lock.ExitUpgradeableReadLock();
             else _lock.ExitReadLock();
         }
     }
