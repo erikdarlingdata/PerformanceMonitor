@@ -503,58 +503,55 @@ ORDER BY event_time DESC";
     }
 
     /// <summary>
-    /// #11244: the broker events of a window as <see cref="GetMemoryBrokerWithCountsAsync"/> needs them. First statement: how many events of each
-    /// notification value are in the plain shape and not SHRINK, grouped in the store. Second: the XML of every other event, newest first. Both
-    /// read the events the copies rule leaves (<see cref="StoredEventCopies.SystemHealthEvents"/>), so an event is counted once. The notification
-    /// is NULL for an event that is not in the plain shape or has no notification node, and those come back with the SHRINK ones.
+    /// #11244: the broker events of a window as <see cref="GetMemoryBrokerWithCountsAsync"/> needs them, from one statement. The events are read
+    /// once through the copies rule (<see cref="StoredEventCopies.SystemHealthEvents"/>), so an event is counted once, and the notification of each
+    /// is read in the store. A materialized CTE keeps the XML only of an event that is not in the plain shape, has no notification node or is
+    /// SHRINK, and the statement returns the count of every other notification value (grouped) and the XML of those, newest first.
     /// </summary>
     private async Task<(List<(string Notification, int Events)> Counted, List<string> Xmls)> ReadBrokerEventsForCountingAsync(
         int serverId, DateTime startUtc, DateTime endUtc)
     {
         using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
 
-        const string notification = @"CASE WHEN contains(event_xml, '<data name=""notification"">') AND regexp_full_match(event_xml, $5)
-              THEN regexp_extract(event_xml, $6, 1) END";
         var events = StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL");
-
-        void AddParameters(DuckDB.NET.Data.DuckDBCommand command)
-        {
-            command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            command.Parameters.Add(new DuckDBParameter { Value = startUtc });
-            command.Parameters.Add(new DuckDBParameter { Value = endUtc });
-            command.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
-            command.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.PlainBrokerEventPattern });
-            command.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.PlainBrokerNotificationPattern });
-        }
-
-        var counted = new List<(string Notification, int Events)>();
-        using (var command = connection.CreateCommand())
-        {
-            command.CommandText = $@"
-SELECT n, COUNT(*)
-FROM (SELECT {notification} AS n FROM {events} AS ev) AS c
+        command.CommandText = $@"
+WITH c AS MATERIALIZED
+(
+    SELECT
+        ev.event_time,
+        CASE WHEN contains(ev.event_xml, '<data name=""notification"">') AND regexp_full_match(ev.event_xml, $5)
+             THEN regexp_extract(ev.event_xml, $6, 1) END AS n,
+        ev.event_xml
+    FROM {events} AS ev
+)
+SELECT n, COUNT(*) AS events, NULL AS event_xml, NULL AS event_time
+FROM c
 WHERE n IS NOT NULL
 AND   n <> 'SHRINK'
-GROUP BY n";
-            AddParameters(command);
-            using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
-                counted.Add((reader.GetString(0), (int)reader.GetInt64(1)));
-        }
-
-        var xmls = new List<string>();
-        using (var command = connection.CreateCommand())
-        {
-            command.CommandText = $@"
-SELECT event_xml
-FROM (SELECT event_xml, event_time, {notification} AS n FROM {events} AS ev) AS c
+GROUP BY n
+UNION ALL
+SELECT NULL, NULL, event_xml, event_time
+FROM c
 WHERE n IS NULL
 OR    n = 'SHRINK'
-ORDER BY event_time DESC";
-            AddParameters(command);
-            using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
-                xmls.Add(reader.GetString(0));
+ORDER BY event_time DESC NULLS LAST";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = startUtc });
+        command.Parameters.Add(new DuckDBParameter { Value = endUtc });
+        command.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
+        command.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.PlainBrokerEventPattern });
+        command.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.PlainBrokerNotificationPattern });
+
+        var counted = new List<(string Notification, int Events)>();
+        var xmls = new List<string>();
+        using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            if (reader.IsDBNull(2))
+                counted.Add((reader.GetString(0), (int)reader.GetInt64(1)));
+            else
+                xmls.Add(reader.GetString(2));
         }
 
         return (counted, xmls);

@@ -276,6 +276,19 @@ ORDER BY event_time DESC";
             AssertSame("now", reference, (rows.Select(r => (r.EventTime, r.BrokerId, r.Notification)).ToList(), counts, raw));
         }
 
+        /* The tool again, after the rounds: the first two calls above ran on a store just seeded. */
+        ReadLockWaitTally.SlowReadThreshold = TimeSpan.Zero;
+        AppLogger.DrainBufferedLines();
+        foreach (var call in new[] { "third", "fourth" })
+        {
+            var started = Stopwatch.GetTimestamp();
+            await McpHealthParserTools.GetMemoryBroker(service, serverManager, ServerName, HoursBack);
+            report.AppendLine($"tool {call}: {(long)Stopwatch.GetElapsedTime(started).TotalMilliseconds} ms");
+            foreach (var line in AppLogger.DrainBufferedLines().Where(l => l.Contains("Memory broker read took", StringComparison.Ordinal)))
+                report.AppendLine("log: " + line);
+        }
+
+        ReadLockWaitTally.SlowReadThreshold = slowThreshold;
         report.AppendLine($"before: median {Median(oldTotals)} ms, range {oldTotals.Min()} to {oldTotals.Max()} ms");
         report.AppendLine($"now: median {Median(newTotals)} ms, range {newTotals.Min()} to {newTotals.Max()} ms");
 
