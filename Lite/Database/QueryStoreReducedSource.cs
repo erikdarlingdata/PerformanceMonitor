@@ -37,6 +37,14 @@ namespace PerformanceMonitorLite.Database;
 ///
 /// <para>A store that is not ready reads its hot part raw. An archive file with no derived file that matches its
 /// current length and write time is read raw. Both cost time, never rows.</para>
+///
+/// <para><b>The regressions read (<see cref="Kind.Regressions"/>, #11245)</b> takes the same source for its own statement, which ranks the
+/// snapshots of every execution type by <c>collection_time</c> inside the window <c>[Start, End]</c> and keeps the newest of each
+/// interval and type. A derived file's row is the newest of its file, so it stands in for its file's rows of that key and type when it
+/// is in the window (it is then the newest of them in the window too) or when no row of the key is (it is before the window, or the
+/// key's earliest row is after it). The key is cut by the window's end only when its newest row is after the end and an earlier row is
+/// at or before it: the raw rows of that key and type are read, and the statement's own filter and rank give the full read's answer.
+/// The hot part is the raw table, whatever the type, because the newest table holds Regular rows only.</para>
 /// </summary>
 internal sealed class QueryStoreReducedSource
 {
@@ -44,6 +52,16 @@ internal sealed class QueryStoreReducedSource
     internal readonly record struct Window(DateTime Start, DateTime End);
 
     private const string Regular = "execution_type_desc = 'Regular'";
+
+    /// <summary>Which statement the source feeds, and so which rows it must hold.</summary>
+    internal enum Kind
+    {
+        /// <summary>The PLAN_REGRESSION cost statement: Regular rows, filtered on <c>last_execution_time &gt;= Start AND collection_time &lt;= End</c>.</summary>
+        PlanRegressionCost,
+
+        /// <summary>The regressions statement (#11245): rows of every execution type, filtered on <c>collection_time</c> in <c>[Start, End]</c>.</summary>
+        Regressions,
+    }
 
     /* The columns the cost statement reads, the same in every branch of the source. */
     private static readonly string Columns = string.Join(", ",
@@ -63,6 +81,7 @@ internal sealed class QueryStoreReducedSource
     private readonly IReadOnlyList<string> _derivedStraddling;
     private readonly IReadOnlyList<DateTime?> _fileLowestFirst;
     private readonly int _outsideFiles;
+    private readonly Kind _kind;
 
     /// <summary>
     /// Whether a statement over this source reads archive files whole, with no derived file in their place (#10330): every hold that
@@ -81,8 +100,9 @@ internal sealed class QueryStoreReducedSource
     private QueryStoreReducedSource(
         IReadOnlyList<Window> windows, bool ready, bool hotOnly, IReadOnlyList<DateTime?> lowestFirst,
         IReadOnlyList<string> derived, IReadOnlyList<string> rawUnmatched, IReadOnlyList<string> rawStraddling,
-        IReadOnlyList<string> derivedStraddling, IReadOnlyList<DateTime?> fileLowestFirst, int outsideFiles)
+        IReadOnlyList<string> derivedStraddling, IReadOnlyList<DateTime?> fileLowestFirst, int outsideFiles, Kind kind)
     {
+        _kind = kind;
         _outsideFiles = outsideFiles;
         _windows = windows;
         _ready = ready;
@@ -144,7 +164,7 @@ internal sealed class QueryStoreReducedSource
     /// </summary>
     internal static async Task<T> RunAsync<T>(
         DuckDBConnection connection, DuckDbInitializer duckDb, ArchiveReadPlan plan, int serverId, IReadOnlyList<Window> windows,
-        Func<QueryStoreReducedSource, Task<T>> run, CancellationToken cancellationToken)
+        Func<QueryStoreReducedSource, Task<T>> run, CancellationToken cancellationToken, Kind kind = Kind.PlanRegressionCost)
     {
         await ExecuteAsync(connection, "BEGIN TRANSACTION", cancellationToken);
         try
@@ -160,7 +180,7 @@ internal sealed class QueryStoreReducedSource
                     Thread.Sleep(1);
                 }
             }
-            var source = await BuildAsync(connection, duckDb, plan, serverId, windows, cancellationToken);
+            var source = await BuildAsync(connection, duckDb, plan, serverId, windows, kind, cancellationToken);
             var result = await run(source);
             await ExecuteAsync(connection, "COMMIT", cancellationToken);
             return result;
@@ -188,11 +208,18 @@ internal sealed class QueryStoreReducedSource
     private static string Straddles(string start, string end) =>
         $"NOT (COALESCE(min_let >= {start} AND collection_time <= {end}, false) OR COALESCE(max_let < {start}, false) OR first_ct > {end})";
 
+    /// <summary>
+    /// The regressions read's test of a key and type that its window's end cuts (#11245): the newest row is after the end and an earlier
+    /// row is at or before it. A key whose newest row is in the window, or before its start, or whose earliest row is after the end, is exact.
+    /// </summary>
+    private static string RegressionsStraddles(string end) => $"(collection_time > {end} AND first_ct <= {end})";
+
     private static async Task<QueryStoreReducedSource> BuildAsync(
         DuckDBConnection connection, DuckDbInitializer duckDb, ArchiveReadPlan plan, int serverId,
-        IReadOnlyList<Window> windows, CancellationToken cancellationToken)
+        IReadOnlyList<Window> windows, Kind kind, CancellationToken cancellationToken)
     {
-        var ready = await IsReadyAsync(connection, cancellationToken);
+        /* #11245: the newest table holds Regular rows only, so the regressions read takes its hot part raw. */
+        var ready = kind == Kind.PlanRegressionCost && await IsReadyAsync(connection, cancellationToken);
         var lowest = new DateTime?[windows.Count];
         if (ready)
         {
@@ -248,16 +275,16 @@ internal sealed class QueryStoreReducedSource
             var boundsByPath = new Dictionary<string, DerivedBounds>(StringComparer.OrdinalIgnoreCase);
             foreach (var path in derived)
             {
-                boundsByPath[path] = await BoundsAsync(connection, path, cancellationToken);
+                boundsByPath[path] = await BoundsAsync(connection, path, kind, cancellationToken);
             }
 
             /* A derived file wholly outside every window holds no row that any window's filter passes, and neither does its source: the
                bounds cover every raw row of every key. Neither is read. */
-            outsideFiles = derived.RemoveAll(path => windows.All(w => boundsByPath[path].AllOut(w)));
+            outsideFiles = derived.RemoveAll(path => windows.All(w => kind == Kind.Regressions ? boundsByPath[path].AllOutOfCollectionRange(w) : boundsByPath[path].AllOut(w)));
 
             /* Only a derived file whose bounds can hold a straddling key for some window is read key by key: the bounds of every
                other file show that each of its keys is exact for every window. */
-            var candidates = derived.Where(path => windows.Any(w => boundsByPath[path].MayStraddle(w))).ToList();
+            var candidates = derived.Where(path => windows.Any(w => kind == Kind.Regressions ? boundsByPath[path].MayStraddleCollectionRange(w) : boundsByPath[path].MayStraddle(w))).ToList();
 
             if (candidates.Count > 0)
             {
@@ -268,16 +295,27 @@ internal sealed class QueryStoreReducedSource
                 var lowests = new List<string>();
                 for (var w = 0; w < windows.Count; w++)
                 {
-                    cmd.Parameters.Add(new DuckDBParameter { Value = windows[w].Start });
-                    cmd.Parameters.Add(new DuckDBParameter { Value = windows[w].End });
-                    var test = Straddles("$" + (2 + 2 * w), "$" + (3 + 2 * w));
+                    string test;
+                    if (kind == Kind.Regressions)
+                    {
+                        /* The regressions test reads the window's end only, and a prepared statement refuses a value it never refers to. */
+                        cmd.Parameters.Add(new DuckDBParameter { Value = windows[w].End });
+                        test = RegressionsStraddles("$" + (2 + w));
+                    }
+                    else
+                    {
+                        cmd.Parameters.Add(new DuckDBParameter { Value = windows[w].Start });
+                        cmd.Parameters.Add(new DuckDBParameter { Value = windows[w].End });
+                        test = Straddles("$" + (2 + 2 * w), "$" + (3 + 2 * w));
+                    }
                     tests.Add(test);
                     lowests.Add($"min(first_ct) FILTER (WHERE {test})");
                 }
 
                 /* Per straddling file, the earliest collection_time of a key that straddles each window: every raw row such a key needs
-                   is collected at or after it. */
-                cmd.CommandText = $"SELECT filename, {string.Join(", ", lowests)} FROM read_parquet({List(candidates)}, filename=true, union_by_name=true) WHERE server_id = $1 AND ({string.Join(" OR ", tests)}) GROUP BY filename";
+                   is collected at or after it. The cost read counts Regular keys only: its source's rows are Regular. */
+                var regularOnly = kind == Kind.PlanRegressionCost ? $" AND {Regular}" : "";
+                cmd.CommandText = $"SELECT filename, {string.Join(", ", lowests)} FROM read_parquet({List(candidates)}, filename=true, union_by_name=true) WHERE server_id = $1{regularOnly} AND ({string.Join(" OR ", tests)}) GROUP BY filename";
                 using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
                 {
@@ -297,7 +335,7 @@ internal sealed class QueryStoreReducedSource
             }
         }
 
-        return new QueryStoreReducedSource(windows, ready, hotOnly, lowest, derived, unmatched, straddling, derivedStraddling, fileLowest, outsideFiles);
+        return new QueryStoreReducedSource(windows, ready, hotOnly, lowest, derived, unmatched, straddling, derivedStraddling, fileLowest, outsideFiles, kind);
     }
 
     /// <summary>
@@ -324,6 +362,17 @@ internal sealed class QueryStoreReducedSource
         /// <summary>True when no row of the file passes <paramref name="window"/>'s filter: every key's newest <c>last_execution_time</c> is before its start, or every row was collected after its end. The end is cut to the microsecond as the start is: for a file's own times (microseconds) the cut changes nothing, and it is kept as a defensive match with how the statement compares both bounds.</summary>
         internal bool AllOut(Window window) =>
             (!AnyNullMaxLet && MaxMaxLet is { } maxLet && maxLet < Micro(window.Start)) || (MinFirstCt is { } firstCt && firstCt > Micro(window.End));
+
+        /// <summary>The regressions read's <see cref="AllOut"/> (#11245): no row of the file has a <c>collection_time</c> in <c>[Start, End]</c>, because the newest is before the start or the earliest is after the end.</summary>
+        internal bool AllOutOfCollectionRange(Window window) =>
+            (MaxCollectionTime is { } newest && newest < Micro(window.Start)) || (MinFirstCt is { } firstCt && firstCt > Micro(window.End));
+
+        /// <summary>
+        /// The regressions read's <see cref="MayStraddle"/> (#11245): false only when no key and type of the file has its newest row after
+        /// the window's end and an earlier row at or before it, which needs the file's newest row after the end and its earliest at or before it.
+        /// </summary>
+        internal bool MayStraddleCollectionRange(Window window) =>
+            MinFirstCt is { } firstCt && firstCt <= Micro(window.End) && MaxCollectionTime is { } newest && newest > Micro(window.End);
     }
 
     /// <summary>
@@ -338,23 +387,26 @@ internal sealed class QueryStoreReducedSource
 
     private const int MaxKeptBounds = 4096;
 
-    private static async Task<DerivedBounds> BoundsAsync(DuckDBConnection connection, string path, CancellationToken cancellationToken)
+    /* The cost read's bounds are over the file's Regular rows, the rows its source holds (#11245: a file holds every type). The regressions
+       read's are over every row, so the two are kept apart by path. */
+    private static async Task<DerivedBounds> BoundsAsync(DuckDBConnection connection, string path, Kind kind, CancellationToken cancellationToken)
     {
         var info = new FileInfo(path);
         var length = info.Length;
         var written = info.LastWriteTimeUtc;
-        if (s_bounds.TryGetValue(path, out var kept) && kept.Length == length && kept.Written == written) return kept.Bounds;
+        var cacheKey = kind == Kind.Regressions ? path + "|all" : path;
+        if (s_bounds.TryGetValue(cacheKey, out var kept) && kept.Length == length && kept.Written == written) return kept.Bounds;
 
         using var cmd = connection.CreateCommand();
         cmd.CommandText = $@"SELECT min(first_ct), max(collection_time), min(min_let), coalesce(bool_or(min_let IS NULL), false),
     max(max_let), coalesce(bool_or(max_let IS NULL), false)
-FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
+FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind == Kind.Regressions ? "" : " WHERE " + Regular)}";
         using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);
         DateTime? At(int i) => reader.IsDBNull(i) ? null : Convert.ToDateTime(reader.GetValue(i));
         var bounds = new DerivedBounds(At(0), At(1), At(2), reader.GetBoolean(3), At(4), reader.GetBoolean(5));
         if (s_bounds.Count >= MaxKeptBounds) s_bounds.Clear();
-        s_bounds[path] = (length, written, bounds);
+        s_bounds[cacheKey] = (length, written, bounds);
         return bounds;
     }
 
@@ -395,6 +447,8 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
     /// </summary>
     internal string Apply(DuckDBCommand cmd, string sql)
     {
+        if (_kind == Kind.Regressions) return ApplyRegressions(cmd, sql);
+
         var branches = new List<string>();
         /* A parameter is added only where a branch uses it: the prepared statement refuses a value it never refers to. */
         var needsHotStraddle = _ready;
@@ -440,7 +494,8 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
         {
             if (_derived.Count > 0)
             {
-                branches.Add($"SELECT {Columns} FROM read_parquet({List(_derived)}, union_by_name=true) WHERE server_id = $1");
+                /* #11245: a derived file holds every execution type, the cost source holds Regular rows. */
+                branches.Add($"SELECT {Columns} FROM read_parquet({List(_derived)}, union_by_name=true) WHERE server_id = $1 AND {Regular}");
             }
 
             if (_rawUnmatched.Count > 0)
@@ -451,16 +506,68 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
             if (_rawStraddling.Count > 0)
             {
                 /* The straddling keys come from the derived files of the straddling sources only: a key that straddles in another file
-                   has that file's raw rows read for it, and a key is exact in every file whose derived rows do not straddle. */
+                   has that file's raw rows read for it, and a key is exact in every file whose derived rows do not straddle. A derived
+                   file also holds Aborted and Exception rows (#11245), and only a Regular key's raw rows are worth the read, the same
+                   filter the straddle list and the bounds apply. */
                 for (var w = 0; w < windows.Count; w++)
                 {
                     var (start, end, _, fileRaw) = windows[w];
                     if (!fileRaw) continue;
                     branches.Add($@"SELECT {Columns} FROM {RawFiles(_rawStraddling)} AS q
-    SEMI JOIN (SELECT {Keys} FROM read_parquet({List(_derivedStraddling)}, union_by_name=true) WHERE server_id = $1 AND {Straddles(start, end)} /*DB*/) AS k
+    SEMI JOIN (SELECT {Keys} FROM read_parquet({List(_derivedStraddling)}, union_by_name=true) WHERE server_id = $1 AND {Regular} AND {Straddles(start, end)} /*DB*/) AS k
         ON {KeyJoin("q", "k")}
     WHERE q.server_id = $1 AND q.{Regular} AND q.collection_time BETWEEN {Literal(_fileLowestFirst[w]!.Value)} AND {Literal(_windows[w].End)}");
                 }
+            }
+        }
+
+        if (s_tally.Value is { } skipped && _outsideFiles > 0)
+        {
+            Interlocked.Add(ref skipped.OutsideFilesSkipped, _outsideFiles * StatementsOf(sql));
+        }
+
+        if (s_tally.Value is { } tally && !_hotOnly && _derived.Count > 0)
+        {
+            Interlocked.Add(ref tally.DerivedFileReads, StatementsOf(sql));
+        }
+
+        var source = "(\n" + string.Join("\nUNION ALL BY NAME\n", branches) + "\n)";
+        return sql.Replace(Marker, source, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// <see cref="Apply"/> for the regressions read (#11245): every row of the hot table, the derived rows of the archive files that have one,
+    /// every row of the files that have none, and the raw rows of the keys and types the window's end cuts. The statement's own filter
+    /// (<c>collection_time</c> in the window) and its rank apply to all of them. The raw rows of a cut key are bounded by literal collection
+    /// times, from the later of the window's start and the earliest cut key's first row to the window's end, so their scans skip the rest of each file.
+    /// </summary>
+    private string ApplyRegressions(DuckDBCommand cmd, string sql)
+    {
+        var window = _windows[0];
+        var branches = new List<string> { $"SELECT {Columns} FROM query_store_stats WHERE server_id = $1" };
+        if (!_hotOnly)
+        {
+            if (_derived.Count > 0)
+            {
+                branches.Add($"SELECT {Columns} FROM read_parquet({List(_derived)}, union_by_name=true) WHERE server_id = $1");
+            }
+
+            if (_rawUnmatched.Count > 0)
+            {
+                branches.Add($"SELECT {Columns} FROM {RawFiles(_rawUnmatched)} WHERE server_id = $1");
+            }
+
+            if (_rawStraddling.Count > 0 && _fileLowestFirst[0] is { } lowest)
+            {
+                cmd.Parameters.Add(new DuckDBParameter { Value = window.End });
+                var end = "$" + cmd.Parameters.Count;
+                var from = lowest > window.Start ? lowest : window.Start;
+                var typedKeys = Keys + ", execution_type_desc";
+                var typedJoin = KeyJoin("q", "k") + " AND q.execution_type_desc IS NOT DISTINCT FROM k.execution_type_desc";
+                branches.Add($@"SELECT {Columns} FROM {RawFiles(_rawStraddling)} AS q
+    SEMI JOIN (SELECT {typedKeys} FROM read_parquet({List(_derivedStraddling)}, union_by_name=true) WHERE server_id = $1 AND {RegressionsStraddles(end)}) AS k
+        ON {typedJoin}
+    WHERE q.server_id = $1 AND q.collection_time BETWEEN {Literal(from)} AND {Literal(window.End)}");
             }
         }
 

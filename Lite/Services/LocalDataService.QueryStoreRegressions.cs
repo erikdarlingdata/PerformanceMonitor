@@ -10,10 +10,12 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Common;
+using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -150,10 +152,12 @@ public partial class LocalDataService
             ?? Mcp.McpQueryTools.EffectiveWindowStart(
                 await GetQueryWindowFloorAsync(QueryWindowRelation.QueryStoreStats, serverId, baselineStartTime, endTime), baselineStartTime);
 
-        /* #7256: a window that starts after the newest archived row reads the hot table alone. */
-        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", baselineStartTime, ReadAsync, CancellationToken.None);
+        /* #7256: a window that starts after the newest archived row reads the hot table alone (the plan). #11245: otherwise the read takes
+           the archive's derived newest-row files in place of every snapshot row of the baseline and the window (QueryStoreReducedSource). */
+        var archivePlan = await PlanArchiveReadAsync(CancellationToken.None, new ArchiveWindow("query_store_stats", "collection_time", baselineStartTime));
+        return await ReadAsync(archivePlan);
 
-        async Task<(List<QueryStoreRegressionRow> Rows, bool HasBaseline, bool HasRecent)> ReadAsync(string relation)
+        async Task<(List<QueryStoreRegressionRow> Rows, bool HasBaseline, bool HasRecent)> ReadAsync(ArchiveReadPlan plan)
         {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
@@ -182,7 +186,6 @@ public partial class LocalDataService
 
         command.CommandText = RegressionsSql(dbClause, baselineParamIndex, excludeClause, baseHours, recentHours, baseEmpty, limit);
 
-        command.CommandText = SwapArchiveView(command.CommandText, "query_store_stats", relation);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });
         command.Parameters.Add(new DuckDBParameter { Value = endTime });
@@ -197,51 +200,32 @@ public partial class LocalDataService
         var textKeys = new List<(long? Id, DateTime? Time)>();
         var hasBaseline = false;
         var hasRecent = false;
-        using (var reader = await command.ExecuteReaderAsync())
-        {
-        while (await reader.ReadAsync())
-        {
-            /* #9362: the coverage facts ride on every row, whatever the page holds. A NULL page_ord is the one row an empty page leaves. */
-            hasBaseline = reader.GetBoolean(40);
-            hasRecent = reader.GetBoolean(41);
-            if (reader.IsDBNull(39))
-                continue;
 
-            textKeys.Add((reader.IsDBNull(14) ? null : reader.GetInt64(14), reader.IsDBNull(16) ? null : reader.GetDateTime(16)));
-            var isCost = reader.GetBoolean(17);
-            var isTimeouts = reader.GetBoolean(18);
-            var isErrors = reader.GetBoolean(19);
-            var reasons = new List<string>(3);
-            if (isCost) reasons.Add("cost");
-            if (isTimeouts) reasons.Add("timeouts");
-            if (isErrors) reasons.Add("errors");
-            rows.Add(new QueryStoreRegressionRow
+        /* #11245: the source is built and the statement read in one read transaction, so the pre-queries and the statement see one
+           snapshot. The source adds its parameters after the statement's own. */
+        await QueryStoreReducedSource.RunAsync(
+            connection.Connection, _duckDb, plan, serverId, [new QueryStoreReducedSource.Window(baselineStartTime, endTime)],
+            async source =>
             {
-                DatabaseName = reader.IsDBNull(0) ? "" : reader.GetString(0),
-                QueryId = reader.IsDBNull(1) ? 0 : Convert.ToInt64(reader.GetValue(1)),
-                BaselineDurationMs = reader.IsDBNull(2) ? 0 : ToDouble(reader.GetValue(2)),
-                RecentDurationMs = reader.IsDBNull(3) ? 0 : ToDouble(reader.GetValue(3)),
-                DurationRegressionPercent = reader.IsDBNull(4) ? null : ToDouble(reader.GetValue(4)),
-                BaselineCpuMs = reader.IsDBNull(5) ? 0 : ToDouble(reader.GetValue(5)),
-                RecentCpuMs = reader.IsDBNull(6) ? 0 : ToDouble(reader.GetValue(6)),
-                CpuRegressionPercent = reader.IsDBNull(7) ? null : ToDouble(reader.GetValue(7)),
-                AdditionalDurationMs = reader.IsDBNull(8) ? 0 : ToDouble(reader.GetValue(8)),
-                BaselineExecCount = reader.IsDBNull(9) ? 0 : Convert.ToInt64(reader.GetValue(9)),
-                RecentExecCount = reader.IsDBNull(10) ? 0 : Convert.ToInt64(reader.GetValue(10)),
-                BaselinePlanCount = reader.IsDBNull(11) ? 0 : Convert.ToInt32(reader.GetValue(11)),
-                RecentPlanCount = reader.IsDBNull(12) ? 0 : Convert.ToInt32(reader.GetValue(12)),
-                Severity = reader.IsDBNull(13) ? "" : reader.GetString(13),
-                QueryTextSample = "",
-                LastExecutionTime = reader.IsDBNull(15) ? null : reader.GetDateTime(15),
-                RegressionReason = string.Join(",", reasons),
-                Aborted = ReadRunGroup(reader, 20, 32 + 2, 32 + 3),
-                Exception = ReadRunGroup(reader, 26, 32 + 4, 32 + 5),
-                BaselineRegularPerHour = reader.IsDBNull(32) ? null : ToDouble(reader.GetValue(32)),
-                RecentRegularPerHour = reader.IsDBNull(33) ? null : ToDouble(reader.GetValue(33)),
-                TotalCount = reader.IsDBNull(38) ? 0 : Convert.ToInt64(reader.GetValue(38)),
-            });
-        }
-        }
+                command.CommandText = source.Apply(command, command.CommandText);
+                using var reader = await command.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    /* #9362: the coverage facts ride on every row, whatever the page holds. A NULL page_ord is the one row an empty page leaves. */
+                    hasBaseline = reader.GetBoolean(40);
+                    hasRecent = reader.GetBoolean(41);
+                    if (reader.IsDBNull(39))
+                        continue;
+
+                    textKeys.Add((reader.IsDBNull(14) ? null : reader.GetInt64(14), reader.IsDBNull(16) ? null : reader.GetDateTime(16)));
+                    rows.Add(ReadRegressionRow(reader));
+                }
+
+                return 0;
+            },
+            CancellationToken.None, QueryStoreReducedSource.Kind.Regressions);
+
+        var relation = plan.SourceFor("query_store_stats");
 
         /* #5381: the text sample, read by key for the returned rows only. */
         var texts = await ReadQueryStoreTextByRowAsync(
@@ -298,7 +282,7 @@ WITH latest AS (
             PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
             ORDER BY collection_time DESC, execution_count DESC
         ) AS rn
-    FROM v_query_store_stats
+    FROM /*QSS*/v_query_store_stats
     WHERE server_id = $1
     AND   collection_time >= $" + baselineParamIndex + @"
     AND   collection_time <= $3" + dbClause + @"
@@ -583,6 +567,40 @@ SELECT p.*, c.has_baseline, c.has_recent
 FROM coverage AS c
 LEFT JOIN page AS p ON TRUE
 ORDER BY p.page_ord";
+    }
+
+    /// <summary>One row of <see cref="RegressionsSql"/>'s page as the read returns it, without the query text sample. <c>internal</c>: the tests map the rows of the statement beside the read.</summary>
+    internal static QueryStoreRegressionRow ReadRegressionRow(System.Data.Common.DbDataReader reader)
+    {
+        var reasons = new List<string>(3);
+        if (reader.GetBoolean(17)) reasons.Add("cost");
+        if (reader.GetBoolean(18)) reasons.Add("timeouts");
+        if (reader.GetBoolean(19)) reasons.Add("errors");
+        return new QueryStoreRegressionRow
+        {
+            DatabaseName = reader.IsDBNull(0) ? "" : reader.GetString(0),
+            QueryId = reader.IsDBNull(1) ? 0 : Convert.ToInt64(reader.GetValue(1)),
+            BaselineDurationMs = reader.IsDBNull(2) ? 0 : ToDouble(reader.GetValue(2)),
+            RecentDurationMs = reader.IsDBNull(3) ? 0 : ToDouble(reader.GetValue(3)),
+            DurationRegressionPercent = reader.IsDBNull(4) ? null : ToDouble(reader.GetValue(4)),
+            BaselineCpuMs = reader.IsDBNull(5) ? 0 : ToDouble(reader.GetValue(5)),
+            RecentCpuMs = reader.IsDBNull(6) ? 0 : ToDouble(reader.GetValue(6)),
+            CpuRegressionPercent = reader.IsDBNull(7) ? null : ToDouble(reader.GetValue(7)),
+            AdditionalDurationMs = reader.IsDBNull(8) ? 0 : ToDouble(reader.GetValue(8)),
+            BaselineExecCount = reader.IsDBNull(9) ? 0 : Convert.ToInt64(reader.GetValue(9)),
+            RecentExecCount = reader.IsDBNull(10) ? 0 : Convert.ToInt64(reader.GetValue(10)),
+            BaselinePlanCount = reader.IsDBNull(11) ? 0 : Convert.ToInt32(reader.GetValue(11)),
+            RecentPlanCount = reader.IsDBNull(12) ? 0 : Convert.ToInt32(reader.GetValue(12)),
+            Severity = reader.IsDBNull(13) ? "" : reader.GetString(13),
+            QueryTextSample = "",
+            LastExecutionTime = reader.IsDBNull(15) ? null : reader.GetDateTime(15),
+            RegressionReason = string.Join(",", reasons),
+            Aborted = ReadRunGroup(reader, 20, 32 + 2, 32 + 3),
+            Exception = ReadRunGroup(reader, 26, 32 + 4, 32 + 5),
+            BaselineRegularPerHour = reader.IsDBNull(32) ? null : ToDouble(reader.GetValue(32)),
+            RecentRegularPerHour = reader.IsDBNull(33) ? null : ToDouble(reader.GetValue(33)),
+            TotalCount = reader.IsDBNull(38) ? 0 : Convert.ToInt64(reader.GetValue(38)),
+        };
     }
 
     private static QueryStoreRunGroup ReadRunGroup(System.Data.Common.DbDataReader reader, int first, int baselinePerHour, int recentPerHour) => new()
