@@ -293,7 +293,7 @@ check full "the Guard stage still ran" $(grep -c -- '^[a-z]* -trait Stage=Guard'
 # is a STOP, the subset is that class alone (the cap and the order are ci-select-stop-subset-test.py's), the stop line says so, and
 # a failing class of the subset is GATE RED while a passing one still ends in GATE STOP
 g checkout -q -b stop-subset origin/dev
-printf 'namespace Darling.Tests;\npublic class SubsetTests { [Fact] public void Runs() { } }\n' > "$repo/Darling/Darling.Tests/SubsetTests.cs"
+printf 'namespace Darling.Tests;\npublic class SubsetTests\n{\n    [Fact]\n    public void Runs() { }\n}\n' > "$repo/Darling/Darling.Tests/SubsetTests.cs"
 g add -A && g commit -qm subset
 list_sub="[$(printf '"Darling.Tests.%s",' $names | sed 's/,$//'), \"Darling.Tests.SubsetTests\"]"
 run_gate substop "$sel_big" "$list_sub" "$list_l" --skip-build
