@@ -822,8 +822,36 @@ public static class QueryStoreRegressionBaseline
     public static string Statement(bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false, bool splitAtEnd = false)
     {
         var recent = wide && regularFromLatest && recentFromDaily;
+        var suffix = recent ? RecentDaysSuffixSql : SuffixSql;
+        if (wide && splitAtEnd)
+        {
+            suffix = WithAsOfAfterEndColumn(suffix);
+        }
+
         return (wide ? (splitAtEnd ? TableArms(regularFromLatest, recent, splitAtEnd: true) : TableArmsSql(regularFromLatest, recent)) : RawArmsSql)
-            + "\n" + AggregatesSql(useDailyTotals) + "\n" + (recent ? RecentDaysSuffixSql : SuffixSql);
+            + "\n" + AggregatesSql(useDailyTotals) + "\n" + suffix;
+    }
+
+    /// <summary>The ordinal of <see cref="AsOfAfterEndColumn"/> in an as-of statement's projection: the column after <c>total_count</c>.</summary>
+    internal const int AsOfAfterEndOrdinal = 36;
+
+    /// <summary>#11340: the as-of read's note count, as a last column of the statement's own projection. It is computed from <c>asof_late</c>, the
+    /// materialized late set the arms already read, so counting the intervals served from a table row collected after the end costs no second
+    /// read of it (a separate statement rebuilt the set: 287 to 356 ms on a field-size store on top of a 332 ms read). The value is the one
+    /// <c>AsOfAfterEndCountSql</c> gives: distinct (database, interval) of the late rows that stand on their table row. The column is on every
+    /// row of the answer, so an answer with no rows carries no count.</summary>
+    private const string AsOfAfterEndColumn =
+        "(SELECT COUNT(DISTINCT (late.database_name, late.runtime_stats_interval_id)) FROM asof_late AS late WHERE late.from_after_end) AS asof_after_end";
+
+    private static string WithAsOfAfterEndColumn(string suffix)
+    {
+        const string last = "r.total_count";
+        if (suffix.Split(last).Length != 2)
+        {
+            throw new InvalidOperationException("#11340: the projection's last column was not found once in the suffix");
+        }
+
+        return suffix.Replace(last, last + ",\n            " + AsOfAfterEndColumn, StringComparison.Ordinal);
     }
 
     /// <summary>
