@@ -984,6 +984,16 @@ public sealed partial class DarlingCollectorRunner
     /// </summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), long[]> _planFetchCarryover = new();
 
+    /// <summary>
+    /// #11334: per (server, database), the plans that never ranked in the top-N fetch and the distinct intervals each was seen in. In memory
+    /// only: a restart empties it and a steady plan qualifies again about six hours later (see <see cref="QueryStorePersistentPlans"/>).
+    /// </summary>
+    private readonly ConcurrentDictionary<(int ServerId, string Database), QueryStorePersistentPlans> _persistentPlans = new();
+
+    /// <summary>#11334: one database's persistent-plan counts. A test seeds earlier intervals through it, because a live Query Store takes hours to make six.</summary>
+    internal QueryStorePersistentPlans PersistentPlansFor(int serverId, string databaseName) =>
+        _persistentPlans.GetOrAdd((serverId, databaseName), static _ => new QueryStorePersistentPlans());
+
     /// <summary>Text twin of <see cref="_planFetchCarryover"/> — same deferral contract, keyed by query_id.</summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), long[]> _textFetchCarryover = new();
 

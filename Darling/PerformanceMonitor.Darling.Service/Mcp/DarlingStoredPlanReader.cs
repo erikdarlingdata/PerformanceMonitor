@@ -595,7 +595,7 @@ internal static class DarlingStoredPlanReader
             return $"Runtime statistics are stored for {where} in database '{databaseName}', but its {what} was not collected. The likely reason: the plan may not have "
                 + $"ranked in the top {n} plans of its database-hour on CPU, duration, physical reads, writes, memory grant, tempdb or executions, and may not have been a forced plan "
                 + "or one plan correction names when it was read (setting query_store_fetch_top_n; 0 fetches every new plan). Its fetch may also still be waiting on a run budget. "
-                + "A later collection fetches it if it ranks then.";
+                + "A later collection fetches it if it ranks then, or once it has run in at least 6 different Query Store intervals within 24 hours.";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

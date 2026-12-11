@@ -366,7 +366,7 @@ public sealed partial class DarlingCollectorRunner
             try
             {
                 await FetchAndStorePlansAsync(targetProvider, targetConnection, storeConnection,
-                    server, databaseName, collectorName, context, commandTimeoutSeconds, ExtractPlanReferences(batch), fetchSelection?.PlanIds, cancellationToken);
+                    server, databaseName, collectorName, context, commandTimeoutSeconds, ExtractPlanReferences(batch), fetchSelection, cancellationToken);
             }
             finally
             {
@@ -485,10 +485,12 @@ AND   collection_time >= $3", storeConnection))
 
             var (stored, _) = await ReadStoredHourRowsAsync(storeConnection, server.ServerId, databaseName, context.CollectionTime, rows, cancellationToken);
 
-            var selection = QueryStoreFetchSelection.Select(rows, topN, alwaysPlans, alwaysQueries, stored);
+            var persistentPlans = _persistentPlans.GetOrAdd((server.ServerId, databaseName), static _ => new QueryStorePersistentPlans());
+            var selection = QueryStoreFetchSelection.Select(rows, topN, alwaysPlans, alwaysQueries, stored, persistentPlans, context.CollectionTime);
             _logger?.LogDebug(
-                "  [{Server}] query_store [{Database}] fetch top {TopN}: {Selected} of {Considered} plan(s) selected ({Ranked} by rank, the rest forced or named by plan correction)",
-                server.Config.DisplayName, databaseName, topN, selection.PlanIds.Count, selection.ConsideredPlans, selection.RankedPlans);
+                "  [{Server}] query_store [{Database}] fetch top {TopN}: {Selected} of {Considered} plan(s) selected ({Ranked} by rank, the rest forced or named by plan correction), {Persistent} more qualify as persistent",
+                server.Config.DisplayName, databaseName, topN, selection.PlanIds.Count, selection.ConsideredPlans, selection.RankedPlans,
+                selection.PersistentPlanIds?.Count ?? 0);
             return selection;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -705,9 +707,12 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
         CollectorContext context,
         int itemTimeout,
         IReadOnlyList<(long PlanId, string? PlanHash)> references,
-        HashSet<long>? fetchOnlyPlanIds,
+        QueryStoreFetchSelection.Selection? fetchSelection,
         CancellationToken cancellationToken)
     {
+        var fetchOnlyPlanIds = fetchSelection?.PlanIds;
+        var persistentPlans = _persistentPlans.GetOrAdd((server.ServerId, databaseName), static _ => new QueryStorePersistentPlans());
+
         /* Hoisted out of the try (#2776) so the catch can advance this database's backoff counter — the
            handler needs the same key the body uses. Carries the collector since #2902 — see
            FetchStateKey for why the database alone let four other collectors drain this one's debt. */
@@ -743,6 +748,10 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
         List<long>? attempt = null;
         var issued = 0;
         long[]? readingChunk = null;
+
+        /* #11334: the persistent plans this pass admitted. They are never carried as debt (a cut or thrown one re-qualifies on a later run that
+           references it), so the carried debt keeps its order: the debt first, then the ranked plans, then these. */
+        var persistentAdmitted = new HashSet<long>();
 
         try
         {
@@ -837,6 +846,8 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                measurement, while a reconnect above it does not vanish into the residual. */
 
             missing = new SortedSet<long>();
+            var persistentCandidates = new HashSet<long>();
+            QueryStoreFetchSelection.FetchOrder? fetchOrder = null;
             if (hasCarryover)
             {
                 foreach (var id in carriedIds!)
@@ -868,6 +879,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                         {
                             /* Cache-confirmed resolved and current: if it was carried debt, it is paid. */
                             missing.Remove(reference.PlanId);
+                            persistentPlans.Forget(reference.PlanId);
                         }
                     }
                 }
@@ -900,6 +912,12 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                             {
                                 missing.Add(verdict.Id);
                             }
+                            else if (fetchSelection?.PersistentPlanIds is not null)
+                            {
+                                /* #11334: a plan that never ranked but keeps showing up. Whether it is fetched this run depends on the
+                                   room the cap leaves, which is known below. */
+                                persistentCandidates.Add(verdict.Id);
+                            }
                         }
                         else
                         {
@@ -908,6 +926,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                                can skip the round trip too. The entry counts from the row's own stamp, so
                                it expires when the touch guard lets the row be written again. */
                             missing.Remove(verdict.Id);
+                            persistentPlans.Forget(verdict.Id);
                             _planProbeCache.Confirm(server.ServerId, databaseName, verdict.Id, hashById[verdict.Id], verdict.ConfirmedAtUtc(context.CollectionTime));
                         }
                     }
@@ -920,7 +939,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
             context.PerItemPlanProbeMs = probeWatch.ElapsedMilliseconds;
             probeStamped = true;
 
-            if (missing.Count == 0)
+            if (missing.Count == 0 && persistentCandidates.Count == 0)
             {
                 /* The probe round-tripped the store and came back with nothing owed — a stronger proof of
                    store health than the quiet cycle above, since this one actually wrote touch timestamps.
@@ -962,9 +981,28 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                 cap = backedOff;
             }
 
-            /* Ascending ids (SortedSet order) so the budget's in-SQL cut and the cross-chunk break are
-               deterministic — the same debt is retried in the same order until paid. */
-            attempt = missing.Take(cap).ToList();
+            /* #11334: the carried debt first (it is carried in the order it was owed), then this run's ranked plans in ascending id order so
+               the budget's in-SQL cut and the cross-chunk break are deterministic, then the persistent adds. The adds take only the room the cap
+               has left and at most QueryStoreFetchSelection.MaxPersistentPerRun, oldest first-seen first. */
+            var persistentOrdered = fetchSelection?.PersistentPlanIds is { } persistentIds
+                ? persistentIds.Where(persistentCandidates.Contains).ToList()
+                : new List<long>();
+            fetchOrder = QueryStoreFetchSelection.OrderForFetch(
+                hasCarryover ? carriedIds! : [], missing, persistentOrdered, cap);
+            attempt = fetchOrder.Attempt;
+            foreach (var id in fetchOrder.PersistentAdmitted)
+            {
+                persistentAdmitted.Add(id);
+                missing.Add(id);
+                if (fetchSelection?.PersistentQueryIds is { } persistentQueries
+                    && persistentQueries.TryGetValue(id, out var persistentQuery)
+                    && persistentQuery > 0)
+                {
+                    /* The admitted plan's statement text is fetched with it. */
+                    fetchSelection.QueryIds.Add(persistentQuery);
+                }
+            }
+
             var attempted = new List<long>(attempt.Count);
             var fetched = new List<FetchedPlan>();
             var shippedBytes = 0L;
@@ -982,7 +1020,8 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                per plan (QueryStoreReadBudget.PlanFetchWidth), so a slow database asks for fewer and fits, and
                the chunk runs under the time left as a linked token (shutdown and the item budget keep
                precedence), so a pass that is slower than predicted is still cut at the budget. Either way the
-               ids not received stay in `missing` and go to the carryover, which the next pass fetches first;
+               ids not received stay in `missing` and go to the carryover, which the next pass fetches first (#11334: the attempt order
+               puts the carried debt ahead of the new ids, and the carryover is written in that order);
                the uncut-only cleanup below stays off (brokeOnBudget), so no id the cut did not reach is
                dropped. */
             var planFetchClock = Stopwatch.StartNew();
@@ -1125,6 +1164,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                 foreach (var id in landed)
                 {
                     missing.Remove(id);
+                    persistentPlans.Forget(id);
                 }
 
                 foreach (var plan in fetched)
@@ -1150,11 +1190,12 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                 }
             }
 
+            /* #11334: a persistent add that did not land is not debt. The debt is written in the order the pass fetched it in. */
+            missing.ExceptWith(persistentAdmitted);
+
             if (missing.Count > 0)
             {
-                var owed = new long[missing.Count];
-                missing.CopyTo(owed);
-                _planFetchCarryover[carryKey] = owed;
+                _planFetchCarryover[carryKey] = fetchOrder.Owed.Where(missing.Contains).ToArray();
             }
             else
             {
@@ -1217,6 +1258,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                the chunk whose TARGET read threw counts an attempt, and one that has now thrown MaxFetchThrowAttempts
                times in a row is dropped, so a plan that throws every time cannot sit at the head of the sorted
                retry. A throw from the store write counts against no id: a slow store is not the id's fault. */
+            missing?.ExceptWith(persistentAdmitted);
             var droppedPlans = missing is not null && probeStamped
                 ? CarryMissingAfterThrow(carryKey, missing, readingChunk ?? [], _planFetchCarryover, _planFetchThrowAttempts)
                 : 0;
