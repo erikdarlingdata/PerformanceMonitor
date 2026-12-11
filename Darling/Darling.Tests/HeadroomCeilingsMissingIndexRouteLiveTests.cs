@@ -192,11 +192,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
         await RowAsync(c, ct, At(27, 12, 30), "Sales", "0x54", 60);
         await RowAsync(c, ct, At(27, 8, 30), "Sales", "0x54", 60, digest: near);
 
-        /* 0x52 and 0x53 (#11315): two rows of Sales' pair share one digest whose dimension row holds no text. The newer holds only the digest
-           and does not resolve, the older holds its own text and does. 0x52's older row is in the second pass, 0x53's in the first. */
+        /* 0x52 and 0x53 (#11315): rows of Sales' pair share one digest whose dimension row holds no text. The newer holds only the digest
+           and does not resolve, the oldest holds its own text and does. 0x52's rows below the newest hour are in the second pass, 0x53's
+           in the first. */
         var far = PayloadDimensions.Digest(Plans["s_far"]);
         await DimensionAsync(c, ct, far, null);
         await RowAsync(c, ct, At(27, 12, 30), "Sales", "0x52", 60, digest: far);
+        await RowAsync(c, ct, At(27, 4, 0), "Sales", "0x52", 60, digest: far);
         await RowAsync(c, ct, At(27, 3, 0), "Sales", "0x52", 60, "s_far", far);
         var nearText = PayloadDimensions.Digest(Plans["s_near"]);
         await DimensionAsync(c, ct, nearText, null);
