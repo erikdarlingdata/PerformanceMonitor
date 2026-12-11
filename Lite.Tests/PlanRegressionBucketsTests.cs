@@ -237,6 +237,17 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         }
     }
 
+    /// <summary>
+    /// After a clear of every bucket, a read builds only what its compare needs, so the buckets can be fewer than a background build
+    /// keeps; each one it holds is a new entry, never one that was kept from before.
+    /// </summary>
+    private static void AssertNoneKept(Dictionary<long, DuckDbFactCollector.BucketEntry> before, Dictionary<long, DuckDbFactCollector.BucketEntry> after)
+    {
+        Assert.NotEmpty(after);
+        foreach (var (key, entry) in after)
+            if (before.TryGetValue(key, out var old)) Assert.NotSame(old, entry);
+    }
+
     /// <summary>The oracle: the compare's keyed read of both windows, which keeps and reads no bucket.</summary>
     private async Task<List<DuckDbFactCollector.WindowedPlanRegression>> KeyedAsync(Compare c)
     {
@@ -474,8 +485,8 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         Assert.Equal(keyed, viaBuckets);
         var daysAfter = Days();
         var hoursAfter = Hours();
-        AssertSameEntries(daysBefore, daysAfter, [.. daysBefore.Keys]);
-        AssertSameEntries(hoursBefore, hoursAfter, [.. hoursBefore.Keys]);
+        AssertNoneKept(daysBefore, daysAfter);
+        AssertNoneKept(hoursBefore, hoursAfter);
     }
 
     [Fact]
