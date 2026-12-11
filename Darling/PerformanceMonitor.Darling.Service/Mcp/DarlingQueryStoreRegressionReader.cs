@@ -491,6 +491,7 @@ internal static class DarlingQueryStoreRegressionReader
     /// </summary>
     internal static void LogTableFault(ILogger? logger, Exception ex)
     {
+        Console.Error.WriteLine("DBG11340 " + ex.Message.Replace("\n", " ") + " | " + ex.StackTrace?.Replace("\n", " ")[..Math.Min(300, ex.StackTrace.Length)]);
         if (logger is null)
         {
             System.Diagnostics.Trace.TraceWarning($"#5809 Query Store regressions table read fell back to raw: {ex.GetType().Name}");
