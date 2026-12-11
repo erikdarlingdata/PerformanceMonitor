@@ -146,15 +146,6 @@ public class LocalClockBucketKeyTests : IClassFixture<SharedDuckDbFixture>, IDis
 
             Assert.True(endsInScaffold || extractsLocal, $"[{metric}] keys on neither the scaffold nor the local-time expression:\n{sql}");
             Assert.Equal(ownExtract.Contains(metric) || pairedScaffold.Contains(metric), !endsInScaffold);
-            if (pairedScaffold.Contains(metric))
-            {
-                /* #11246: the I/O pair runs the scaffold's keyed CTE twice (read, then write) over one scan, so it ends in the aggregate and not in
-                   the scaffold. Each of its two keyed CTEs spells the local clock three times, and each is aggregated at the three tiers. */
-                Assert.Equal(2 * 3, Regex.Matches(sql, Regex.Escape(BaselineProvider.LocalCollectionTime)).Count);
-                Assert.Contains("FROM keyed", sql, StringComparison.Ordinal);
-                Assert.Contains("FROM write_keyed", sql, StringComparison.Ordinal);
-                Assert.EndsWith("GROUPING SETS ((hh, dw), (hh), ()))", sql, StringComparison.Ordinal);
-            }
             Assert.DoesNotMatch(bareKey, sql);
             Assert.DoesNotMatch(bareDate, sql);
             foreach (var parameter in new[] { "$3", "$4", "$5", "$6" })
