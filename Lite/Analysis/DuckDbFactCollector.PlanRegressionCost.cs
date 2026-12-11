@@ -2282,19 +2282,36 @@ HAVING bool_or(two_plans)";
 
             Interlocked.Increment(ref _planRegressionCostStatementRuns);
             ComparePairReadInFlightForTests?.Invoke();
-            /* The two-plan keys, read once in the first hold and kept for this read alone (PlanRegressionKeyPass). */
-            var keyPass = new PlanRegressionKeyPass(firstScan, secondScan);
-            var (rows, time) = await ReadPlanRegressionByDatabaseAsync(
-                _duckDb, first, plan,
-                (connection, databases, source) =>
-                {
-                    InPlanRegressionComparePairHoldForTests?.Invoke();
-                    return ReadRankedPlanRegressionPairAsync(connection, first, plan, databases, both, firstScan, secondScan, source, keys: keyPass);
-                },
-                AfterPlanRegressionDatabaseReadForTests, null, PlanRegressionHoldTargetForTests ?? PlanRegressionComparePairHoldTarget, both,
-                [new QueryStoreReducedSource.Window(firstScan.ScanStart, firstScan.ScanEnd), new QueryStoreReducedSource.Window(secondScan.ScanStart, secondScan.ScanEnd)],
-                firstBatchInListHold: true, keyPass: keyPass);
-            KeyPassReadsForTests = keyPass.Reads;
+            /* A server with buckets kept answers from them (PlanRegressionBuckets). A compare that finds none, or finds more missing than
+               one build hold reads, answers through the keyed read below and starts the build of its buckets once it has answered, so the
+               next compare finds them (#9994). */
+            var answeredFromBuckets = false;
+            List<WindowedPlanRegression> rows = [];
+            PlanRegressionStatementTime time = default;
+            if (PlanRegressionBucketsKept(first))
+            {
+                (rows, time) = await ReadPlanRegressionPairByBucketsAsync(first, plan, both, firstScan, secondScan);
+                /* More missing than one build hold reads: the read returned no rows, and this compare answers through the keyed read. */
+                answeredFromBuckets = !time.BuildTooLarge;
+            }
+
+            if (!answeredFromBuckets)
+            {
+                /* The two-plan keys, read once in the first hold and kept for this read alone (PlanRegressionKeyPass). */
+                var keyPass = new PlanRegressionKeyPass(firstScan, secondScan);
+                (rows, time) = await ReadPlanRegressionByDatabaseAsync(
+                    _duckDb, first, plan,
+                    (connection, databases, source) =>
+                    {
+                        InPlanRegressionComparePairHoldForTests?.Invoke();
+                        return ReadRankedPlanRegressionPairAsync(connection, first, plan, databases, both, firstScan, secondScan, source, keys: keyPass);
+                    },
+                    AfterPlanRegressionDatabaseReadForTests, null, PlanRegressionHoldTargetForTests ?? PlanRegressionComparePairHoldTarget, both,
+                    [new QueryStoreReducedSource.Window(firstScan.ScanStart, firstScan.ScanEnd), new QueryStoreReducedSource.Window(secondScan.ScanStart, secondScan.ScanEnd)],
+                    firstBatchInListHold: true, keyPass: keyPass);
+                KeyPassReadsForTests = keyPass.Reads;
+            }
+
             var firstRows = rows.Where(r => r.Window == 0).Select(r => r.Row).ToList();
             var secondRows = rows.Where(r => r.Window == 1).Select(r => r.Row).ToList();
             keep.Store(firstKey, firstRows, secondKey, secondRows);
@@ -2312,6 +2329,7 @@ HAVING bool_or(two_plans)";
                         $"longest single read lock hold {Ms(time.Held)} ms{DescribeFirstBatch(time.FirstBatch)}"));
             }
 
+            if (!answeredFromBuckets) StartPlanRegressionBucketBuildAfterAnswer(first, second);
             return true;
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, first.CancellationToken))

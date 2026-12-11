@@ -60,6 +60,10 @@ public sealed class PlanRegressionCompareKeyPassTests : IDisposable
         _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "test.duckdb"));
         _duckDb.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         global::Lite.Tests.RawQueryStoreReads.Mark(_duckDb);
+        /* Every compare of the class answers through the keyed read: no answered compare starts a bucket build, so a later compare on
+           the same server never reads buckets that an earlier compare's build kept while it waited for the compare gate (#9994). The
+           class's collection runs alone, so the switch is the class's. */
+        DuckDbFactCollector.SetBucketBuildsStartForTests(_duckDb, false);
     }
 
     public void Dispose()

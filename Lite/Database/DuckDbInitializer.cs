@@ -1250,6 +1250,17 @@ public partial class DuckDbInitializer : IDisposable
            the sentinel it opened (MarkReopened). */
         MarkDisposed();
 
+        /* A plan regression bucket build in flight is cancelled and waited for, so none runs a hold against the closing store. Bounded
+           and never throwing, like the rest of Dispose. */
+        try
+        {
+            PerformanceMonitorLite.Analysis.DuckDbFactCollector.BucketCache.StopForClose(this, BucketBuildStopWait);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(ex, "Dispose failed while stopping the plan regression bucket builds");
+        }
+
         /* Stop the trim timer (#4262 round 1) and wait briefly for an in-flight tick to finish, before
            the lock attempt below (#4262 round 3 finding 3). Timer.Dispose() alone only stops FUTURE
            callbacks — a callback already running on a thread pool thread keeps running after this call
@@ -1321,6 +1332,25 @@ public partial class DuckDbInitializer : IDisposable
     /// one caller that runs on a UI thread during shutdown, where the app is going away either way.
     /// </summary>
     private static readonly TimeSpan DisposeWriteLockTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// How long <see cref="Dispose"/> waits for a plan regression bucket build to end after cancelling it (#9994). A build ends at the
+    /// end of the hold it is in, a few seconds at most, and a close that outlasts this goes on without it.
+    /// </summary>
+    private static readonly TimeSpan BucketBuildStopWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Cancels the plan regression bucket builds of this store and completes once each has ended (#9994). Called before the write lock is
+    /// taken, since the wait is an await and the lock is thread-affine. No build starts until the reset has ended (<see cref="ResetDatabaseCoreAsync"/>
+    /// resumes them), so none begins a hold against the store while its files are replaced.
+    /// </summary>
+    internal Task StopBucketBuildsAsync() => PerformanceMonitorLite.Analysis.DuckDbFactCollector.BucketCache.StopAsync(this);
+
+    /// <summary>Lets bucket builds start again after a reset, with the old store's kept buckets dropped. A store that was not stopped is left as it is.</summary>
+    internal void ResumeBucketBuilds() => PerformanceMonitorLite.Analysis.DuckDbFactCollector.BucketCache.Resume(this);
+
+    /// <summary>Drops the plan regression buckets kept for a server the app removed (#9994), so a removed server leaves no kept rows behind.</summary>
+    internal void ForgetBucketServer(int serverId) => PerformanceMonitorLite.Analysis.DuckDbFactCollector.BucketCache.DropServer(this, serverId);
 
     /// <summary>
     /// Releases the sentinel without the write lock (#4262 round 1 finding 2) — used when this thread
@@ -4543,8 +4573,18 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
     /// </summary>
     public async Task ResetDatabaseAsync()
     {
-        using var writeLock = AcquireWriteLock();
-        await ResetDatabaseCoreAsync();
+        /* The bucket builds stop before the lock is taken (#9994): the wait is an await, and the lock is thread-affine. */
+        await StopBucketBuildsAsync();
+        try
+        {
+            using var writeLock = AcquireWriteLock();
+            await ResetDatabaseCoreAsync();
+        }
+        finally
+        {
+            /* Also when the lock was not taken: a store that did not reset keeps its builds running. */
+            ResumeBucketBuilds();
+        }
     }
 
     /// <summary>
@@ -4585,6 +4625,10 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
         /* Reopen only once the fresh tables exist and archive views/analysis schema are rebuilt, and
            still under the caller's write lock — the same ordering InitializeAsync uses. */
         ReopenSentinel();
+
+        /* The caller stopped the bucket builds before it took the lock (#9994). The store is fresh now: the buckets of the old one go
+           and builds may start again, to wait on the lock the caller still holds. A call that stopped none leaves them as they are. */
+        ResumeBucketBuilds();
     }
 
     /// <summary>

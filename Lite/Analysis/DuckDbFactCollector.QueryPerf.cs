@@ -416,6 +416,9 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         /// <summary>#9888: true when the rows came from the kept result of an earlier read, so no statement ran.</summary>
         public bool FromKeep;
 
+        /// <summary>#9994: true when a read through the kept buckets found more to build than one build hold reads and returned no rows: the compare answers through the keyed read.</summary>
+        public bool BuildTooLarge;
+
         /// <summary>#9957: on a read that ran the statement, how many reads the keep answered since the previous statement was stored (the hit rate, since a keep answer is too fast to log).</summary>
         public int KeepHitsSincePreviousStatement;
 
@@ -704,6 +707,12 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             }
 
             facts.Add(fact);
+
+            /* A scheduled pass's own reads have ended without a fault or a cancel: the buckets of the compare of its window against the day
+               before are built or refreshed on a thread of their own, one group of days for each hold, so the pass never waits for them and
+               no hold of theirs passes the one-hold ceiling. A window of a compare, an on-demand read and a pass that faulted or was
+               cancelled start none (PlanRegressionBuckets). */
+            if (!_compareOverlaps.TryGetValue(context, out _)) StartPlanRegressionBucketBuildAfterPass(context);
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
         {
@@ -715,7 +724,10 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         finally
         {
             /* #9994: the second window of a compare starts its plan check when the first window's has ended, however it ended. */
-            if (_compareOverlaps.TryGetValue(context, out var overlap)) overlap.PlanCheckEnded(context);
+            if (_compareOverlaps.TryGetValue(context, out var overlap))
+            {
+                overlap.PlanCheckEnded(context);
+            }
         }
     }
 

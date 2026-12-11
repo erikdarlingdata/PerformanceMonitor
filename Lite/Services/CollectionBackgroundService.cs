@@ -1434,7 +1434,7 @@ public class CollectionBackgroundService : BackgroundService
 
                 var cts = passCts;
                 var analyzeTask = Task.Run(
-                    () => analysisService.AnalyzeAsync(serverId, serverName, hoursBack: 4, cts.Token),
+                    () => analysisService.AnalyzeAsync(serverId, serverName, hoursBack: 4, cts.Token, scheduledPass: true),
                     CancellationToken.None);
 
                 /* Clear the in-flight marker only when the task truly finishes — not

@@ -2962,6 +2962,10 @@ COPY (
                because the lock does not nest, and a failure before it removes the promoted files inside the lock
                too, so a reader never finds files the tables still cover. */
             var allRestoresSucceeded = true;
+
+            /* The plan regression bucket builds stop before the lock is taken (#9994): the wait is an await, and the lock is thread-affine.
+               The reset starts them again, and the finally below does on every other exit. */
+            await _duckDb.StopBucketBuildsAsync();
             using (_duckDb.AcquireWriteLock())
             {
                 try
@@ -3172,6 +3176,8 @@ COPY (
             IsArchiving = false;
             ReleaseCollectionGate();
             s_archiveLock.Release();
+            /* Bucket builds stopped for the reset start again on every exit (#9994); a call that stopped none leaves them as they are. */
+            _duckDb.ResumeBucketBuilds();
         }
 
         if (reconcileDerivedFiles)
