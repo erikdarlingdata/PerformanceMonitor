@@ -355,8 +355,9 @@ run_batches() { # run_batches <suite> <project>: every batch of the suite, even 
 # without its variable). A class that passed has no line. Each kind prints at most 25 lines: a batch that ran nothing would name
 # every class of it, and the file holds them all.
 class_report() {
-  local file="$SCRATCH/class-counts.txt"
-  python -c '
+  local file="$SCRATCH/class-counts.txt" report
+  # the path is printed from here: python on Windows would show its own spelling of $SCRATCH
+  report=$(python -c '
 import sys, xml.etree.ElementTree as ET
 sys.stdout.reconfigure(newline="\n")
 out, none_out = sys.argv[1], sys.argv[2]
@@ -381,18 +382,20 @@ with open(out, "w", encoding="utf-8", newline="\n") as f:
 none = [n for n in sorted(counts) if counts[n] == [0, 0, 0]]
 open(none_out, "w", encoding="utf-8", newline="\n").write("".join(n + "\n" for n in none))
 tot = [sum(c[i] for c in counts.values()) for i in range(3)]
-print("class counts: %s (%d classes: %d passed, %d failed, %d skipped)" % (out, len(counts), tot[0], tot[1], tot[2]))
+print("(%d classes: %d passed, %d failed, %d skipped)" % (len(counts), tot[0], tot[1], tot[2]))
 def show(label, rows):
     for r in rows[:25]:
         print("  [class-counts] " + label + r)
     if len(rows) > 25:
-        print("  [class-counts] ... %d more of: %s, see %s" % (len(rows) - 25, label.strip(": "), out))
+        print("  [class-counts] ... %d more of: %s, see the file" % (len(rows) - 25, label.strip(": ")))
 show("FAILED: ", ["%s: %d passed, %d failed, %d skipped" % ((n,) + tuple(counts[n])) for n in sorted(counts) if counts[n][1] > 0])
 show("RAN NO TEST: ", none)
 show("info, all skipped: ", ["%s: %d skipped" % (n, counts[n][2]) for n in sorted(counts) if counts[n][0] == 0 and counts[n][1] == 0 and counts[n][2] > 0])
 for m in missing:
     print("  [class-counts] no results file %s (its run ended before writing one)" % m)
-' "$file" "$SCRATCH/class-none.txt" "${result_pairs[@]}"
+' "$file" "$SCRATCH/class-none.txt" "${result_pairs[@]}")
+  echo "class counts: $file $(printf '%s\n' "$report" | head -n 1)"
+  printf '%s\n' "$report" | tail -n +2
   if [ -s "$SCRATCH/class-none.txt" ]; then
     red+=("class-counts $(wc -l < "$SCRATCH/class-none.txt" | tr -d ' ') selected class(es) ran no test (e.g. $(head -n 1 "$SCRATCH/class-none.txt" | tr -d '\r'); list in $file)")
   fi
