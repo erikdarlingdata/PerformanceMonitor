@@ -337,13 +337,23 @@ public sealed class QueryFleetSummaryQueryStoreLiveTests
         }
     }
 
-    /// <summary>The Viewer's schema probe, the V246 sentinel: the column before the last three, now that V247's (#7639), V248's (#7730) and V249's (#7731) sentinels are the last three.</summary>
+    /// <summary>
+    /// The Viewer's schema probe, the V246 sentinel, read by its own parameter name (#11213). The probe's columns are the parameters of <c>MapProbedSchemaVersion</c>
+    /// in order, and the ladder names V246's, so the read counts from no end: a rung added after it moves no position here. A count from the end had drifted onto a
+    /// newer rung's sentinel, which reads true on a hypertable with no chunks, so the rewind to V245 could not turn it false.
+    /// </summary>
     private static async Task<bool> ProbeSentinelAsync(NpgsqlConnection connection, CancellationToken ct)
     {
+        var v246Parameter = RungRewindArtifacts.Ladder.Single(r => r.Version == 246).ProbeParameter;
+        var parameters = typeof(ViewerDataService)
+            .GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .GetParameters();
+        var column = Array.FindIndex(parameters, p => string.Equals(p.Name, v246Parameter, StringComparison.Ordinal));
+        Assert.True(column >= 0, $"MapProbedSchemaVersion has no parameter {v246Parameter}");
+
         await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, connection);
         await using var reader = await command.ExecuteReaderAsync(ct);
         Assert.True(await reader.ReadAsync(ct));
-        /* The V246 sentinel is no longer the last column: V247's (#7639), V248's (#7730) and V249's (#7731) follow it. */
-        return reader.GetBoolean(reader.FieldCount - 4);
+        return reader.GetBoolean(column);
     }
 }
