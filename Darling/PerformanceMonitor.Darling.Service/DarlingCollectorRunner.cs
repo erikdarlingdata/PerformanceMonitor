@@ -372,6 +372,8 @@ public sealed class FetchPhaseCostAccumulator
 /// separated SQL/storage phase timing. The definitions and the delta/ignored-wait/schedule
 /// defaults are the shared brain; only the storage engine differs.
 /// </summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable",
+    Justification = "#11365: the seed gate is a SemaphoreSlim that is only waited on with WaitAsync, which never creates its kernel wait handle, so there is nothing to release; the runner lives as long as the service.")]
 public sealed partial class DarlingCollectorRunner
 {
     private readonly NpgsqlDataSource _postgres;
