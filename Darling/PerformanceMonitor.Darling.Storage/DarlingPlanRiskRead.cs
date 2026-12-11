@@ -252,9 +252,14 @@ internal static class DarlingPlanRiskRead
                 await beforePlansRead(plansToken);
             }
 
-            return await DarlingHeadroomReader.ReadPlanRiskPlansAsync(
-                postgres, serverId, top.Select(t => (t.QueryHash, t.DatabaseName)).ToList(), start, end,
-                QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes, commandTimeoutSeconds, plansToken);
+            /* #11320: the plan read stops waiting when plansToken is cancelled, even on an open the store has not answered, as the line
+               read's does (#11235). A line read that fails while that open is parked ends the plan read at once, not at the connection
+               Timeout. The hook is outside the wait, so a held hook is still awaited. */
+            return await StoreReadDeadline.WithinAsync(
+                t => DarlingHeadroomReader.ReadPlanRiskPlansAsync(
+                    postgres, serverId, top.Select(c => (c.QueryHash, c.DatabaseName)).ToList(), start, end,
+                    QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes, commandTimeoutSeconds, t),
+                plansToken);
         }
 
         var (spillsRead, spillFloor, spills) = await spillsTask;
