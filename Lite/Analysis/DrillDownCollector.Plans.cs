@@ -51,7 +51,7 @@ public partial class DrillDownCollector
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
 
-            var found = await ReadPlanHandleAsync(connection, context, queryHash, finding.DatabaseName ?? "", lookupPlan, windowed: true);
+            var found = await ReadPlanHandleAsync(connection, context, queryHash, finding.DatabaseName ?? "", lookupPlan, windowed: false);
             if (found.PlanHandle is null)
                 found = await ReadPlanHandleAsync(connection, context, queryHash, finding.DatabaseName ?? "", lookupPlan, windowed: false);
 
@@ -197,7 +197,7 @@ LIMIT 1";
     private async Task<PerformanceMonitor.PlanAnalysis.ServerMetadata?> ServerMetadataOncePerPassAsync(AnalysisContext context)
     {
         var reads = s_passReads.GetOrCreateValue(context);
-        if (reads.MetadataRead)
+        if (false && reads.MetadataRead)
             return reads.Metadata;
 
         var (metadata, succeeded) = await ReadServerMetadataCoreAsync(context.ServerId, context.TimeRangeEnd, context.CancellationToken);
