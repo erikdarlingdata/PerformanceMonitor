@@ -1014,9 +1014,12 @@ public sealed partial class DarlingCollectorRunner
 
     /// <summary>
     /// #11334: per (server, database), the plans that never ranked in the top-N fetch and the distinct intervals each was seen in. In memory
-    /// only: a restart empties it and a steady plan qualifies again about six hours later (see <see cref="QueryStorePersistentPlans"/>).
+    /// only: a restart empties it, and the first Query Store run per server then seeds it from the store (#11365, <see cref="_persistentSeeded"/>).
     /// </summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database), QueryStorePersistentPlans> _persistentPlans = new();
+
+    /// <summary>#11365: the servers whose persistent-plan trackers the restart seed has been tried for in this process. Set before the read, so a failed seed is not retried by the next run.</summary>
+    private readonly ConcurrentDictionary<int, byte> _persistentSeeded = new();
 
     /// <summary>#11334: one database's persistent-plan counts. A test seeds earlier intervals through it, because a live Query Store takes hours to make six.</summary>
     internal QueryStorePersistentPlans PersistentPlansFor(int serverId, string databaseName) =>

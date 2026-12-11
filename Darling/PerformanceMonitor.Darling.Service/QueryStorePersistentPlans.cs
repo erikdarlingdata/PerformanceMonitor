@@ -22,10 +22,16 @@ namespace PerformanceMonitor.Darling.Service;
 /// in <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/> distinct runtime-stats intervals within
 /// <see cref="QueryStoreFetchSelection.PersistentWindow"/> joins the fetch set.</para>
 ///
-/// <para><b>In memory, no store read.</b> The collector already holds each run's interval rows, so the count is kept here and costs no
-/// statement. A service restart empties it, so a steady plan qualifies again about
-/// <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/> hours after the restart. That delay is accepted: durable state would need a
-/// store table for a plan the next few hours of rows recover anyway.</para>
+/// <para><b>In memory, one store read per start.</b> The collector already holds each run's interval rows, so the count is kept here and costs no
+/// statement. A service restart empties it. #11365: the first Query Store run per server after a start seeds every database's tracker from
+/// <c>collect.query_store_interval_wide</c> (<see cref="Seed"/>), so plans that had qualified and were waiting their turn at
+/// <see cref="QueryStoreFetchSelection.MaxPersistentPerRun"/> per run are offered again at once. A seed that fails leaves the tracker empty, and a
+/// steady plan qualifies again about <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/> hours after the restart.</para>
+///
+/// <para><b>Pending age (#11365).</b> A plan's pending age starts at the start of the interval that made it qualify, its
+/// <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/>th-earliest distinct interval in the window, not its first. Counted from the first, a
+/// steady plan reads at least five hours old on the run it joins the pending set, which the tool guide reads as a fetch that cannot keep up.
+/// The fetch order is unchanged: oldest first-seen first.</para>
 ///
 /// <para><b>Bounded.</b> An entry holds at most one start time per interval in the window, and is dropped once its newest interval is older than
 /// the window. A plan that was fetched or marked is kept as a tombstone with no intervals (so the next run does not count it again) until the
@@ -170,10 +176,12 @@ internal sealed class QueryStorePersistentPlans
 
     /// <summary>
     /// #11334: the pending set at <paramref name="nowUtc"/>. <c>Qualifying</c> counts the live plans seen in enough distinct intervals that the probe has reported missing
-    /// and that are not in <paramref name="debt"/> (the carried ranked debt is counted on its own, so a plan in both counts once), <c>OldestFirstSeen</c> is the earliest
-    /// first-seen among them (null when none), and <c>LeftOut</c> counts the live plans that do not qualify yet (they may, as more intervals are seen, or age out of the window).
+    /// and that are not in <paramref name="debt"/> (the carried ranked debt is counted on its own, so a plan in both counts once), <c>OldestQualifiedAt</c> is the earliest
+    /// qualification time among them (null when none), and <c>LeftOut</c> counts the live plans that do not qualify yet (they may, as more intervals are seen, or age out of the window).
+    /// A plan's qualification time is the start of the interval that made it qualify: its <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/>th-earliest distinct
+    /// interval in the window (#11365), so the age counts from when the plan became owed, not from its first sighting.
     /// </summary>
-    internal (int Qualifying, DateTime? OldestFirstSeen, int LeftOut) Summarize(DateTime nowUtc, IReadOnlySet<long>? debt = null)
+    internal (int Qualifying, DateTime? OldestQualifiedAt, int LeftOut) Summarize(DateTime nowUtc, IReadOnlySet<long>? debt = null)
     {
         var floor = nowUtc - QueryStoreFetchSelection.PersistentWindow;
         var qualifying = 0;
@@ -189,16 +197,11 @@ internal sealed class QueryStorePersistentPlans
                 }
 
                 var inWindow = 0;
-                var first = DateTime.MaxValue;
                 foreach (var start in entry.Intervals.Values)
                 {
                     if (start >= floor)
                     {
                         inWindow++;
-                        if (start < first)
-                        {
-                            first = start;
-                        }
                     }
                 }
 
@@ -207,9 +210,13 @@ internal sealed class QueryStorePersistentPlans
                     if (entry.ProbedMissing && debt?.Contains(planId) != true)
                     {
                         qualifying++;
-                        if (oldest is null || first < oldest)
+                        var qualifiedAt = entry.Intervals.Values
+                            .Where(start => start >= floor)
+                            .OrderBy(start => start)
+                            .ElementAt(QueryStoreFetchSelection.PersistentMinIntervals - 1);
+                        if (oldest is null || qualifiedAt < oldest)
                         {
-                            oldest = first;
+                            oldest = qualifiedAt;
                         }
                     }
                 }
@@ -221,6 +228,40 @@ internal sealed class QueryStorePersistentPlans
         }
 
         return (qualifying, oldest, leftOut);
+    }
+
+    /// <summary>One plan of the restart seed (#11365): a plan the store holds in at least two distinct intervals and has no map row or marker for.</summary>
+    internal sealed record SeedPlan(string Database, long PlanId, long QueryId, IReadOnlyList<(long IntervalId, DateTime StartUtc)> Intervals);
+
+    /// <summary>
+    /// #11365: loads what the old process would have held for these plans, through the same <see cref="Observe"/> path the runs use, and marks each plan missing: the
+    /// store read that produced them is the proof that no map row or marker exists, so <see cref="Summarize"/> counts a qualifying one as pending without waiting for a probe.
+    /// </summary>
+    internal void Seed(IEnumerable<SeedPlan> plans, DateTime nowUtc)
+    {
+        var rows = new List<QueryStoreCollector.Row>();
+        var ids = new List<long>();
+        foreach (var plan in plans)
+        {
+            ids.Add(plan.PlanId);
+            foreach (var (intervalId, start) in plan.Intervals)
+            {
+                rows.Add(new QueryStoreCollector.Row
+                {
+                    DatabaseName = plan.Database,
+                    PlanId = plan.PlanId,
+                    QueryId = plan.QueryId,
+                    RuntimeStatsIntervalId = intervalId,
+                    IntervalStartTimeUtc = start,
+                });
+            }
+        }
+
+        Observe(rows, nowUtc);
+        foreach (var id in ids)
+        {
+            MarkProbedMissing(id);
+        }
     }
 
     /// <summary>The plan is fetched, marked or already stored: it stops counting, and a later row of it does not start a new count.</summary>

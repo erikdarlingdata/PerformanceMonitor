@@ -550,6 +550,9 @@ AND   collection_time >= $3", storeConnection))
                 }
             }
 
+            /* #11365: the first pass per server after a start restores the plans that had qualified. It never throws, so it cannot turn this pass into "fetch everything". */
+            await SeedPersistentPlansOnceAsync(storeConnection, server.ServerId, context.CollectionTime, cancellationToken);
+
             var (stored, _) = await ReadStoredHourRowsAsync(storeConnection, server.ServerId, databaseName, context.CollectionTime, rows, cancellationToken);
 
             var persistentPlans = _persistentPlans.GetOrAdd((server.ServerId, databaseName), static _ => new QueryStorePersistentPlans());
@@ -566,6 +569,133 @@ AND   collection_time >= $3", storeConnection))
                 "query_store fetch top-N selection on '{Server}' database [{Database}] could not read the forced or plan-correction plans; fetching every new plan this run.",
                 server.Config.DisplayName, databaseName);
             return null;
+        }
+    }
+
+    /// <summary>The wide table's coverage gate: $1 server, $2 the oldest instant the caller reads from. True when the table was filled from that instant and has no failed batch pending.</summary>
+    internal const string WideCoverageGateSql = @"
+SELECT EXISTS
+(
+    SELECT 1
+    FROM collect.query_store_interval_wide_coverage AS c
+    WHERE c.server_id = $1
+    AND   c.filled_since <= $2
+)
+AND NOT EXISTS
+(
+    SELECT 1
+    FROM collect.query_store_interval_wide_pending AS p
+    WHERE p.server_id = $1
+);";
+
+    /// <summary>
+    /// #11365: the restart seed read. $1 server, $2 the partition-pruning floor on <c>first_execution_time</c> (the window start less
+    /// <see cref="QueryStoreIntervalWide.IntervalStartSlack"/>), $3 the window start. One row per (database, plan, interval) of each plan that has no
+    /// <c>query_store_plan_map</c> row (a NULL-digest marker is a map row) and is seen in at least two distinct intervals: a plan seen once recounts in one run.
+    /// Rows with no interval id or no interval start predate those columns and are older than the window.
+    /// </summary>
+    internal const string PersistentSeedSql = @"
+SELECT s.database_name, s.plan_id, s.query_id, s.runtime_stats_interval_id, s.start_time
+FROM
+(
+    SELECT w.database_name,
+           w.plan_id,
+           max(w.query_id) AS query_id,
+           w.runtime_stats_interval_id,
+           min(w.interval_start_time_utc) AS start_time,
+           count(*) OVER (PARTITION BY w.database_name, w.plan_id) AS intervals
+    FROM collect.query_store_interval_wide AS w
+    WHERE w.server_id = $1
+    AND   w.first_execution_time >= $2
+    AND   w.interval_start_time_utc >= $3
+    AND   w.plan_id > 0
+    AND   w.database_name IS NOT NULL
+    AND   w.runtime_stats_interval_id IS NOT NULL
+    AND   NOT EXISTS
+    (
+        SELECT 1
+        FROM collect.query_store_plan_map AS m
+        WHERE m.server_id = w.server_id
+        AND   m.database_name = w.database_name
+        AND   m.plan_id = w.plan_id
+    )
+    GROUP BY w.database_name, w.plan_id, w.runtime_stats_interval_id
+) AS s
+WHERE s.intervals >= 2
+ORDER BY s.database_name, s.plan_id, s.start_time;";
+
+    /// <summary>
+    /// #11365: on the first Query Store fetch pass per server after the service starts, seeds every database's persistent-plan tracker of that server from the store, so
+    /// plans that had qualified and were waiting their turn (at <see cref="QueryStoreFetchSelection.MaxPersistentPerRun"/> per run) are offered again at once, not about six hours on.
+    /// One bounded read per server per process, under <see cref="ServiceCommandDeadlines.CollectionSweepSeconds"/>, and only when the wide table covers the whole window
+    /// (the gate <see cref="ReadStoredHourRowsAsync"/> uses). The server is flagged before the read, so a failure is never retried. On a timeout or any error it logs one
+    /// warning with the server id and the reason and leaves the trackers as they are: empty, as before this change. The collection run goes on either way.
+    /// Returns true when it read and seeded.
+    /// </summary>
+    internal async Task<bool> SeedPersistentPlansOnceAsync(
+        NpgsqlConnection storeConnection, int serverId, DateTime collectionTime, CancellationToken cancellationToken)
+    {
+        if (!_persistentSeeded.TryAdd(serverId, 0))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(ServiceCommandDeadlines.CollectionSweepSeconds));
+
+            var windowStart = DateTime.SpecifyKind(collectionTime - QueryStoreFetchSelection.PersistentWindow, DateTimeKind.Unspecified);
+            bool covered;
+            using (var gate = new NpgsqlCommand(WideCoverageGateSql, storeConnection))
+            {
+                gate.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+                gate.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+                gate.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = windowStart });
+                covered = (bool)(await gate.ExecuteScalarAsync(deadline.Token))!;
+            }
+
+            if (!covered)
+            {
+                return false;
+            }
+
+            var byPlan = new Dictionary<(string Database, long PlanId), (long QueryId, List<(long IntervalId, DateTime StartUtc)> Intervals)>();
+            using (var seed = new NpgsqlCommand(PersistentSeedSql, storeConnection))
+            {
+                seed.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+                seed.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+                seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = windowStart - QueryStoreIntervalWide.IntervalStartSlack });
+                seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = windowStart });
+                await using var reader = await seed.ExecuteReaderAsync(deadline.Token);
+                while (await reader.ReadAsync(deadline.Token))
+                {
+                    var key = (reader.GetString(0), reader.GetInt64(1));
+                    if (!byPlan.TryGetValue(key, out var plan))
+                    {
+                        plan = (reader.IsDBNull(2) ? 0 : reader.GetInt64(2), new List<(long, DateTime)>());
+                        byPlan[key] = plan;
+                    }
+
+                    plan.Intervals.Add((reader.GetInt64(3), DateTime.SpecifyKind(reader.GetDateTime(4), DateTimeKind.Utc)));
+                }
+            }
+
+            foreach (var database in byPlan.GroupBy(kv => kv.Key.Database))
+            {
+                PersistentPlansFor(serverId, database.Key).Seed(
+                    database.Select(kv => new QueryStorePersistentPlans.SeedPlan(kv.Key.Database, kv.Key.PlanId, kv.Value.QueryId, kv.Value.Intervals)),
+                    collectionTime);
+            }
+
+            _logger?.LogDebug("query_store persistent-plan seed on server {ServerId}: {Plans} plan(s) restored from the store.", serverId, byPlan.Count);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger?.LogWarning(
+                "query_store persistent-plan seed on server {ServerId} failed and starts empty ({Reason}).", serverId, ex.Message);
+            return false;
         }
     }
 
@@ -618,20 +748,7 @@ AND   runtime_stats_interval_id = ANY($4)";
         var floor = DateTime.SpecifyKind(starts.Count > 0 ? starts.Min() : collectionTime - s_alwaysFetchLookBack, DateTimeKind.Unspecified);
 
         bool wideCovers;
-        using (var gate = new NpgsqlCommand(@"
-SELECT EXISTS
-(
-    SELECT 1
-    FROM collect.query_store_interval_wide_coverage AS c
-    WHERE c.server_id = $1
-    AND   c.filled_since <= $2
-)
-AND NOT EXISTS
-(
-    SELECT 1
-    FROM collect.query_store_interval_wide_pending AS p
-    WHERE p.server_id = $1
-);", storeConnection))
+        using (var gate = new NpgsqlCommand(WideCoverageGateSql, storeConnection))
         {
             gate.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
             gate.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
@@ -688,8 +805,8 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
 
     /// <summary>
     /// #11334: stamps the pending set of the plan fetch on the item's context, which the run's collection_log row sums. Pending is the carried ranked debt (<paramref name="debt"/>,
-    /// the ids the pass leaves owed) plus the persistent plans that qualify and were not fetched. The age of the oldest is from first seen: a debt id carries the time this pass
-    /// or an earlier one first found it owed, a persistent plan the start of its first interval in the window. The left-out count is the tracked plans that do not yet qualify.
+    /// the ids the pass leaves owed) plus the persistent plans that qualify and were not fetched. The age of the oldest counts from when a plan became owed: a debt id carries the time this pass
+    /// or an earlier one first found it owed, a persistent plan the start of the interval that made it qualify (its sixth distinct interval in the window, #11365). The left-out count is the tracked plans that do not yet qualify.
     /// </summary>
     private void StampPlanFetchPending(
         CollectorContext context,
@@ -716,7 +833,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
 
         var summary = persistentPlans.Summarize(now, debt);
         var oldest = since.Count > 0 ? since.Values.Min() : (DateTime?)null;
-        if (summary.OldestFirstSeen is { } persistentOldest && (oldest is null || persistentOldest < oldest))
+        if (summary.OldestQualifiedAt is { } persistentOldest && (oldest is null || persistentOldest < oldest))
         {
             oldest = persistentOldest;
         }
