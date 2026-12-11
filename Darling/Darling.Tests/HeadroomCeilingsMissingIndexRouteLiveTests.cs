@@ -80,6 +80,10 @@ public sealed class HeadroomCeilingsMissingIndexRouteLiveTests
         ["m_below"] = HeadroomCeilingsLinksLiveTests.Plan(("m_below", 30)),
         ["q_app"] = HeadroomCeilingsLinksLiveTests.Plan(("q_app", 31)),
         ["q_unstored"] = HeadroomCeilingsLinksLiveTests.Plan(("q_unstored", 32)),
+        ["r_deep"] = HeadroomCeilingsLinksLiveTests.Plan(("r_deep", 33)),
+        ["r_near"] = HeadroomCeilingsLinksLiveTests.Plan(("r_near", 34)),
+        ["s_far"] = HeadroomCeilingsLinksLiveTests.Plan(("s_far", 35)),
+        ["s_near"] = HeadroomCeilingsLinksLiveTests.Plan(("s_near", 36)),
     };
 
     /// <summary>The hashes the same-rows cases list: 0x07 stores no plan and 0x08's rows are older than the raw floor.</summary>
@@ -175,6 +179,29 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
         await RowAsync(c, ct, At(27, 11, 30), "Sales", "0x41", 60, digest: unstored);
         await RowAsync(c, ct, At(27, 11, 20), "App", "0x41", 60, "q_app");
         await RowAsync(c, ct, At(27, 9, 30), "Sales", "0x42", 60, digest: unstored);
+
+        /* 0x51 and 0x54 (#11315): Sales' newest hour (11-27 12:00) holds a row with no plan, and its older plan is on a row that holds only a
+           digest, whose dimension row holds gz. 0x51's is 9 hours below that hour, in the second pass (the first pass's floor is 11-27 06:00),
+           0x54's is 4 hours below it, in the first. */
+        var deep = PayloadDimensions.Digest(Plans["r_deep"]);
+        await DimensionAsync(c, ct, deep, PayloadDimensions.CompressContent(Plans["r_deep"]));
+        await RowAsync(c, ct, At(27, 12, 30), "Sales", "0x51", 60);
+        await RowAsync(c, ct, At(27, 3, 30), "Sales", "0x51", 60, digest: deep);
+        var near = PayloadDimensions.Digest(Plans["r_near"]);
+        await DimensionAsync(c, ct, near, PayloadDimensions.CompressContent(Plans["r_near"]));
+        await RowAsync(c, ct, At(27, 12, 30), "Sales", "0x54", 60);
+        await RowAsync(c, ct, At(27, 8, 30), "Sales", "0x54", 60, digest: near);
+
+        /* 0x52 and 0x53 (#11315): two rows of Sales' pair share one digest whose dimension row holds no text. The newer holds only the digest
+           and does not resolve, the older holds its own text and does. 0x52's older row is in the second pass, 0x53's in the first. */
+        var far = PayloadDimensions.Digest(Plans["s_far"]);
+        await DimensionAsync(c, ct, far, null);
+        await RowAsync(c, ct, At(27, 12, 30), "Sales", "0x52", 60, digest: far);
+        await RowAsync(c, ct, At(27, 3, 0), "Sales", "0x52", 60, "s_far", far);
+        var nearText = PayloadDimensions.Digest(Plans["s_near"]);
+        await DimensionAsync(c, ct, nearText, null);
+        await RowAsync(c, ct, At(27, 12, 30), "Sales", "0x53", 60, digest: nearText);
+        await RowAsync(c, ct, At(27, 8, 0), "Sales", "0x53", 60, "s_near", nearText);
     }
 
     private static async Task WithStoreAsync(Func<NpgsqlDataSource, NpgsqlConnection, CancellationToken, Task> body)
@@ -439,6 +466,47 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
                 Assert.Equal(1, read.WithoutPlan);
                 Assert.Equal("App", Assert.Single(read.Links["0x41"]).DatabaseName);
                 Assert.Empty(read.Links["0x42"]);
+            }
+        });
+    }
+
+    /// <summary>
+    /// A pair's older answer can be a row that holds only a digest, whose dimension row holds the plan (#11315). The pairs' newest hour holds
+    /// no plan, so the read goes to the two passes: 0x54's answer is a digest-only row in the first pass and 0x51's one in the second.
+    /// </summary>
+    [Fact]
+    public async Task AnOlderAnswerOnARowHoldingOnlyADigest_IsFound_InEachPass()
+    {
+        await WithStoreAsync(async (postgres, _, ct) =>
+        {
+            string[] hashes = ["0x51", "0x54"];
+            foreach (var start in new[] { StartInsideAnHour, StartBelowTheRawFloor })
+            {
+                var (routed, raw, relation) = await BothAsync(postgres, start, hashes, Measured(RollupFloor, RollupCeiling, OldestRaw), ct);
+                Assert.NotNull(relation);
+                Assert.Equal(new[] { "0x51 Sales 11-27 03:30 r_deep", "0x54 Sales 11-27 08:30 r_near" }, raw);
+                Assert.Equal(raw, routed);
+            }
+        });
+    }
+
+    /// <summary>
+    /// Two rows of one pair with one digest, the newer holding only the digest (whose dimension row holds no text, so it does not resolve)
+    /// and the older holding its own text, answer with the older row (#11315). The groups are told apart by whether the row holds its own
+    /// text, else the newer row stands for both and the pair has no answer. 0x53's older row is in the first pass, 0x52's in the second.
+    /// </summary>
+    [Fact]
+    public async Task TwoRowsOfOnePairWithOneDigest_OneHoldingItsOwnText_AnswerWithTheRowThatResolves()
+    {
+        await WithStoreAsync(async (postgres, _, ct) =>
+        {
+            string[] hashes = ["0x52", "0x53"];
+            foreach (var start in new[] { StartInsideAnHour, StartBelowTheRawFloor })
+            {
+                var (routed, raw, relation) = await BothAsync(postgres, start, hashes, Measured(RollupFloor, RollupCeiling, OldestRaw), ct);
+                Assert.NotNull(relation);
+                Assert.Equal(new[] { "0x52 Sales 11-27 03:00 s_far", "0x53 Sales 11-27 08:00 s_near" }, raw);
+                Assert.Equal(raw, routed);
             }
         });
     }
