@@ -200,4 +200,55 @@ VALUES ($1, now()::TIMESTAMP, $2, 'TestSrv', $6::TIMESTAMP - to_minutes($3), $4,
         Assert.Equal(reference.Counts.ToDictionary(kv => kv.Key, kv => kv.Value), counts.ToDictionary(kv => kv.Key, kv => kv.Value));
         Assert.Equal(reference.Significant.Select(r => (r.EventTime, r.Notification)), rows.Select(r => (r.EventTime, r.Notification)));
     }
+
+    /// <summary>
+    /// #11244: an event the store holds twice (a collector run that read it again, the same server, event time and XML with a later collection_time) counts
+    /// once, whether the store counts it or the read shreds it. The count in the store reads the events through the copies rule, so a plain STABLE, a plain
+    /// GROW and a SHRINK, each stored twice and one of them three times, answer three events.
+    /// </summary>
+    [Fact]
+    public async Task EventsStoredMoreThanOnce_CountOnce_11244()
+    {
+        var oneLine = OneLine(LoadFixture("memory_broker.xml"));
+        var events = new[]
+        {
+            (Xml: oneLine, Copies: 2),
+            (Xml: oneLine.Replace(">STABLE<", ">GROW<", StringComparison.Ordinal), Copies: 1),
+            (Xml: oneLine.Replace(">STABLE<", ">SHRINK<", StringComparison.Ordinal), Copies: 1),
+        };
+
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync();
+            long id = 0;
+            for (var i = 0; i < events.Length; i++)
+            {
+                /* The first copy, then each later copy a minute after the one before it, as a re-read stores it. */
+                for (var copy = 0; copy <= events[i].Copies; copy++)
+                {
+                    using var cmd = connection.CreateCommand();
+                    cmd.CommandText = @"
+INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
+VALUES ($1, $6::TIMESTAMP + to_minutes($3), $2, 'TestSrv', $6::TIMESTAMP - to_hours($4), $5, $7)";
+                    cmd.Parameters.Add(new DuckDBParameter { Value = ++id });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = (long)copy });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = (long)i + 1 });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = events[i].Xml });
+                    await cmd.ExecuteNonQueryAsync();
+                }
+            }
+        }
+
+        /* Three stored rows for the first event and two each for the others, one event apiece. */
+        var service = new LocalDataService(_duckDb);
+        var (rows, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 24);
+
+        Assert.Equal(3, raw);
+        Assert.Equal(new Dictionary<string, int> { ["GROW"] = 1, ["SHRINK"] = 1, ["STABLE"] = 1 }, counts.ToDictionary(kv => kv.Key, kv => kv.Value));
+        Assert.Equal(new[] { "SHRINK" }, rows.Select(r => r.Notification));
+    }
 }
