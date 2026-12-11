@@ -52,7 +52,9 @@ public sealed class QueryStoreRegressionsAsOfSplitLiveTests
         }
     }
 
-    private static async Task<Store> SeedAsync(string baseCs, CancellationToken ct, bool regularFromLatest = false)
+    /* #11340: <paramref name="asOfSnapshotBeforeFirstExecution"/> collects the hour-10 interval's first snapshot (its as-of value) 30 seconds
+       BEFORE its first_execution_time, a monitored clock ahead of the collector's. */
+    private static async Task<Store> SeedAsync(string baseCs, CancellationToken ct, bool regularFromLatest = false, bool asOfSnapshotBeforeFirstExecution = false)
     {
         var scratch = await ScratchPostgres.CreateAsync(baseCs, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
@@ -104,10 +106,10 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         };
 
         /* One interval, collected twice: a first snapshot 20 minutes in (count k = 1) and the latest 50 minutes in (k = 3). */
-        async Task IntervalAsync(DateTime first, Func<DateTime, long, List<QueryStoreCollector.Row>> rows)
+        async Task IntervalAsync(DateTime first, Func<DateTime, long, List<QueryStoreCollector.Row>> rows, TimeSpan? firstSnapshotAfter = null)
         {
             intervalId++;
-            await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, rows(first, 1), server, first.AddMinutes(20), context, ct);
+            await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, rows(first, 1), server, first + (firstSnapshotAfter ?? TimeSpan.FromMinutes(20)), context, ct);
             await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, rows(first, 3), server, first.AddMinutes(50), context, ct);
         }
 
@@ -130,7 +132,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
                 Row(10, 102, "Regular", f, 6 * k, 60_000, 9_000),
                 Row(10, 102, "Aborted", f, k, 40_000, 30_000_000),
                 Row(20, 201, "Regular", f, 4 * k, 3_000, 3_000),
-            ]);
+            ], hour == 10 && asOfSnapshotBeforeFirstExecution ? TimeSpan.FromSeconds(-30) : null);
         }
 
         /* The seed's writer stamps applied_through with the real clock (#6374), so the coverage row ends at the real now: a literal end
@@ -231,6 +233,27 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         Assert.Equal(4, row.Aborted.RecentCount);
         Assert.Equal(40.0, row.Aborted.RecentCpuMs!.Value, 3);
         Assert.Equal(30_000.0, row.Aborted.RecentDurationMs!.Value, 3);
+    }
+
+    /// <summary>
+    /// The late probe floors raw at the outer row's <c>first_execution_time</c> less the clock skew (#11340), so chunk exclusion can work at
+    /// run time. A monitored clock ahead of the collector's collects a snapshot slightly BEFORE its interval's first execution: here the
+    /// hour-10 interval's only as-of snapshot is 30 seconds early, inside the one minute slack, and must still be found, not served from
+    /// the table row collected after the end.
+    /// </summary>
+    [Fact]
+    public async Task AnAsOfSnapshotCollectedWithinTheSkewBeforeItsFirstExecution_IsStillFound()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11340 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeedAsync(baseCs!, ct, asOfSnapshotBeforeFirstExecution: true);
+
+        var served = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
+            store.Postgres, ServerId, store.Start, store.AsOf, DatabaseFilter.One(Db), 50, store.BaselineStart, null, ct);
+        Assert.Equal(ReadScope.SourceIntervalTable, served.Source);
+        Assert.Equal(0, served.AsOfAfterEnd);
+        AssertAsOfSeedFigures(Assert.Single(served.Rows));
     }
 
     [Fact]

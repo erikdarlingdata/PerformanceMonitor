@@ -998,7 +998,10 @@ public static class QueryStoreRegressionBaseline
     /// execution (give or take the clock skew between the collector and the monitored server), and the late set requires
     /// <c>first_execution_time &gt;= end - margin</c>, so no snapshot below that bound can be the one asked for. Bounded by the baseline start the probe
     /// of a row raw holds nothing for walked every raw chunk back to it (a field read took over a minute, #11340). Rows that began after
-    /// the end by more than the skew cannot have a snapshot collected by the end, so they are dropped before the probe. The three
+    /// the end by more than the skew cannot have a snapshot collected by the end, so they are dropped before the probe. The probe also
+    /// carries a per-row floor, <c>s.collection_time &gt;= w.first_execution_time - AsOfClockSkewSql</c>, for the same reason. It is an
+    /// outer-row parameter, so the planner excludes raw chunks at run time and each probe reads the newest chunk only, where the literal
+    /// floor alone still reached every chunk of the margin for a row raw holds nothing for. The three
     /// arguments are the SQL text of the server, the end and the database filter.
     /// </summary>
     internal static string AsOfLateSelectSql(string server, string end, string databases) => $$"""
@@ -1031,6 +1034,7 @@ public static class QueryStoreRegressionBaseline
                 AND   s.execution_type_desc IS NOT DISTINCT FROM w.execution_type_desc
                 AND   s.replica_role IS NOT DISTINCT FROM w.replica_role
                 AND   s.collection_time >= {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}} - {{AsOfClockSkewSql}}
+                AND   s.collection_time >= w.first_execution_time - {{AsOfClockSkewSql}}
                 AND   s.collection_time <= {{end}}
                 ORDER BY s.collection_time DESC, s.execution_count DESC
                 LIMIT 1
