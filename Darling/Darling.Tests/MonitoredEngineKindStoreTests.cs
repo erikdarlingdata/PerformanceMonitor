@@ -484,10 +484,6 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = EX
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 
-    private static string ReadViewerSource() =>
-        System.IO.File.ReadAllText(System.IO.Path.Combine(
-            RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs"));
-
     private static string RepoRoot([System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
     {
         for (var dir = new System.IO.DirectoryInfo(System.IO.Path.GetDirectoryName(thisFile)!); dir is not null; dir = dir.Parent)

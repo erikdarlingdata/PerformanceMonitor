@@ -34,7 +34,6 @@ namespace PerformanceMonitor.Darling.Tests;
 /// </summary>
 public sealed class PlanAdvisoryReadLiveTests
 {
-    private const int Keys = 120;
     private const int Snapshots = 10;
 
     /// <summary>The statement as it was before #8570, kept here only so the new read is held to its results and the seed is held to its shape.</summary>
