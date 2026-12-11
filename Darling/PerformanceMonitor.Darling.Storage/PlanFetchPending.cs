@@ -13,8 +13,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// the fetch rule leaves out by design.
 ///
 /// <para><b>Columns</b>, all nullable <c>integer</c> with no default and no backfill, V110's shape. <c>plan_fetch_pending</c> is the plans that qualify for a fetch (the carried
-/// ranked debt plus the queued persistent plans) and were not fetched in the run. <c>plan_fetch_pending_oldest_s</c> is the age in seconds of the oldest of them from first
-/// seen. <c>plan_fetch_left_out</c> is the unranked, unmapped plans tracked in the run that do not yet qualify. A row written before this rung, and a row of any other
+/// ranked debt plus the queued persistent plans) and were not fetched in the run. <c>plan_fetch_pending_oldest_s</c> is the age in seconds of the oldest of them from when it became owed
+/// (a persistent plan from the interval that made it qualify, #11365). <c>plan_fetch_left_out</c> is the unranked, unmapped plans tracked in the run that do not yet qualify. A row written before this rung, and a row of any other
 /// collector, holds NULL in all three: a NULL means no figure was recorded, and the read keeps it as null so an old row never reads as a plan fetch with nothing owed.</para>
 ///
 /// <para><b>The view refresh</b> follows the columns for the reason V110's does: Postgres freezes a view's <c>SELECT *</c> column list at CREATE, so without it

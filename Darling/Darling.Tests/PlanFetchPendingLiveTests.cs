@@ -154,7 +154,10 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
         var row = await HealthRowAsync(postgres, ct);
         Assert.Equal(5, row.GetProperty("plan_fetch_pending").GetInt32());
         Assert.Equal(1, row.GetProperty("plan_fetch_left_out").GetInt32());
-        Assert.True(row.GetProperty("plan_fetch_pending_oldest_s").GetInt32() >= 5 * 3600 - 60, "the oldest persistent plan was first seen five hours back");
+
+        /* #11365: the seeded intervals start 1 to 6 hours back, so the sixth, the one that made the plan qualify, started one hour back. The first sighting (six hours back) is not the age. */
+        var age = row.GetProperty("plan_fetch_pending_oldest_s").GetInt32();
+        Assert.InRange(age, 3600 - 60, 3600 + 300);
     });
 
     /// <summary>A run written before the columns existed has NULL in all three, and the health read says null for each, never 0.</summary>

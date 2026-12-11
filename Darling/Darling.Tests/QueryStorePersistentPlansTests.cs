@@ -143,6 +143,92 @@ public sealed class QueryStorePersistentPlansTests
         Assert.Equal(new long[] { 50, 40, 11, 3 }, QueryStoreFetchSelection.OrderForFetch(carried, owed, persistent, cap: 4).Attempt.ToArray());
     }
 
+    /// <summary>#11365: the pending age starts at the interval that made the plan qualify (its sixth), not its first, so a steady plan does not read hours old on the run it joins the pending set.</summary>
+    [Fact]
+    public void APlanThatQualifiesOnThisRun_ReportsItsAgeFromTheSixthInterval_NotTheFirst()
+    {
+        var tracker = new QueryStorePersistentPlans();
+        var hour0 = s_now.AddHours(-5);
+
+        /* Intervals starting at hours 0 to 5; the run at hour 5 is the one that makes the sixth. */
+        for (var hour = 0; hour <= 5; hour++)
+        {
+            Run(tracker, 5 - hour, hour0.AddHours(hour), 1);
+        }
+
+        tracker.MarkProbedMissing(1);
+        var summary = tracker.Summarize(s_now);
+        Assert.Equal(1, summary.Qualifying);
+        Assert.Equal(s_now, summary.OldestQualifiedAt);
+
+        /* A seventh interval does not move it: the age stays at the interval that made the plan qualify, not the newest. */
+        var later = s_now.AddHours(1);
+        Run(tracker, -1, later, 1);
+        Assert.Equal(s_now, tracker.Summarize(later).OldestQualifiedAt);
+
+        /* The fetch order still follows the first sighting: plan 2 was first seen at 8 hours back and plan 1 at 5, and both qualify at hour 0. */
+        var order = new QueryStorePersistentPlans();
+        foreach (var (plan, hoursAgo) in new[] { (1L, new[] { 5, 4, 3, 2, 1, 0 }), (2L, new[] { 8, 7, 6, 5, 4, 0 }) })
+        {
+            foreach (var hour in hoursAgo)
+            {
+                order.Observe(new[] { Row(plan, hour) }, s_now);
+            }
+        }
+
+        Assert.Equal(new long[] { 2, 1 }, order.Qualifying(s_now).PlanIds.ToArray());
+    }
+
+    /// <summary>#11365: a backlog of 37 qualifying plans drains in four runs of at most ten, oldest first-seen first, and no plan that landed is offered again.</summary>
+    [Fact]
+    public void AnOversizedBacklog_DrainsInCeilingOfNOverTenRuns_OldestFirst_WithNoPlanOfferedAfterItLanded()
+    {
+        const int plans = 37;
+        var tracker = new QueryStorePersistentPlans();
+
+        /* Plan p was first seen 20 - (p % 15) hours back, so plans 1, 16 and 31 tie and the first-seen order is not plan id order (ties go to the lower plan id).
+           The assertions compare against the order the tracker reports, not a hand-written one. Each plan is in six consecutive intervals. */
+        for (var plan = 1; plan <= plans; plan++)
+        {
+            for (var i = 0; i < QueryStoreFetchSelection.PersistentMinIntervals; i++)
+            {
+                tracker.Observe(new[] { Row(plan, 20 - (plan % 15) - i) }, s_now);
+            }
+
+            tracker.MarkProbedMissing(plan);
+        }
+
+        var firstOrder = tracker.Qualifying(s_now).PlanIds.ToArray();
+        Assert.Equal(plans, firstOrder.Length);
+
+        var landed = new List<long>();
+        var runs = 0;
+        while (true)
+        {
+            var offered = tracker.Qualifying(s_now).PlanIds;
+            if (offered.Count == 0)
+            {
+                break;
+            }
+
+            var admitted = QueryStoreFetchSelection.OrderForFetch([], new SortedSet<long>(), offered, cap: 100).PersistentAdmitted;
+            Assert.InRange(admitted.Count, 1, QueryStoreFetchSelection.MaxPersistentPerRun);
+            Assert.Empty(admitted.Intersect(landed));
+            foreach (var id in admitted)
+            {
+                tracker.Forget(id);
+                landed.Add(id);
+            }
+
+            runs++;
+            Assert.True(runs <= 10, "the backlog must drain");
+        }
+
+        Assert.Equal((int)Math.Ceiling(plans / (double)QueryStoreFetchSelection.MaxPersistentPerRun), runs);
+        Assert.Equal(firstOrder, landed.ToArray());
+        Assert.Equal(0, tracker.Summarize(s_now).Qualifying);
+    }
+
     [Fact]
     public void AForgottenPlan_StopsCounting_AndAPlanThatRanksIsNeverTracked()
     {
@@ -163,5 +249,65 @@ public sealed class QueryStorePersistentPlansTests
         }
 
         Assert.Empty(tracker.Qualifying(s_now).PlanIds);
+    }
+
+    private static QueryStorePersistentPlans.SeedPlan SeedOf(long plan, params int[] hoursAgo) =>
+        new("db", plan, plan + 1000, hoursAgo.Select(h => ((long)(100_000 - h), s_now.AddHours(-h))).ToList());
+
+    /* #11365: the seed lands after passes have already observed rows, so it merges into a live entry. */
+    [Fact]
+    public void ASeedThatLandsAfterAPassObservedAPlan_MergesTheIntervals_AndKeepsTheEarliestStartOfEach()
+    {
+        var tracker = new QueryStorePersistentPlans();
+        Run(tracker, 1, s_now, 1);
+
+        /* The seed holds the intervals 6 to 2 hours back, and its start for the interval 1 hour back is 20 minutes later than the pass's. That interval is the sixth
+           distinct one, so it is the one that decides when the plan qualified. */
+        var seedIntervals = new List<(long IntervalId, DateTime StartUtc)>(SeedOf(1, 6, 5, 4, 3, 2).Intervals)
+        {
+            (100_000 - 1, s_now.AddHours(-1).AddMinutes(20)),
+        };
+        tracker.Seed(new[] { new QueryStorePersistentPlans.SeedPlan("db", 1, 1001, seedIntervals) }, s_now);
+
+        Assert.Equal(new long[] { 1 }, tracker.Qualifying(s_now).PlanIds.ToArray());
+        var summary = tracker.Summarize(s_now);
+        Assert.Equal(1, summary.Qualifying);
+        Assert.Equal(s_now.AddHours(-1), summary.OldestQualifiedAt);
+    }
+
+    [Fact]
+    public void ASeedThatLandsAfterAPlanWasForgotten_DoesNotReviveIt_WhetherOrNotTheTrackerHeldIt()
+    {
+        var tracker = new QueryStorePersistentPlans();
+        Run(tracker, 1, s_now, 1);
+        tracker.BeginSeedRead();
+
+        /* Plan 1 had an entry and plan 2 had none: both were fetched or marked after the seed read began. Plan 3 was not touched. */
+        tracker.Forget(1);
+        tracker.Forget(2);
+
+        tracker.Seed(new[] { SeedOf(1, 5, 4, 3, 2, 1, 0), SeedOf(2, 5, 4, 3, 2, 1, 0), SeedOf(3, 5, 4, 3, 2, 1, 0) }, s_now);
+
+        Assert.Equal(new long[] { 3 }, tracker.Qualifying(s_now).PlanIds.ToArray());
+        Assert.Equal(1, tracker.Summarize(s_now).Qualifying);
+    }
+
+    [Fact]
+    public void AForgetBeforeTheSeedRead_OrAfterTheSeedEnded_IsNotRemembered()
+    {
+        var tracker = new QueryStorePersistentPlans();
+
+        /* Before BeginSeedRead nothing is noted: a plan the tracker never held, forgotten then, leaves no tombstone, as before the seed. */
+        tracker.Forget(2);
+        tracker.BeginSeedRead();
+        tracker.Seed(new[] { SeedOf(2, 5, 4, 3, 2, 1, 0) }, s_now);
+        Assert.Equal(new long[] { 2 }, tracker.Qualifying(s_now).PlanIds.ToArray());
+
+        /* After the seed read ended (a failed seed ends it) the note is off, so the set does not grow with every fetched plan. */
+        tracker.BeginSeedRead();
+        tracker.EndSeedRead();
+        tracker.Forget(4);
+        tracker.Seed(new[] { SeedOf(4, 5, 4, 3, 2, 1, 0) }, s_now);
+        Assert.Equal(new long[] { 2, 4 }, tracker.Qualifying(s_now).PlanIds.OrderBy(p => p).ToArray());
     }
 }

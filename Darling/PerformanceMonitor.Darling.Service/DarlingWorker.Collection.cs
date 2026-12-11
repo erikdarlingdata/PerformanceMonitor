@@ -827,6 +827,8 @@ public sealed partial class DarlingWorker
             collectorEnabled: (name, serverId) => StoreConfigProvider.ResolveSchedule(name, serverId, _scheduleOverrides).Enabled);
         /* #7067: one gate, one clock, for the worker's and the runner's repeated warnings. */
         runner.RepeatLog = RepeatLog;
+        /* #11365: the restart seed runs in the background past the pass that starts it, so it stops with the service, not with a pass's own budget. */
+        runner.StopToken = stoppingToken;
         _runner = runner;
         var servers = new List<ServerLoopState>();
         /* #1581 cold-start stagger: capture ONE startup instant so every initial server's first-sweep offset is
