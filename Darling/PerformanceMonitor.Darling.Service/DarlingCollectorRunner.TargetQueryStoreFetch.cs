@@ -990,7 +990,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                 ? persistentIds.Where(persistentCandidates.Contains).ToList()
                 : new List<long>();
 
-            if (missing.Count == 0 && persistentCandidates.Count == 0)
+            if (missing.Count == 0 && persistentOrdered.Count == 0)
             {
                 /* The probe round-tripped the store and came back with nothing owed — a stronger proof of
                    store health than the quiet cycle above, since this one actually wrote touch timestamps.
