@@ -215,6 +215,48 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", connection))
         Assert.DoesNotContain(fromTable.Pass.CollectionFailures, f => f.Message.Contains("stored after the window's end", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// The clock slack of the probe (#11347): a snapshot is stamped by the service's clock when its cycle starts, and the interval's
+    /// <c>first_execution_time</c> is the monitored server's. A monitored clock running ahead of the service's, or a cycle that
+    /// reads a database minutes after it stamped the cycle, puts <c>first_execution_time</c> after the snapshot's <c>collection_time</c>,
+    /// and past the end when the snapshot was stamped just before it. The interval is then raw's newest snapshot at the end, and the
+    /// table's later snapshot must be read as it, not dropped for having begun after the end.
+    /// </summary>
+    [Theory]
+    [InlineData(-20, 30, "the monitored clock 30 minutes ahead of the service's")]
+    [InlineData(-5, 10, "a same-clock cycle stamped 10 minutes before its first execution")]
+    public async Task ThePlanRegressionFactAndItsDrillDown_OfAnAnchoredPass_AreTheSameFromTheTableAsFromRaw_ForAnIntervalStampedBeforeItsFirstExecution(
+        int collectedMinutesFromEnd, int skewMinutes, string why)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await SeedAsync(ct);
+        var end = rig.End;
+        var collected = end.AddMinutes(collectedMinutesFromEnd);
+        var first = collected.AddMinutes(skewMinutes);
+        Assert.True(first > end, why);
+
+        await rig.WriteAsync("Regular", 1, 11, end.AddDays(-5), end.AddDays(-5).AddMinutes(30), 100, 20_000, end.AddDays(-5).AddMinutes(40), ct);
+        await rig.WriteAsync("Regular", 1, 12, first, first.AddMinutes(5), 100, 200_000, collected, ct);
+        await rig.WriteAsync("Regular", 1, 12, first, first.AddMinutes(30), 140, 400_000, end.AddMinutes(40), ct);
+        await rig.WriteAsync("Regular", 2, 21, end.AddDays(-16), end.AddDays(-16).AddMinutes(30), 100, 2000, end.AddDays(-16).AddMinutes(40), ct);
+
+        await SetCoverageAsync(rig, end.AddDays(1), ct);
+        var fromRaw = await ReadAsync(rig, end);
+        Assert.False(fromRaw.Pass.PlanRegressionReadsIntervalTable);
+        Assert.NotNull(fromRaw.Fact);
+        Assert.Equal(1, fromRaw.Fact!.Metadata["offender_count"]);
+
+        await SetCoverageAsync(rig, end.AddDays(-40), ct);
+        var fromTable = await ReadAsync(rig, end);
+        Assert.True(fromTable.Pass.PlanRegressionReadsIntervalTable);
+        Assert.NotNull(fromTable.Fact);
+        Assert.Equal(fromRaw.Fact.Value, fromTable.Fact!.Value);
+        Assert.Equal(fromRaw.Fact.Metadata["offender_count"], fromTable.Fact.Metadata["offender_count"]);
+        Assert.Equal(fromRaw.DrillDown, fromTable.DrillDown);
+        Assert.NotEqual("none", fromTable.DrillDown);
+        Assert.DoesNotContain(fromTable.Pass.CollectionFailures, f => f.Message.Contains("stored after the window's end", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task ThePlanRegressionFact_OfAnAnchoredPass_CountsTheTableRowStoredAfterTheEnd_AndSaysSo_WhereRawNoLongerReachesTheEnd()
     {
