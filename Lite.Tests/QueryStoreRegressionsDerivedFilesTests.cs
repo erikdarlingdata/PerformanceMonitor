@@ -99,7 +99,7 @@ public sealed class QueryStoreRegressionsDerivedFilesTests : IDisposable
         Archive("20261115_query_store_stats.parquet",
         [
             Snap(a, 1, 11, 1, -100, 50, "Regular", 1000, -100.1), Snap(a, 1, 11, 1, -99.5, 100, "Regular", 1000, -99.6),
-            Snap(a, 1, 11, 2, -90.5, 60, "Aborted", 1000, -96), Snap(a, 1, 11, 2, -89, 100, "Aborted", 1000, -94),
+            Snap(a, 1, 11, 2, -90.5, 1, "Aborted", 1000, -96), Snap(a, 1, 11, 2, -89, 2, "Aborted", 1000, -94),
             Snap(b, 3, 31, 3, -80, 100, "Regular", 1000, -80.1), Snap(b, 3, 31, 3, -79.9, 200, "Regular", 1000, -80.0),
             Snap(b, 4, 41, 4, -70, null, "Regular", 5000, -70.1), Snap(b, 4, 41, 4, -70, 100, "Regular", 1000, -70.1),
             Snap(b, 3, 31, 5, -60, 100, "Aborted", 1000, -60.1),
