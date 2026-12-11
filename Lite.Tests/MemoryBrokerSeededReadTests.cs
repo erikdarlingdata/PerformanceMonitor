@@ -166,6 +166,10 @@ FROM range(1, $4 + 1) AS t(i)",
             "<?xml version=\"1.0\"?>" + oneLine,
             "<events>" + oneLine + "</events>",
             "not xml",
+            /* #11244: the shape SQL Server writes, with a type element on each value, and with a text element after one. */
+            oneLine.Replace("<value>", "<type name=\"unicode_string\" package=\"package0\"/><value>", StringComparison.Ordinal),
+            oneLine.Replace("<value>STABLE</value>", "<value>GROW</value><text>GROW</text>", StringComparison.Ordinal),
+            oneLine.Replace("<value>STABLE</value>", "<value>SHRINK</value><text>x</text>", StringComparison.Ordinal),
         };
 
         using (var readLock = _duckDb.AcquireReadLock())
@@ -195,5 +199,104 @@ VALUES ($1, now()::TIMESTAMP, $2, 'TestSrv', $6::TIMESTAMP - to_minutes($3), $4,
         Assert.Equal(reference.Raw, raw);
         Assert.Equal(reference.Counts.ToDictionary(kv => kv.Key, kv => kv.Value), counts.ToDictionary(kv => kv.Key, kv => kv.Value));
         Assert.Equal(reference.Significant.Select(r => (r.EventTime, r.Notification)), rows.Select(r => (r.EventTime, r.Notification)));
+    }
+
+    /// <summary>
+    /// #11244: an event the store holds twice (a collector run that read it again, the same server, event time and XML with a later collection_time) counts
+    /// once, whether the store counts it or the read shreds it. The count in the store reads the events through the copies rule, so a plain STABLE, a plain
+    /// GROW and a SHRINK, each stored twice and one of them three times, answer three events.
+    /// </summary>
+    [Fact]
+    public async Task EventsStoredMoreThanOnce_CountOnce_11244()
+    {
+        var oneLine = OneLine(LoadFixture("memory_broker.xml"));
+        var events = new[]
+        {
+            (Xml: oneLine, Copies: 2),
+            (Xml: oneLine.Replace(">STABLE<", ">GROW<", StringComparison.Ordinal), Copies: 1),
+            (Xml: oneLine.Replace(">STABLE<", ">SHRINK<", StringComparison.Ordinal), Copies: 1),
+        };
+
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync();
+            long id = 0;
+            var now = DateTime.UtcNow;
+            for (var i = 0; i < events.Length; i++)
+            {
+                /* The first copy, then each later copy a minute after the one before it, as a re-read stores it. */
+                for (var copy = 0; copy <= events[i].Copies; copy++)
+                {
+                    using var cmd = connection.CreateCommand();
+                    cmd.CommandText = @"
+INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
+VALUES ($1, $6::TIMESTAMP + to_minutes($3), $2, 'TestSrv', $6::TIMESTAMP - to_hours($4), $5, $7)";
+                    cmd.Parameters.Add(new DuckDBParameter { Value = ++id });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = (long)copy });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = (long)i + 1 });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = now });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = events[i].Xml });
+                    await cmd.ExecuteNonQueryAsync();
+                }
+            }
+        }
+
+        /* Three stored rows for the first event and two each for the others, one event apiece. */
+        var service = new LocalDataService(_duckDb);
+        var (rows, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 24);
+
+        Assert.Equal(3, raw);
+        Assert.Equal(new Dictionary<string, int> { ["GROW"] = 1, ["SHRINK"] = 1, ["STABLE"] = 1 }, counts.ToDictionary(kv => kv.Key, kv => kv.Value));
+        Assert.Equal(new[] { "SHRINK" }, rows.Select(r => r.Notification));
+    }
+
+    /// <summary>
+    /// #11244: the store itself counts a plain STABLE or GROW event, so its XML never crosses into .NET, and only a SHRINK comes back as XML. If
+    /// the pattern the store matches stops matching, every event falls back to the .NET shred, the counts stay right and every other test stays
+    /// green, so this asks the store read directly: the plain events must come back as counts and only the SHRINK as XML.
+    /// </summary>
+    [Fact]
+    public async Task PlainBrokerEvents_AreCountedInTheStore_OnlyShrinkComesBackAsXml_11244()
+    {
+        var oneLine = OneLine(LoadFixture("memory_broker.xml"));
+        var events = new[]
+        {
+            oneLine,
+            oneLine,
+            oneLine.Replace(">STABLE<", ">GROW<", StringComparison.Ordinal),
+            oneLine.Replace(">STABLE<", ">GROW<", StringComparison.Ordinal),
+            oneLine.Replace(">STABLE<", ">GROW<", StringComparison.Ordinal),
+            oneLine.Replace(">STABLE<", ">SHRINK<", StringComparison.Ordinal),
+        };
+
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync();
+            for (var i = 0; i < events.Length; i++)
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = @"
+INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
+VALUES ($1, now()::TIMESTAMP, $2, 'TestSrv', $3::TIMESTAMP - to_minutes($1), $4, $5)";
+                cmd.Parameters.Add(new DuckDBParameter { Value = (long)i + 1 });
+                cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
+                cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow });
+                cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
+                cmd.Parameters.Add(new DuckDBParameter { Value = events[i] });
+                await cmd.ExecuteNonQueryAsync();
+            }
+        }
+
+        var service = new LocalDataService(_duckDb);
+        var now = DateTime.UtcNow;
+        var (counted, xmls) = await service.ReadBrokerEventsForCountingAsync(ServerId, now.AddHours(-24), now);
+
+        Assert.Equal(new Dictionary<string, int> { ["GROW"] = 3, ["STABLE"] = 2 }, counted.ToDictionary(c => c.Notification, c => c.Events));
+        var xml = Assert.Single(xmls);
+        Assert.Contains(">SHRINK<", xml, StringComparison.Ordinal);
     }
 }

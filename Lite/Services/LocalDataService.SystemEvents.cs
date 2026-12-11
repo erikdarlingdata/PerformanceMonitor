@@ -455,25 +455,28 @@ ORDER BY event_time DESC";
     /// <c>RawEventCount</c> is the number of stored broker events read, parsed or not, which is what the empty reply's
     /// <c>events_in_window</c> counts and what Darling reports, so a broker XML that fails to shred cannot make the two paths differ.
     /// </summary>
-    public async Task<(List<MemoryBrokerRow> Rows, SortedDictionary<string, int> NotificationCounts, int RawEventCount)> GetMemoryBrokerWithCountsAsync(
+    internal async Task<(List<MemoryBrokerRow> Rows, SortedDictionary<string, int> NotificationCounts, int RawEventCount)> GetMemoryBrokerWithCountsAsync(
         int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null,
-        Func<string, MemoryBrokerRecord?>? shred = null)
+        Func<string, MemoryBrokerRecord?>? shred = null, ReadPhaseSplit? phases = null)
     {
         using var _q = TimeQuery("GetMemoryBrokerWithCountsAsync", "v_system_health_events memory_broker shred");
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
+        phases ??= new ReadPhaseSplit();
 
-        var statement = System.Diagnostics.Stopwatch.StartNew();
-        var xmls = await ReadSystemHealthEventXmlAsync(serverId, startTime, endTime, SystemHealthParser.MemoryBrokerEvent);
-        var statementMs = statement.ElapsedMilliseconds;
+        /* #11244: the store counts the events that are only counted, and hands back the XML of the rest. An event in the one shape SQL Server writes
+           (PlainBrokerEventPattern) whose notification is not SHRINK is counted and dropped by the gate, so its notification is read in the
+           store and its XML never crosses into .NET: at a week of broker events that transfer and the pattern match per event were most of the
+           read. Every other event (a SHRINK, one in another shape, one with no notification node) comes back and is shredded as before, so the
+           counts, the rows and events_in_window are those of shredding every event. */
+        var (stored, xmls) = await phases.TimeAsync("store read", () => ReadBrokerEventsForCountingAsync(serverId, startTime, endTime));
 
-        /* #11244: a STABLE or GROW event is counted and dropped by the gate, so it is not shredded (ShredBrokerForCounting). The window's
-           own counts and the SHRINK rows are those of shredding every event. */
-        var shredTime = System.Diagnostics.Stopwatch.StartNew();
-        var shredded = 0;
+        var loop = System.Diagnostics.Stopwatch.GetTimestamp();
+        long shredTicks = 0;
         Func<string, MemoryBrokerRecord?> countShred = xml =>
         {
-            shredded++;
-            return (shred ?? SystemHealthParser.ParseMemoryBroker)(xml);
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            try { return (shred ?? SystemHealthParser.ParseMemoryBroker)(xml); }
+            finally { shredTicks += System.Diagnostics.Stopwatch.GetTimestamp() - started; }
         };
 
         var records = new List<MemoryBrokerRecord>();
@@ -486,13 +489,73 @@ ORDER BY event_time DESC";
 
         var rows = records.Where(SystemHealthSignificance.IsSignificant).Select(r => new MemoryBrokerRow(r)).ToList();
         var counts = SystemHealthSignificance.CountBrokerNotifications(records);
+        var rawCount = xmls.Count;
+        foreach (var (notification, events) in stored)
+        {
+            SystemHealthSignificance.AddBrokerNotificationCount(counts, notification, events);
+            rawCount += events;
+        }
 
-        /* #11244: where the read's time goes, in the log beside the Query Store and object usage reads. The statement returns every broker event of the
-           window (the counts need each one), so RowsRead is the window's broker events and Shredded is the share that was parsed. */
-        AppLogger.Info("HealthParser",
-            $"get_health_parser_memory_broker server={serverId} hours_back={hoursBack} statement_ms={statementMs} rows_read={xmls.Count} shred_ms={shredTime.ElapsedMilliseconds} shredded={shredded} rows_returned={rows.Count}");
+        phases.Add("shred of shown events", shredTicks);
+        phases.Add("count", System.Diagnostics.Stopwatch.GetTimestamp() - loop - shredTicks);
 
-        return (rows, counts, xmls.Count);
+        return (rows, counts, rawCount);
+    }
+
+    /// <summary>
+    /// #11244: the broker events of a window as <see cref="GetMemoryBrokerWithCountsAsync"/> needs them, from one statement. The events are read
+    /// once through the copies rule (<see cref="StoredEventCopies.SystemHealthEvents"/>), so an event is counted once, and the notification of each
+    /// is read in the store. A materialized CTE keeps the XML only of an event that is not in the plain shape, has no notification node or is
+    /// SHRINK, and the statement returns the count of every other notification value (grouped) and the XML of those, newest first.
+    /// </summary>
+    internal async Task<(List<(string Notification, int Events)> Counted, List<string> Xmls)> ReadBrokerEventsForCountingAsync(
+        int serverId, DateTime startUtc, DateTime endUtc)
+    {
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+
+        var events = StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL");
+        command.CommandText = $@"
+WITH c AS MATERIALIZED
+(
+    SELECT
+        ev.event_time,
+        CASE WHEN contains(ev.event_xml, '<data name=""notification"">') AND regexp_full_match(ev.event_xml, $5)
+             THEN regexp_extract(ev.event_xml, $6, 1) END AS n,
+        CASE WHEN n IS NULL OR n = 'SHRINK' THEN ev.event_xml END AS event_xml
+    FROM {events} AS ev
+)
+SELECT n, COUNT(*) AS events, NULL AS event_xml, NULL AS event_time
+FROM c
+WHERE n IS NOT NULL
+AND   n <> 'SHRINK'
+GROUP BY n
+UNION ALL
+SELECT NULL, NULL, event_xml, event_time
+FROM c
+WHERE n IS NULL
+OR    n = 'SHRINK'
+ORDER BY event_time DESC NULLS LAST";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = startUtc });
+        command.Parameters.Add(new DuckDBParameter { Value = endUtc });
+        command.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
+        command.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.PlainBrokerEventPattern });
+        command.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.PlainBrokerNotificationPattern });
+
+        var counted = new List<(string Notification, int Events)>();
+        var xmls = new List<string>();
+        using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            if (reader.IsDBNull(2))
+                counted.Add((reader.GetString(0), (int)reader.GetInt64(1)));
+            else
+                xmls.Add(reader.GetString(2));
+        }
+
+        return (counted, xmls);
+
     }
 
     // ── Memory Node OOM ──

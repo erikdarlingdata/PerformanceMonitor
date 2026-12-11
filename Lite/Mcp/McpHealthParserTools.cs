@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text.Json;
 using ModelContextProtocol.Server;
+using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Collectors;
@@ -460,18 +461,21 @@ public sealed class McpHealthParserTools
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
         if (error != null) return error;
 
+        /* #11244: the call's read lock wait and phases, for the slow-read line the finally block writes, as get_query_store_regressions keeps them. */
+        using var lockWaits = ReadLockWaitTally.Begin();
+        var phases = new ReadPhaseSplit();
         try
         {
             var validation = McpHelpers.ValidateWindow(hours_back, as_of, out var windowEnd) ?? McpHelpers.ValidateTop(limit);
             if (validation != null) return validation;
 
-            var (rows, notificationCounts, rawEventCount) = await dataService.GetMemoryBrokerWithCountsAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd);
-            var lastCapturedAt = await dataService.GetLastSystemHealthCaptureAsync(resolved.ServerId);
+            var (rows, notificationCounts, rawEventCount) = await dataService.GetMemoryBrokerWithCountsAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd, phases: phases);
+            var lastCapturedAt = await phases.TimeAsync("last capture", () => dataService.GetLastSystemHealthCaptureAsync(resolved.ServerId));
             if (rows.Count == 0)
                 return await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, await EmptyAsync(dataService, resolved.ServerId, resolved.DisplayName, hours_back, windowEnd, SystemHealthParser.MemoryBrokerEvent,
                     "none carried a SHRINK notification (STABLE and GROW broker adjustments are routine; notification_counts shows what the window held)", capturedInWindow: null, lastCapturedAt, notificationCounts), windowEnd.AddHours(-hours_back));
 
-            var notice = await WindowNoticeAsync(dataService, resolved.ServerId, hours_back, windowEnd);
+            var notice = await phases.TimeAsync("window notice", () => WindowNoticeAsync(dataService, resolved.ServerId, hours_back, windowEnd));
 
             return JsonSerializer.Serialize(new
             {
@@ -508,6 +512,26 @@ public sealed class McpHealthParserTools
             }, McpHelpers.JsonOptions);
         }
         catch (Exception ex) { return McpHelpers.FormatError("get_health_parser_memory_broker", ex); }
+        finally
+        {
+            ReportSlowMemoryBrokerRead(resolved.DisplayName, resolved.ServerId, hours_back, phases, lockWaits);
+        }
+    }
+
+    /// <summary>
+    /// #11244: one Information line when a <c>get_health_parser_memory_broker</c> call took over <see cref="ReadLockWaitTally.SlowReadThreshold"/>,
+    /// the way <c>get_query_store_regressions</c> writes its own: the store's read lock wait added up over the call and the time of each phase
+    /// in the order it ran (the store read, the count, the shred of the events the reply can show, the last-capture probe and the window
+    /// notice). "other" is what no phase accounts for.
+    /// </summary>
+    private static void ReportSlowMemoryBrokerRead(string serverName, int serverId, int hoursBack, ReadPhaseSplit phases, ReadLockWaitTally lockWaits)
+    {
+        var total = phases.Total;
+        if (total <= ReadLockWaitTally.SlowReadThreshold) return;
+
+        AppLogger.Info("McpHealthParserTools",
+            $"Memory broker read took {(long)total.TotalMilliseconds} ms for {serverName} (server {serverId}, {hoursBack} hours): " +
+            $"{lockWaits.DescribeLockWait()}, {phases.Describe(total)}");
     }
 
     [McpServerTool(Name = "get_health_parser_memory_node_oom"), Description("Gets memory-node out-of-memory events from system_health over an event_time window ending at as_of, newest first. Ungated: every recorded OOM is returned. An empty answer with status empty is a real result: nothing of this kind was recorded in this window. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets memory node OOM events from system_health: out-of-memory conditions on specific NUMA nodes, with the node's physical/virtual/page-file memory, target/reserved/committed KB, the failure type, and the memory-low flags. Never gated: every recorded OOM is returned. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
