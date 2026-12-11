@@ -228,9 +228,11 @@ public sealed class AnalysisPassTokenThreadingTests
            abandonment through and reports any other fault as a collection failure, as the DB_CONFIG read beside it does.
            32 since #8883: the TEMPDB_FILE_SETUP read of the newest tempdb file list is one more; it lets the
            abandonment through and reports any other fault as a collection failure.
+           33 since #11347: the late-snapshot caveat read of an anchored interval table read is one more; it lets the
+           abandonment through and records no caveat on any other fault, so the fact stands.
            The family deadline (#9879) adds none: a family under it runs through StageDeadline.RunAsync, whose catch opens
            with the same filter in a file of its own, so an abandonment of the pass is never taken as a deadline cut. */
-        Assert.Equal(32, AnalysisSources()
+        Assert.Equal(33, AnalysisSources()
             .Where(s => Path.GetFileName(s.File).StartsWith("PgFactCollector.", StringComparison.Ordinal))
             .SelectMany(s => s.Code)
             .Count(line => classified.IsMatch(line)));
