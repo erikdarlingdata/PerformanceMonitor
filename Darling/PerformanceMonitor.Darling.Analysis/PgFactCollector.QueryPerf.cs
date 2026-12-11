@@ -36,7 +36,7 @@ public sealed partial class PgFactCollector
        impossible, so the count is unchanged in both of those cases. The setting is the newest capture at
        or before $3, the analysis window's end, so a pass over an earlier window is held to the setting
        that window had. */
-    public static string QueryStatsSql => FormattableString.Invariant($@"
+    public static string QueryStatsSql => @"
 WITH current_maxdop AS
 (
     SELECT value_in_use
@@ -47,46 +47,22 @@ WITH current_maxdop AS
     ORDER BY capture_time DESC
     LIMIT 1
 )
-/* #11344: one row per query, then the counts. The COUNT(DISTINCT ...) form sorted every snapshot row on its key (a spill to disk on a
-   busy store) after joining each row to current_maxdop. The group key is the one the DISTINCT counts used, so the counts are the same.
-   #5633: DISTINCT (database, query_hash), like spilling_queries. This count drives the QUERY_HIGH_DOP threshold (5/20) and its
-   N-queries text, and v_query_stats holds one row per query per snapshot, so one high-DOP query seen in 20 collections scored at full
-   severity as 20 queries. A NULL hash collapses to one per database, as for spilling_queries. The concatenated key is kept: a
-   database name that contains '/' makes a two-column key count differently. bool_or ignores a NULL test, as the CASE did, and the
-   current setting is read once as a scalar, with the same rule as QueryHighDopSignature.HighDopQueriesCountSql (a missing row and 0
-   make no claim). */
 SELECT
-    SUM(g.spills) AS total_spills,
-    COUNT(*) FILTER (WHERE g.high_dop) AS high_dop_queries,
-    COUNT(*) FILTER (WHERE g.spilled) AS spilling_queries,
-    SUM(g.executions) AS total_executions,
-    SUM(g.cpu_time_us) AS total_cpu_time_us
-FROM
-(
-    SELECT
-        SUM(v.delta_spills) AS spills,
-        bool_or(v.max_dop > {FactThresholds.QueryHighDop.DopFloor}
-                AND ((SELECT value_in_use FROM current_maxdop) IS NULL
-                     OR (SELECT value_in_use FROM current_maxdop) = {FactThresholds.QueryHighDop.MaxDopUnlimited}
-                     OR v.max_dop <= (SELECT value_in_use FROM current_maxdop))) AS high_dop,
-        bool_or(v.delta_spills > 0) AS spilled,
-        SUM(v.delta_execution_count) AS executions,
-        SUM(v.delta_worker_time) AS cpu_time_us
-    FROM v_query_stats AS v
-    WHERE v.server_id = $1
-    AND   v.collection_time >= $2
-    AND   v.collection_time <= $3
-    AND   v.delta_execution_count > 0
-    GROUP BY COALESCE(v.database_name, '') || '/' || COALESCE(v.query_hash, '')
-) AS g");
-
-    /// <summary>
-    /// #11344: the planner setting of the query stats and bad actor reads, the same lower-only <c>parallel_tuple_cost</c> the plan regression daily read applies
-    /// (<see cref="PlanRegressionDailyReadSettingsSql"/>). Each read groups millions of snapshot rows into one row per query, and at the default 0.1
-    /// the planner prices the Gather of the workers' partial groups above the serial aggregate it saves and plans one serial scan. It is a
-    /// transaction-local <c>set_config</c>, so the read runs in the same transaction and the setting ends with it.
-    /// </summary>
-    internal const string FactReadParallelSettingsSql = PlanRegressionDailyReadSettingsSql;
+    SUM(v.delta_spills) AS total_spills,
+    /* #5633: DISTINCT (database, query_hash), like spilling_queries below. This count drives the QUERY_HIGH_DOP threshold (5/20) and
+       its N-queries text, and v_query_stats holds one row per query per snapshot, so one high-DOP query seen in 20 collections
+       scored at full severity as 20 queries. A NULL hash collapses to one per database, as for spilling_queries. */
+" + QueryHighDopSignature.HighDopQueriesCountSql + @"
+    COUNT(DISTINCT CASE WHEN v.delta_spills > 0
+                        THEN COALESCE(v.database_name, '') || '/' || COALESCE(v.query_hash, '') END) AS spilling_queries,
+    SUM(v.delta_execution_count) AS total_executions,
+    SUM(v.delta_worker_time) AS total_cpu_time_us
+FROM v_query_stats AS v
+LEFT JOIN current_maxdop AS m ON true
+WHERE v.server_id = $1
+AND   v.collection_time >= $2
+AND   v.collection_time <= $3
+AND   v.delta_execution_count > 0";
 
     /// <summary>#6640: the queries behind QUERY_SPILLS, most spilled pages first. Same window, same filter and same
     /// (database, query_hash) identity as the aggregate above, so the names are exactly the queries its spilling_query_count counts.
@@ -116,37 +92,26 @@ LIMIT " + FactRanked.MaxObjects + ";";
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
-            /* #11344: the setting and the read share one transaction, because set_config(..., true) lasts only to its end. */
-            long totalSpills, highDopQueries, spillingQueries, totalExecutions, totalCpuTimeUs;
-            await using (var transaction = await connection.BeginTransactionAsync(context.CancellationToken))
-            {
-                await using (var settings = new NpgsqlCommand(FactReadParallelSettingsSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds })
-                {
-                    await settings.ExecuteNonQueryAsync(context.CancellationToken);
-                }
+            using var cmd = new NpgsqlCommand(QueryStatsSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+            cmd.Parameters.AddWithValue(context.ServerId);
+            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
 
-                using var cmd = new NpgsqlCommand(QueryStatsSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
-                cmd.Parameters.AddWithValue(context.ServerId);
-                cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
-                cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+            using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+            if (!await reader.ReadAsync(context.CancellationToken)) return;
 
-                using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
-                if (!await reader.ReadAsync(context.CancellationToken)) return;
-
-                totalSpills = reader.IsDBNull(0) ? 0L : ToInt64(reader.GetValue(0));
-                highDopQueries = reader.IsDBNull(1) ? 0L : ToInt64(reader.GetValue(1));
-                spillingQueries = reader.IsDBNull(2) ? 0L : ToInt64(reader.GetValue(2));
-                totalExecutions = reader.IsDBNull(3) ? 0L : ToInt64(reader.GetValue(3));
-                totalCpuTimeUs = reader.IsDBNull(4) ? 0L : ToInt64(reader.GetValue(4));
-                await reader.CloseAsync();
-                await transaction.CommitAsync(context.CancellationToken);
-            }
+            var totalSpills = reader.IsDBNull(0) ? 0L : ToInt64(reader.GetValue(0));
+            var highDopQueries = reader.IsDBNull(1) ? 0L : ToInt64(reader.GetValue(1));
+            var spillingQueries = reader.IsDBNull(2) ? 0L : ToInt64(reader.GetValue(2));
+            var totalExecutions = reader.IsDBNull(3) ? 0L : ToInt64(reader.GetValue(3));
+            var totalCpuTimeUs = reader.IsDBNull(4) ? 0L : ToInt64(reader.GetValue(4));
 
             /* #6640: name the spilling queries, most spilled pages first. A second small read on the same connection,
                only when the aggregate found spills. The aggregate's figures above are unchanged. */
             var spillRanked = new List<RankedObject>();
             if (totalSpills > 0)
             {
+                await reader.CloseAsync();
                 /* Its own try, as in Lite: a throw here loses the names and nothing else (record: false, the facts below are whole). */
                 try
                 {
@@ -1873,31 +1838,18 @@ AND   m.plan_id = ANY($3)";
                 : new PlanInputJudgement(planOutcome, Unverified: planOutcome == PlanInputOutcome.KeepUnverified || textUnknown);
     }
 
-    /* #11344: one row per procedure, then the counts. COUNT(DISTINCT object_name) sorted every snapshot row on object_name within each
-       chunk. COUNT(g.object_name) counts the groups with a name, as COUNT(DISTINCT) did: a NULL name makes a group of its own that adds to
-       the sums and not to the count. */
     public const string ProcedureStatsSql = @"
 SELECT
-    COUNT(g.object_name) AS distinct_procs,
-    SUM(g.executions) AS total_executions,
-    SUM(g.cpu_time_us) AS total_cpu_time_us,
-    SUM(g.elapsed_time_us) AS total_elapsed_time_us,
-    SUM(g.logical_reads) AS total_logical_reads
-FROM
-(
-    SELECT
-        object_name,
-        SUM(delta_execution_count) AS executions,
-        SUM(delta_worker_time) AS cpu_time_us,
-        SUM(delta_elapsed_time) AS elapsed_time_us,
-        SUM(delta_logical_reads) AS logical_reads
-    FROM procedure_stats
-    WHERE server_id = $1
-    AND   collection_time >= $2
-    AND   collection_time <= $3
-    AND   delta_execution_count > 0
-    GROUP BY object_name
-) AS g";
+    COUNT(DISTINCT object_name) AS distinct_procs,
+    SUM(delta_execution_count) AS total_executions,
+    SUM(delta_worker_time) AS total_cpu_time_us,
+    SUM(delta_elapsed_time) AS total_elapsed_time_us,
+    SUM(delta_logical_reads) AS total_logical_reads
+FROM procedure_stats
+WHERE server_id = $1
+AND   collection_time >= $2
+AND   collection_time <= $3
+AND   delta_execution_count > 0";
 
     /// <summary>
     /// Collects procedure stats: top procedure by delta CPU time in the period.

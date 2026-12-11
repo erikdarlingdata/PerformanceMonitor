@@ -66,15 +66,7 @@ LIMIT 5";
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
-            /* #11344: the planner setting and the read share one transaction, because set_config(..., true) lasts only to its end,
-               so the next fact that takes this connection from the pool does not inherit it. */
-            await using var transaction = await connection.BeginTransactionAsync(context.CancellationToken);
-            await using (var settings = new NpgsqlCommand(FactReadParallelSettingsSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds })
-            {
-                await settings.ExecuteNonQueryAsync(context.CancellationToken);
-            }
-
-            using var cmd = new NpgsqlCommand(BadActorSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
+            using var cmd = new NpgsqlCommand(BadActorSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
             cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
             cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
@@ -121,9 +113,6 @@ LIMIT 5";
                     }
                 });
             }
-
-            await reader.CloseAsync();
-            await transaction.CommitAsync(context.CancellationToken);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
