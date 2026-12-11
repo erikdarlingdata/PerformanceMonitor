@@ -43,6 +43,8 @@ public sealed class DarlingMcpAgentAlertTools
         "instance_status is ok or gaps. gaps[] names each gap by code: missing_severity_alerts (severities 19 to 25 with no alert), " +
         "missing_error_alerts (errors 823, 824, 825 with no alert), alert_without_operator, alert_disabled, fired_unnotified " +
         "(the alert's count rose in the window and it tells no operator), no_alerts_defined (the instance has no alert at all: a gap, not empty data). " +
+        "While the Severe Error alert would page for the server (switched on, system_health collected, not muted), severities 20 to 25 and errors 823 and 824 are not missing: " +
+        "covered_severities and covered_errors list the ones with no Agent alert that it covers, and the missing and no_alerts_defined gaps count only what is left. " +
         "alerts[] is the newest capture in the window, with fired_in_window from the change in occurrence_count (null with only one capture). " +
         "Reads the agent_alerts collector (every 15 minutes), never a monitored server. Status words: unavailable (no capture in the window), " +
         "precondition (the collector was refused or is switched off for this server), not_collected (Azure SQL Database and Managed Instance have no Agent alerts, and the collector does not run on Amazon RDS).")]
@@ -95,7 +97,10 @@ public sealed class DarlingMcpAgentAlertTools
             }
 
             var notice = await NoticeAsync(emptyAnswer: false);
-            var status = AgentAlertStatus.Evaluate(read.Alerts);
+            /* #11361: the Severe Error alert covers severities 20 to 25 and errors 823 and 824 while it would page for this server. */
+            var severeErrorCoverage = await SevereErrorCoverage.IsCoveredAsync(
+                postgres, resolved.ServerId, DateTime.UtcNow, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            var status = AgentAlertStatus.Evaluate(read.Alerts, severeErrorCoverage);
             return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
@@ -110,6 +115,9 @@ public sealed class DarlingMcpAgentAlertTools
                 alert_count = read.Alerts.Count,
                 instance_status = status.Word,
                 gaps = status.Gaps.Select(g => new { code = g.Code, message = g.Message, alerts = g.Alerts, missing = g.Missing }),
+                covered_by_severe_error_alert = severeErrorCoverage,
+                covered_severities = status.CoveredSeverities,
+                covered_errors = status.CoveredErrors,
                 alerts = read.Alerts.Select(a => new
                 {
                     alert_id = a.AlertId,

@@ -1940,10 +1940,14 @@ AND   {SqlServerCollectedTargetSql}";
             }
         }
 
+        /* #11361: the servers the Severe Error alert covers now, from the one resolver the tab, the chip and get_agent_alerts use. */
+        var covered = facts.Count == 0
+            ? new HashSet<int>()
+            : await SevereErrorCoverage.ReadCoveredServerIdsAsync(postgres, nowUtc, null, McpCommandDeadlines.ReadSeconds, cancellationToken);
         var map = new Dictionary<int, IReadOnlyList<FleetAgentAlertGap>>();
         foreach (var (serverId, list) in facts)
         {
-            var status = AgentAlertStatus.Evaluate(list);
+            var status = AgentAlertStatus.Evaluate(list, covered.Contains(serverId));
             if (status.Gaps.Count > 0)
             {
                 map[serverId] = status.Gaps.Select(g => new FleetAgentAlertGap(g.Code, g.Message)).ToList();

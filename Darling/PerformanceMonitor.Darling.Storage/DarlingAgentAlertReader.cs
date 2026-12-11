@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Alerting;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -70,8 +71,19 @@ public sealed record AgentAlertRead(
 /// <param name="Missing">The severities or error numbers that have no alert (empty for the alert-level gaps).</param>
 public sealed record AgentAlertGap(string Code, string Message, IReadOnlyList<string> Alerts, IReadOnlyList<int> Missing);
 
-/// <summary>The instance-level answer: <see cref="Word"/> is <c>ok</c> with no gap, <c>gaps</c> otherwise.</summary>
-public sealed record AgentAlertInstanceStatus(string Word, IReadOnlyList<AgentAlertGap> Gaps);
+/// <summary>
+/// The instance-level answer: <see cref="Word"/> is <c>ok</c> with no gap, <c>gaps</c> otherwise. <paramref name="CoveredSeverities"/> and
+/// <paramref name="CoveredErrors"/> (#11361) are the required items with no Agent alert of their own that the Severe Error alert covers, so a
+/// surface can say "covered by the Severe Error alert" instead of dropping them. Both are empty unless the caller passed coverage.
+/// </summary>
+public sealed record AgentAlertInstanceStatus(
+    string Word, IReadOnlyList<AgentAlertGap> Gaps, IReadOnlyList<int> CoveredSeverities, IReadOnlyList<int> CoveredErrors)
+{
+    /// <summary>A status with nothing covered, the answer before the Severe Error alert existed.</summary>
+    public AgentAlertInstanceStatus(string word, IReadOnlyList<AgentAlertGap> gaps) : this(word, gaps, [], [])
+    {
+    }
+}
 
 /// <summary>
 /// #6874: the pure instance status over one capture's alerts. No I/O, so the web page and the Viewer can call it with the same facts
@@ -110,21 +122,45 @@ public static class AgentAlertStatus
     /// <summary>The errors every instance should alert on (823 and 824 are read and checksum failures, 825 is a read-retry).</summary>
     public static readonly IReadOnlyList<int> RequiredErrors = [823, 824, 825];
 
+    /// <summary>
+    /// The required severities the Severe Error alert pages on (#11361): those at or above <see cref="SevereErrorAlertRule.MinimumSeverity"/>.
+    /// From the rule's own constants, so a change to the rule moves the check. Severity 19 is never in it: system_health does not capture it.
+    /// </summary>
+    public static IReadOnlyList<int> SevereErrorCoveredSeverities { get; } =
+        RequiredSeverities.Where(s => s >= SevereErrorAlertRule.MinimumSeverity).ToList();
+
+    /// <summary>The required errors the Severe Error alert always pages on (#11361). Error 825 is never in it: system_health does not capture it.</summary>
+    public static IReadOnlyList<int> SevereErrorCoveredErrors { get; } =
+        RequiredErrors.Where(SevereErrorAlertRule.AlwaysPagedErrorNumbers.Contains).ToList();
+
     /// <summary>The gaps in one capture's alerts. <paramref name="alerts"/> is empty for the marker row: no alert defined is itself a gap.</summary>
-    public static AgentAlertInstanceStatus Evaluate(IReadOnlyList<AgentAlertFact> alerts)
+    public static AgentAlertInstanceStatus Evaluate(IReadOnlyList<AgentAlertFact> alerts) => Evaluate(alerts, severeErrorCoverage: false);
+
+    /// <summary>
+    /// The gaps in one capture's alerts (#11361). With <paramref name="severeErrorCoverage"/> the Severe Error alert would page for this server
+    /// now (see <see cref="SevereErrorCoverage"/>), so the severities and errors it covers are not missing: they leave the gaps and come back on the
+    /// status as covered, and "no alert is defined" is a gap only while a required item is still uncovered. Without it the answer is the
+    /// one before the Severe Error alert existed. The gaps about alerts that are defined do not change.
+    /// </summary>
+    public static AgentAlertInstanceStatus Evaluate(IReadOnlyList<AgentAlertFact> alerts, bool severeErrorCoverage)
     {
         ArgumentNullException.ThrowIfNull(alerts);
         var gaps = new List<AgentAlertGap>();
 
-        if (alerts.Count == 0)
+        var missingSeverities = RequiredSeverities.Where(s => !alerts.Any(a => a.Severity == s)).ToList();
+        var missingErrors = RequiredErrors.Where(e => !alerts.Any(a => a.MessageId == e)).ToList();
+        var coveredSeverities = severeErrorCoverage ? missingSeverities.Where(SevereErrorCoveredSeverities.Contains).ToList() : new List<int>();
+        var coveredErrors = severeErrorCoverage ? missingErrors.Where(SevereErrorCoveredErrors.Contains).ToList() : new List<int>();
+        missingSeverities = missingSeverities.Except(coveredSeverities).ToList();
+        missingErrors = missingErrors.Except(coveredErrors).ToList();
+
+        if (alerts.Count == 0 && (!severeErrorCoverage || missingSeverities.Count > 0 || missingErrors.Count > 0))
             gaps.Add(new AgentAlertGap(NoAlertsDefined, "No SQL Server Agent alert is defined on this instance.", [], []));
 
-        var missingSeverities = RequiredSeverities.Where(s => !alerts.Any(a => a.Severity == s)).ToList();
         if (missingSeverities.Count > 0)
             gaps.Add(new AgentAlertGap(MissingSeverityAlerts,
                 $"No alert for severity {Join(missingSeverities)}.", [], missingSeverities));
 
-        var missingErrors = RequiredErrors.Where(e => !alerts.Any(a => a.MessageId == e)).ToList();
         if (missingErrors.Count > 0)
             gaps.Add(new AgentAlertGap(MissingErrorAlerts,
                 $"No alert for error {Join(missingErrors)}.", [], missingErrors));
@@ -143,7 +179,7 @@ public static class AgentAlertStatus
             gaps.Add(new AgentAlertGap(FiredUnnotified,
                 "An alert fired in the window and told no operator.", unnotified, []));
 
-        return new AgentAlertInstanceStatus(gaps.Count == 0 ? Ok : Gaps, gaps);
+        return new AgentAlertInstanceStatus(gaps.Count == 0 ? Ok : Gaps, gaps, coveredSeverities, coveredErrors);
     }
 
     /// <summary>

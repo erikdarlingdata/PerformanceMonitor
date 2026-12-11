@@ -33,6 +33,9 @@ public static class ViewerAgentAlertsText
     /// <summary>What the gaps list says when the status is ok.</summary>
     public const string NoGaps = "No gaps. Every severity from 19 to 25 and every error from 823 to 825 has an enabled alert that tells an operator.";
 
+    /// <summary>What the gaps list says when the status is ok and the Severe Error alert covers some of the list (#11361).</summary>
+    public const string NoGapsBesideCoverage = "No gaps. Every other required severity and error has an enabled alert that tells an operator.";
+
     /// <summary>What the alert list says when the newest capture holds no alert.</summary>
     public const string NoAlertsDefined = "No SQL Server Agent alert is defined on this instance.";
 
@@ -64,8 +67,28 @@ public static class ViewerAgentAlertsText
         var captured = capture.NewestCapture is { } t
             ? ViewerTimeHelper.FormatFleetWide(t, "yyyy-MM-dd HH:mm:ss", ViewerTimeHelper.CurrentDisplayMode)
             : Dash;
-        return string.Create(CultureInfo.InvariantCulture,
+        var line = string.Create(CultureInfo.InvariantCulture,
             $"Alert setup: {SetupWord(read.InstanceStatus)}   Alerts defined: {capture.Alerts.Count}   Captured: {captured}");
+        return CoveredLine(read.InstanceStatus) is { Length: > 0 } covered ? line + Environment.NewLine + covered : line;
+    }
+
+    /// <summary>What the Severe Error alert covers in place of an Agent alert (#11361), or empty when it covers nothing. Under the status line, so the
+    /// reason a severity or error is not in the gap list is on the tab.</summary>
+    public static string CoveredLine(AgentAlertInstanceStatus status)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+        var parts = new List<string>();
+        if (status.CoveredSeverities.Count > 0)
+        {
+            parts.Add("severity " + string.Join(", ", status.CoveredSeverities));
+        }
+
+        if (status.CoveredErrors.Count > 0)
+        {
+            parts.Add("error " + string.Join(", ", status.CoveredErrors));
+        }
+
+        return parts.Count == 0 ? "" : "Covered by the Severe Error alert: " + string.Join("; ", parts) + ".";
     }
 
     /// <summary>
@@ -110,7 +133,8 @@ public static class ViewerAgentAlertsText
     public static string GapsEmptyText(ViewerAgentAlertsRead read)
     {
         ArgumentNullException.ThrowIfNull(read);
-        return read.InstanceStatus is null ? NoData : NoGaps;
+        return read.InstanceStatus is null ? NoData
+            : CoveredLine(read.InstanceStatus).Length > 0 ? NoGapsBesideCoverage : NoGaps;
     }
 
     /// <summary>The sentence under the alerts list when it has no row.</summary>

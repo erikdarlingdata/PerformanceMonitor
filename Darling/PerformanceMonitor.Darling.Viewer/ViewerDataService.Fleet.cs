@@ -62,7 +62,15 @@ public sealed partial class ViewerDataService
         var read = await DarlingAgentAlertReader.ReadAsync(
             _dataSource, serverId, nowUtc - DarlingAgentAlertReader.FreshCaptureWindow, nowUtc,
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
-        return read.HasCapture ? AgentAlertStatus.Evaluate(read.Alerts).Gaps : Array.Empty<AgentAlertGap>();
+        if (!read.HasCapture)
+        {
+            return Array.Empty<AgentAlertGap>();
+        }
+
+        /* #11361: the gaps the Severe Error alert covers are not gaps, by the one resolver every surface uses. */
+        var covered = await SevereErrorCoverage.IsCoveredAsync(
+            _dataSource, serverId, nowUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        return AgentAlertStatus.Evaluate(read.Alerts, covered).Gaps;
     }
 
     /// <summary>
