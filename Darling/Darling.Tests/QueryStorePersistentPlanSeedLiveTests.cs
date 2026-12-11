@@ -107,7 +107,10 @@ VALUES ($1, $2, $3, $4, $5, 'Regular', $6, $6, 1, $7, $8)",
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
             var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
 
-            Assert.True(await runner.SeedPersistentPlansOnceAsync(connection, ServerId, now, ct), "the first pass seeds");
+            runner.StartPersistentSeed(ServerId, now);
+            var seedTask = runner.PersistentSeedTaskFor(ServerId);
+            Assert.NotNull(seedTask);
+            Assert.True(await seedTask, "the first pass seeds");
 
             var tracker = runner.PersistentPlansFor(ServerId, Database);
             Assert.Equal(new long[] { 103, 102, 101 }, tracker.Qualifying(now).PlanIds.ToArray());
@@ -125,7 +128,8 @@ VALUES ($1, $2, $3, $4, $5, 'Regular', $6, $6, 1, $7, $8)",
 
             /* The seed runs once per server per process: a plan stored after it is not read by a second pass. */
             await PlanAsync(connection, ct, ServerId, Database, 109, now, 8, 6);
-            Assert.False(await runner.SeedPersistentPlansOnceAsync(connection, ServerId, now, ct), "the second pass does not read");
+            runner.StartPersistentSeed(ServerId, now);
+            Assert.Same(seedTask, runner.PersistentSeedTaskFor(ServerId));
             Assert.DoesNotContain(109L, tracker.Qualifying(now).PlanIds);
             bodySucceeded = true;
         }
@@ -160,7 +164,8 @@ VALUES ($1, $2, $3, $4, $5, 'Regular', $6, $6, 1, $7, $8)",
             var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator(), logger);
 
             /* No coverage row: the wide table does not cover the window, so the seed reads nothing and the tracker starts empty, as before this change. */
-            Assert.False(await runner.SeedPersistentPlansOnceAsync(connection, ServerId, now, ct));
+            runner.StartPersistentSeed(ServerId, now);
+            Assert.False(await runner.PersistentSeedTaskFor(ServerId)!);
             Assert.Equal(0, runner.PersistentPlansFor(ServerId, Database).Count);
 
             /* A covered table whose read fails (the column the seed reads is gone): one warning naming the server, an empty tracker, a usable connection. */
@@ -168,13 +173,16 @@ VALUES ($1, $2, $3, $4, $5, 'Regular', $6, $6, 1, $7, $8)",
                 ServerId + 1, DarlingMcpTestData.Naive(now.AddHours(-30)), DarlingMcpTestData.Naive(now));
             await ExecAsync(connection, ct, "ALTER TABLE collect.query_store_interval_wide RENAME COLUMN interval_start_time_utc TO interval_start_gone");
 
-            Assert.False(await runner.SeedPersistentPlansOnceAsync(connection, ServerId + 1, now, ct));
+            runner.StartPersistentSeed(ServerId + 1, now);
+            Assert.False(await runner.PersistentSeedTaskFor(ServerId + 1)!);
             Assert.Equal(0, runner.PersistentPlansFor(ServerId + 1, Database).Count);
             var warnings = logger.Entries.Where(e => e.Level == LogLevel.Warning).ToList();
             Assert.Single(warnings);
             Assert.Contains((ServerId + 1).ToString(), warnings[0].Message, StringComparison.Ordinal);
 
-            Assert.False(await runner.SeedPersistentPlansOnceAsync(connection, ServerId + 1, now, ct), "a failed seed is not retried");
+            var failed = runner.PersistentSeedTaskFor(ServerId + 1);
+            runner.StartPersistentSeed(ServerId + 1, now);
+            Assert.Same(failed, runner.PersistentSeedTaskFor(ServerId + 1));
             Assert.Single(logger.Entries, e => e.Level == LogLevel.Warning);
 
             await using var probe = new NpgsqlCommand("SELECT 1", connection);
@@ -185,5 +193,133 @@ VALUES ($1, $2, $3, $4, $5, 'Regular', $6, $6, 1, $7, $8)",
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
         }
+    }
+
+    [Fact]
+    public async Task TheFetchPass_ReturnsWhileTheSeedIsHeld_AndTheSeededPlansAreOfferedOnceItLands()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_PG")), "Set DARLING_TEST_PG to run the restart seed live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG")!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, "seedhost", ct);
+
+            var now = LiveClock.NowNotAfterReal();
+            await ExecAsync(connection, ct, "INSERT INTO collect.query_store_interval_wide_coverage (server_id, filled_since, applied_through) VALUES ($1, $2, $3)",
+                ServerId, DarlingMcpTestData.Naive(now.AddHours(-30)), DarlingMcpTestData.Naive(now));
+            await PlanAsync(connection, ct, ServerId, Database, 101, now, 8, 6);
+            await PlanAsync(connection, ct, ServerId, Database, 102, now, 8, 6);
+
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator(), queryStoreFetchTopN: () => 3);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            runner.SeedBeforeReadHook = _ =>
+            {
+                entered.TrySetResult();
+                return release.Task;
+            };
+
+            var server = new ServerRuntime
+            {
+                Config = new MonitoredServer { Name = "seedhost", Host = "seedhost" },
+                ConnectionString = "Server=seedhost",
+                Target = new CollectorTargetInfo { SqlMajorVersion = 16 },
+                StorageName = "seedhost",
+                ServerId = ServerId,
+                EngineEdition = 3,
+            };
+            var context = new CollectorContext { ServerId = ServerId, ServerName = "seedhost", CollectionTime = now, Deltas = new CollectorDeltaCalculator() };
+            var batch = new List<QueryStoreCollector.Row>
+            {
+                new() { DatabaseName = Database, PlanId = 9999, QueryId = 10999, RuntimeStatsIntervalId = 1, IntervalStartTimeUtc = now.AddMinutes(-30), ExecutionTypeDesc = "Regular", ExecutionCount = 5 },
+            };
+
+            /* The pass starts the seed, which holds at the hook. The pass must finish without it: the timeout only turns a pass that waits on the seed into a failure. */
+            var pass = runner.SelectQueryStoreFetchAsync(connection, server, Database, context, batch, ct);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+            Assert.NotNull(await pass.WaitAsync(TimeSpan.FromSeconds(30), ct));
+
+            var seedTask = runner.PersistentSeedTaskFor(ServerId);
+            Assert.NotNull(seedTask);
+            Assert.False(seedTask.IsCompleted, "the seed is still held");
+            Assert.Empty(runner.PersistentPlansFor(ServerId, Database).Qualifying(now).PlanIds);
+
+            /* A later pass fetches plan 102 while the seed read is held, so the read, which began before that, must not offer it when it lands. */
+            runner.PersistentPlansFor(ServerId, Database).Forget(102);
+
+            release.SetResult();
+            Assert.True(await seedTask.WaitAsync(TimeSpan.FromSeconds(30), ct));
+            Assert.Equal(new long[] { 101 }, runner.PersistentPlansFor(ServerId, Database).Qualifying(now).PlanIds.ToArray());
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task TwoServersSeeds_NeverRunTogether_TheSecondWaitsUntilTheFirstHasFinished()
+    {
+        var ct = TestContext.Current.CancellationToken;
+
+        /* A store that refuses the connection: the seeds fail after the hook, which is all this fact needs. They never reach a read. */
+        await using var postgres = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Timeout=3;Pooling=false;Username=seed;Password=seed;Database=seed");
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+        var now = DateTime.UtcNow;
+
+        var queued = new Dictionary<int, TaskCompletionSource> { [1] = NewSignal(), [2] = NewSignal() };
+        var entered = new Dictionary<int, TaskCompletionSource> { [1] = NewSignal(), [2] = NewSignal() };
+        var release = new Dictionary<int, TaskCompletionSource> { [1] = NewSignal(), [2] = NewSignal() };
+        var active = 0;
+        var mostAtOnce = 0;
+        runner.SeedQueuedHook = id => queued[id].TrySetResult();
+        runner.SeedBeforeReadHook = async id =>
+        {
+            var running = Interlocked.Increment(ref active);
+            InterlockedMax(ref mostAtOnce, running);
+            entered[id].TrySetResult();
+            try
+            {
+                await release[id].Task;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref active);
+            }
+        };
+
+        runner.StartPersistentSeed(1, now);
+        await entered[1].Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+
+        runner.StartPersistentSeed(2, now);
+        await queued[2].Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+        Assert.False(entered[2].Task.IsCompleted, "the second server's seed waits while the first holds the gate");
+
+        release[1].SetResult();
+        await entered[2].Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+        release[2].SetResult();
+        await runner.PersistentSeedTaskFor(1)!.WaitAsync(TimeSpan.FromSeconds(30), ct);
+        await runner.PersistentSeedTaskFor(2)!.WaitAsync(TimeSpan.FromSeconds(30), ct);
+        Assert.Equal(1, mostAtOnce);
+    }
+
+    private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static void InterlockedMax(ref int target, int value)
+    {
+        int seen;
+        do
+        {
+            seen = Volatile.Read(ref target);
+        }
+        while (value > seen && Interlocked.CompareExchange(ref target, value, seen) != seen);
     }
 }

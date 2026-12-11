@@ -23,10 +23,12 @@ namespace PerformanceMonitor.Darling.Service;
 /// <see cref="QueryStoreFetchSelection.PersistentWindow"/> joins the fetch set.</para>
 ///
 /// <para><b>In memory, one store read per start.</b> The collector already holds each run's interval rows, so the count is kept here and costs no
-/// statement. A service restart empties it. #11365: the first Query Store run per server after a start seeds every database's tracker from
+/// statement. A service restart empties it. #11365: the first Query Store run per server after a start starts a seed of every database's tracker from
 /// <c>collect.query_store_interval_wide</c> (<see cref="Seed"/>), so plans that had qualified and were waiting their turn at
-/// <see cref="QueryStoreFetchSelection.MaxPersistentPerRun"/> per run are offered again at once. A seed that fails leaves the tracker empty, and a
-/// steady plan qualifies again about <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/> hours after the restart.</para>
+/// <see cref="QueryStoreFetchSelection.MaxPersistentPerRun"/> per run are offered again at once. The seed runs in the background, one server at a time and under its
+/// own deadline, so the run that starts it does not wait: it lands some seconds later, after one or more runs have already observed rows, and merges into the entries
+/// those runs built (the earliest start per interval wins, and a plan marked done since the read began stays done). A seed that fails or times out leaves the
+/// trackers as the runs built them, and a steady plan qualifies again about <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/> hours after the restart.</para>
 ///
 /// <para><b>Pending age (#11365).</b> A plan's pending age starts at the start of the interval that made it qualify, its
 /// <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/>th-earliest distinct interval in the window, not its first. Counted from the first, a
@@ -41,6 +43,9 @@ internal sealed class QueryStorePersistentPlans
 {
     private readonly object _gate = new();
     private readonly Dictionary<long, Entry> _plans = new();
+
+    /// <summary>#11365: the plans <see cref="Forget"/> was called for since <see cref="BeginSeedRead"/>, or null when no seed read is in flight.</summary>
+    private HashSet<long>? _doneSinceSeedRead;
 
     private sealed class Entry
     {
@@ -234,15 +239,58 @@ internal sealed class QueryStorePersistentPlans
     internal sealed record SeedPlan(string Database, long PlanId, long QueryId, IReadOnlyList<(long IntervalId, DateTime StartUtc)> Intervals);
 
     /// <summary>
+    /// #11365: from here until <see cref="Seed"/> or <see cref="EndSeedRead"/>, <see cref="Forget"/> also notes plans the tracker holds no entry for. The seed lands after passes have
+    /// run, and its read began before them: a plan a pass fetched or marked since then may be in the read, and is not a plan to count again. An entry that exists is already a tombstone,
+    /// so only a plan the tracker never held needs the note. Idempotent.
+    /// </summary>
+    internal void BeginSeedRead()
+    {
+        lock (_gate)
+        {
+            _doneSinceSeedRead ??= new HashSet<long>();
+        }
+    }
+
+    /// <summary>#11365: stops the note <see cref="BeginSeedRead"/> started, when the seed will not land (it failed, timed out or the service is stopping) or has. Idempotent.</summary>
+    internal void EndSeedRead()
+    {
+        lock (_gate)
+        {
+            _doneSinceSeedRead = null;
+        }
+    }
+
+    /// <summary>
     /// #11365: loads what the old process would have held for these plans, through the same <see cref="Observe"/> path the runs use, and marks each plan missing: the
     /// store read that produced them is the proof that no map row or marker exists, so <see cref="Summarize"/> counts a qualifying one as pending without waiting for a probe.
+    ///
+    /// <para>It lands after passes have observed rows, so it merges into live entries: <see cref="Observe"/> keeps the earliest start per interval, so a pass's interval and the
+    /// seed's agree on the earlier of the two. A plan marked done since <see cref="BeginSeedRead"/> (a tombstone, or one the tracker had no entry for) is left out: the read predates the
+    /// mark, and a seed must not offer a plan the tracker already fetched or marked. A plan with no interval in the seed that a pass observed keeps what the pass counted.</para>
     /// </summary>
     internal void Seed(IEnumerable<SeedPlan> plans, DateTime nowUtc)
     {
+        /* One hold of the gate from the done set to the last mark (it is reentrant for Observe and MarkProbedMissing), so a Forget cannot land between the check and the load. */
+        lock (_gate)
+        {
+            SeedLocked(plans, nowUtc);
+        }
+    }
+
+    private void SeedLocked(IEnumerable<SeedPlan> plans, DateTime nowUtc)
+    {
+        var done = _doneSinceSeedRead;
+        _doneSinceSeedRead = null;
+
         var rows = new List<QueryStoreCollector.Row>();
         var ids = new List<long>();
         foreach (var plan in plans)
         {
+            if (done?.Contains(plan.PlanId) == true)
+            {
+                continue;
+            }
+
             ids.Add(plan.PlanId);
             foreach (var (intervalId, start) in plan.Intervals)
             {
@@ -269,6 +317,7 @@ internal sealed class QueryStorePersistentPlans
     {
         lock (_gate)
         {
+            _doneSinceSeedRead?.Add(planId);
             if (_plans.TryGetValue(planId, out var entry))
             {
                 entry.Done = true;

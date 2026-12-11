@@ -1014,16 +1014,49 @@ public sealed partial class DarlingCollectorRunner
 
     /// <summary>
     /// #11334: per (server, database), the plans that never ranked in the top-N fetch and the distinct intervals each was seen in. In memory
-    /// only: a restart empties it, and the first Query Store run per server then seeds it from the store (#11365, <see cref="_persistentSeeded"/>).
+    /// only: a restart empties it, and the first Query Store run per server then starts a background seed from the store (#11365, <see cref="_persistentSeeded"/>).
     /// </summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database), QueryStorePersistentPlans> _persistentPlans = new();
 
-    /// <summary>#11365: the servers whose persistent-plan trackers the restart seed has been tried for in this process. Set before the read, so a failed seed is not retried by the next run.</summary>
+    /// <summary>#11365: the servers whose persistent-plan restart seed has been started in this process. Set before the read, so a failed seed is not retried by the next run.</summary>
     private readonly ConcurrentDictionary<int, byte> _persistentSeeded = new();
 
+    /// <summary>#11365: the servers whose seed has started and not yet landed or ended. Their trackers record what a pass marks done, so the seed does not revive it.</summary>
+    private readonly ConcurrentDictionary<int, byte> _persistentSeedPending = new();
+
+    /// <summary>#11365: each server's background seed task, for <see cref="PersistentSeedTaskFor"/>.</summary>
+    private readonly ConcurrentDictionary<int, Task<bool>> _persistentSeedTasks = new();
+
+    /// <summary>
+    /// #11365: lets one server's seed run at a time, so a service start does not put every server's cold read on the store at once. A seed waits here without its own
+    /// deadline running, and gives the wait up quietly when <see cref="StopToken"/> is cancelled.
+    /// </summary>
+    private readonly SemaphoreSlim _persistentSeedGate = new(1, 1);
+
+    /// <summary>
+    /// #11365: cancelled when the service stops. The worker sets it to its stopping token right after it builds the runner. The background seed outlives the pass that started it, so it
+    /// cannot use the pass's token (a per-item budget that is gone when the pass ends). Left at <see cref="CancellationToken.None"/> by a caller that never stops, such as a test.
+    /// </summary>
+    internal CancellationToken StopToken { get; set; }
+
+    /// <summary>Test seam (#11365): awaited by a seed after it holds the gate and before it opens its connection, to hold the seed there.</summary>
+    internal Func<int, Task>? SeedBeforeReadHook { get; set; }
+
+    /// <summary>Test seam (#11365): called with the server id as a seed starts and before it waits for the gate.</summary>
+    internal Action<int>? SeedQueuedHook { get; set; }
+
     /// <summary>#11334: one database's persistent-plan counts. A test seeds earlier intervals through it, because a live Query Store takes hours to make six.</summary>
-    internal QueryStorePersistentPlans PersistentPlansFor(int serverId, string databaseName) =>
-        _persistentPlans.GetOrAdd((serverId, databaseName), static _ => new QueryStorePersistentPlans());
+    internal QueryStorePersistentPlans PersistentPlansFor(int serverId, string databaseName)
+    {
+        var tracker = _persistentPlans.GetOrAdd((serverId, databaseName), static _ => new QueryStorePersistentPlans());
+        if (_persistentSeedPending.ContainsKey(serverId))
+        {
+            /* #11365: a tracker made while the server's seed is in flight records what a pass marks done, like the ones the seed start listed. */
+            tracker.BeginSeedRead();
+        }
+
+        return tracker;
+    }
 
     /// <summary>Text twin of <see cref="_planFetchCarryover"/> — same deferral contract, keyed by query_id.</summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database, string Collector), long[]> _textFetchCarryover = new();

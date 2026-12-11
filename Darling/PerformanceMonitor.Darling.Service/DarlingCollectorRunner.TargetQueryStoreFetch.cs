@@ -483,7 +483,7 @@ public sealed partial class DarlingCollectorRunner
     /// <para>Fails open: a store read that throws returns <c>null</c> and the run fetches everything, because skipping a forced plan on a fault
     /// is worse than one expensive run.</para>
     /// </summary>
-    private async Task<QueryStoreFetchSelection.Selection?> SelectQueryStoreFetchAsync<TRow>(
+    internal async Task<QueryStoreFetchSelection.Selection?> SelectQueryStoreFetchAsync<TRow>(
         NpgsqlConnection storeConnection,
         ServerRuntime server,
         string databaseName,
@@ -550,12 +550,14 @@ AND   collection_time >= $3", storeConnection))
                 }
             }
 
-            /* #11365: the first pass per server after a start restores the plans that had qualified. It never throws, so it cannot turn this pass into "fetch everything". */
-            await SeedPersistentPlansOnceAsync(storeConnection, server.ServerId, context.CollectionTime, cancellationToken);
+            /* #11365: the first pass per server after a start starts the restore of the plans that had qualified, in the background, and goes on at once. The read is
+               too slow to wait on (about 14 s cold on a large store), so this pass selects against whatever the trackers hold now and the seed lands when it finishes.
+               The start never throws, so it cannot turn this pass into "fetch everything". */
+            StartPersistentSeed(server.ServerId, context.CollectionTime);
 
             var (stored, _) = await ReadStoredHourRowsAsync(storeConnection, server.ServerId, databaseName, context.CollectionTime, rows, cancellationToken);
 
-            var persistentPlans = _persistentPlans.GetOrAdd((server.ServerId, databaseName), static _ => new QueryStorePersistentPlans());
+            var persistentPlans = PersistentPlansFor(server.ServerId, databaseName);
             var selection = QueryStoreFetchSelection.Select(rows, topN, alwaysPlans, alwaysQueries, stored, persistentPlans, context.CollectionTime);
             _logger?.LogDebug(
                 "  [{Server}] query_store [{Database}] fetch top {TopN}: {Selected} of {Considered} plan(s) selected ({Ranked} by rank, the rest forced or named by plan correction), {Persistent} more qualify as persistent",
@@ -625,31 +627,77 @@ WHERE s.intervals >= 2
 ORDER BY s.database_name, s.plan_id, s.start_time;";
 
     /// <summary>
-    /// #11365: on the first Query Store fetch pass per server after the service starts, seeds every database's persistent-plan tracker of that server from the store, so
-    /// plans that had qualified and were waiting their turn (at <see cref="QueryStoreFetchSelection.MaxPersistentPerRun"/> per run) are offered again at once, not about six hours on.
-    /// One bounded read per server per process, under <see cref="ServiceCommandDeadlines.CollectionSweepSeconds"/>, and only when the wide table covers the whole window
-    /// (the gate <see cref="ReadStoredHourRowsAsync"/> uses). The server is flagged before the read, so a failure is never retried. On a timeout or any error it logs one
-    /// warning with the server id and the reason and leaves the trackers as they are: empty, as before this change. The collection run goes on either way.
-    /// Returns true when it read and seeded.
+    /// #11365: the seed's own deadline, in seconds, for each of its two statements and for the whole read. The coverage gate and the seed read run on their own connection
+    /// off the fetch pass, so they are not bound by <see cref="ServiceCommandDeadlines.CollectionSweepSeconds"/>. The anti-join reads every <c>query_store_plan_map</c> row of
+    /// the server, and it took about 14 s cold on a large store, past the 10 s sweep deadline, so under that deadline it would time out on exactly the servers with a backlog.
+    /// Time spent waiting for <see cref="_persistentSeedGate"/> does not count against it.
     /// </summary>
-    internal async Task<bool> SeedPersistentPlansOnceAsync(
-        NpgsqlConnection storeConnection, int serverId, DateTime collectionTime, CancellationToken cancellationToken)
+    internal const int PersistentSeedDeadlineSeconds = 60;
+
+    /// <summary>
+    /// #11365: on the first Query Store fetch pass per server after the service starts, starts the restore of every database's persistent-plan tracker of that server from the
+    /// store, so plans that had qualified and were waiting their turn (at <see cref="QueryStoreFetchSelection.MaxPersistentPerRun"/> per run) are offered again at once, not about
+    /// six hours on. It starts the read in the background and returns at once: the pass never waits on it. The server is flagged first, so a seed is started once per server per
+    /// process and a failed one is never retried. A second call, or a call for a server whose seed already started, does nothing. The task is kept for
+    /// <see cref="PersistentSeedTaskFor"/>.
+    /// </summary>
+    internal void StartPersistentSeed(int serverId, DateTime collectionTime)
     {
         if (!_persistentSeeded.TryAdd(serverId, 0))
         {
-            return false;
+            return;
         }
 
+        /* Trackers of this server record what a pass marks done from here until the seed lands, so a seed read that began before the mark cannot revive the plan (see
+           QueryStorePersistentPlans.Seed). The flag is set before the trackers are listed, so one created after the listing sees it. */
+        _persistentSeedPending[serverId] = 0;
+        foreach (var (key, tracker) in _persistentPlans)
+        {
+            if (key.ServerId == serverId)
+            {
+                tracker.BeginSeedRead();
+            }
+        }
+
+        _persistentSeedTasks[serverId] = Task.Run(() => SeedPersistentPlansAsync(serverId, collectionTime));
+    }
+
+    /// <summary>#11365: the background seed task of one server, null when none was started. A test awaits it, because the seed runs off the pass.</summary>
+    internal Task<bool>? PersistentSeedTaskFor(int serverId) =>
+        _persistentSeedTasks.TryGetValue(serverId, out var task) ? task : null;
+
+    /// <summary>
+    /// #11365: the seed itself, one server at a time across the runner (<see cref="_persistentSeedGate"/>), so a service start does not put every server's cold read on the store
+    /// at once. It opens its own connection from the runner's data source, never the pass's borrowed one, and disposes it. It runs under <see cref="PersistentSeedDeadlineSeconds"/>
+    /// from the moment it holds the gate, and under <see cref="StopToken"/>: a stop cancels a running or queued seed quietly. Only when the wide table covers the whole window
+    /// (the gate <see cref="ReadStoredHourRowsAsync"/> uses). On a timeout or any other error it logs one warning with the server id and the reason and leaves the trackers as they
+    /// are: empty or as the passes built them. Returns true when it read and seeded.
+    /// </summary>
+    private async Task<bool> SeedPersistentPlansAsync(int serverId, DateTime collectionTime)
+    {
+        var stop = StopToken;
+        var holdsGate = false;
         try
         {
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            deadline.CancelAfter(TimeSpan.FromSeconds(ServiceCommandDeadlines.CollectionSweepSeconds));
+            SeedQueuedHook?.Invoke(serverId);
+            await _persistentSeedGate.WaitAsync(stop);
+            holdsGate = true;
+
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            deadline.CancelAfter(TimeSpan.FromSeconds(PersistentSeedDeadlineSeconds));
+
+            if (SeedBeforeReadHook is { } hold)
+            {
+                await hold(serverId);
+            }
+
+            await using var storeConnection = await _postgres.OpenConnectionAsync(StoreSessionNames.ForCollector(QueryStoreCollector.Instance.Name), deadline.Token);
 
             var windowStart = DateTime.SpecifyKind(collectionTime - QueryStoreFetchSelection.PersistentWindow, DateTimeKind.Unspecified);
             bool covered;
             using (var gate = new NpgsqlCommand(WideCoverageGateSql, storeConnection))
             {
-                gate.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+                gate.CommandTimeout = PersistentSeedDeadlineSeconds;
                 gate.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
                 gate.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = windowStart });
                 covered = (bool)(await gate.ExecuteScalarAsync(deadline.Token))!;
@@ -663,7 +711,7 @@ ORDER BY s.database_name, s.plan_id, s.start_time;";
             var byPlan = new Dictionary<(string Database, long PlanId), (long QueryId, List<(long IntervalId, DateTime StartUtc)> Intervals)>();
             using (var seed = new NpgsqlCommand(PersistentSeedSql, storeConnection))
             {
-                seed.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+                seed.CommandTimeout = PersistentSeedDeadlineSeconds;
                 seed.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
                 seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = windowStart - QueryStoreIntervalWide.IntervalStartSlack });
                 seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = windowStart });
@@ -691,11 +739,35 @@ ORDER BY s.database_name, s.plan_id, s.start_time;";
             _logger?.LogDebug("query_store persistent-plan seed on server {ServerId}: {Plans} plan(s) restored from the store.", serverId, byPlan.Count);
             return true;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        catch (Exception) when (stop.IsCancellationRequested)
         {
-            _logger?.LogWarning(
-                "query_store persistent-plan seed on server {ServerId} failed and starts empty ({Reason}).", serverId, ex.Message);
+            /* The service is stopping: a running or queued seed ends quietly. */
             return false;
+        }
+        catch (Exception ex)
+        {
+            /* The seed's own deadline cancels its linked token, which surfaces as a bare cancellation, so it is named here. */
+            var reason = ex is OperationCanceledException ? $"it ran past its {PersistentSeedDeadlineSeconds} s deadline" : ex.Message;
+            _logger?.LogWarning(
+                "query_store persistent-plan seed on server {ServerId} failed and leaves the persistent-plan trackers as they are ({Reason}).", serverId, reason);
+            return false;
+        }
+        finally
+        {
+            if (holdsGate)
+            {
+                _persistentSeedGate.Release();
+            }
+
+            /* Whatever the outcome, the trackers stop recording what a pass marks done: the seed has landed or never will. */
+            _persistentSeedPending.TryRemove(serverId, out _);
+            foreach (var (key, tracker) in _persistentPlans)
+            {
+                if (key.ServerId == serverId)
+                {
+                    tracker.EndSeedRead();
+                }
+            }
         }
     }
 
@@ -938,7 +1010,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
         CancellationToken cancellationToken)
     {
         var fetchOnlyPlanIds = fetchSelection?.PlanIds;
-        var persistentPlans = _persistentPlans.GetOrAdd((server.ServerId, databaseName), static _ => new QueryStorePersistentPlans());
+        var persistentPlans = PersistentPlansFor(server.ServerId, databaseName);
 
         /* Hoisted out of the try (#2776) so the catch can advance this database's backoff counter — the
            handler needs the same key the body uses. Carries the collector since #2902 — see

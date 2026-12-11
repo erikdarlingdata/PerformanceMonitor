@@ -249,4 +249,64 @@ public sealed class QueryStorePersistentPlansTests
 
         Assert.Empty(tracker.Qualifying(s_now).PlanIds);
     }
+
+    private static QueryStorePersistentPlans.SeedPlan SeedOf(long plan, params int[] hoursAgo) =>
+        new("db", plan, plan + 1000, hoursAgo.Select(h => ((long)(100_000 - h), s_now.AddHours(-h))).ToList());
+
+    /* #11365: the seed lands after passes have already observed rows, so it merges into a live entry. */
+    [Fact]
+    public void ASeedThatLandsAfterAPassObservedAPlan_MergesTheIntervals_AndKeepsTheEarliestStartOfEach()
+    {
+        var tracker = new QueryStorePersistentPlans();
+        Run(tracker, 1, s_now, 1);
+
+        /* The seed holds the intervals 6 to 2 hours back, and its start for the interval 1 hour back is 20 minutes later than the pass's. That interval is the sixth
+           distinct one, so it is the one that decides when the plan qualified. */
+        var seedIntervals = new List<(long IntervalId, DateTime StartUtc)>(SeedOf(1, 6, 5, 4, 3, 2).Intervals)
+        {
+            (100_000 - 1, s_now.AddHours(-1).AddMinutes(20)),
+        };
+        tracker.Seed(new[] { new QueryStorePersistentPlans.SeedPlan("db", 1, 1001, seedIntervals) }, s_now);
+
+        Assert.Equal(new long[] { 1 }, tracker.Qualifying(s_now).PlanIds.ToArray());
+        var summary = tracker.Summarize(s_now);
+        Assert.Equal(1, summary.Qualifying);
+        Assert.Equal(s_now.AddHours(-1), summary.OldestQualifiedAt);
+    }
+
+    [Fact]
+    public void ASeedThatLandsAfterAPlanWasForgotten_DoesNotReviveIt_WhetherOrNotTheTrackerHeldIt()
+    {
+        var tracker = new QueryStorePersistentPlans();
+        Run(tracker, 1, s_now, 1);
+        tracker.BeginSeedRead();
+
+        /* Plan 1 had an entry and plan 2 had none: both were fetched or marked after the seed read began. Plan 3 was not touched. */
+        tracker.Forget(1);
+        tracker.Forget(2);
+
+        tracker.Seed(new[] { SeedOf(1, 5, 4, 3, 2, 1, 0), SeedOf(2, 5, 4, 3, 2, 1, 0), SeedOf(3, 5, 4, 3, 2, 1, 0) }, s_now);
+
+        Assert.Equal(new long[] { 3 }, tracker.Qualifying(s_now).PlanIds.ToArray());
+        Assert.Equal(1, tracker.Summarize(s_now).Qualifying);
+    }
+
+    [Fact]
+    public void AForgetBeforeTheSeedRead_OrAfterTheSeedEnded_IsNotRemembered()
+    {
+        var tracker = new QueryStorePersistentPlans();
+
+        /* Before BeginSeedRead nothing is noted: a plan the tracker never held, forgotten then, leaves no tombstone, as before the seed. */
+        tracker.Forget(2);
+        tracker.BeginSeedRead();
+        tracker.Seed(new[] { SeedOf(2, 5, 4, 3, 2, 1, 0) }, s_now);
+        Assert.Equal(new long[] { 2 }, tracker.Qualifying(s_now).PlanIds.ToArray());
+
+        /* After the seed read ended (a failed seed ends it) the note is off, so the set does not grow with every fetched plan. */
+        tracker.BeginSeedRead();
+        tracker.EndSeedRead();
+        tracker.Forget(4);
+        tracker.Seed(new[] { SeedOf(4, 5, 4, 3, 2, 1, 0) }, s_now);
+        Assert.Equal(new long[] { 2, 4 }, tracker.Qualifying(s_now).PlanIds.OrderBy(p => p).ToArray());
+    }
 }
