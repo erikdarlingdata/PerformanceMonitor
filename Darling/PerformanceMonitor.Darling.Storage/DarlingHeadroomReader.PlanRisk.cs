@@ -629,8 +629,8 @@ days AS (
 
     private static string PlanRiskRankDaysHighRaw(bool byDatabase) => PlanRiskRankRawArm("s.collection_time >= $7 AND s.collection_time <= $3", byDatabase);
 
-    /* The rollup arm, per hash or per hash and database. worker_time_sum is a sum of bigint deltas, so the bigint sum is exact and cheaper
-       than the numeric or double one (#11206). */
+    /* The rollup arm, per hash or per hash and database. worker_time_sum is numeric (the io hourly and io daily sum a bigint column) but
+       holds whole numbers, so the ::bigint cast is exact and sum(bigint) is cheaper than sum(numeric) (#11206, #11311). */
     private static string PlanRiskRankDaysRollupArm(bool byDatabase) => $@"
     SELECT
         r.query_hash AS consumer_key,{(byDatabase ? @"
@@ -657,7 +657,7 @@ days AS (
 
     /* #11206: the days form's hash pass in one ranked step. The rollup arm's per-hash CPU and the raw arms' per-hash total join on the hash
        (a hash with CPU in one side only still ranks) and the join's rows are cut once, on the two sides' sum, ties to the smaller hash. The
-       raw form has no rollup side to join, so it keeps PlanRiskRankHashPass. */
+       raw and stitched forms keep PlanRiskRankHashPass (#11311). */
     private static string PlanRiskRankDaysRanked() => $@"
 ranked AS (
     SELECT coalesce(r.consumer_key, a.consumer_key) AS consumer_key
