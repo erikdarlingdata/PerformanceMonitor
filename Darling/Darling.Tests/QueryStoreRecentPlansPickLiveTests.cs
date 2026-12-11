@@ -270,6 +270,19 @@ public sealed class QueryStoreRecentPlansPickLiveTests
             await bulk.ExecuteNonQueryAsync(ct);
         }
 
+        /* The plan map and dimension a post-cutover store holds for each plan, so the pick resolves text through them and never reads the inline column. */
+        await using (var dimension = new NpgsqlCommand(
+            @"INSERT INTO query_plan_dim (digest, query_plan_xml, last_seen)
+              SELECT decode(md5(x::text), 'hex'), '<ShowPlanXML/>', @t FROM generate_series(0, 19999) AS x ON CONFLICT DO NOTHING;
+              INSERT INTO collect.query_store_plan_map (server_id, database_name, plan_id, digest, plan_hash, last_seen)
+              SELECT @server, 'bulk' || (g / 500), 600000 + g * 2 + j, decode(md5((g * 2 + j)::text), 'hex'), '0xAA', @t
+              FROM generate_series(0, 9999) AS g CROSS JOIN generate_series(0, 1) AS j", connection) { CommandTimeout = 600 })
+        {
+            dimension.Parameters.AddWithValue("server", ServerId);
+            dimension.Parameters.AddWithValue("t", DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+            await dimension.ExecuteNonQueryAsync(ct);
+        }
+
         await CompressOlderChunksAsync(connection, scratch.TimescaleEnabled, end, ct);
         await using (var analyze = new NpgsqlCommand("ANALYZE query_store_stats", connection) { CommandTimeout = 600 })
         {
