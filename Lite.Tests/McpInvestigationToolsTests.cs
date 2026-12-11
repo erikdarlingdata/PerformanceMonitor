@@ -555,6 +555,40 @@ FROM generate_series(1, {InvestigationToolCore.MaxLimit + 1}) AS t(i)");
             Assert.Contains(field, message, StringComparison.Ordinal);
     }
 
+    /* #11338: JsonNode builds an object's properties and decodes a string on the first read, so these pass the parse and throw
+       later, as an ArgumentException or an InvalidOperationException. The shared validation answers each as invalid. A lone
+       surrogate escape is written in two pieces so no tool folds it into the character. */
+    private static readonly string LoneSurrogateEscape = "\\" + "ud800";
+
+    public static IEnumerable<object?[]> UnreadableArguments()
+    {
+        const string Url = "https://jira.example.invalid/browse/OPS-1";
+        yield return new object?[] { "[{\"kind\":\"jira\",\"kind\":\"commit\",\"url\":\"" + Url + "\"}]", null, Evidence,
+            "links: item 0 is not valid JSON: an object repeats a key." };
+        yield return new object?[] { "[{\"kind\":\"jira\",\"url\":\"" + Url + "\",\"key\":\"" + LoneSurrogateEscape + "\"}]", null, Evidence,
+            "links: item 0 is not valid JSON: a string holds a lone surrogate escape." };
+        yield return new object?[] { null, "[\"select 1\",\"" + LoneSurrogateEscape + "\"]", Evidence, "queries_run: item 1 is not valid text." };
+        yield return new object?[] { null, null,
+            "[{\"tool\":\"get_blocking\",\"arguments\":{\"a\":1,\"a\":2},\"key_numbers\":\"1\",\"basis\":\"verified\"}]",
+            "evidence: item 0 is not valid JSON: an object repeats a key" };
+        yield return new object?[] { null, null,
+            "[{\"tool\":\"get_blocking\",\"arguments\":{},\"key_numbers\":\"" + LoneSurrogateEscape + "\",\"basis\":\"verified\"}]",
+            "evidence: item 0 is not valid JSON: a string holds a lone surrogate escape" };
+    }
+
+    [Theory]
+    [MemberData(nameof(UnreadableArguments))]
+    public async Task Submit_ARepeatedKeyOrALoneSurrogateEscape_IsInvalid_NotAToolError(
+        string? links, string? queriesRun, string evidence, string expected)
+    {
+        var answer = await McpInvestigationTools.SubmitAsync(null!, "not-a-guid", "", 1, "real", "cause", evidence, "s", null, null, Ct,
+            links: links, queries_run: queriesRun);
+
+        using var document = JsonDocument.Parse(answer);
+        Assert.Equal("invalid", document.RootElement.GetProperty("status").GetString());
+        Assert.Contains(expected, document.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Submit_OverACap_IsRefused_NamingTheFieldAndTheCap_BeforeAnyStoreCall()
     {

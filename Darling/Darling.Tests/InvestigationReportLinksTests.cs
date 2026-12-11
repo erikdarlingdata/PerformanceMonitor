@@ -99,6 +99,61 @@ public sealed class InvestigationReportLinksTests
             InvestigationReportLinks.OnceKey(id, "https://jira.example.invalid/browse/OPS-1"));
     }
 
+    /* A JSON escape of a lone high surrogate, written so no editor or tool folds it into the character. */
+    internal static readonly string LoneSurrogate = "\\" + "ud800";
+
+    private const string GoodUrl = "https://jira.example.invalid/browse/OPS-1";
+
+    /// <summary>#11338: link objects JsonNode accepts at parse time and throws on at the first read, as an ArgumentException (a
+    /// repeated key) or an InvalidOperationException (a lone surrogate escape): the name and the object.</summary>
+    public static IEnumerable<object[]> UnreadableLinkObjects()
+    {
+        var lone = "\"" + LoneSurrogate + "\"";
+        yield return new object[] { "repeated kind", "{\"kind\":\"jira\",\"kind\":\"commit\",\"url\":\"" + GoodUrl + "\"}" };
+        yield return new object[] { "repeated url", "{\"kind\":\"jira\",\"url\":\"" + GoodUrl + "\",\"url\":\"" + GoodUrl + "2\"}" };
+        yield return new object[] { "repeated key that is not read", "{\"kind\":\"jira\",\"url\":\"" + GoodUrl + "\",\"note\":\"a\",\"note\":\"b\"}" };
+        yield return new object[] { "lone surrogate in kind", "{\"kind\":" + lone + ",\"url\":\"" + GoodUrl + "\"}" };
+        yield return new object[] { "lone surrogate in url", "{\"kind\":\"jira\",\"url\":" + lone + "}" };
+        yield return new object[] { "lone surrogate in key", "{\"kind\":\"jira\",\"url\":\"" + GoodUrl + "\",\"key\":" + lone + "}" };
+        yield return new object[] { "lone low surrogate in key", "{\"kind\":\"jira\",\"url\":\"" + GoodUrl + "\",\"key\":\"\\" + "udc00\"}" };
+        yield return new object[] { "high surrogate before a plain escape", "{\"kind\":\"jira\",\"url\":\"" + GoodUrl + "\",\"key\":\"\\" + "ud800\\" + "u0041\"}" };
+    }
+
+    [Theory]
+    [MemberData(nameof(UnreadableLinkObjects))]
+    public void ALinkObjectWithARepeatedKeyOrALoneSurrogate_IsAValidationMessage_NotAnException(string name, string linkObject)
+    {
+        var problem = InvestigationReportLinks.Validate("[" + linkObject + "]", out var links);
+
+        Assert.True(problem is not null && problem.StartsWith("item 0 is not valid JSON: ", StringComparison.Ordinal) && problem.EndsWith('.'),
+            name + ": expected the item 0 message, got '" + problem + "'.");
+        Assert.Empty(links);
+    }
+
+    [Fact]
+    public void AnUnreadableLinkObject_IsNamedByItsPosition_BesideTheOtherItemsProblems_AndAGoodItemIsNotAProblem()
+    {
+        var json = "[{\"kind\":\"jira\",\"url\":\"" + GoodUrl + "\"},"
+            + "{\"kind\":\"ticket\",\"url\":\"" + GoodUrl + "\"},"
+            + "{\"kind\":\"jira\",\"kind\":\"commit\",\"url\":\"" + GoodUrl + "\"},"
+            + "{\"kind\":\"jira\",\"url\":\"" + GoodUrl + "\",\"key\":\"" + LoneSurrogate + "\"}]";
+
+        var problem = InvestigationReportLinks.Validate(json, out var links);
+
+        Assert.Equal("item 1 kind 'ticket' is not " + InvestigationReportLinks.KindsText + ". "
+            + "item 2 is not valid JSON: an object repeats a key. "
+            + "item 3 is not valid JSON: a string holds a lone surrogate escape.", problem);
+        Assert.Empty(links);
+    }
+
+    [Theory]
+    [MemberData(nameof(UnreadableLinkObjects))]
+    public void AStoredDetailThatCannotBeRead_HoldsNoLink_AsOneThatIsNotJsonHoldsNone(string name, string detail)
+    {
+        Assert.True(InvestigationReportLinks.FromDetail(detail) is null, name + ": a stored detail that cannot be read holds no link.");
+        Assert.Null(InvestigationReportLinks.FromDetail("{not json"));
+    }
+
     private static InvestigationReportsRead Read(params InvestigationReportLink[] links)
     {
         var request = Guid.NewGuid();
