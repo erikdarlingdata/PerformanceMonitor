@@ -20,8 +20,8 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #9994: a compare's read of both windows runs its key pass once, in its first hold, or in a hold of its own when the store has a
-/// stored hold fit: the queries with two plans in either window,
+/// #9994: a compare's read of both windows runs its key pass once, in its first hold, or in a hold of its own when the server has a
+/// fit of its own compare reads (#11345): the queries with two plans in either window,
 /// over every database. The holds after it read their databases' keys from it, filter their scans on those keys' query ids, a
 /// database with no such query takes no hold, and a
 /// later hold is sized at the row price as well as at the rate the hold before it measured. The rows are the statement's own: each
@@ -33,6 +33,10 @@ public sealed class PlanRegressionCompareKeyPassTests : IDisposable
 {
     private const string ServerName = "KeyPassServer";
     private const int ServerId = 99944;
+
+    /// <summary>A second server of the same store.</summary>
+    private const int OtherServerId = ServerId + 1;
+
     private const int HoursBack = 4;
     private const int BaselineHoursBack = 28;
 
@@ -46,6 +50,9 @@ public sealed class PlanRegressionCompareKeyPassTests : IDisposable
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "LiteTests_9994_keys_" + Guid.NewGuid().ToString("N")[..8]);
     private readonly DuckDbInitializer _duckDb;
     private long _nextId = 1;
+
+    /// <summary>The server the rows being seeded belong to.</summary>
+    private int _seedServerId = ServerId;
 
     public PlanRegressionCompareKeyPassTests()
     {
@@ -69,7 +76,7 @@ public sealed class PlanRegressionCompareKeyPassTests : IDisposable
         $@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
      execution_type_desc, first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_cpu_time_us,
      avg_duration_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, interval_start_time_utc, avg_rowcount, replica_role)
-VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(database)}, {query}, {plan}, 'Regular', {Ts(lastExec.AddHours(-1))}, {Ts(lastExec)},
+VALUES ({_nextId++}, {Ts(collected)}, {_seedServerId}, '{ServerName}', {Constant(database)}, {query}, {plan}, 'Regular', {Ts(lastExec.AddHours(-1))}, {Ts(lastExec)},
      'SELECT {query} FROM dbo.t{query}', '0xQ{query}', {execs}, {cpu}, {cpu + 20000}, '{hash}', false, 0, {interval}, {Ts(lastExec.AddHours(-1))}, 10,
      {(role is null ? "NULL" : Constant(role))})";
 
@@ -164,17 +171,17 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
     private static DateTime BaselineStart => Anchor.AddHours(-BaselineHoursBack);
     private static DateTime BaselineEnd => Anchor.AddHours(-BaselineHoursBack + HoursBack);
 
-    private static AnalysisContext Window(DateTime start, DateTime end) => new()
+    private static AnalysisContext Window(DateTime start, DateTime end, int serverId = ServerId) => new()
     {
-        ServerId = ServerId,
+        ServerId = serverId,
         ServerName = ServerName,
         TimeRangeStart = start,
         TimeRangeEnd = end,
     };
 
-    private static AnalysisContext Baseline() => Window(BaselineStart, BaselineEnd);
+    private static AnalysisContext Baseline(int serverId = ServerId) => Window(BaselineStart, BaselineEnd, serverId);
 
-    private static AnalysisContext Comparison() => Window(ComparisonStart, Anchor);
+    private static AnalysisContext Comparison(int serverId = ServerId) => Window(ComparisonStart, Anchor, serverId);
 
     /// <summary>A collector of its own keep whose compare counts the statements its holds run, one a hold.</summary>
     private static DuckDbFactCollector Counted(DuckDbInitializer store, TimeSpan? holdTarget, Action onStatement) => new(store)
@@ -517,7 +524,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
     /// With <paramref name="firstSetup"/> the first hold counts that as spent before its statement less its key pass, else none, and
     /// with <paramref name="laterSetup"/> each later hold counts that as spent before its statement, else none. With
     /// <paramref name="remainderCeiling"/> the remainder is set against it in place of the park tail. With <paramref name="storedFit"/>
-    /// the store holds that hold fit, as its cost reads leave it (#9994), and the key pass holds alone.
+    /// the server holds that hold fit, as its compare reads leave it (#9994, #11345), and the key pass holds alone.
     /// Returns the holds, the time of each hold after the first and the lines the read logged, and asserts that each window's
     /// candidates are its own statement's.
     /// </summary>
@@ -527,7 +534,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         TimeSpan? firstSetup = null, TimeSpan? laterSetup = null, TimeSpan? remainderCeiling = null,
         DuckDbFactCollector.PlanRegressionHoldFit? storedFit = null)
     {
-        if (storedFit is { } fit) DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, fit);
+        if (storedFit is { } fit) DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, ServerId, DuckDbFactCollector.PlanRegressionFitRead.Compare, fit);
         var holds = 0;
         var later = new List<TimeSpan>();
         var lines = DuckDbFactCollector.CaptureHoldLinesForTests();
@@ -573,8 +580,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
             PlanRegressionHoldPrice.ReplaceForTests(_duckDb);
         }
 
-        /* The paired read's lines, taken before the reads below: they run with no injected hold time, and a store with a stored hold
-           fit sizes each of their first holds from it (#9994), so each logs a remainder line of its own. */
+        /* The paired read's lines, taken before the reads below: they run with no injected hold time, and each logs lines of its own. */
         var pairedLines = lines.ToList();
         Assert.Equal(1.0, price.Factor);
         Assert.Equal(1, paired.KeyPassReadsForTests);
@@ -1083,7 +1089,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
     /// The rows of the first statement hold of one compare read over <see cref="SeedTwelve"/>, whose key pass lists 184 rows (the
     /// 8 of Db01 and 16 of each of Db02 to Db12), with a key pass that takes <paramref name="keyPass"/>, a first hold that has spent
     /// <paramref name="firstSpent"/> when a first batch is priced from the list, and with <paramref name="storedFit"/> the fit the
-    /// store's cost reads measured, or none. A hold has no fixed cost and the remainder is never set inside the park tail. With a
+    /// server's compare reads measured, or none. A hold has no fixed cost and the remainder is never set inside the park tail. With a
     /// stored fit the key pass holds alone and the first statement hold's time is 10 ms, and with none the first hold carries the key
     /// pass, so its time is the key pass and 10 ms. Returns the rows and the statements the read ran, and asserts that each
     /// window's candidates are its own statement's.
@@ -1092,7 +1098,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         TimeSpan keyPass, TimeSpan firstSpent, DuckDbFactCollector.PlanRegressionHoldFit? storedFit)
     {
         SeedTwelve();
-        if (storedFit is { } fit) DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, fit);
+        if (storedFit is { } fit) DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, ServerId, DuckDbFactCollector.PlanRegressionFitRead.Compare, fit);
         long? firstRows = null;
         var statements = 0;
         var timesAsked = 0;
@@ -1146,7 +1152,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
     }
 
     /// <summary>
-    /// #9994: the first statement hold of a read of batches whose store holds a stored fit is sized after the key pass hold from the
+    /// #9994: the first statement hold of a read of batches whose server holds a stored compare fit is sized after the key pass hold from the
     /// key pass's time per row times <see cref="DuckDbFactCollector.PlanRegressionStatementReadsPerKeyPassRow"/>, never above the
     /// rows the stored fit says fit the one-hold ceiling at its rate times
     /// <see cref="DuckDbFactCollector.PlanRegressionRemainderRateMargin"/>. With no stored fit the key pass and the first batch share
@@ -1192,7 +1198,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
     }
 
     /// <summary>
-    /// #9994: the key pass holds alone only when the store has a stored hold fit. Twelve databases, the derived path's fixed cost, a
+    /// #9994: the key pass holds alone only when the server has a stored compare fit (#11345). Twelve databases, the derived path's fixed cost, a
     /// host whose holds cost that and 20 ms a row, a key pass of 1.64 s and a first statement hold that reads Db01's 8 rows. With a
     /// stored fit that fits 13 rows the key pass is a hold of its own, so the first statement hold's time holds no key pass: the
     /// remainder line gives that time and names no key pass. With no stored fit the key pass and Db01 share the first hold, whose
@@ -1202,7 +1208,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task TheKeyPassHoldsAlone_OnlyWhenTheStoreHasAStoredHoldFit(bool storedFit)
+    public async Task TheKeyPassHoldsAlone_OnlyWhenTheServerHasAStoredCompareFit(bool storedFit)
     {
         const double HostMicrosPerRow = 20_000;
         SeedTwelve();
@@ -1236,5 +1242,130 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
             $" over {TwelveSmallestRows} rows in {(long)statementHold.TotalMilliseconds} ms{(storedFit ? "" : $" (the hold less its key pass of {(long)keyPass.TotalMilliseconds} ms)")} at {(long)holdFixedCost.TotalMilliseconds} ms a hold, ",
             remainder, StringComparison.Ordinal);
         Assert.Equal(!storedFit, remainder.Contains("key pass", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// One compare read of <paramref name="serverId"/> over <see cref="SeedTwelve"/>'s databases (184 rows a server) with a key pass
+    /// that takes <paramref name="keyPass"/> and a first hold that has spent <paramref name="firstSpent"/> when a first batch is
+    /// priced from the list. Each statement hold takes <paramref name="statementTime"/> of its rows, and a first hold that carries the
+    /// key pass (<paramref name="keyPassInFirstHold"/>) takes that much more. A hold has no fixed cost and the remainder is never set
+    /// inside the park tail. Returns the rows of the first statement hold and the statements the read ran.
+    /// </summary>
+    private async Task<(long FirstRows, int Statements)> CompareOfAsync(
+        int serverId, TimeSpan keyPass, TimeSpan firstSpent, Func<long, TimeSpan> statementTime, bool keyPassInFirstHold)
+    {
+        long? firstRows = null;
+        var statements = 0;
+        var timesAsked = 0;
+        PlanRegressionHoldPrice.ReplaceForTests(_duckDb, new global::Lite.Tests.PlanRegressionHoldPriceTests.ManualTime());
+        var paired = Counted(_duckDb, DuckDbFactCollector.PlanRegressionComparePairHoldTarget, () => Interlocked.Increment(ref statements));
+        DuckDbFactCollector.SetRowPriceForTests(_ => 1.0);
+        DuckDbFactCollector.SetHoldFixedCostForTests(TimeSpan.Zero);
+        DuckDbFactCollector.SetRemainderCeilingForTests(TimeSpan.Zero);
+        DuckDbFactCollector.SetFirstHoldSpentForTests(firstSpent);
+        DuckDbFactCollector.SetKeyPassTimeForTests(keyPass);
+        DuckDbFactCollector.SetFirstHoldSetupForTests(TimeSpan.Zero);
+        DuckDbFactCollector.SetHoldTimeForTests((rows, _) =>
+        {
+            /* The first hold's time is asked for twice, when it is reported and when the hold after it is sized, and the key pass hold
+               of a read with a fit is asked for none: the first time asked is the first statement hold's. */
+            var firstHold = Interlocked.Increment(ref timesAsked) <= 2;
+            if (firstHold) firstRows ??= rows;
+            return statementTime(rows) + (firstHold && keyPassInFirstHold ? keyPass : TimeSpan.Zero);
+        });
+
+        try
+        {
+            Assert.True(await paired.ReadPlanRegressionCostForBothAsync(Baseline(serverId), Comparison(serverId)));
+        }
+        finally
+        {
+            DuckDbFactCollector.SetRowPriceForTests(null);
+            DuckDbFactCollector.SetHoldFixedCostForTests(null);
+            DuckDbFactCollector.SetRemainderCeilingForTests(null);
+            DuckDbFactCollector.SetFirstHoldSpentForTests(null);
+            DuckDbFactCollector.SetKeyPassTimeForTests(null);
+            DuckDbFactCollector.SetFirstHoldSetupForTests(null);
+            DuckDbFactCollector.SetHoldTimeForTests(null);
+            PlanRegressionHoldPrice.ReplaceForTests(_duckDb);
+        }
+
+        return (firstRows!.Value, statements);
+    }
+
+    /// <summary>
+    /// #11345: a compare learns a fit from its own statement holds, and the next compare on that server sizes its first statement hold
+    /// from it, the key pass holding alone. Two servers hold the same twelve databases. A first compare on server A has no fit, and
+    /// its first hold has no room, so it reads Db01's 8 rows alone and goes on in holds that read other row counts, at 250 ms and 40
+    /// ms a row: it learns that floor and rate. A first compare on server B, which has none, reads its 184 rows in one statement as
+    /// a read with no fit does, and learns nothing from one hold. A's next compare reads 56 rows in its first statement hold: the
+    /// 62 rows its fit says fit the one-hold ceiling (at 60 ms a row with the margin), the databases that fit them, largest first.
+    /// </summary>
+    [Fact]
+    public async Task ACompare_LearnsAFitFromItsOwnHolds_ThatSizesTheNextCompareOnItsServer_AndNoOther()
+    {
+        const double FloorMicros = 250_000;
+        const double MicrosPerRow = 40_000;
+        const int FitFirstHoldRows = 56;
+        var compare = DuckDbFactCollector.PlanRegressionFitRead.Compare;
+        SeedTwelve();
+        _seedServerId = OtherServerId;
+        SeedTwelve();
+        _seedServerId = ServerId;
+        var wholeRead = TwelveSmallestRows + 11 * TwelveRowsADatabase;
+        var keyPass = TimeSpan.FromMilliseconds(20);
+        TimeSpan Statement(long rows) => TimeSpan.FromMicroseconds(FloorMicros + rows * MicrosPerRow);
+
+        var learning = await CompareOfAsync(ServerId, keyPass, TimeSpan.FromMilliseconds(1_950), Statement, keyPassInFirstHold: true);
+        var fitOfA = DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb, ServerId, compare);
+        var fitOfBBefore = DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb, OtherServerId, compare);
+        var onB = await CompareOfAsync(OtherServerId, keyPass, TimeSpan.Zero, Statement, keyPassInFirstHold: true);
+        var fitOfBAfter = DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb, OtherServerId, compare);
+        var next = await CompareOfAsync(ServerId, keyPass, TimeSpan.Zero, Statement, keyPassInFirstHold: false);
+
+        Assert.Equal(TwelveSmallestRows, learning.FirstRows);
+        Assert.True(learning.Statements > 1, $"the first compare on A ran {learning.Statements} statements");
+        Assert.NotNull(fitOfA);
+        Assert.Equal(FloorMicros, fitOfA!.Value.FixedMicros, 1);
+        Assert.Equal(MicrosPerRow, fitOfA.Value.MicrosPerRow, 1);
+        Assert.Null(fitOfBBefore);
+        Assert.Equal(wholeRead, onB.FirstRows);
+        Assert.Equal(1, onB.Statements);
+        Assert.Null(fitOfBAfter);
+        Assert.Equal(FitFirstHoldRows, next.FirstRows);
+        Assert.True(next.Statements > 1, $"the next compare on A ran {next.Statements} statements");
+        /* Not vacuous: the fit fits fewer rows than the read holds, and the key pass's own rate fits every row. */
+        var fitRows = (DuckDbFactCollector.PlanRegressionOneHoldCeiling.TotalMicroseconds - FloorMicros)
+            / (MicrosPerRow * DuckDbFactCollector.PlanRegressionRemainderRateMargin);
+        Assert.InRange(fitRows, FitFirstHoldRows, wholeRead - 1);
+        Assert.True(DuckDbFactCollector.PlanRegressionOneHoldCeiling.TotalMicroseconds
+            / (keyPass.TotalMicroseconds / wholeRead * DuckDbFactCollector.PlanRegressionStatementReadsPerKeyPassRow) > wholeRead);
+    }
+
+    /// <summary>
+    /// #11345: a compare whose first statement hold, sized from its server's fit, runs past the estimate that fit gave it forgets the
+    /// fit when it learns none of its own, as a one-window cost read does. The fit says 100 ms and 1 us a row, which puts the
+    /// 184 rows in one hold estimated at 100 ms and 184 rows at 1.5 us, and one hold gives a read no fit of its own. A hold of 3 s
+    /// is past that estimate, so the fit is forgotten. A hold of the floor and the rows at the fit's rate is inside it, and the fit
+    /// stands.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ACompare_ForgetsItsFit_OnlyWhenItsFirstStatementHoldRunsPastTheEstimateTheFitGave(bool overruns)
+    {
+        SeedTwelve();
+        var compare = DuckDbFactCollector.PlanRegressionFitRead.Compare;
+        var taught = new DuckDbFactCollector.PlanRegressionHoldFit(100_000, 1.0);
+        DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, ServerId, compare, taught);
+        var wholeRead = TwelveSmallestRows + 11 * TwelveRowsADatabase;
+        TimeSpan Statement(long rows) => overruns ? TimeSpan.FromSeconds(3) : TimeSpan.FromMicroseconds(taught.FixedMicros + rows * taught.MicrosPerRow);
+
+        var read = await CompareOfAsync(ServerId, TimeSpan.FromMilliseconds(20), TimeSpan.Zero, Statement, keyPassInFirstHold: false);
+
+        Assert.Equal(wholeRead, read.FirstRows);
+        Assert.Equal(1, read.Statements);
+        Assert.Equal<DuckDbFactCollector.PlanRegressionHoldFit?>(
+            overruns ? null : taught, DuckDbFactCollector.PlanRegressionHoldFit.Learned(_duckDb, ServerId, compare));
     }
 }
