@@ -106,9 +106,8 @@ public sealed class PostCollectionCheckpointOverlapTests : IDisposable
         finally
         {
             gate.Set();
+            await writer;
         }
-
-        await writer;
 
         /* The writer's transaction is gone: the next round runs, and the count starts again. */
         Assert.True(await Task.Run(() => collector.RunPostCollectionCheckpointAsync(TimeSpan.FromSeconds(30), CancellationToken.None), TestContext.Current.CancellationToken));
@@ -137,7 +136,16 @@ public sealed class PostCollectionCheckpointOverlapTests : IDisposable
             }
         };
 
-        var ran = await Task.Run(() => collector.RunPostCollectionCheckpointAsync(TimeSpan.FromSeconds(30), CancellationToken.None), TestContext.Current.CancellationToken);
+        bool ran;
+        try
+        {
+            ran = await Task.Run(() => collector.RunPostCollectionCheckpointAsync(TimeSpan.FromSeconds(30), CancellationToken.None), TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            gate.Set();
+            await writer;
+        }
 
         Assert.True(ran);
         Assert.Equal(2, tries);
