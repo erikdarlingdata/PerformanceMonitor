@@ -150,6 +150,33 @@ check skipall "no RAN NO TEST line" $(! printf '%s\n' "$out" | grep -q 'RAN NO T
 run_gate dryres "$sel_small" "$list_d" "$list_l" --skip-build --dry-run
 check dryres "the dry run prints no class counts and asks for no XML" $([ $rc -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'class counts' && [ ! -e "$calls.xml" ]; echo $?)
 
+# 2g. #11349: PRE_PUSH_SHOW_CLASSES (an extended regex) prints the matching class-counts lines on standard output, so a caller whose
+# log folder is on another machine can show its classes ran. The class lines come right after the summary line. norm drops the
+# log folder from the summary line, which differs per run, so two runs compare
+norm() { printf '%s\n' "$1" | sed 's/^class counts: .* (\([0-9]* classes\)/class counts: FILE (\1/'; }
+printf '%s\n' 'darling Darling.Tests.AlphaTests Pass 5' 'darling Darling.Tests.AlphaTests Fail 1' 'darling Darling.Tests.AlphaTests Skip 2' \
+  'darling Darling.Tests.Outer+NestedTests Pass 3' 'lite Lite.Tests.BetaTests Pass 2' > "$work/results-show.txt"
+FAKE_RESULTS="$work/results-show.txt" FAKE_CLASS_RC=1 run_gate showoff "$sel_small" "$list_d" "$list_l" --skip-build
+unset_out=$out; unset_rc=$rc
+FAKE_RESULTS="$work/results-show.txt" FAKE_CLASS_RC=1 PRE_PUSH_SHOW_CLASSES='AlphaTests|BetaTests' run_gate showtwo "$sel_small" "$list_d" "$list_l" --skip-build
+check show "two class names: Alpha prints with its counts" $(printf '%s\n' "$out" | grep -qxF '  [class-counts] Darling.Tests.AlphaTests passed=5 failed=1 skipped=2'; echo $?)
+check show "two class names: Beta prints with its counts" $(printf '%s\n' "$out" | grep -qxF '  [class-counts] Lite.Tests.BetaTests passed=2 failed=0 skipped=0'; echo $?)
+check show "a class that did not match is not printed" $(! printf '%s\n' "$out" | grep -q 'class-counts\] Darling.Tests.Outer'; echo $?)
+check show "the class lines follow the summary line and come before FAILED" $([ "$(printf '%s\n' "$out" | grep -n -m1 '^class counts: ' | cut -d: -f1)" -lt "$(printf '%s\n' "$out" | grep -n -m1 'class-counts\] Darling.Tests.AlphaTests passed' | cut -d: -f1)" ] && [ "$(printf '%s\n' "$out" | grep -n -m1 'class-counts\] Lite.Tests.BetaTests passed' | cut -d: -f1)" -lt "$(printf '%s\n' "$out" | grep -n -m1 'class-counts\] FAILED' | cut -d: -f1)" ]; echo $?)
+check show "a match prints no not-selected line" $(! printf '%s\n' "$out" | grep -q 'not selected'; echo $?)
+check show "the output is the unset output plus the two class lines" $([ "$(norm "$out" | grep -v 'class-counts\] [A-Za-z.]*Tests passed=')" = "$(norm "$unset_out")" ] && [ $rc -eq $unset_rc ]; echo $?)
+
+FAKE_CLASS_TOTAL=3 PRE_PUSH_SHOW_CLASSES='NoSuchTests' run_gate shownone "$sel_small" "$list_d" "$list_l" --skip-build
+check shownone "a regex that matches no class prints the not-selected line" $(printf '%s\n' "$out" | grep -qxF '  [class-counts] not selected: NoSuchTests'; echo $?)
+check shownone "it is information: exit 0 and GATE GREEN" $([ $rc -eq 0 ] && last | grep -q '^GATE GREEN: '; echo $?)
+check shownone "no RED line and no class line" $(! printf '%s\n' "$out" | grep -qE 'GATE RED|class-counts\] [A-Za-z.]*Tests passed='; echo $?)
+
+FAKE_CLASS_TOTAL=3 run_gate showunset "$sel_small" "$list_d" "$list_l" --skip-build
+unset_green=$out
+FAKE_CLASS_TOTAL=3 PRE_PUSH_SHOW_CLASSES= run_gate showempty "$sel_small" "$list_d" "$list_l" --skip-build
+check showunset "unset: no class-counts line and no not-selected line" $(! printf '%s\n' "$unset_green" | grep -q 'class-counts\]'; echo $?)
+check showunset "set but empty: the output equals the unset output" $([ "$(norm "$out")" = "$(norm "$unset_green")" ]; echo $?)
+
 # 3. a Guard stage that matches nothing is RED too
 FAKE_GUARD_TOTAL=0 run_gate guard0 "$sel_small" "$list_d" "$list_l" --skip-build
 check guard0 "exit 1 and GATE RED naming Stage=Guard" $([ $rc -eq 1 ] && last | grep -q '^GATE RED: guard-darling Stage=Guard ran 0 tests'; echo $?)
