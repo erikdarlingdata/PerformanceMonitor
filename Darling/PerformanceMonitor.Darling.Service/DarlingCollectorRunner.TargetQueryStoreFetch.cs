@@ -628,7 +628,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
         CollectorContext context,
         (int ServerId, string Database, string Collector) carryKey,
         QueryStorePersistentPlans persistentPlans,
-        IReadOnlyCollection<long> debt)
+        SortedSet<long> debt)
     {
         var now = context.CollectionTime;
         var previous = _planFetchOwedSince.TryGetValue(carryKey, out var known) ? known : null;
@@ -851,7 +851,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                    free, not because its one real cost went unattributed. */
                 context.PerItemPlanProbeMs = probeWatch.ElapsedMilliseconds;
                 ClearPlanFetchBackoff(carryKey);
-                StampPlanFetchPending(context, carryKey, persistentPlans, []);
+                StampPlanFetchPending(context, carryKey, persistentPlans, new SortedSet<long>());
                 return;
             }
 
@@ -998,7 +998,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                 _planFetchCarryover.TryRemove(carryKey, out _);
                 _planFetchThrowAttempts.TryRemove(carryKey, out _);
                 ClearPlanFetchBackoff(carryKey);
-                StampPlanFetchPending(context, carryKey, persistentPlans, []);
+                StampPlanFetchPending(context, carryKey, persistentPlans, new SortedSet<long>());
                 return;
             }
 

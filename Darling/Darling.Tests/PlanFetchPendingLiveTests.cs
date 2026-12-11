@@ -116,7 +116,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
     {
         var method = typeof(DarlingCollectorRunner).GetMethod("StampPlanFetchPending", BindingFlags.NonPublic | BindingFlags.Instance)!;
         var key = DarlingCollectorRunner.FetchStateKey(ServerId, Database, "query_store");
-        method.Invoke(runner, new object[] { context, key, tracker, debt });
+        method.Invoke(runner, new object[] { context, key, tracker, new SortedSet<long>(debt) });
     }
 
     private static async Task WriteRunAsync(NpgsqlDataSource postgres, CollectorContext context, CancellationToken ct)
