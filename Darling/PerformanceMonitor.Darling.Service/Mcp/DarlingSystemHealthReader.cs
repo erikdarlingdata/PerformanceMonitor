@@ -84,6 +84,86 @@ internal static class DarlingSystemHealthReader
     }
 
     /// <summary>
+    /// #11244: the broker events of a window as get_health_parser_memory_broker needs them, from one statement with the filters of
+    /// <see cref="SystemHealthEventsByTypeSql"/> (server, event_time open at the start and closed at the end, event type, a stored XML, the
+    /// <see cref="EventWindowFloor"/> on collection_time) over the same view, so it reads the same events, each stored row once (a copy the store holds
+    /// counts as a row here too, as it does in that read). The notification of an event that fully matches
+    /// <see cref="SystemHealthSignificance.PostgresPlainBrokerEventPattern"/> and has a notification node is read in the store with
+    /// <see cref="SystemHealthSignificance.PostgresPlainBrokerNotificationPattern"/>. A NULL <c>n</c> (not the plain shape, no notification node) and a
+    /// SHRINK keep their XML and come back newest first. Every other notification comes back as a count per value, no XML. $1 server_id, $2/$3 window
+    /// (naive UTC), $4 event_type, $5 the floor, $6 the event pattern, $7 the notification pattern.
+    /// <para>A materialized CTE reads and matches each event once for the two arms. The statement counts exactly what shredding every event counts: the
+    /// plain shape is the one SQL Server writes and is well formed whatever else it holds, so its notification is the value
+    /// <c>SystemHealthSignificance.ShredBrokerForCounting</c> reads.</para>
+    /// </summary>
+    public const string BrokerEventsForCountingSql = """
+        WITH c AS MATERIALIZED
+        (
+            SELECT
+                event_time,
+                CASE
+                    WHEN strpos(event_xml, '<data name="notification">') > 0
+                    AND  event_xml ~ $6
+                    THEN (regexp_match(event_xml, $7))[1]
+                END AS n,
+                event_xml
+            FROM v_system_health_events
+            WHERE server_id = $1
+            AND   event_time > $2
+            AND   event_time <= $3
+            AND   event_type = $4
+            AND   event_xml IS NOT NULL
+            AND   collection_time >= $5
+        )
+        SELECT
+            n,
+            COUNT(*) AS events,
+            NULL::text AS event_xml,
+            NULL::timestamp AS event_time
+        FROM c
+        WHERE n IS NOT NULL
+        AND   n <> 'SHRINK'
+        GROUP BY n
+        UNION ALL
+        SELECT
+            NULL::text,
+            NULL::bigint,
+            event_xml,
+            event_time
+        FROM c
+        WHERE n IS NULL
+        OR    n = 'SHRINK'
+        ORDER BY event_time DESC NULLS LAST
+        """;
+
+    /// <summary>Runs <see cref="BrokerEventsForCountingSql"/>: the count per notification value of the events that are only counted, and the XML of the others, newest first.</summary>
+    public static async Task<(List<(string Notification, int Events)> Counted, List<string> Xmls)> ReadBrokerEventsForCountingAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        var counted = new List<(string Notification, int Events)>();
+        var xmls = new List<string>();
+        await using var command = postgres.CreateCommand(BrokerEventsForCountingSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddInt(command, serverId);
+        DarlingMcpReadParameters.AddTimestamp(command, startUtc);
+        DarlingMcpReadParameters.AddTimestamp(command, endUtc);
+        DarlingMcpReadParameters.AddText(command, SystemHealthParser.MemoryBrokerEvent);
+        DarlingMcpReadParameters.AddTimestamp(command, EventWindowFloor.For(startUtc));
+        DarlingMcpReadParameters.AddText(command, SystemHealthSignificance.PostgresPlainBrokerEventPattern);
+        DarlingMcpReadParameters.AddText(command, SystemHealthSignificance.PostgresPlainBrokerNotificationPattern);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (reader.IsDBNull(2))
+                counted.Add((reader.GetString(0), (int)reader.GetInt64(1)));
+            else
+                xmls.Add(reader.GetString(2));
+        }
+
+        return (counted, xmls);
+    }
+
+    /// <summary>
     /// The newest <c>collection_time</c> at which the system_health collector stored ANY event for this
     /// server — the source witness every one of the nine parse-on-read tools publishes (#3541 A12, contract
     /// rule 5: zero is a measurement).

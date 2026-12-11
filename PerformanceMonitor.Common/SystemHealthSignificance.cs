@@ -205,10 +205,19 @@ public static partial class SystemHealthSignificance
     /// a flat run of printable ASCII with no ampersand or angle bracket in it (so no reference, CDATA, comment or other markup, no carriage return to fold and no
     /// character the XML reader could refuse). Whitespace between the elements is allowed. A match is well formed whatever else the event holds.
     /// </summary>
-    public const string PlainBrokerEventPattern =
+    public const string PlainBrokerEventPattern = PlainBrokerEventBody + "\\z";
+
+    /// <summary>
+    /// <see cref="PlainBrokerEventPattern"/> for PostgreSQL's regex engine (#11244), which reads the same text and decides the same events. The one
+    /// difference is the end anchor: an ARE has no <c>\z</c> (it is an invalid escape there), and its <c>\Z</c> is the end of the string, where .NET's
+    /// <c>\Z</c> also lets a final newline through. <c>\A</c>, <c>\xHH</c> in a bracket, <c>(?:...)</c> and <c>\t \r \n</c> in a bracket mean the same in both.
+    /// </summary>
+    public const string PostgresPlainBrokerEventPattern = PlainBrokerEventBody + "\\Z";
+
+    private const string PlainBrokerEventBody =
         "\\A<event name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\" timestamp=\"[0-9TZ:.+-]+\">[ \\t\\r\\n]*"
         + "(?:<data name=\"[A-Za-z0-9_]+\">(?:<type name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\"/>)?<value>[\\x20-\\x25\\x27-\\x3B\\x3D\\x3F-\\x7E]*</value>(?:<text>[\\x20-\\x25\\x27-\\x3B\\x3D\\x3F-\\x7E]*</text>)?</data>[ \\t\\r\\n]*)*"
-        + "</event>[ \\t\\r\\n]*\\z";
+        + "</event>[ \\t\\r\\n]*";
 
     /// <summary>
     /// The notification value of a <see cref="PlainBrokerEventPattern"/> event, as <see cref="TryReadPlainNotification"/> reads it: the first
@@ -217,6 +226,9 @@ public static partial class SystemHealthSignificance
     /// </summary>
     public const string PlainBrokerNotificationPattern =
         "<data name=\"notification\">(?:<type name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\"/>)?<value>([^<]*)</value>";
+
+    /// <summary><see cref="PlainBrokerNotificationPattern"/> as PostgreSQL reads it (#11244): the same text, since it uses only a group, a non-capturing group and a negated bracket.</summary>
+    public const string PostgresPlainBrokerNotificationPattern = PlainBrokerNotificationPattern;
 
     [GeneratedRegex(PlainBrokerEventPattern, RegexOptions.CultureInvariant)]
     private static partial Regex PlainBrokerEvent();
