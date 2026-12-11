@@ -35,7 +35,6 @@ namespace Darling.Tests;
 public sealed class OversizedPlanBacklogBoundLivePostgresTests
 {
     private const int ServerId = 4301;
-    private const string ServerName = "backlog-bound-server";
     private const string Database = "bound_db";
 
     /// <summary>Queries whose plans are over the cap, three times what one claim takes.</summary>

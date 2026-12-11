@@ -80,8 +80,6 @@ public sealed class PlanRegressionBucketsTests : IDisposable
 
     private static long DayOf(DateTime t) => (long)Math.Floor((t - s_epoch).TotalDays);
 
-    private static long HourOf(DateTime t) => (long)Math.Floor((t - s_epoch).TotalHours);
-
     private static string Ts(DateTime t) => $"TIMESTAMP '{t:yyyy-MM-dd HH:mm:ss}'";
 
     private static AnalysisContext Window(DateTime end) => new()

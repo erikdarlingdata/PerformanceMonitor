@@ -1339,7 +1339,7 @@ public sealed class DarlingMcpTools
     /// #4198: this tool's bytes are spread across MANY findings rather than one wide field — a busy
     /// production store's default call (24h, no prior limit) measured 66,838 bytes, over the shared 32 KB
     /// <see cref="McpResponseBudget.DefaultBytes"/>. Two cuts, both opt-outable: the group PAGE defaults to
-    /// <see cref="DefaultFindingLimit"/> chains (<c>limit</c> raises it; <c>findings_truncated</c> flags
+    /// 18 chains (the <c>limit</c> default, <c>limit</c> raises it; <c>findings_truncated</c> flags
     /// more in the window), and two fields every finding repeats — confidence_basis (a near-fixed
     /// methodology sentence, see <c>StoryConfidence.DescribeBasis</c>) and advice (headline/investigation/
     /// remediation prose) — preview to <see cref="FindingTextPreviewLength"/> characters (<c>full_text</c>
@@ -1347,9 +1347,6 @@ public sealed class DarlingMcpTools
     /// destructive change's two-sided risk disclosure cut in half is worse than not shown, and measured
     /// small next to the other two, so the limit and those two previews carry this tool's cut instead.
     /// </summary>
-    private const int DefaultFindingLimit = 18;
-
-    /// <summary>See <see cref="DefaultFindingLimit"/>.</summary>
     private const int FindingTextPreviewLength = 160;
 
     [DarlingToolAccess(ToolAccess.Read)]

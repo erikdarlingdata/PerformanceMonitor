@@ -180,8 +180,6 @@ WHERE {presence}";
         return rows;
     }
 
-    private static string Snake(string pascal) => Regex.Replace(pascal, "(?<=[a-z0-9])(?=[A-Z])", "_").ToLowerInvariant();
-
     /// <summary>One value in a form both sides can be compared in: NULL and the model's 0 / "" default are the same.</summary>
     private static string Normalize(object? value) => value switch
     {

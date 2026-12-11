@@ -44,8 +44,6 @@ public sealed class IncidentDeliveryFilterTests
 
     private const string Footer = "1 other incident still open (already reported)";
 
-    private static readonly AlertBranding Branding = new("Test Edition", null);
-
     /* ─────────────── the filter itself ─────────────── */
 
     /// <summary>

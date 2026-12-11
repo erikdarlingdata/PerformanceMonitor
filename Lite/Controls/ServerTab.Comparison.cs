@@ -92,10 +92,6 @@ public partial class ServerTab : UserControl
        event-suppression duty split off into _suppressRangeRefresh. */
     private readonly PerformanceMonitor.Ui.ScopedLoadGenerations _loads = new();
 
-    /* #4284: tests the combo directly rather than through GetComparisonRange, which now needs the caller's
-       current UTC window as an argument and has none to give here. */
-    private bool IsQueryStatsComparisonActive => CompareToCombo != null && CompareToCombo.SelectedIndex > 0;
-
     /// <summary>
     /// The baseline banner's text (#4766): both ends of the baseline window worded in <paramref name="zone"/>, the
     /// tab's own display zone (<see cref="GetPickerZone"/>). Never the active server's clock: a tab that refreshes

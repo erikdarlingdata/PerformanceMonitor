@@ -148,8 +148,11 @@ public partial class DuckDbInitializer : IDisposable
     ///
     /// <para><b>Take the WRITE lock when you need one of two stronger things.</b> (1) <b>You ARE the
     /// maintenance</b> — you reorganize the file or the paths under it. <c>ArchiveService</c>,
-    /// <c>RemoteCollectorService</c>'s post-collection CHECKPOINT, this class's own re-key, and
-    /// <c>QueryStoreSliceRepairService</c>'s hot collapse and file promotion. Never in question. (2)
+    /// this class's own re-key, and <c>QueryStoreSliceRepairService</c>'s hot collapse and file promotion.
+    /// Never in question. <c>RemoteCollectorService</c>'s post-collection CHECKPOINT is maintenance too, but it takes the
+    /// lock's upgradeable-read level (<see cref="AcquireCheckpointLock"/>, #11264): it excludes every write-lock holder and admits
+    /// readers, because the engine's checkpoint does not need the readers gone. A writer that runs at the read level on purpose
+    /// can still overlap it, and the CHECKPOINT then retries once and skips with an Info line. (2)
     /// <b>Your statement can COLLIDE with another writer of the same rows.</b> DuckDB's concurrency
     /// control is optimistic: it does not queue the second writer, it FAILS it. An UPDATE, an upsert, or
     /// a delete-then-reinsert compound can lose that race; an append of new rows cannot. So the write
@@ -530,6 +533,47 @@ public partial class DuckDbInitializer : IDisposable
         return new LockReleaser(s_dbLock, write: true, StoreLockHolders.Register(holderMember, holderFile, write: true), WriteHoldWarnAfter);
     }
 
+    /// <summary>
+    /// #11264: the lock the post-collection CHECKPOINT takes. It is the lock's upgradeable-read level: exclusive against every holder of
+    /// the write lock (<see cref="AcquireWriteLock"/>, so archive, compaction, the store-lock UPDATE and DELETE writers and a second
+    /// CHECKPOINT still wait for it) and shared with readers, so a UI read that starts inside the CHECKPOINT does not wait for it.
+    ///
+    /// <para>What it does not exclude: a writer that runs at the read level. <c>ObjectUsageChainBuilder</c> (UPDATE and DELETE),
+    /// <c>FindingStore.CleanupOldFindingsAsync</c> (DELETE, #2455), the Query Store backfill (DELETE and UPDATE) and the Query Store
+    /// slice repair's marker tables (CREATE TABLE IF NOT EXISTS) do, on purpose, so a transaction of theirs can be open when the CHECKPOINT
+    /// starts. Measured on DuckDB.NET 1.5.5 with the other transaction held open: an UPDATE or any CREATE TABLE (also with IF NOT EXISTS on a
+    /// table that exists) makes DuckDB refuse the CHECKPOINT with "other write transactions active", and an INSERT or a DELETE does not.
+    /// <c>RemoteCollectorService.RunPostCollectionCheckpointAsync</c> then releases this lock, waits one second, retries once and otherwise
+    /// skips the round with an Info line that counts the skips in a row.</para>
+    ///
+    /// <para>Why that is enough for this statement: a plain DuckDB <c>CHECKPOINT</c> takes the engine's exclusive checkpoint lock, which only
+    /// a transaction that updates rows, changes the catalog or uses a sequence holds (the write-lock writers this level excludes, and the
+    /// read-level ones above, which the retry covers). A read transaction
+    /// holds neither that lock nor anything the checkpoint waits for except, per table, a scan of the table being written, and the engine
+    /// runs a concurrent-type checkpoint when a reader started before the last commit. Appends from a reader-level holder are the same
+    /// case the engine's own automatic checkpoint handles on commit. The "Reached the end of the file" read failure that put the write
+    /// lock around this statement (#218, DuckDB 1.4.4) was a theory from one report, not a reproduction, and the stress test of
+    /// <c>PostCollectionCheckpointReadersTests</c> runs reads through checkpoints that follow appends and DELETEs.</para>
+    ///
+    /// <para>Not for a DELETE or a file move: those still take <see cref="AcquireWriteLock"/>, because the engine only keeps the old
+    /// file image readable for a checkpoint, not for a swap of the files under it. A caller that waits more than
+    /// <paramref name="timeout"/> gets a <see cref="StoreLockTimeoutException"/>, as a budgeted writer does.</para>
+    /// </summary>
+    public IDisposable AcquireCheckpointLock(
+        TimeSpan timeout, [CallerMemberName] string? holderMember = null, [CallerFilePath] string? holderFile = null)
+    {
+        var waitStarted = Stopwatch.GetTimestamp();
+        if (!s_dbLock.TryEnterUpgradeableReadLock(timeout))
+        {
+            throw new StoreLockTimeoutException(
+                Stopwatch.GetElapsedTime(waitStarted),
+                StoreLockHolders.Snapshot(),
+                StoreLockHolders.Name(holderMember, holderFile));
+        }
+
+        return new LockReleaser(s_dbLock, write: false, StoreLockHolders.Register(holderMember, holderFile, write: true), upgradeable: true);
+    }
+
     private static long ToTimestampTicks(TimeSpan duration) => (long)(duration.TotalSeconds * Stopwatch.Frequency);
 
     /// <summary>
@@ -776,15 +820,17 @@ public partial class DuckDbInitializer : IDisposable
         private readonly long _acquiredAt = Stopwatch.GetTimestamp();
         private readonly TimeSpan _warnAfter;
         private readonly DuckDbInitializer? _readOwner;
+        private readonly bool _upgradeable;
         private bool _disposed;
 
-        public LockReleaser(ReaderWriterLockSlim rwLock, bool write, long holdId, TimeSpan warnAfter = default, DuckDbInitializer? readOwner = null)
+        public LockReleaser(ReaderWriterLockSlim rwLock, bool write, long holdId, TimeSpan warnAfter = default, DuckDbInitializer? readOwner = null, bool upgradeable = false)
         {
             _lock = rwLock;
             _write = write;
             _holdId = holdId;
             _warnAfter = warnAfter;
             _readOwner = readOwner;
+            _upgradeable = upgradeable;
         }
 
         public void Dispose()
@@ -813,6 +859,7 @@ public partial class DuckDbInitializer : IDisposable
             if (_readOwner is { NotesNoMeasuredReadHoldForTests: false } owner) owner.RecordReadHold(Stopwatch.GetElapsedTime(_acquiredAt));
             StoreLockHolders.Unregister(_holdId);
             if (_write) _lock.ExitWriteLock();
+            else if (_upgradeable) _lock.ExitUpgradeableReadLock();
             else _lock.ExitReadLock();
         }
     }

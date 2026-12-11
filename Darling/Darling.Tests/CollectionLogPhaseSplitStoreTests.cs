@@ -249,9 +249,6 @@ public class CollectionLogPhaseSplitStoreTests
         Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
     }
 
-    private static string ReadViewerSource() =>
-        ReadSource("Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.cs");
-
     /// <summary>Reads a repo source file by walking up from the test binary to the repo root.</summary>
     private static string ReadSource(string relativePath)
     {

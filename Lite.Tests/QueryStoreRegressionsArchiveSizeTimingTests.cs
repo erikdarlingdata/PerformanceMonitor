@@ -16,6 +16,7 @@ using System.Text;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
+using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -38,6 +39,7 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
 {
     private const string ServerName = "RegressionsArchiveSrv";
 
+    private readonly string? _keepDir;
     private readonly string _tempDir;
     private readonly string _archiveDir;
     private readonly string _configDir;
@@ -45,7 +47,10 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
 
     public QueryStoreRegressionsArchiveSizeTimingTests()
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), "LiteTests_" + Guid.NewGuid().ToString("N")[..8]);
+        /* PM_QS_DIR: a directory that keeps a seeded store between runs (the seed takes minutes at field size). It is seeded when it holds no
+           store and read as it is otherwise; it is never deleted. */
+        _keepDir = Environment.GetEnvironmentVariable("PM_QS_DIR");
+        _tempDir = !string.IsNullOrEmpty(_keepDir) ? _keepDir : Path.Combine(Path.GetTempPath(), "LiteTests_" + Guid.NewGuid().ToString("N")[..8]);
         _archiveDir = Path.Combine(_tempDir, "archive");
         _configDir = Path.Combine(_tempDir, "config");
         Directory.CreateDirectory(_archiveDir);
@@ -57,7 +62,7 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
         _duckDb?.Dispose();
         try
         {
-            if (Directory.Exists(_tempDir)) Directory.Delete(_tempDir, recursive: true);
+            if (string.IsNullOrEmpty(_keepDir) && Directory.Exists(_tempDir)) Directory.Delete(_tempDir, recursive: true);
         }
         catch
         {
@@ -74,7 +79,17 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
     /// emptied, so no day overwrites another. A few fresh rows stay in the store.</summary>
     private async Task SeedArchiveAsync(int serverId, int days, int rowsPerCollection, StringBuilder report)
     {
-        _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "test.duckdb"));
+        var storePath = Path.Combine(_tempDir, "test.duckdb");
+        if (!string.IsNullOrEmpty(_keepDir) && File.Exists(storePath))
+        {
+            _duckDb = new DuckDbInitializer(storePath);
+            await _duckDb.InitializeAsync();
+            await _duckDb.CreateArchiveViewsAsync();
+            report.AppendLine("seed: reused the kept store in " + _keepDir);
+            return;
+        }
+
+        _duckDb = new DuckDbInitializer(storePath);
         await _duckDb.InitializeFromTemplateAsync();
         var now = DateTime.UtcNow;
         var firstDay = now.Date.AddDays(-(days - 1));
@@ -106,6 +121,38 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
         await _duckDb.CreateArchiveViewsAsync();
         var files = Directory.GetFiles(_archiveDir, "*_query_store_stats*.parquet");
         report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"archive: {files.Length} query_store_stats files, {files.Sum(f => new FileInfo(f).Length) / 1024 / 1024} MB"));
+    }
+
+    /// <summary>
+    /// The seed's plans of one query differ by under 2x, so the plan-regression cost read finds no candidate in it. This adds one more
+    /// archive file (a month part file, which the archive's views and the derived files take like any other) holding 60 queries of two
+    /// plans each: the cheap plan ran five days ago and the plan six times as costly in the last hours, 5,000 executions each, so the cost read's 10 CPU-second floor passes. A kept store keeps the file.
+    /// </summary>
+    private async Task EnsureCostRegressionFileAsync(int serverId, StringBuilder report)
+    {
+        var file = Path.Combine(_archiveDir, DateTime.UtcNow.ToString("yyyyMM", CultureInfo.InvariantCulture) + "_query_store_stats_pt002.parquet").Replace('\\', '/');
+        if (File.Exists(file)) return;
+        using (var readLock = _duckDb!.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            var now = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            await ExecuteAsync(connection, $@"INSERT INTO query_store_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
+     first_execution_time, last_execution_time, interval_end_time_utc, runtime_stats_interval_id, query_text, query_hash,
+     execution_count, avg_cpu_time_us, avg_duration_us, avg_logical_io_reads, query_plan_hash, is_forced_plan, force_failure_count)
+SELECT CAST(9000000000000 AS BIGINT) + q * 100 + v * 10 + c, last_exec + to_minutes(1), {serverId}, '{ServerName}', 'Db0', 900001 + q, 900001 + q * 2 + v, 'Regular',
+       date_trunc('hour', last_exec), last_exec, date_trunc('hour', last_exec) + INTERVAL 1 HOUR,
+       CAST(epoch(date_trunc('hour', last_exec)) // 3600 AS BIGINT), 'SELECT 1 /* cost regression ' || q || ' */', '0xCQH' || q,
+       5000, CASE WHEN v = 0 THEN 1000 ELSE 6000 END, 2000, 100, '0xCPLAN' || (q * 2 + v), false, 0
+FROM (SELECT q, v, c, CASE WHEN v = 0 THEN TIMESTAMP '{now}' - INTERVAL 5 DAY + to_minutes(c) ELSE TIMESTAMP '{now}' - INTERVAL 3 HOUR - to_minutes(c) END AS last_exec
+      FROM range(0, 60) AS qq(q) CROSS JOIN range(0, 2) AS vv(v) CROSS JOIN range(0, 4) AS cc(c)) s");
+            await ExecuteAsync(connection, $"COPY (SELECT * FROM {LiteTextDimensions.HotSource("query_store_stats")} WHERE query_id > 900000) TO '{file}' ({ParquetCompaction.ArchiveCopyOptions})");
+            await ExecuteAsync(connection, "DELETE FROM query_store_stats WHERE query_id > 900000");
+        }
+
+        await _duckDb.CreateArchiveViewsAsync();
+        report.AppendLine("seed: added the cost regression file " + Path.GetFileName(file));
     }
 
     private const int PlanPool = 15_000;
@@ -258,6 +305,266 @@ FROM ({source}) s";
         var path = Environment.GetEnvironmentVariable("PM_TIMING_OUT");
         if (!string.IsNullOrEmpty(path)) File.WriteAllText(path, report.ToString());
         TestContext.Current.SendDiagnosticMessage(report.ToString());
+    }
+
+    private static string Median(IReadOnlyList<long> ms) => ms.OrderBy(m => m).ElementAt(ms.Count / 2).ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>"median ms (min-max, n runs)" of a list of timings.</summary>
+    private static string Spread(IReadOnlyList<long> ms) =>
+        string.Create(CultureInfo.InvariantCulture, $"{Median(ms)} ms (range {ms.Min()}-{ms.Max()}, {ms.Count} runs)");
+
+    /* One printed line of the report. The build machine's runner shows only lines that start with "KEEP: ", so the lines are also appended to PM_TIMING_OUT. */
+    private static void Keep(string line)
+    {
+        Console.WriteLine("KEEP: " + line);
+        var path = Environment.GetEnvironmentVariable("PM_TIMING_OUT");
+        if (!string.IsNullOrEmpty(path)) File.AppendAllText(path, "KEEP: " + line + "\n");
+    }
+
+    private static long Time(Action work)
+    {
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        work();
+        return (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+    }
+
+    private static async Task<long> TimeAsync(Func<Task> work)
+    {
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        await work();
+        return (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+    }
+
+    /// <summary>
+    /// #11245: the statement, the read, the tool call and the cost read, alternating the old read and the new one on one seeded store
+    /// (PM_QS_ROUNDS rounds, default 3), the rebuild cost of the derived files, and the reads while no derived file is built. "Old" is the
+    /// statement the read ran before the change (over the raw archive view) and, for the whole read, the read with the derived folder moved
+    /// aside, which reads every archived source raw. Every number is printed as a KEEP: line. It asserts that the old and the new read
+    /// answer with the same rows, so a faster wrong answer fails.
+    /// </summary>
+    [Fact]
+    public async Task ArchivedQueryStore_OldAndNewAlternated_AndTheRebuildCost()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
+        var token = TestContext.Current.CancellationToken;
+        var rounds = EnvInt("PM_QS_ROUNDS", 3);
+        var report = new StringBuilder();
+        var freshConfig = Path.Combine(Path.GetTempPath(), "LiteTestsCfg_" + Guid.NewGuid().ToString("N")[..8]); /* a kept store dir keeps its config, which already holds the server */
+        Directory.CreateDirectory(freshConfig);
+        var serverManager = new ServerManager(freshConfig);
+        var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = ServerName, IsEnabled = true };
+        serverManager.AddServer(server);
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+        await SeedArchiveAsync(serverId, EnvInt("PM_QS_DAYS", 10), EnvInt("PM_QS_ROWS", 3000), report);
+        await EnsureCostRegressionFileAsync(serverId, report);
+        var service = new LocalDataService(_duckDb!);
+        const int hoursBack = 168;
+
+        var folder = QueryStoreDerivedFiles.FolderFor(_duckDb!.ArchivePath);
+        var aside = folder + "_aside";
+        if (Directory.Exists(aside)) Directory.Delete(aside, recursive: true);
+        if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        var sources = QueryStoreDerivedFiles.SourceFiles(_duckDb.ArchivePath);
+        var sourceBytes = sources.Sum(s => new FileInfo(s).Length);
+        Keep(string.Create(CultureInfo.InvariantCulture, $"store: {sources.Count} archive sources, {sourceBytes / 1024 / 1024} MB, rows per collection {EnvInt("PM_QS_ROWS", 3000)}, days {EnvInt("PM_QS_DAYS", 10)}"));
+
+        /* ---- 3. The rebuild cost: each source built as v4 (a row per type) and as v3 (Regular only), alternating, twice. ---- */
+        var scratch = Path.Combine(_tempDir, "build_scratch");
+        Directory.CreateDirectory(scratch);
+        var v4Total = new long[2];
+        var v3Total = new long[2];
+        foreach (var source in sources)
+        {
+            var v4 = new List<long>();
+            var v3 = new List<long>();
+            long v4Bytes = 0, v3Bytes = 0;
+            for (var round = 0; round < 2; round++)
+            {
+                v4.Add(BuildOnce(source, Path.Combine(scratch, "v4.parquet"), allTypes: true, out v4Bytes));
+                v3.Add(BuildOnce(source, Path.Combine(scratch, "v3.parquet"), allTypes: false, out v3Bytes));
+            }
+
+            v4Total[0] += v4[0]; v4Total[1] += v4[1];
+            v3Total[0] += v3[0]; v3Total[1] += v3[1];
+            Keep(string.Create(CultureInfo.InvariantCulture,
+                $"build {Path.GetFileName(source)} ({new FileInfo(source).Length / 1024 / 1024} MB): v4 {v4[0]}/{v4[1]} ms ({v4Bytes / 1024} KB), v3 {v3[0]}/{v3[1]} ms ({v3Bytes / 1024} KB)"));
+        }
+
+        Keep(string.Create(CultureInfo.InvariantCulture, $"build total of the per-source builds, round 1/round 2: v4 {v4Total[0]}/{v4Total[1]} ms, v3 {v3Total[0]}/{v3Total[1]} ms"));
+
+        /* The real pass over the archive (the production path, one source at a time under the shared limiter): builds every v4 file. */
+        QueryStoreDerivedFiles.ReconcileResult reconciled = default;
+        var reconcileMs = await TimeAsync(async () => reconciled = await QueryStoreDerivedFiles.ReconcileAsync(_duckDb.ArchivePath, logger: null, token));
+        var derivedBytes = Directory.GetFiles(folder).Sum(f => new FileInfo(f).Length);
+        Keep(string.Create(CultureInfo.InvariantCulture, $"reconcile pass over the whole archive (v4, builds {reconciled.Built}, failed {reconciled.Failed}): {reconcileMs} ms, derived files {derivedBytes / 1024} KB"));
+        var again = new QueryStoreDerivedFiles.ReconcileResult();
+        var secondMs = await TimeAsync(async () => again = await QueryStoreDerivedFiles.ReconcileAsync(_duckDb.ArchivePath, logger: null, token));
+        Keep($"reconcile pass when every file is built: {secondMs} ms, built {again.Built}");
+
+        /* ---- 2 and 4. Old and new, alternating. ---- */
+        var end = DateTime.UtcNow;
+        var start = end.AddHours(-hoursBack);
+        var baselineStart = start.AddDays(-LocalDataService.BaselineLookbackDays);
+        var floor = await service.GetQueryWindowFloorAsync(QueryWindowRelation.QueryStoreStats, serverId, baselineStart, end);
+        var dataStart = McpQueryTools.EffectiveWindowStart(floor, baselineStart);
+        var dropped = (await service.GetDroppedDatabasesAsync(serverId, asOfUtc: null, windowStartUtc: baselineStart))?.ToList();
+        LiveQueryStorePlanFetch instant = (_, _, _) => Task.FromResult(new LiveQueryStorePlans(
+            new Dictionary<(string DatabaseName, long PlanId), string>(), new Dictionary<string, string>()));
+        var costNow = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+
+        var oldStatement = new List<long>(); var newStatement = new List<long>(); var newRunAsync = new List<long>();
+        var fallbackRead = new List<long>(); var builtRead = new List<long>();
+        var fallbackTool = new List<long>(); var builtTool = new List<long>();
+        var fallbackCost = new List<long>(); var builtCost = new List<long>();
+        string? readAnswer = null; string? costAnswer = null; string? toolAnswer = null;
+
+        void Aside() => Directory.Move(folder, aside);
+        void Restore() => Directory.Move(aside, folder);
+
+        async Task<string> ReadOnceAsync(List<long> into)
+        {
+            var result = (Rows: new List<QueryStoreRegressionRow>(), HasBaseline: false, HasRecent: false);
+            into.Add(await TimeAsync(async () => result = await service.GetQueryStoreRegressionsWithCoverageAsync(
+                serverId, hoursBack, 31, null, asOfUtc: end, excludedDatabases: dropped, dataStartUtc: dataStart)));
+            return AnswerOf(Math.Max(result.Rows[0].TotalCount, result.Rows.Count), result.Rows.Take(30).Select(r => (r.DatabaseName, r.QueryId)));
+        }
+
+        async Task<string> ToolOnceAsync(List<long> into)
+        {
+            var json = "";
+            into.Add(await TimeAsync(async () => json = await McpQueryTools.GetQueryStoreRegressionsAsync(service, serverManager, ServerName, hoursBack, null, 30, false, null,
+                McpDataDetail.Full, instant, TimeSpan.FromSeconds(3))));
+            return Answer(json);
+        }
+
+        async Task<string> CostOnceAsync(List<long> into)
+        {
+            var collector = new DuckDbFactCollector(_duckDb!);
+            var context = new PerformanceMonitor.Analysis.AnalysisContext
+            {
+                ServerId = serverId, ServerName = ServerName, TimeRangeStart = costNow.AddHours(-48), TimeRangeEnd = costNow,
+            };
+            var plan = await _duckDb!.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-14), token);
+            List<DuckDbFactCollector.PlanRegressionCandidate> rows = [];
+            into.Add(await TimeAsync(async () => rows = (await collector.ReadPlanRegressionCostAsync(context, plan)).Candidates));
+            return string.Create(CultureInfo.InvariantCulture, $"{rows.Count}|{string.Join(",", rows.Select(r => $"{r.DatabaseName}:{r.QueryId}:{r.LatestCpu:F0}:{r.BestCpu:F0}"))}");
+        }
+
+        async Task<long[]> StatementAsync(bool derived)
+        {
+            var sql = LocalDataService.RegressionsSql("", 4, "", "168", "168", "FALSE", "CAST($5 AS INTEGER)");
+            using var readLock = _duckDb!.AcquireReadLock();
+            using var connection = _duckDb.CreateConnection();
+            await connection.OpenAsync(token);
+            using var cmd = connection.CreateCommand();
+            void Params(DuckDBCommand c)
+            {
+                c.Parameters.Add(new DuckDBParameter { Value = serverId });
+                c.Parameters.Add(new DuckDBParameter { Value = start });
+                c.Parameters.Add(new DuckDBParameter { Value = end });
+                c.Parameters.Add(new DuckDBParameter { Value = baselineStart });
+                c.Parameters.Add(new DuckDBParameter { Value = 31 });
+            }
+
+            if (!derived)
+            {
+                cmd.CommandText = LocalDataService.SwapArchiveView(sql, "query_store_stats", "v_query_store_stats");
+                Params(cmd);
+                var ms = await TimeAsync(async () =>
+                {
+                    using var reader = await cmd.ExecuteReaderAsync(token);
+                    while (await reader.ReadAsync(token)) { }
+                });
+                return [ms, ms];
+            }
+
+            cmd.CommandText = sql;
+            Params(cmd);
+            var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "collection_time", baselineStart, token);
+            long inner = 0;
+            var total = await TimeAsync(async () => await QueryStoreReducedSource.RunAsync(
+                connection, _duckDb, plan, serverId, [new QueryStoreReducedSource.Window(baselineStart, end)],
+                async source =>
+                {
+                    cmd.CommandText = source.Apply(cmd, cmd.CommandText);
+                    inner = await TimeAsync(async () =>
+                    {
+                        using var reader = await cmd.ExecuteReaderAsync(token);
+                        while (await reader.ReadAsync(token)) { }
+                    });
+                    return 0;
+                }, token, QueryStoreReducedSource.Kind.Regressions));
+            return [inner, total];
+        }
+
+        /* One warm-up of each, so the first round does not carry the operating system's cold file cache. */
+        await StatementAsync(false); await StatementAsync(true);
+        Aside(); try { await ReadOnceAsync([]); await CostOnceAsync([]); } finally { Restore(); }
+        await ReadOnceAsync([]); await CostOnceAsync([]);
+
+        for (var round = 0; round < rounds; round++)
+        {
+            oldStatement.Add((await StatementAsync(false))[0]);
+            var n = await StatementAsync(true);
+            newStatement.Add(n[0]); newRunAsync.Add(n[1]);
+
+            Aside();
+            try
+            {
+                var a = await ReadOnceAsync(fallbackRead);
+                var t = await ToolOnceAsync(fallbackTool);
+                var c = await CostOnceAsync(fallbackCost);
+                readAnswer ??= a; toolAnswer ??= t; costAnswer ??= c;
+                Assert.Equal(readAnswer, a); Assert.Equal(toolAnswer, t); Assert.Equal(costAnswer, c);
+            }
+            finally { Restore(); }
+
+            var a2 = await ReadOnceAsync(builtRead);
+            var t2 = await ToolOnceAsync(builtTool);
+            var c2 = await CostOnceAsync(builtCost);
+            Assert.Equal(readAnswer, a2); Assert.Equal(toolAnswer, t2); Assert.Equal(costAnswer, c2);
+        }
+
+        Assert.False(readAnswer!.StartsWith("0|", StringComparison.Ordinal), "the seed produced no regression: " + readAnswer);
+        Assert.False(costAnswer!.StartsWith("0|", StringComparison.Ordinal), "the seed produced no plan regression candidate: " + costAnswer);
+        Keep(string.Create(CultureInfo.InvariantCulture, $"answers: regressions read {readAnswer.Split('|')[0]} rows counted, cost read {costAnswer.Split('|')[0]} candidates, identical on every round with and without the v4 files"));
+        Keep("statement alone, old (raw archive view): " + Spread(oldStatement) + "; runs " + string.Join(",", oldStatement));
+        Keep("statement alone, new (derived files, statement only): " + Spread(newStatement) + "; runs " + string.Join(",", newStatement));
+        Keep("statement with its source build, new: " + Spread(newRunAsync) + "; runs " + string.Join(",", newRunAsync));
+        Keep("regressions read, no v4 file (raw fallback): " + Spread(fallbackRead) + "; runs " + string.Join(",", fallbackRead));
+        Keep("regressions read, every v4 file built: " + Spread(builtRead) + "; runs " + string.Join(",", builtRead));
+        Keep("tool call without the live fetch, no v4 file: " + Spread(fallbackTool) + "; runs " + string.Join(",", fallbackTool));
+        Keep("tool call without the live fetch, every v4 file built: " + Spread(builtTool) + "; runs " + string.Join(",", builtTool));
+        Keep("plan-regression cost read, no v4 file (raw fallback): " + Spread(fallbackCost) + "; runs " + string.Join(",", fallbackCost));
+        Keep("plan-regression cost read, every v4 file built: " + Spread(builtCost) + "; runs " + string.Join(",", builtCost));
+    }
+
+    /// <summary>One build of a source's derived rows to <paramref name="output"/>, on a private connection with the build's pragma, as
+    /// <c>QueryStoreDerivedFiles.Build</c> does. The source's columns are the seed's, which are all the columns the derived file reads.</summary>
+    private long BuildOnce(string source, string output, bool allTypes, out long outputBytes)
+    {
+        if (File.Exists(output)) File.Delete(output);
+        var spill = Path.Combine(_tempDir, "duckdb_tmp");
+        Directory.CreateDirectory(spill);
+        var path = DuckDbInitializer.EscapeSqlPath(source.Replace("\\", "/"));
+        var sql = $"COPY ({QueryStoreIntervalNewestSql.AggregateSql($"(SELECT * FROM read_parquet('{path}'))", allTypes)}\nORDER BY server_id, database_name, collection_time) " +
+                  $"TO '{DuckDbInitializer.EscapeSqlPath(output.Replace("\\", "/"))}' ({ParquetCompaction.BuildArchiveCopyOptions(QueryStoreDerivedFiles.RowGroupSize)})";
+        var ms = Time(() =>
+        {
+            using var con = new DuckDBConnection("DataSource=:memory:");
+            con.Open();
+            using (var pragma = con.CreateCommand())
+            {
+                pragma.CommandText = ParquetCompaction.BuildPragma("1GB", 1, spill.Replace("\\", "/"));
+                pragma.ExecuteNonQuery();
+            }
+
+            using var cmd = con.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.ExecuteNonQuery();
+        });
+        outputBytes = new FileInfo(output).Length;
+        return ms;
     }
 
     private static void CollectOperators(JsonElement node, List<(string Name, long Rows, double Seconds)> into)

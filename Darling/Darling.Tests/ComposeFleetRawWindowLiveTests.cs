@@ -20,7 +20,6 @@ namespace Darling.Tests;
    does: hypertables on 6 hour chunks with the old chunks compressed. */
 public sealed class ComposeFleetRawWindowLiveTests
 {
-    private const int RemovedServerId = -91510;
     private const string Panel = "{\"source\":\"procedure_stats\",\"measure\":\"proc_executions\",\"aggregate\":\"sum\",\"topN\":50,\"groupBy\":[\"object_name\"],\"viz\":\"table\","
         + "\"filters\":[{\"dimension\":\"object_name\",\"op\":\"like\",\"value\":\"%Order%\"}]}";
 

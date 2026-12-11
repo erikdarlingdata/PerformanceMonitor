@@ -61,7 +61,6 @@ public sealed partial class PgDrillDownCollector : IDrillDownCollector
     private readonly NpgsqlDataSource _postgres;
     private readonly IPlanFetcher? _planFetcher;
     private readonly ILogger? _logger;
-    private const int TextLimit = 500;
 
     /// <summary>
     /// #4535: the plan analyzer's per-rule config (darling.json's optional "analyzer" section).

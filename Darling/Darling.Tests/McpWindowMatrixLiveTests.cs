@@ -395,15 +395,6 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
     /// look, so nothing is known about the window) is bare by design; DarlingMcpPgWindowD8bLiveTests.ANoCaptureAnswer_StaysBare pins it.</summary>
     private const string UnavailableBare = "the no-capture 'unavailable' answer carries no notice by design (the data and empty answers do, #7010)";
 
-    /// <summary>The tool answers window_truncated, but false, for a window that starts before the store's data (a window that ends before it, or one the probe judged covered).</summary>
-    private const string NotTrue ="window_truncated is not true over a window that starts before the store's data";
-
-    /// <summary>The tool refuses the call because a parameter this matrix does not bind has no default (a required view or metric): a test binding gap, not a product defect.</summary>
-    private const string NeedsArgument = "the generic binding leaves a required argument empty, so the tool answers invalid (test binding gap)";
-
-    /// <summary>The tool throws or answers error because the generic binding leaves a required argument null (test binding gap), or reads a store the matrix does not seed.</summary>
-    private const string BindFailure = "the generic binding leaves a required argument null, so the call errors (test binding gap)";
-
     /// <summary>The tools the window contract does not hold for yet, one row each with the reason. A fix deletes its row. The NoNotice and
     /// NotTrue rows (the product reasons, not the binding gaps) are tracked in #7010.</summary>
     private static readonly Dictionary<string, string> ExemptTools = new(StringComparer.Ordinal)

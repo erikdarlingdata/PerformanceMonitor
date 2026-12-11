@@ -154,4 +154,13 @@
     <PinnedAnalysisLevel>10.0</PinnedAnalysisLevel>
   </PropertyGroup>
 
+  <!--
+    #11372: the IDE rules run in the build, not only in the editor. IDE0051, IDE0052 and CA1823 (unused private
+    members) are set to warning in .editorconfig, and an IDE rule is silent in a command-line build unless this is on.
+    TreatWarningsAsErrors above makes each hit an error.
+  -->
+  <PropertyGroup>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+  </PropertyGroup>
+
 </Project>

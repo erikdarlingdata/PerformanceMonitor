@@ -23,10 +23,11 @@ namespace PerformanceMonitorLite.Services;
 /// <summary>
 /// The derived newest-row file of each <c>query_store_stats</c> archive file (#9994 part 2): the interval table the
 /// plan-regression cost read would otherwise rebuild from every raw row of the window. A derived file holds one row per
-/// interval key of its source, the newest one, plus that key's bounds, so a reader takes the file's few rows instead of
-/// the source's many.
+/// interval key and execution type of its source, the newest one, plus that key's bounds, so a reader takes the file's few
+/// rows instead of the source's many. The cost read takes the Regular rows. The regressions read (#11245) takes the rows of all
+/// three types it counts (Regular, Aborted, Exception), where its own statement otherwise ranks every snapshot row of the window.
 ///
-/// <para><b>Where they live.</b> <c>archive/qs_newest/{sourceName}.{length}.{lastWriteTicks}.v3.parquet</c>. The
+/// <para><b>Where they live.</b> <c>archive/qs_newest/{sourceName}.{length}.{lastWriteTicks}.v4.parquet</c>. The
 /// subfolder is the point: every archive listing (the views' globs, compaction, retention, the store health read, the
 /// layout reader, import, slice repair) reads the archive's top level only, and DuckDB's <c>*</c> does not cross a
 /// slash, so a file in <c>qs_newest/</c> is in no view, no compaction batch, no retention pass and no import. The only
@@ -36,8 +37,8 @@ namespace PerformanceMonitorLite.Services;
 /// merge, a recut, slice repair, a re-import) is a different file with a different key, so its old derived file is
 /// simply unmatched: a reader looks the name up from the source's current identity and never reads a stale file, and no
 /// path is ever overwritten in place (a path DuckDB has already read can be served from its file cache, the trap
-/// <c>QueryStoreSliceRepairService.PromoteRewrittenFileAsync</c> documents). <c>.v3</c> is the format generation (v3, #10262: the newest row carries <c>query_hash</c>)
-/// (<see cref="FormatVersion"/>): a file of another generation matches no source, so its source is read whole until the
+/// <c>QueryStoreSliceRepairService.PromoteRewrittenFileAsync</c> documents). <c>.v4</c> is the format generation (v3, #10262: the newest row carries <c>query_hash</c>. v4, #11245: a row per
+/// execution type, with the type in the key) (<see cref="FormatVersion"/>): a file of another generation matches no source, so its source is read whole until the
 /// next pass sweeps the file and builds this generation's.</para>
 ///
 /// <para><b>Large row groups.</b> Every batch of a plan regression read reads every derived file three times (the
@@ -57,7 +58,7 @@ internal static class QueryStoreDerivedFiles
     internal const string DirectoryName = "qs_newest";
 
     /// <summary>The format generation in every derived file's name. A different format changes it, which orphans the old files.</summary>
-    internal const string FormatVersion = "v3";
+    internal const string FormatVersion = "v4";
 
     /// <summary>
     /// The rows in a row group of a derived file: the size the sorted archive files are cut at. At the archive writer's
@@ -303,8 +304,8 @@ internal static class QueryStoreDerivedFiles
 
     /// <summary>
     /// The COPY that writes one source's derived rows to <paramref name="outputPath"/>: per interval key (the seven columns the
-    /// cost read groups by, <c>server_id</c> included because a file holds every server), the newest Regular row and the key's bounds,
-    /// from <see cref="QueryStoreIntervalNewestSql.AggregateSql"/> so the hot table and the files agree on which row wins.
+    /// cost read groups by, <c>server_id</c> included because a file holds every server) and execution type, the newest row and the
+    /// key's bounds, from <see cref="QueryStoreIntervalNewestSql.AggregateSql"/> so the hot table and the files agree on which row wins.
     /// </summary>
     internal static string BuildCopySql(string sourcePath, string outputPath, ISet<string> sourceColumns)
     {
@@ -312,7 +313,7 @@ internal static class QueryStoreDerivedFiles
             sourceColumns.Contains(c.Name) ? c.Name : $"CAST(NULL AS {c.Type}) AS {c.Name}"));
 
         var source = $"(SELECT {projection} FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(sourcePath.Replace("\\", "/"))}'))";
-        return $"COPY ({QueryStoreIntervalNewestSql.AggregateSql(source)}\nORDER BY server_id, database_name, collection_time) " +
+        return $"COPY ({QueryStoreIntervalNewestSql.AggregateSql(source, allTypes: true)}\nORDER BY server_id, database_name, collection_time) " +
                $"TO '{DuckDbInitializer.EscapeSqlPath(outputPath.Replace("\\", "/"))}' ({ParquetCompaction.BuildArchiveCopyOptions(RowGroupSize)})";
     }
 }

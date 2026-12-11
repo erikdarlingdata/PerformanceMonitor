@@ -35,6 +35,7 @@ public readonly record struct AwsRoleKey(string RoleArn, string? ExternalId)
     /// <summary>The credential scope of a server with this role, or "" (the process credentials) when it has none.</summary>
     public static string ScopeOf(AwsRoleKey? role) => role is { } key ? key.CredentialScope : string.Empty;
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "The compiler-made record ToString calls PrintMembers, so the external id stays out of it.")]
     private bool PrintMembers(StringBuilder builder)
     {
         builder.Append("RoleArn = ").Append(RoleArn).Append(", ExternalId = ").Append(HasExternalId ? "set" : "none");

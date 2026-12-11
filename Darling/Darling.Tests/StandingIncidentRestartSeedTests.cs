@@ -21,7 +21,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class StandingIncidentRestartSeedTests
 {
-    private const string Key = "101";
     private static readonly DateTime T0 = new(2026, 10, 1, 10, 0, 0, DateTimeKind.Utc);
 
     /// <summary>The alert history as the store answers it: every fire the deliverer got and every resolution the engine
