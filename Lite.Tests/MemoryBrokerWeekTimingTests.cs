@@ -112,17 +112,17 @@ SELECT i, now()::TIMESTAMP, $1, 'BrokerWeekSrv', ts, $2,
        || '<data name=""notification""><type name=""unicode_string"" package=""package0""/><value>'
        || CASE WHEN i % 97 = 0 THEN 'SHRINK' WHEN i % 5000 = 7 THEN '&#71;ROW' WHEN i % 3 = 0 THEN 'GROW' ELSE 'STABLE' END
        || '</value></data></event>'
-FROM (SELECT i, now()::TIMESTAMP - to_microseconds(((i * $4) // $3)::BIGINT) - INTERVAL 5 MINUTE AS ts FROM range(1, $3 + 1) AS t(i))",
-            serverId, SystemHealthParser.MemoryBrokerEvent, brokerEvents, weekMicros);
+FROM (SELECT i, $5::TIMESTAMP - to_microseconds(((i * $4) // $3)::BIGINT) - INTERVAL 5 MINUTE AS ts FROM range(1, $3 + 1) AS t(i))",
+            serverId, SystemHealthParser.MemoryBrokerEvent, brokerEvents, weekMicros, DateTime.UtcNow);
 
         var waitInfo = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "SystemHealth", "wait_info.xml"));
         await ExecuteAsync(@"
 INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
 SELECT 100000000 + i, now()::TIMESTAMP, $1, 'BrokerWeekSrv',
-       now()::TIMESTAMP - to_microseconds(((i * $4) // $3)::BIGINT) - INTERVAL 7 MINUTE,
+       $6::TIMESTAMP - to_microseconds(((i * $4) // $3)::BIGINT) - INTERVAL 7 MINUTE,
        $2, $5 || '<!-- ' || i::VARCHAR || ' -->'
 FROM range(1, $3 + 1) AS t(i)",
-            serverId, SystemHealthParser.WaitInfoEvent, brokerEvents / 3, weekMicros, waitInfo);
+            serverId, SystemHealthParser.WaitInfoEvent, brokerEvents / 3, weekMicros, waitInfo, DateTime.UtcNow);
     }
 
     /// <summary>The read as it was before the count moved into the store (the merge commit of #11259): every broker event's XML into
@@ -218,13 +218,20 @@ ORDER BY event_time DESC";
 
         /* The tool at 168 hours, first call and repeat. */
         var toolAnswers = new List<string>();
+        var slowThreshold = ReadLockWaitTally.SlowReadThreshold;
+        ReadLockWaitTally.SlowReadThreshold = TimeSpan.Zero;
+        AppLogger.DrainBufferedLines();
         foreach (var call in new[] { "first", "repeat" })
         {
             var started = Stopwatch.GetTimestamp();
             var json = await McpHealthParserTools.GetMemoryBroker(service, serverManager, ServerName, HoursBack);
             report.AppendLine($"tool {call}: {(long)Stopwatch.GetElapsedTime(started).TotalMilliseconds} ms, {json.Length} chars, events_in_window {Between(json, "\"events_in_window\":", ",")}, event_count {Between(json, "\"event_count\":", ",")}");
             toolAnswers.Add(json);
+            foreach (var line in AppLogger.DrainBufferedLines().Where(l => l.Contains("Memory broker read took", StringComparison.Ordinal)))
+                report.AppendLine("log: " + line);
         }
+
+        ReadLockWaitTally.SlowReadThreshold = slowThreshold;
 
         /* The statement apart from what is done with it. */
         {
