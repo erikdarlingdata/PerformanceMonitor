@@ -1434,7 +1434,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
             AppLogger.SetMinimumLevel(levelBefore);
         }
 
-        var checkLines = lines.Where(l => l.Contains("input check took", StringComparison.Ordinal)).ToList();
+        /* The logger's level and buffer are process-wide, and a pass from a class outside the app-logger-statics collection writes its own
+           "input check took" line into the same buffer, so count only this pass's server (#11246). */
+        var ownCheck = "input check took";
+        var forThisServer = " ms for " + ServerName + " (server " + ServerId + "): ";
+        var checkLines = lines.Where(l => l.Contains(ownCheck, StringComparison.Ordinal) && l.Contains(forThisServer, StringComparison.Ordinal)).ToList();
         var line = Assert.Single(checkLines);
         Assert.Matches(@"2 candidates, 4 fetches, 2 pairs judged: fetch wait \d+ ms, plan hash read \d+ ms, compare \d+ ms", line);
         Assert.DoesNotContain("answered from an earlier pass", line, StringComparison.Ordinal);

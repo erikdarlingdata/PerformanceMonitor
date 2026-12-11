@@ -246,9 +246,11 @@ public partial class DuckDbFactCollector
            says whether the time is in the monitored server's answer or in the plan work. Counts and times only. */
         var split = string.Create(CultureInfo.InvariantCulture,
             $"{budget.PairsJudged} pairs judged: fetch wait {Ms(budget.PairFetchWaitTicks)} ms, plan hash read {Ms(budget.HashCheckTicks)} ms, compare {Ms(budget.CompareTicks)} ms");
-        AppLogger.Debug("DuckDbFactCollector",
-            string.Create(CultureInfo.InvariantCulture,
-                $"Plan regression input check took {(long)elapsed.TotalMilliseconds} ms for {context.ServerName} (server {context.ServerId}): {candidateCount} candidates, {budget.Fetches} fetches, {split}"));
+        /* A check with no candidates has no split to report, and it runs on every fact pass, so it logs no Debug line. */
+        if (candidateCount > 0)
+            AppLogger.Debug("DuckDbFactCollector",
+                string.Create(CultureInfo.InvariantCulture,
+                    $"Plan regression input check took {(long)elapsed.TotalMilliseconds} ms for {context.ServerName} (server {context.ServerId}): {candidateCount} candidates, {budget.Fetches} fetches, {split}"));
 
         if (elapsed <= PlanInputSlowThreshold) return;
 
