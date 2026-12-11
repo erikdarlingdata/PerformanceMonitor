@@ -259,7 +259,7 @@ internal static class QueryStoreFetchSelection
                budget cut would be counted as pending twice, once in the debt and once as a qualifying persistent plan. */
             foreach (var plan in plans)
             {
-                _ = plan;
+                persistentPlans.Forget(plan);
             }
 
             persistentPlans.Observe(rows.Where(r => r.PlanId > 0 && !plans.Contains(r.PlanId)), now);
