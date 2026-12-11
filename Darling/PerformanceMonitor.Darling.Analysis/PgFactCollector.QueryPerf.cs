@@ -1447,6 +1447,14 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                     : anchored ? PlanRegressionDailyAsOfSql : PlanRegressionDailySql)
                 : anchored ? (readsTable ? PlanRegressionTableAsOfSql : PlanRegressionAsOfSql)
                 : readsTable ? PlanRegressionTableSql : PlanRegressionSql, context.CancellationToken);
+            if (anchored && readsTable)
+            {
+                /* #11358: the late set's table half starts at the measured edge margin below the end, not at the live floor. Resolved once,
+                   on this read's connection, in its transaction. A fault is this read's own (the catch below). */
+                regressionSql = await QueryStoreAsOfSplit.WithMeasuredLateFloorAsync(
+                    regressionSql, connection, context.ServerId, AsNaive(context.TimeRangeEnd), DateTime.UtcNow, FactCommandTimeoutSeconds, context.CancellationToken);
+            }
+
             using var cmd = new NpgsqlCommand(regressionSql, connection, snapshot)
             { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);

@@ -258,6 +258,106 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", connection))
         Assert.DoesNotContain(fromTable.Pass.CollectionFailures, f => f.Message.Contains("stored after the window's end", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// #11358: Query Store's capture of the server's interval length, twice a day from four days before the end to the end, so the edge
+    /// margin's trust test vouches for it (it needs a capture a day before the read starts and one for every database with wide rows).
+    /// </summary>
+    private static async Task SeedIntervalLengthAsync(Rig rig, int minutes, CancellationToken ct)
+    {
+        var configId = 1L;
+        for (var at = rig.End.AddDays(-4); at <= rig.End; at = at.AddHours(12))
+        {
+            await rig.ExecAsync(
+                "INSERT INTO query_store_health (config_id, capture_time, server_id, server_name, database_name, interval_length_minutes) VALUES ($1, $2, $3, 'asofsplit', $4, $5)", ct,
+                new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = configId++ },
+                new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = at },
+                new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = ServerId },
+                new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = Db },
+                new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (long)minutes });
+        }
+    }
+
+    /// <summary>The margin the late set's floor uses for the seeded server, as the read resolves it.</summary>
+    private static Task<TimeSpan> LateFloorMarginAsync(Rig rig, CancellationToken ct) =>
+        QueryStoreIntervalWide.ResolveEdgeMarginAsync(
+            rig.Connection, ServerId, rig.End - QueryStoreIntervalWide.PurgeEdgeMargin, rig.End, 30, ct);
+
+    /// <summary>
+    /// #11358: a database with day-long intervals (1440 minutes) keeps a late row whose interval began 25 hours before the end, near the start of
+    /// the span the table half is floored over, and the answer is the one raw gives, with no caveat. The floor is the measured margin, which is
+    /// the full one for a day-long interval.
+    /// </summary>
+    [Fact]
+    public async Task ThePlanRegressionFactAndItsDrillDown_OfAnAnchoredPass_KeepALateRowOfADayLongInterval_ThatBeganNearTheStartOfTheSpan()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await SeedAsync(ct);
+        var end = rig.End;
+        await SeedIntervalLengthAsync(rig, 1440, ct);
+
+        await rig.WriteAsync("Regular", 1, 11, end.AddDays(-5), end.AddDays(-5).AddMinutes(30), 100, 20_000, end.AddDays(-5).AddMinutes(40), ct);
+        await rig.WriteAsync("Regular", 1, 12, end.AddHours(-25), end.AddHours(-1), 100, 200_000, end.AddMinutes(-30), ct);
+        await rig.WriteAsync("Regular", 1, 12, end.AddHours(-25), end.AddMinutes(20), 140, 400_000, end.AddMinutes(30), ct);
+        await rig.WriteAsync("Regular", 2, 21, end.AddDays(-16), end.AddDays(-16).AddMinutes(30), 100, 2000, end.AddDays(-16).AddMinutes(40), ct);
+
+        Assert.Equal(QueryStoreIntervalWide.PurgeEdgeMargin, await LateFloorMarginAsync(rig, ct));
+        await SetCoverageAsync(rig, end.AddDays(1), ct);
+        var fromRaw = await ReadAsync(rig, end);
+        Assert.False(fromRaw.Pass.PlanRegressionReadsIntervalTable);
+        Assert.NotNull(fromRaw.Fact);
+        Assert.Equal(1, fromRaw.Fact!.Metadata["offender_count"]);
+
+        await SetCoverageAsync(rig, end.AddDays(-40), ct);
+        var fromTable = await ReadAsync(rig, end);
+        Assert.True(fromTable.Pass.PlanRegressionReadsIntervalTable);
+        Assert.NotNull(fromTable.Fact);
+        Assert.Equal(fromRaw.Fact.Value, fromTable.Fact!.Value);
+        Assert.Equal(fromRaw.Fact.Metadata["offender_count"], fromTable.Fact.Metadata["offender_count"]);
+        Assert.Equal(fromRaw.DrillDown, fromTable.DrillDown);
+        Assert.NotEqual("none", fromTable.DrillDown);
+        Assert.DoesNotContain(fromTable.Pass.CollectionFailures, f => f.Message.Contains("stored after the window's end", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// #11358: a server with hourly intervals floors the late set at the measured margin, which is shorter than the full one. A late row inside
+    /// the margin is read as raw reads it, and a late row below the floor is left out. Query 1 holds the first, query 4 the second: a row whose
+    /// interval began 12 hours before the end and was collected again after it, which hourly intervals never store (the store keeps
+    /// <c>first_execution_time &gt; collection_time - margin</c>), so it stands for the rows the floor is allowed to leave out.
+    /// </summary>
+    [Fact]
+    public async Task ThePlanRegressionFact_OfAnAnchoredPass_FloorsTheLateSetAtTheMeasuredMargin_OfAServerWithHourlyIntervals()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await SeedAsync(ct);
+        var end = rig.End;
+        await SeedIntervalLengthAsync(rig, 60, ct);
+
+        var margin = await LateFloorMarginAsync(rig, ct);
+        Assert.True(margin < QueryStoreIntervalWide.PurgeEdgeMargin, "the trust test must vouch for the seeded interval length, or this test reads the fallback margin");
+        var below = end.AddHours(-12);
+        Assert.True(below < end - margin - QueryStoreIntervalWide.AsOfProbeClockSlack);
+
+        await SeedRegressionAsync(rig, ct);
+        await rig.WriteAsync("Regular", 4, 41, end.AddDays(-5), end.AddDays(-5).AddMinutes(30), 100, 20_000, end.AddDays(-5).AddMinutes(40), ct);
+        await rig.WriteAsync("Regular", 4, 42, below, below.AddHours(1), 100, 200_000, end.AddHours(-11), ct);
+        await rig.WriteAsync("Regular", 4, 42, below, below.AddHours(2), 140, 400_000, end.AddMinutes(30), ct);
+
+        await SetCoverageAsync(rig, end.AddDays(1), ct);
+        var fromRaw = await ReadAsync(rig, end);
+        Assert.False(fromRaw.Pass.PlanRegressionReadsIntervalTable);
+        Assert.NotNull(fromRaw.Fact);
+        Assert.Equal(2, fromRaw.Fact!.Metadata["offender_count"]);
+
+        await SetCoverageAsync(rig, end.AddDays(-40), ct);
+        var fromTable = await ReadAsync(rig, end);
+        Assert.True(fromTable.Pass.PlanRegressionReadsIntervalTable);
+        Assert.NotNull(fromTable.Fact);
+        /* Query 1's late row is inside the margin: counted from the table as raw counts it. Query 4's is below the floor: left out. */
+        Assert.Equal(1, fromTable.Fact!.Metadata["offender_count"]);
+        Assert.Contains("\"query_id\":1,", fromTable.DrillDown, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"query_id\":4,", fromTable.DrillDown, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task ThePlanRegressionFact_OfAnAnchoredPass_CountsTheTableRowStoredAfterTheEnd_AndSaysSo_WhereRawNoLongerReachesTheEnd()
     {
