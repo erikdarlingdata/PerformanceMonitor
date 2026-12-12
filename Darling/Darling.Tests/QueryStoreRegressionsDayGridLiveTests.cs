@@ -139,7 +139,7 @@ FROM generate_series(TIMESTAMP '{s.Day0.AddDays(-10).AddMinutes(offsetMinutes):y
         var resolved = await QueryStoreRegressionsRecentPartialDayLiveTests.ResolveAsync(s, ct);
         Assert.True(resolved.RegularFromLatest);
         Assert.True(resolved.RecentDays.Length > 0);
-        var shows = await QueryStoreRegressionBaseline.ShowsUtcDayGridAsync(s.Connection, null, ServerId, resolved, grid.LongestSpan, grid.OnUtcDayGrid, 60, ct);
+        var shows = await QueryStoreRegressionBaseline.ShowsUtcDayGridAsync(s.Connection, null, ServerId, resolved, s.Margin, grid.LongestSpan, grid.OnUtcDayGrid, 60, ct);
         Assert.True(shows);
         var withMargin = QueryStoreRegressionBaseline.WithMeasuredHighStart(resolved, s.Margin);
         var onGrid = QueryStoreRegressionBaseline.WithMeasuredHighStart(resolved, s.Margin, shows);
@@ -201,7 +201,7 @@ FROM generate_series(TIMESTAMP '{s.Day0.AddDays(-10).AddMinutes(offsetMinutes):y
 
         var resolved = await QueryStoreRegressionsRecentPartialDayLiveTests.ResolveAsync(s, ct);
         Assert.True(resolved.RegularFromLatest);
-        var shows = await QueryStoreRegressionBaseline.ShowsUtcDayGridAsync(s.Connection, null, ServerId, resolved, grid.LongestSpan, grid.OnUtcDayGrid, 60, ct);
+        var shows = await QueryStoreRegressionBaseline.ShowsUtcDayGridAsync(s.Connection, null, ServerId, resolved, s.Margin, grid.LongestSpan, grid.OnUtcDayGrid, 60, ct);
         Assert.False(shows);
         var product = QueryStoreRegressionBaseline.WithMeasuredHighStart(resolved, s.Margin, shows);
         Assert.True(product.HighStart < resolved.HighStart.AddDays(1));
@@ -217,9 +217,9 @@ FROM generate_series(TIMESTAMP '{s.Day0.AddDays(-10).AddMinutes(offsetMinutes):y
     }
 
     /// <summary>The grid is not shown from rows that cannot show it: a row from before the interval start column existed (NULL), and a
-    /// midnight with no row at or after it.</summary>
+    /// length test that already failed.</summary>
     [Fact]
-    public async Task TheGridCheck_IsFalseForANullIntervalStart_AndForNoRowAfterTheMidnight()
+    public async Task TheGridCheck_IsFalseForANullIntervalStart_AndWhenTheLengthTestFailed()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
@@ -229,16 +229,16 @@ FROM generate_series(TIMESTAMP '{s.Day0.AddDays(-10).AddMinutes(offsetMinutes):y
         Assert.True(grid.OnUtcDayGrid);
         var resolved = await QueryStoreRegressionsRecentPartialDayLiveTests.ResolveAsync(s, ct);
 
-        /* SeedHealthAsync's one wide row lies before every midnight the raise uses. */
-        Assert.False(await QueryStoreRegressionBaseline.ShowsUtcDayGridAsync(s.Connection, null, ServerId, resolved, grid.LongestSpan, grid.OnUtcDayGrid, 60, ct));
+        /* SeedHealthAsync's one wide row carries no interval start. */
+        Assert.False(await QueryStoreRegressionBaseline.ShowsUtcDayGridAsync(s.Connection, null, ServerId, resolved, s.Margin, grid.LongestSpan, grid.OnUtcDayGrid, 60, ct));
 
         await SeedWideSlotsAsync(s, 60, 0, nullStart: true, ct);
-        Assert.False(await QueryStoreRegressionBaseline.ShowsUtcDayGridAsync(s.Connection, null, ServerId, resolved, grid.LongestSpan, grid.OnUtcDayGrid, 60, ct));
+        Assert.False(await QueryStoreRegressionBaseline.ShowsUtcDayGridAsync(s.Connection, null, ServerId, resolved, s.Margin, grid.LongestSpan, grid.OnUtcDayGrid, 60, ct));
 
-        /* The length test alone failing never reaches the rows. */
+        /* Good rows show the grid, and a failed length test answers false without reading them. */
         await SeedHealthAsync(s, [(Db, "60")], ct);
         await SeedWideSlotsAsync(s, 60, 0, nullStart: false, ct);
-        Assert.True(await QueryStoreRegressionBaseline.ShowsUtcDayGridAsync(s.Connection, null, ServerId, resolved, grid.LongestSpan, true, 60, ct));
-        Assert.False(await QueryStoreRegressionBaseline.ShowsUtcDayGridAsync(s.Connection, null, ServerId, resolved, grid.LongestSpan, false, 60, ct));
+        Assert.True(await QueryStoreRegressionBaseline.ShowsUtcDayGridAsync(s.Connection, null, ServerId, resolved, s.Margin, grid.LongestSpan, true, 60, ct));
+        Assert.False(await QueryStoreRegressionBaseline.ShowsUtcDayGridAsync(s.Connection, null, ServerId, resolved, s.Margin, grid.LongestSpan, false, 60, ct));
     }
 }

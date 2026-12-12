@@ -403,7 +403,7 @@ public sealed partial class ViewerDataService
             /* #5506: the latest form's high live range starts at the next midnight minus the same floor, as in the MCP read. */
             /* #11220: the midnight start is kept only where this server's rows show the UTC day grid, as in the MCP read. */
             onUtcDayGrid = await QueryStoreRegressionBaseline.ShowsUtcDayGridAsync(
-                connection, transaction, serverId, baselinePlan, longestSpan, onUtcDayGrid, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+                connection, transaction, serverId, baselinePlan, liveFloor, longestSpan, onUtcDayGrid, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
             baselinePlan = QueryStoreRegressionBaseline.WithMeasuredHighStart(baselinePlan, liveFloor, onUtcDayGrid);
 
             /* #6750: the 97 MB recent-sort spill, the same SET LOCAL as the MCP read (DarlingQueryStoreRegressionReader.TableReadWorkMemSql). */
