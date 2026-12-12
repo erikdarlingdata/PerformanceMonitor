@@ -32,7 +32,9 @@ namespace PerformanceMonitorLite.Analysis;
 /// (the archive folder's own query_store_stats files, signed one by one) left or changed, when an added archive file's first_execution_time
 /// range covers it, or when the hot table's rows of the bucket change. Archival moves rows between the hot table and a new archive file
 /// and leaves the view's rows as they were, so it drops only the buckets of the hours it moved. A compare that finds more missing than
-/// one build hold reads answers through the keyed read, and the build that follows takes the rest in holds of its own. No hold of a
+/// the larger of one build hold's rows and <see cref="BucketPreFitHoldBudgetRows"/> reads answers through the keyed read, and the build
+/// that follows takes the rest in holds of its own; a compare under that bound builds its missing buckets itself, in as many holds as
+/// the measured build budget packs them into. No hold of a
 /// build reads more raw rows than the compare's hold target allows at the measured rate: a day of more rows is built as its hours, which
 /// pack across holds by the same budget (an hour over the budget on its own is read alone), and the counts that price a build or the
 /// final read stop once they pass their cap, and a compare whose edge count stopped at its cap (a floor, not an estimate) is answered through
@@ -141,8 +143,11 @@ public partial class DuckDbFactCollector
     /// <summary>Called with the rows a capped count read and the cap it stopped at (one more than the rows the count may pass).</summary>
     internal Action<long, long>? BucketCappedCountForTests { get; set; }
 
-    /// <summary>The raw rows a hold reads (a build's, a split day's grouped hour count) before the holds of the read have measured the time per row (#11429).</summary>
+    /// <summary>The raw rows a hold reads (a build's, a split day's grouped hour count) before the holds of the read have measured the time per row (#11429). It is also the floor of a compare's go/no-go budget for the missing buckets.</summary>
     internal const long BucketPreFitHoldBudgetRows = 600_000;
+
+    /// <summary>A test's floor of a compare's go/no-go budget in raw rows, in place of <see cref="BucketPreFitHoldBudgetRows"/>: 0 leaves the compare's decision to the measured build budget alone.</summary>
+    internal long? BucketCompareBudgetFloorRowsForTests { get; set; }
 
     /// <summary>A test's switch: true counts every split day hour by hour, with no grouped hour count.</summary>
     internal bool BucketGroupedHourCountOffForTests { get; set; }
@@ -1471,17 +1476,22 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
                 return await ExactDecideAsync(connection, recheck: false);
             }
 
-            /* The count of the missing buckets' raw rows stops once it has read more than one build hold's budget: the rows it reads are
-               grouped by hour, and a count past the budget is not exact (the buckets are then counted one at a time by the build). */
+            /* The count of the missing buckets' raw rows stops once it has read more than the budget the read decides on: the rows it reads
+               are grouped by hour, and a count past that budget is not exact (the buckets are then counted one at a time by the build).
+               A build decides on the measured build budget, the rows one build hold reads. A compare decides on the larger of that budget
+               and the pre-fit hold budget, so a budget measured low (one slow hold) does not send a compare of a few rows to the keyed read;
+               the buckets of a compare that passes the measured budget but not that floor are packed to the measured budget, so each hold
+               it builds keeps its target. */
             var countValues = new SqlParams();
             var missingRanges = RangesOf(missingDays.Select(d => (d, hours)).Concat(missingHours.Select(h => (h, 1))));
             var budget = BuildHoldBudgetRows();
+            var decideBudget = buildOnly ? budget : Math.Max(budget, BucketCompareBudgetFloorRowsForTests ?? BucketPreFitHoldBudgetRows);
             var (cmd2, sql2) = Prepare(connection, $@"SELECT b, count(*)::BIGINT FROM (
 SELECT CAST(floor(epoch(first_execution_time) / 3600.0) AS BIGINT) AS b
 FROM v_query_store_stats
 WHERE server_id = $1 AND execution_type_desc = 'Regular' AND database_name IS NOT NULL AND query_id IS NOT NULL AND ({RangePredicate(missingRanges, countValues)})
 /*SEC*/
-LIMIT {budget + 1})
+LIMIT {decideBudget + 1})
 GROUP BY b", countValues);
             using (cmd2)
             using (var reader = await cmd2.ExecuteReaderAsync(token))
@@ -1490,18 +1500,22 @@ GROUP BY b", countValues);
             }
 
             var rowsRead = rawCounts.Values.Sum();
-            BucketCappedCountForTests?.Invoke(rowsRead, budget + 1);
+            BucketCappedCountForTests?.Invoke(rowsRead, decideBudget + 1);
 
-            /* A compare never builds more than one hold's rows under its gate: missing buckets that take more answer this compare through the
-               keyed read, and the build that follows it takes the rest in holds of their own. */
-            var overBudget = rowsRead > budget;
-            if (!buildOnly && overBudget && leftReason.Length == 0) leftReason = $"hold budget: the missing buckets hold {rowsRead} raw rows, past one build hold's budget of {budget}";
+            /* A compare builds under its gate only the missing buckets that fit the decide budget (the larger of one build hold's rows and
+               the pre-fit hold budget), in as many holds as the measured build budget packs them into: missing buckets that take more
+               answer this compare through the keyed read, and the build that follows it takes the rest in holds of their own. The count
+               stops at its limit, so a count past the budget is a floor and the reason says "more than". */
+            var overBudget = rowsRead > decideBudget;
+            if (!buildOnly && overBudget && leftReason.Length == 0)
+                leftReason = string.Create(CultureInfo.InvariantCulture, $"hold budget: the missing buckets hold more than {decideBudget} raw rows (the count stops at its limit), past one build hold's budget of {budget} (floor {decideBudget})");
             buildTooLarge = !buildOnly && overBudget;
             countsComplete = !overBudget;
             return 0L;
         });
 
-        /* The answer is the keyed read's when the missing buckets are more than one build hold reads, when an edge count stopped at its
+        /* The answer is the keyed read's when the missing buckets are more than a compare decides to build (the larger of one build hold's
+           rows and the pre-fit hold budget), when an edge count stopped at its
            cap, when a hold found a kept piece changed, and when the store's files were replaced between holds. The caller then starts the
            build that keeps the buckets for the next compare. */
         (List<WindowedPlanRegression> Rows, PlanRegressionStatementTime Time) KeyedReadInstead()
