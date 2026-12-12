@@ -34,7 +34,8 @@ namespace PerformanceMonitorLite.Analysis;
 /// and leaves the view's rows as they were, so it drops only the buckets of the hours it moved. A compare that finds more missing than
 /// the larger of one build hold's rows and <see cref="BucketPreFitHoldBudgetRows"/> reads answers through the keyed read, and the build
 /// that follows takes the rest in holds of its own; a compare under that bound builds its missing buckets itself, in as many holds as
-/// the measured build budget packs them into. No hold of a
+/// the measured build budget packs them into, at most <see cref="BucketCompareMaxHolds"/> (a compare whose missing buckets pack into more
+/// answers through the keyed read the same way). No hold of a
 /// build reads more raw rows than the compare's hold target allows at the measured rate: a day of more rows is built as its hours, which
 /// pack across holds by the same budget (an hour over the budget on its own is read alone), and the counts that price a build or the
 /// final read stop once they pass their cap, and a compare whose edge count stopped at its cap (a floor, not an estimate) is answered through
@@ -158,6 +159,9 @@ public partial class DuckDbFactCollector
 
     /// <summary>The raw rows a hold reads (a build's, a split day's grouped hour count) before the holds of the read have measured the time per row (#11429). It is also the floor of a compare's go/no-go budget for the missing buckets.</summary>
     internal const long BucketPreFitHoldBudgetRows = 600_000;
+
+    /// <summary>The most build holds a compare takes under its pair-read gate. A compare whose missing buckets pack into more answers through the keyed read, so a compare stays within about the gate's few seconds, and the build that follows takes the buckets in holds of its own. A build is not capped.</summary>
+    internal const int BucketCompareMaxHolds = 4;
 
     /// <summary>A test's floor of a compare's go/no-go budget in raw rows, in place of <see cref="BucketPreFitHoldBudgetRows"/>: 0 leaves the compare's decision to the measured build budget alone.</summary>
     internal long? BucketCompareBudgetFloorRowsForTests { get; set; }
@@ -1246,6 +1250,87 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
             return BucketPreFitHoldBudgetRows;
         }
 
+        /* The raw rows of one missing bucket from the counts of hold 1, when they are exact. */
+        static long CountedRows(Dictionary<long, long> counts, long index, int width)
+        {
+            long sum = 0;
+            for (var h = index * width; h < (index + 1) * width; h++) if (counts.TryGetValue(h, out var c)) sum += c;
+            return sum;
+        }
+
+        /* Adds the hours of a day the server keeps no hour bucket for, and that the list lacks, to the list, in order. */
+        void AddMissingHoursOfDay(long day, List<long> into)
+        {
+            lock (server)
+            {
+                for (var h = day * hours; h < (day + 1) * hours; h++)
+                {
+                    if (!server.HourBuckets.ContainsKey(h) && !into.Contains(h)) into.Add(h);
+                }
+            }
+
+            into.Sort();
+        }
+
+        /* The packing rule of a build hold, the one a build and a compare's plan share: from nextIndex, the buckets of one width go into one
+           group while the group's raw rows stay within the budget. A bucket is admitted to an empty group whatever it holds, so the build
+           always moves: a day over the budget is handed to splitDay (it is built as its hours) and an hour over the budget on its own is
+           read in a hold of its own. A day the cap does not keep is skipped. Returns the group, its rows and the index it stopped at. */
+        async Task<(List<long> Take, long Taken, int Next)> PackHoldAsync(IReadOnlyList<long> missing, int width, int nextIndex, long budget,
+            Func<long, int, Task<long>> rawOf, Action<long> splitDay, Func<bool> stopped)
+        {
+            var take = new List<long>();
+            long taken = 0;
+            while (nextIndex < missing.Count && !stopped())
+            {
+                var b = missing[nextIndex];
+                bool oversize;
+                lock (server) oversize = server.OversizeDays.Contains(width == hours ? b : BucketServer.DayOfHour(b));
+                if (oversize)
+                {
+                    nextIndex++;
+                    continue;
+                }
+
+                var rows = await rawOf(b, width);
+                if (stopped()) break;
+                if (width == hours && rows > budget)
+                {
+                    splitDay(b);
+                    nextIndex++;
+                    continue;
+                }
+
+                if (take.Count > 0 && taken + rows > budget) break;
+                take.Add(b);
+                taken += rows;
+                nextIndex++;
+            }
+
+            return (take, taken, nextIndex);
+        }
+
+        /* The number of build holds the missing buckets pack into at a budget, by the packing rule a build uses and the exact counts of
+           hold 1, with the days over the budget split into hours as the build splits them. It reads and changes nothing of the build's. */
+        async Task<int> PlannedBuildHoldsAsync(List<long> days, List<long> hoursMissing, Dictionary<long, long> counts, long budget)
+        {
+            var plannedHours = new List<long>(hoursMissing);
+            var holds = 0;
+            foreach (var (missing, width) in new[] { (days, hours), (plannedHours, 1) })
+            {
+                var next = 0;
+                while (next < missing.Count)
+                {
+                    var (take, _, after) = await PackHoldAsync(missing, width, next, budget, (i, w) => Task.FromResult(CountedRows(counts, i, w)),
+                        day => AddMissingHoursOfDay(day, plannedHours), static () => false);
+                    next = after;
+                    if (take.Count > 0) holds++;
+                }
+            }
+
+            return holds;
+        }
+
         /* The raw rows each count hold of this read has read and the time it held (the per-bucket counts and the grouped counts): the fit
            of a count's own time per row, which is not a build's. */
         var countHolds = new List<(long Rows, TimeSpan Held)>();
@@ -1528,7 +1613,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
                A build decides on the measured build budget, the rows one build hold reads. A compare decides on the larger of that budget
                and the pre-fit hold budget, so a budget measured low (one slow hold) does not send a compare of a few rows to the keyed read;
                the buckets of a compare that passes the measured budget but not that floor are packed to the measured budget, so each hold
-               it builds keeps its target. */
+               it builds keeps its target, and a compare builds in at most BucketCompareMaxHolds holds. */
             var countValues = new SqlParams();
             var missingRanges = RangesOf(missingDays.Select(d => (d, hours)).Concat(missingHours.Select(h => (h, 1))));
             var budget = BuildHoldBudgetRows();
@@ -1550,19 +1635,33 @@ GROUP BY b", countValues);
             BucketCappedCountForTests?.Invoke(rowsRead, decideBudget + 1);
 
             /* A compare builds under its gate only the missing buckets that fit the decide budget (the larger of one build hold's rows and
-               the pre-fit hold budget), in as many holds as the measured build budget packs them into: missing buckets that take more
-               answer this compare through the keyed read, and the build that follows it takes the rest in holds of their own. The count
-               stops at its limit, so a count past the budget is a floor and the reason says "more than". */
+               the pre-fit hold budget), in as many holds as the measured build budget packs them into and at most BucketCompareMaxHolds:
+               missing buckets that take more rows or more holds answer this compare through the keyed read, and the build that follows it
+               takes the rest in holds of their own. The count stops at its limit, so a count past the budget is a floor and the reason
+               says "more than". */
             var overBudget = rowsRead > decideBudget;
             if (!buildOnly && overBudget && leftReason.Length == 0)
-                leftReason = string.Create(CultureInfo.InvariantCulture, $"hold budget: the missing buckets hold more than {decideBudget} raw rows (the count stops at its limit), past one build hold's budget of {budget} (floor {decideBudget})");
+                leftReason = string.Create(CultureInfo.InvariantCulture, $"hold budget: the missing buckets hold more than {decideBudget} raw rows (the count stops at its limit), past one build hold's budget of {budget} (floor {BucketCompareBudgetFloorRowsForTests ?? BucketPreFitHoldBudgetRows})");
             buildTooLarge = !buildOnly && overBudget;
             countsComplete = !overBudget;
+
+            /* The count is complete, so the holds the build will take are known: the same packing the build runs, over the same counts. */
+            if (!buildOnly && countsComplete)
+            {
+                var plannedHolds = await PlannedBuildHoldsAsync(missingDays, missingHours, rawCounts, budget);
+                if (plannedHolds > BucketCompareMaxHolds)
+                {
+                    if (leftReason.Length == 0)
+                        leftReason = string.Create(CultureInfo.InvariantCulture, $"hold count: the missing buckets pack into {plannedHolds} build holds at one build hold's budget of {budget} raw rows, past a compare's {BucketCompareMaxHolds}");
+                    buildTooLarge = true;
+                }
+            }
+
             return 0L;
         });
 
         /* The answer is the keyed read's when the missing buckets are more than a compare decides to build (the larger of one build hold's
-           rows and the pre-fit hold budget), when an edge count stopped at its
+           rows and the pre-fit hold budget), when they pack into more than BucketCompareMaxHolds build holds, when an edge count stopped at its
            cap, when a hold found a kept piece changed, and when the store's files were replaced between holds. The caller then starts the
            build that keeps the buckets for the next compare. */
         (List<WindowedPlanRegression> Rows, PlanRegressionStatementTime Time) KeyedReadInstead()
@@ -1649,12 +1748,7 @@ GROUP BY b", values);
            row, the most a count of the hour alone returns. */
         async Task<long> RawOfAsync(long index, int width)
         {
-            if (countsComplete)
-            {
-                long sum = 0;
-                for (var h = index * width; h < (index + 1) * width; h++) if (rawCounts.TryGetValue(h, out var c)) sum += c;
-                return sum;
-            }
+            if (countsComplete) return CountedRows(rawCounts, index, width);
 
             if (width == 1 && !BucketGroupedHourCountOffForTests && splitDays.Contains(BucketServer.DayOfHour(index))
                 && !lazyCounts.ContainsKey((1, index)) && groupedTried.Add(BucketServer.DayOfHour(index)) && GroupedCountLimitRows() > groupedStoppedRead)
@@ -1695,15 +1789,7 @@ LIMIT {budget + 1})", values);
         void SplitDayIntoHours(long day)
         {
             splitDays.Add(day);
-            lock (server)
-            {
-                for (var h = day * hours; h < (day + 1) * hours; h++)
-                {
-                    if (!server.HourBuckets.ContainsKey(h) && !missingHours.Contains(h)) missingHours.Add(h);
-                }
-            }
-
-            missingHours.Sort();
+            AddMissingHoursOfDay(day, missingHours);
         }
 
         /* Holds 2..: the missing buckets of one width, packed by raw rows to a budget the measured holds set. */
@@ -1714,36 +1800,8 @@ LIMIT {budget + 1})", values);
             while (nextIndex < missing.Count && !abandoned)
             {
                 var budget = BuildHoldBudgetRows();
-                var take = new List<long>();
-                long taken = 0;
-                while (nextIndex < missing.Count && !abandoned)
-                {
-                    var b = missing[nextIndex];
-                    bool oversize;
-                    lock (server) oversize = server.OversizeDays.Contains(width == hours ? b : BucketServer.DayOfHour(b));
-                    if (oversize)
-                    {
-                        nextIndex++;
-                        continue;
-                    }
-
-                    var rows = await RawOfAsync(b, width);
-                    if (abandoned) break;
-                    if (width == hours && rows > budget)
-                    {
-                        SplitDayIntoHours(b);
-                        nextIndex++;
-                        continue;
-                    }
-
-                    /* A bucket is admitted to an empty group whatever it holds, so the build always moves: a day over the budget was split
-                       above, and an hour over the budget on its own is read in a hold of its own. */
-                    if (take.Count > 0 && taken + rows > budget) break;
-                    take.Add(b);
-                    taken += rows;
-                    nextIndex++;
-                }
-
+                var (take, taken, next) = await PackHoldAsync(missing, width, nextIndex, budget, RawOfAsync, SplitDayIntoHours, () => abandoned);
+                nextIndex = next;
                 if (take.Count == 0 || abandoned) continue;
                 BucketBuildHoldPlannedForTests?.Invoke(width, take, taken, budget);
                 var ranges = RangesOf(take.Select(t => (t, width)));
