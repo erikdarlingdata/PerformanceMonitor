@@ -577,11 +577,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         Assert.True(_collector.KeyPassReadsForTests > 0);
         Assert.Equal(new long[] { -1, -1 }, LastExactEdge());
         await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb);
-        /* The build the compare started kept the stale day: its raw rows are past the one-row budget this price allows, so it is kept per
-           hour, and the next read through the buckets is the keyed read's answer. */
-        Assert.False(Days().ContainsKey(staleDay));
+        /* The build the compare started kept the stale day: its raw rows are past the one-row budget this price allows, so it was built
+           per hour and is kept as one day bucket, and the next read through the buckets is the keyed read's answer. */
+        Assert.True(Days().ContainsKey(staleDay));
         var hours = Hours();
-        for (var hour = 0; hour < 24; hour++) Assert.True(hours.ContainsKey(staleDay * 24 + hour), $"hour {hour} of the stale day is kept");
+        for (var hour = 0; hour < 24; hour++) Assert.False(hours.ContainsKey(staleDay * 24 + hour), $"hour {hour} of the stale day is not kept beside its day bucket");
         var viaBuckets = await ThroughBucketsAsync(c);
         Assert.Equal(keyed, viaBuckets);
         Assert.DoesNotContain(-1L, LastExactEdge());
@@ -854,7 +854,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         Assert.True(answered);
         Assert.True(_collector.KeyPassReadsForTests > 0);
         await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
-        Assert.True(Hours().ContainsKey(DayOf(At(3, 5, 0)) * 24 + 14), "the build the compare started kept the stale day, per hour");
+        Assert.True(Days().ContainsKey(DayOf(At(3, 5, 0))), "the build the compare started kept the stale day, as one day bucket");
         _collector.BucketBuildMicrosPerRowForTests = null;
         var viaBuckets = await ThroughBucketsAsync(c);
         Assert.Equal(keyed, viaBuckets);
