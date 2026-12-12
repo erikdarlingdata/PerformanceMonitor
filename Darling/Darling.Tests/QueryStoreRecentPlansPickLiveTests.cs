@@ -433,6 +433,10 @@ public sealed class QueryStoreRecentPlansPickLiveTests
                     NpgsqlDbType = NpgsqlDbType.Timestamp,
                     Value = inlineTextBound is { } b ? DateTime.SpecifyKind(b, DateTimeKind.Unspecified) : (object)DBNull.Value,
                 });
+
+                /* #11220: $7 and $8, the gate's answer. This class seeds no coverage row, so the gate says raw: the interval table is never read. */
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = false });
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
             }
 
             return command;
