@@ -511,6 +511,8 @@ public class CollectionBackgroundService : BackgroundService
             new HousekeepingStep("retention", _ => RunRetentionIfDueAsync()),
             new HousekeepingStep("findings_cleanup", _ => RunFindingsCleanupIfDueAsync()),
             new HousekeepingStep("dismissed_alerts_cleanup", _ => RunDismissedAlertsCleanupIfDueAsync()),
+            /* #11388: last, so the cheap steps above are not held behind it. */
+            new HousekeepingStep("query_store_derived_startup", token => RunQueryStoreDerivedStartupOnceAsync(token)),
         ]),
         new HousekeepingLoop("query_store_backfill",
         [
@@ -876,6 +878,30 @@ public class CollectionBackgroundService : BackgroundService
     }
 
     private DateTime _lastQueryStoreIntervalNewestTime = DateTime.MinValue;
+
+    private bool _queryStoreDerivedStartupDone;
+
+    /// <summary>
+    /// #11388: once per start, on the maintenance loop's first tick, builds the Query Store derived files a format change left out. The
+    /// archive pass is first due an hour after start, and until it runs the plan-regression cost read uses raw rows. The housekeeping
+    /// loops wait for the first collection round to end and then one <see cref="HousekeepingInterval"/>, so the pass is never inside the first
+    /// collection cycle or ahead of the first window. It takes no store lock (a build reads one source on a private connection), shares the
+    /// maintenance loop with archival and retention so it never overlaps them, and takes the same per-folder gate as the hourly pass.
+    /// The stop token ends it quietly. A failed build is logged by the pass and left to the hourly pass, so the step is done either way.
+    /// </summary>
+    private async Task RunQueryStoreDerivedStartupOnceAsync(CancellationToken stoppingToken)
+    {
+        if (_archiveService == null || _queryStoreDerivedStartupDone)
+        {
+            return;
+        }
+
+        await _archiveService.ReconcileQueryStoreDerivedFilesAtStartupAsync(stoppingToken);
+        if (!stoppingToken.IsCancellationRequested)
+        {
+            _queryStoreDerivedStartupDone = true;
+        }
+    }
 
     /// <summary>
     /// #9994 part 2: folds the Query Store rows committed since the last refresh into the newest-row table every

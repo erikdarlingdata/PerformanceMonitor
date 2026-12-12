@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -121,6 +122,26 @@ internal static class QueryStoreDerivedFiles
     }
 
     /// <summary>
+    /// How many <c>query_store_stats</c> sources have no derived file in the current <see cref="FormatVersion"/> (#11388). Zero means a
+    /// pass would build nothing, so the startup pass skips. A source's file of an older format counts as missing, because its name differs.
+    /// </summary>
+    internal static int SourcesWithoutCurrentFile(string archivePath)
+    {
+        var folder = FolderFor(archivePath);
+        var missing = 0;
+        foreach (var source in SourceFiles(archivePath))
+        {
+            var name = DerivedNameFor(source);
+            if (name != null && !File.Exists(Path.Combine(folder, name)))
+            {
+                missing++;
+            }
+        }
+
+        return missing;
+    }
+
+    /// <summary>
     /// Makes the derived files match the archive: builds the file of every <c>query_store_stats</c> source that has none, and
     /// deletes every file in the folder that no source names (a rewritten or retention-deleted source's file, a temp a crash left).
     /// One pass covers export, compaction, recut, import, slice repair, retention, a crash and a store migration, which is why
@@ -137,6 +158,7 @@ internal static class QueryStoreDerivedFiles
 
         var gate = s_folderGates.GetOrAdd(Path.GetFullPath(archivePath), _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var watch = Stopwatch.StartNew();
         try
         {
             var folder = FolderFor(archivePath);
@@ -198,7 +220,7 @@ internal static class QueryStoreDerivedFiles
 
             if (built > 0 || swept > 0 || failed > 0)
             {
-                logger?.LogInformation("Query Store derived files: built {Built}, removed {Swept}, failed {Failed}", built, swept, failed);
+                logger?.LogInformation("Query Store derived files: built {Built}, removed {Swept}, failed {Failed} in {Elapsed} ms", built, swept, failed, watch.ElapsedMilliseconds);
             }
 
             return new ReconcileResult(built, swept, failed);

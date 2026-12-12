@@ -539,6 +539,96 @@ FROM ({source}) s";
         Keep("plan-regression cost read, every v4 file built: " + Spread(builtCost) + "; runs " + string.Join(",", builtCost));
     }
 
+    /// <summary>
+    /// #11388: the startup pass on a store whose derived files are missing, as after a format change. Per round: the two reads a Query Store
+    /// open runs (the regressions read and the plan-regression cost read) with no derived file, which is what dev does until the hourly pass; the
+    /// startup pass itself (<see cref="ArchiveService.ReconcileQueryStoreDerivedFilesAtStartupAsync"/>); the same reads after it; and the same reads
+    /// started while the pass runs, which is the worst a user's first open can meet. Every number is a KEEP: line (PM_QS_ROUNDS rounds, default 3).
+    /// </summary>
+    [Fact]
+    public async Task ArchivedQueryStore_StartupPass_AndTheFirstReadsWithAndWithoutIt()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
+        var token = TestContext.Current.CancellationToken;
+        var rounds = EnvInt("PM_QS_ROUNDS", 3);
+        var report = new StringBuilder();
+        var freshConfig = Path.Combine(Path.GetTempPath(), "LiteTestsCfg_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(freshConfig);
+        var serverManager = new ServerManager(freshConfig);
+        var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = ServerName, IsEnabled = true };
+        serverManager.AddServer(server);
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+        await SeedArchiveAsync(serverId, EnvInt("PM_QS_DAYS", 10), EnvInt("PM_QS_ROWS", 3000), report);
+        await EnsureCostRegressionFileAsync(serverId, report);
+        var service = new LocalDataService(_duckDb!);
+        var archive = new ArchiveService(_duckDb!, _duckDb!.ArchivePath);
+        const int hoursBack = 168;
+        var folder = QueryStoreDerivedFiles.FolderFor(_duckDb.ArchivePath);
+        var end = DateTime.UtcNow;
+        var baselineStart = end.AddHours(-hoursBack).AddDays(-LocalDataService.BaselineLookbackDays);
+        var floor = await service.GetQueryWindowFloorAsync(QueryWindowRelation.QueryStoreStats, serverId, baselineStart, end);
+        var dataStart = McpQueryTools.EffectiveWindowStart(floor, baselineStart);
+        var dropped = (await service.GetDroppedDatabasesAsync(serverId, asOfUtc: null, windowStartUtc: baselineStart))?.ToList();
+        var costNow = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+
+        async Task<(long RegressionsMs, long CostMs, int Candidates)> FirstReadsAsync()
+        {
+            var regressions = await TimeAsync(async () => await service.GetQueryStoreRegressionsWithCoverageAsync(
+                serverId, hoursBack, 31, null, asOfUtc: end, excludedDatabases: dropped, dataStartUtc: dataStart));
+            var collector = new DuckDbFactCollector(_duckDb!);
+            var context = new PerformanceMonitor.Analysis.AnalysisContext
+            {
+                ServerId = serverId, ServerName = ServerName, TimeRangeStart = costNow.AddHours(-48), TimeRangeEnd = costNow,
+            };
+            var plan = await _duckDb!.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-14), token);
+            var candidates = 0;
+            var cost = await TimeAsync(async () => candidates = (await collector.ReadPlanRegressionCostAsync(context, plan)).Candidates.Count);
+            return (regressions, cost, candidates);
+        }
+
+        void DropDerivedFiles()
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+
+        DropDerivedFiles();
+        await FirstReadsAsync();
+        var withoutRegressions = new List<long>(); var withoutCost = new List<long>(); var passMs = new List<long>();
+        var afterRegressions = new List<long>(); var afterCost = new List<long>();
+        var duringRegressions = new List<long>(); var duringCost = new List<long>(); var duringPassMs = new List<long>();
+        var candidatesSeen = new HashSet<int>();
+        for (var round = 0; round < rounds; round++)
+        {
+            DropDerivedFiles();
+            var without = await FirstReadsAsync();
+            withoutRegressions.Add(without.RegressionsMs); withoutCost.Add(without.CostMs); candidatesSeen.Add(without.Candidates);
+
+            var ran = false;
+            passMs.Add(await TimeAsync(async () => ran = await archive.ReconcileQueryStoreDerivedFilesAtStartupAsync(token)));
+            Assert.True(ran);
+            var after = await FirstReadsAsync();
+            afterRegressions.Add(after.RegressionsMs); afterCost.Add(after.CostMs); candidatesSeen.Add(after.Candidates);
+
+            DropDerivedFiles();
+            var pass = Task.Run(() => TimeAsync(async () => await archive.ReconcileQueryStoreDerivedFilesAtStartupAsync(token)), token);
+            var during = await FirstReadsAsync();
+            duringRegressions.Add(during.RegressionsMs); duringCost.Add(during.CostMs); candidatesSeen.Add(during.Candidates);
+            duringPassMs.Add(await pass);
+        }
+
+        Assert.Single(candidatesSeen);
+        Assert.True(candidatesSeen.Single() > 0, "the seed produced no plan regression candidate");
+        Keep($"cost read answered {candidatesSeen.Single()} candidates in every round, with no file, after the pass and during it");
+        Keep("startup pass over the archive (nothing built before): " + Spread(passMs) + "; runs " + string.Join(",", passMs));
+        Keep("startup pass while the two reads run: " + Spread(duringPassMs) + "; runs " + string.Join(",", duringPassMs));
+        Keep("regressions read, no derived file (dev until the hourly pass): " + Spread(withoutRegressions) + "; runs " + string.Join(",", withoutRegressions));
+        Keep("regressions read, after the startup pass: " + Spread(afterRegressions) + "; runs " + string.Join(",", afterRegressions));
+        Keep("regressions read, started while the pass runs: " + Spread(duringRegressions) + "; runs " + string.Join(",", duringRegressions));
+        Keep("cost read, no derived file (dev until the hourly pass): " + Spread(withoutCost) + "; runs " + string.Join(",", withoutCost));
+        Keep("cost read, after the startup pass: " + Spread(afterCost) + "; runs " + string.Join(",", afterCost));
+        Keep("cost read, started while the pass runs: " + Spread(duringCost) + "; runs " + string.Join(",", duringCost));
+    }
+
     /// <summary>One build of a source's derived rows to <paramref name="output"/>, on a private connection with the build's pragma, as
     /// <c>QueryStoreDerivedFiles.Build</c> does. The source's columns are the seed's, which are all the columns the derived file reads.</summary>
     private long BuildOnce(string source, string output, bool allTypes, out long outputBytes)
