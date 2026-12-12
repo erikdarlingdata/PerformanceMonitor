@@ -41,21 +41,80 @@ public sealed partial class PgFactCollector
     internal const int ComparisonFamilyParallelism = 4;
 
     /// <summary>
-    /// #9879: the families an on-demand pass queues for the gate after every other family. Each reads a large history
-    /// relation (the query, procedure, plan-cache and performance-counter history, and the three the busiest stores
-    /// measured holding a slot past the family deadline), so under the deadline one of them can hold a slot until the
-    /// instant. When they queued in list order ahead of the cheap families, the free slots went to them and every
-    /// family listed after them never started, the cheap ones included. Queued last, they take a slot only once the
-    /// cheap families have had theirs. Only the start order moves: the reply keeps list order.
+    /// #11356: the order an on-demand pass queues its families for the gate under a family deadline. A lower tier takes
+    /// the gate's slots before a higher one, each tier in list order. Only the start order moves: the reply keeps list
+    /// order, because the merge is by index.
     /// </summary>
-    internal static bool StartsLate(Func<AnalysisContext, List<Fact>, Task> family) =>
-        family.Method.Name is nameof(CollectQueryStatsFactsAsync)
-            or nameof(CollectParameterSensitivityFactsAsync)
-            or nameof(CollectBadActorFactsAsync)
-            or nameof(CollectPlanAdvisoryFactsAsync)
-            or nameof(CollectProcedureStatsFactsAsync)
-            or nameof(CollectPlanCacheFactsAsync)
-            or nameof(CollectPerfmonFactsAsync);
+    internal enum FamilyStartTier
+    {
+        /// <summary>The families that name the offenders and the graph's roots: the wait statistics, procedure statistics,
+        /// query statistics and bad actors. The scorer reads them first (FactScorer), so they start first.</summary>
+        Core = 0,
+
+        /// <summary>The cheap families, which finish in a few milliseconds each.</summary>
+        Cheap = 1,
+
+        /// <summary>The families that read a large history relation after the core ones: parameter sensitivity, the
+        /// performance counters, the plan cache and plan advice.</summary>
+        Heavy = 2,
+
+        /// <summary>The plan regression read, which holds a slot to the deadline on the busiest stores and has its closed
+        /// days stored already.</summary>
+        Last = 3
+    }
+
+    /// <summary>
+    /// #11356 (and #9879 before it): the start tier of every family <see cref="CollectFactsAsync"/> runs, by collect method
+    /// name. #9879 queued seven history-heavy families after the cheap ones with a flag. The busiest stores then showed that
+    /// the flag left the families the scorer needs most (procedure statistics sat behind the performance counters and the plan
+    /// cache) without a slot, because the anomaly read holds one of the gate's slots and five slots are left for the families,
+    /// and the plan regression read held one to the deadline. A family listed here is in exactly one tier. One missing from
+    /// the table starts with the cheap ones, and <c>AnalyzeServerFamilyStartTierTests</c> fails for it, so a new family gets
+    /// a tier when it is added.
+    /// </summary>
+    internal static readonly IReadOnlyDictionary<string, FamilyStartTier> FamilyStartTiers = new Dictionary<string, FamilyStartTier>
+    {
+        [nameof(WaitStatsAndGroupStepAsync)] = FamilyStartTier.Core,
+        [nameof(CollectProcedureStatsFactsAsync)] = FamilyStartTier.Core,
+        [nameof(CollectQueryStatsFactsAsync)] = FamilyStartTier.Core,
+        [nameof(CollectBadActorFactsAsync)] = FamilyStartTier.Core,
+
+        [nameof(CollectBlockingFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectBlockingChainFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectDeadlockFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectServerConfigFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectMemoryFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectDatabaseSizeFactAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectServerMetadataFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectCpuUtilizationFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectRunnableTaskFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectIoLatencyFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectTempDbFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectMemoryGrantFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectMemoryClerkFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectMemoryPressureEventFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectDatabaseConfigFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectFileAutogrowthFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectTempDbFileSetupFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectActiveQueryFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectRunningJobFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectSessionFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectTraceFlagFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectServerPropertiesFactsAsync)] = FamilyStartTier.Cheap,
+        [nameof(CollectDiskSpaceFactsAsync)] = FamilyStartTier.Cheap,
+
+        [nameof(CollectParameterSensitivityFactsAsync)] = FamilyStartTier.Heavy,
+        [nameof(CollectPerfmonFactsAsync)] = FamilyStartTier.Heavy,
+        [nameof(CollectPlanCacheFactsAsync)] = FamilyStartTier.Heavy,
+        [nameof(CollectPlanAdvisoryFactsAsync)] = FamilyStartTier.Heavy,
+
+        [nameof(CollectPlanRegressionFactsAsync)] = FamilyStartTier.Last,
+    };
+
+    /// <summary>The start tier of <paramref name="family"/> (<see cref="FamilyStartTiers"/>). A family the table does not name
+    /// starts with the cheap ones.</summary>
+    internal static FamilyStartTier StartTier(Func<AnalysisContext, List<Fact>, Task> family) =>
+        FamilyStartTiers.TryGetValue(family.Method.Name, out var tier) ? tier : FamilyStartTier.Cheap;
 
     /// <summary>
     /// Runs the family reads after the coverage stamp, and appends their facts to <paramref name="facts"/> in the order
@@ -78,12 +137,12 @@ public sealed partial class PgFactCollector
     /// <see cref="AnalysisContext.FamiliesLeftOutForTime"/>, in family order. A family the predicate does not name runs to
     /// its end. A stop from the pass's own token is still rethrown.</para>
     ///
-    /// <para>#9879: under a family deadline with parallelism above 1, the families <paramref name="startsLate"/> names
-    /// (by default <see cref="StartsLate"/>) queue for the gate after every other family, each group in list order. The
-    /// gate's async waiters release in the order they queued (<c>SemaphoreSlim.WaitAsync</c> appends a waiter to its queue
-    /// and <c>Release</c> completes the head), and a slot that is free is taken at the call, so the cheap families take the
-    /// slots first and a slow one cannot keep them from starting. Without a deadline every family queues in list order.
-    /// The merge below is by index, so the reply's facts, failures and left-out names keep list order. A failure still
+    /// <para>#9879, #11356: under a family deadline with parallelism above 1, the families queue for the gate by
+    /// <see cref="FamilyStartTier"/> (<paramref name="startTier"/>, by default <see cref="StartTier"/>), each tier in list
+    /// order. The gate's async waiters release in the order they queued (<c>SemaphoreSlim.WaitAsync</c> appends a waiter to its
+    /// queue and <c>Release</c> completes the head), and a slot that is free is taken at the call, so the core families take the
+    /// slots first and a slow one in a later tier cannot keep them from starting. Without a deadline every family queues in list
+    /// order. The merge below is by index, so the reply's facts, failures and left-out names keep list order. A failure still
     /// rethrows the earliest failed family in list order, and a family the start order had not yet released when one
     /// failed adds nothing, because the pass rethrows and builds no reply from it.</para>
     ///
@@ -104,7 +163,7 @@ public sealed partial class PgFactCollector
         List<Fact> facts,
         IReadOnlyList<Func<AnalysisContext, List<Fact>, Task>> families,
         Predicate<Func<AnalysisContext, List<Fact>, Task>>? underDeadline = null,
-        Predicate<Func<AnalysisContext, List<Fact>, Task>>? startsLate = null)
+        Func<Func<AnalysisContext, List<Fact>, Task>, FamilyStartTier>? startTier = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(facts);
@@ -112,7 +171,7 @@ public sealed partial class PgFactCollector
 
         var deadline = context.FamilyDeadline;
         underDeadline ??= static _ => true;
-        startsLate ??= StartsLate;
+        startTier ??= StartTier;
         var leftOut = new bool[families.Count];
 
         /* #11356: every family is named up front, so one that never gets a slot is in the record as not started. */
@@ -168,16 +227,14 @@ public sealed partial class PgFactCollector
         Task anomalyRead = (Task?)StageDeadline.StartAnomalyReadBeside(context, gate) ?? Task.CompletedTask;
 
         /* #9879: RunOne reaches gate.WaitAsync before its first await, so the order of these calls is the order the gate
-           hands out slots. Under a deadline the late families are called after the rest. */
+           hands out slots. Under a deadline the families are called tier by tier. */
         if (deadline.CanBeCanceled)
         {
-            for (var i = 0; i < families.Count; i++)
-                if (!startsLate(families[i]))
-                    tasks[i] = RunOne(i);
-
-            for (var i = 0; i < families.Count; i++)
-                if (startsLate(families[i]))
-                    tasks[i] = RunOne(i);
+            var tiers = families.Select(startTier).ToArray();
+            foreach (var tier in tiers.Distinct().Order())
+                for (var i = 0; i < families.Count; i++)
+                    if (tiers[i] == tier)
+                        tasks[i] = RunOne(i);
         }
         else
         {
