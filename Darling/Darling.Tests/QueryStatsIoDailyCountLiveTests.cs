@@ -12,6 +12,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -216,9 +217,36 @@ public sealed class QueryStatsIoDailyCountLiveTests
                 await drop.ExecuteNonQueryAsync(ct);
             }
 
-            var removed = await QueryStatsIoDailyCount.PruneAsync(source, ct);
+            var removed = await QueryStatsIoDailyCount.PruneAsync(source, null, ct);
             Assert.Equal(1L, removed);
             Assert.Equal(new[] { kept }, (await ReadStoredAsync(connection, ct)).Select(r => r.Day).ToArray());
+        });
+
+    /// <summary>
+    /// A policy set to refresh from the beginning (<c>start_offset</c> NULL) can rewrite any day: one pass deletes every stored count, stores none, and says why.
+    /// </summary>
+    [Fact]
+    public Task WhenThePolicyRefreshesFromTheBeginning_OnePassDeletesEveryStoredCount_AndStoresNone() =>
+        WithStoreAsync(async (scratch, connection, today, ct) =>
+        {
+            await SeedIoDailyAsync(connection, ServerA, today.AddDays(-20), "0xH1", "Sales", ct);
+            await SeedIoDailyAsync(connection, ServerA, today.AddDays(-40), "0xH1", "Sales", ct);
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await QueryStatsIoDailyCount.RunPassAsync(source, null, ct);
+            Assert.Equal(2, (await ReadStoredAsync(connection, ct)).Count);
+
+            await QueryStatsIoDailyCountBoundaryLiveTests.SetPolicyStartOffsetNullAsync(connection, ct);
+            var pass = await QueryStatsIoDailyCount.RunPassAsync(source, null, ct);
+
+            Assert.False(pass.Skipped, pass.Detail);
+            Assert.Equal(2L, pass.Removed);
+            Assert.Equal(0, pass.Counted);
+            Assert.Contains("start_offset", pass.Detail, StringComparison.Ordinal);
+            Assert.Empty(await ReadStoredAsync(connection, ct));
+
+            var again = await QueryStatsIoDailyCount.RunPassAsync(source, null, ct);
+            Assert.Equal(0L, again.Removed);
+            Assert.Empty(await ReadStoredAsync(connection, ct));
         });
 
     /// <summary>With the io daily dropped, the retention step deletes every count row.</summary>
@@ -236,8 +264,52 @@ public sealed class QueryStatsIoDailyCountLiveTests
                 await drop.ExecuteNonQueryAsync(ct);
             }
 
-            Assert.Equal(1L, await QueryStatsIoDailyCount.PruneAsync(source, ct));
+            Assert.Equal(1L, await QueryStatsIoDailyCount.PruneAsync(source, null, ct));
             Assert.Empty(await ReadStoredAsync(connection, ct));
+        });
+
+    /// <summary>
+    /// The io daily has rows and the chunk metadata read answers null (the seam names a read that does): the retention step deletes no count, logs one Warning that
+    /// names the null read and the rows, and no Information line.
+    /// </summary>
+    [Fact]
+    public Task WhenTheChunkMetadataReadsNullAndTheIoDailyHasRows_TheRetentionStepDeletesNothingAndWarnsOnce() =>
+        WithStoreAsync(async (scratch, connection, today, ct) =>
+        {
+            await SeedIoDailyAsync(connection, ServerA, today.AddDays(-20), "0xH1", "Sales", ct);
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await QueryStatsIoDailyCount.RunPassAsync(source, null, ct);
+            Assert.Single(await ReadStoredAsync(connection, ct));
+
+            var logger = new CapturingTestLogger();
+            var removed = await QueryStatsIoDailyCount.PruneAsync(source, logger, "SELECT NULL::timestamp", ct);
+
+            Assert.Equal(0L, removed);
+            Assert.Single(await ReadStoredAsync(connection, ct));
+            Assert.True(1 == logger.CountAtLevel(LogLevel.Warning), "expected one Warning, the log held: " + logger.Joined);
+            Assert.Equal(0, logger.CountAtLevel(LogLevel.Information));
+            Assert.Contains("the io daily has rows", logger.Joined, StringComparison.Ordinal);
+            Assert.Contains("the chunk metadata read null", logger.Joined, StringComparison.Ordinal);
+        });
+
+    /// <summary>The io daily exists and has no row: the retention step deletes every count and logs one Information line with the reason and the rows deleted.</summary>
+    [Fact]
+    public Task WhenTheIoDailyIsEmpty_TheRetentionStepDeletesEveryCountAndLogsWhy() =>
+        WithStoreAsync(async (scratch, connection, today, ct) =>
+        {
+            await InsertCountAsync(connection, ServerA, today.AddDays(-20), 3, ct);
+            await InsertCountAsync(connection, ServerA, today.AddDays(-19), 4, ct);
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            var logger = new CapturingTestLogger();
+            var removed = await QueryStatsIoDailyCount.PruneAsync(source, logger, ct);
+
+            Assert.Equal(2L, removed);
+            Assert.Empty(await ReadStoredAsync(connection, ct));
+            Assert.True(1 == logger.CountAtLevel(LogLevel.Information), "expected one Information line, the log held: " + logger.Joined);
+            Assert.Equal(0, logger.CountAtLevel(LogLevel.Warning));
+            Assert.Contains("the io daily is empty", logger.Joined, StringComparison.Ordinal);
+            Assert.Contains("(2 rows)", logger.Joined, StringComparison.Ordinal);
         });
 
     /// <summary>
@@ -383,7 +455,8 @@ public sealed class QueryStatsIoDailyCountLiveTests
     /// the store's UTC date changed since it started runs once more on a fresh store with fresh seeds, and midnight cannot pass twice in one body. A body that fails
     /// on the same date fails once.
     /// </summary>
-    internal static async Task WithStoreAsync(Func<ScratchPostgres, NpgsqlConnection, DateTime, CancellationToken, Task> body)
+    internal static async Task WithStoreAsync(
+        Func<ScratchPostgres, NpgsqlConnection, DateTime, CancellationToken, Task> body, Func<NpgsqlConnection, CancellationToken, Task>? cleanup = null)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -392,12 +465,12 @@ public sealed class QueryStatsIoDailyCountLiveTests
         var midnight = new MidnightWatch();
         try
         {
-            await RunOnceAsync(baseConnectionString!, body, midnight);
+            await RunOnceAsync(baseConnectionString!, body, midnight, cleanup);
         }
         catch when (midnight.Crossed)
         {
             midnight.Crossed = false;
-            await RunOnceAsync(baseConnectionString!, body, midnight);
+            await RunOnceAsync(baseConnectionString!, body, midnight, cleanup);
         }
     }
 
@@ -407,7 +480,8 @@ public sealed class QueryStatsIoDailyCountLiveTests
     }
 
     private static async Task RunOnceAsync(
-        string baseConnectionString, Func<ScratchPostgres, NpgsqlConnection, DateTime, CancellationToken, Task> body, MidnightWatch midnight)
+        string baseConnectionString, Func<ScratchPostgres, NpgsqlConnection, DateTime, CancellationToken, Task> body, MidnightWatch midnight,
+        Func<NpgsqlConnection, CancellationToken, Task>? cleanup)
     {
         var ct = TestContext.Current.CancellationToken;
 
@@ -457,7 +531,7 @@ public sealed class QueryStatsIoDailyCountLiveTests
         }
         finally
         {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, cleanup ?? (static (_, _) => Task.CompletedTask));
         }
     }
 }

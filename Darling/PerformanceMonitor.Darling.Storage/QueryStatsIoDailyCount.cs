@@ -28,9 +28,12 @@ namespace PerformanceMonitor.Darling.Storage;
 /// verify sweep orders by.</para>
 ///
 /// <para><b>Unit of work: one day, all servers.</b> <see cref="RecountDayAsync"/> deletes the day's rows and inserts them again from the io daily in one
-/// transaction. A day is stored only below the writer's boundary (<see cref="BoundarySql"/>): the read's boundary is the daily refresh policy's window plus two
-/// whole days, so a stored day is one no policy run can refresh. The writer widens the boundary to the policy job's actual <c>start_offset</c> plus two days when an
-/// operator widened the window, and a pass that cannot read the offset does nothing.</para>
+/// transaction. A day is stored only below the boundary (<see cref="BoundarySql(string)"/>): the daily refresh policy's window plus two whole days, so a stored day
+/// is one no policy run can refresh. The boundary is the larger of <see cref="BoundaryDays"/> and the policy job's actual <c>start_offset</c> plus two days
+/// (<see cref="EffectiveBoundaryDays"/>), so an operator who widened the window widens it. The writer reads the offset in C# and a pass that cannot read it does
+/// nothing. A policy set to refresh from the beginning (<c>start_offset</c> NULL) can rewrite any day, so its boundary is <see cref="UnboundedBoundaryDays"/> back:
+/// every day reads live, and the writer deletes every stored count and keeps none until the window is set again. The read renders the same days from the job in SQL (<see cref="ReadBoundarySql"/>), so the read stops trusting a stored day the moment the policy
+/// can refresh it, with no wait for the next pass.</para>
 ///
 /// <para><b>Who changes a stored day.</b> A manual refresh of the io daily (<see cref="RollupBackfill"/>) is the only path that rewrites a closed day. It takes
 /// <see cref="LockKey"/> exclusively, deletes the range's count rows before the refresh and again after it, so a crash or a failed refresh leaves no stale
@@ -42,8 +45,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// The verify sweep bounds a refresh run by hand with TimescaleDB's own call, a restore, and a rollback to an older build followed by a re-upgrade.
 /// At twelve days an hour the sweep returns to a day after one hour for each twelve days stored (a year of history is 31 hours).</para>
 ///
-/// <para><b>Retention.</b> The io daily has no purge. <see cref="PruneAsync"/> deletes the rows older than the io daily's oldest chunk, read from chunk metadata,
-/// and every row when the io daily is missing or empty.</para>
+/// <para><b>Retention.</b> The io daily has no purge. <see cref="PruneAsync"/> deletes the rows older than the io daily's oldest chunk, read from chunk metadata.
+/// When that read is null it deletes every row only if the io daily is missing or empty, and logs why. When the io daily has rows it deletes nothing and logs a
+/// Warning, so a metadata read that cannot answer never wipes the counts.</para>
 ///
 /// <para><b>Rolling back.</b> An older build never reads the table, so it reads nothing differently. See <c>docs/darling/admin.md</c> for the stale-count
 /// line.</para>
@@ -92,29 +96,62 @@ CREATE TABLE IF NOT EXISTS collect.query_stats_io_daily_cnt
     public const string MigrationSql = CreateSql;
 
     /// <summary>
-    /// The writer's and the read's boundary as SQL text: the UTC day <paramref name="days"/> days before today, a <c>timestamp</c>. One place builds the text, so a
-    /// read and a writer cannot disagree.
+    /// The writer's and the read's boundary as SQL text: the UTC day before today by the days <paramref name="daysSql"/> evaluates to, a <c>timestamp</c>. One
+    /// place builds the text, so a read and a writer cannot disagree.
     /// </summary>
-    public static string BoundarySql(int days)
-        => string.Create(CultureInfo.InvariantCulture, $"(date_trunc('day', now() AT TIME ZONE 'UTC') - INTERVAL '{days} days')");
+    public static string BoundarySql(string daysSql)
+        => $"(date_trunc('day', now() AT TIME ZONE 'UTC') - make_interval(days => {daysSql}))";
 
-    /// <summary>The days the read's boundary lies before today: the daily refresh policy's window and <see cref="BoundaryMarginDays"/>.</summary>
+    /// <summary>The boundary <paramref name="days"/> whole days before today as SQL text. See <see cref="BoundarySql(string)"/>.</summary>
+    public static string BoundarySql(int days) => BoundarySql(days.ToString(CultureInfo.InvariantCulture));
+
+    /// <summary>The days the boundary lies before today when the daily refresh policy has its built-in window: the window and <see cref="BoundaryMarginDays"/>.</summary>
     public static int BoundaryDays
         => (int)Math.Ceiling(TimescaleSupport.DailyRefreshStartSpanFor(SourceView).TotalDays) + BoundaryMarginDays;
 
-    /// <summary>The boundary a read uses: a day older than it with a stored row takes that row.</summary>
-    public static string ReadBoundarySql() => BoundarySql(BoundaryDays);
+    /// <summary>
+    /// The days the boundary lies before today for a policy whose <c>start_offset</c> is <paramref name="offsetSeconds"/>: the larger of <see cref="BoundaryDays"/>
+    /// and the offset in whole days (rounded up) plus <see cref="BoundaryMarginDays"/>, so an operator who widened the window widens the boundary with it.
+    /// <see cref="EffectiveBoundaryDaysSql"/> is the same formula in SQL.
+    /// </summary>
+    public static int EffectiveBoundaryDays(long offsetSeconds)
+        => Math.Max(BoundaryDays, (int)Math.Ceiling(offsetSeconds / 86400.0) + BoundaryMarginDays);
 
-    /// <summary>The io daily's refresh policy window in seconds, null when the job or its offset is missing. Read from the job, not from a constant.</summary>
-    public const string PolicyStartOffsetSql = @"
-SELECT EXTRACT(EPOCH FROM (j.config->>'start_offset')::interval)::bigint
-FROM timescaledb_information.jobs AS j
+    /// <summary>
+    /// The days the boundary lies before today for a policy that refreshes from the beginning (its <c>start_offset</c> is NULL, the widest window there is): older
+    /// than any day the store holds, so no stored count is trusted and the writer keeps none.
+    /// </summary>
+    public const int UnboundedBoundaryDays = 36500;
+
+    /// <summary>
+    /// <see cref="EffectiveBoundaryDays"/> as one SQL expression: <c>GREATEST</c> of <see cref="BoundaryDays"/> and the policy offset's days plus
+    /// <see cref="BoundaryMarginDays"/>, where a missing job or offset reads NULL and <c>GREATEST</c> skips it. A job row whose <c>start_offset</c> is NULL
+    /// refreshes from the beginning, so it reads <see cref="UnboundedBoundaryDays"/>. The days come from a scalar subquery with no outer reference, which
+    /// PostgreSQL runs once for the statement as an InitPlan and never for each row. It is an aggregate, so it returns one row.
+    /// </summary>
+    public static string EffectiveBoundaryDaysSql() => string.Create(CultureInfo.InvariantCulture, $@"GREATEST({BoundaryDays}, (SELECT CASE WHEN count(*) > 0 AND bool_or(j.config->>'start_offset' IS NULL) THEN {UnboundedBoundaryDays}
+ELSE ceil(max(EXTRACT(EPOCH FROM (j.config->>'start_offset')::interval)::bigint) / 86400.0)::integer + {BoundaryMarginDays} END
+{PolicyJobFromSql}))");
+
+    /// <summary>The boundary a read uses: a day older than it with a stored row takes that row. It follows the policy's current window, as the writer's does.</summary>
+    public static string ReadBoundarySql() => BoundarySql(EffectiveBoundaryDaysSql());
+
+    /// <summary>The io daily's refresh policy job: the FROM and WHERE both the writer's offset read and the read's boundary expression use.</summary>
+    internal const string PolicyJobFromSql = @"FROM timescaledb_information.jobs AS j
 JOIN timescaledb_information.continuous_aggregates AS ca
   ON  (ca.view_schema = j.hypertable_schema AND ca.view_name = j.hypertable_name)
   OR  (ca.materialization_hypertable_schema = j.hypertable_schema AND ca.materialization_hypertable_name = j.hypertable_name)
 WHERE j.proc_name = 'policy_refresh_continuous_aggregate'
   AND ca.view_schema = 'collect'
   AND ca.view_name = 'query_stats_io_daily'";
+
+    /// <summary>
+    /// The io daily's refresh policy as one row: the number of job rows, whether any has a NULL <c>start_offset</c> (refresh from the beginning), and the largest
+    /// offset in seconds (null when no job has one). Read from the job, not from a constant, so "no job" and "a job that refreshes everything" are told apart.
+    /// </summary>
+    public const string PolicyStartOffsetSql = @"
+SELECT count(*)::integer, COALESCE(bool_or(j.config->>'start_offset' IS NULL), false), max(EXTRACT(EPOCH FROM (j.config->>'start_offset')::interval)::bigint)
+" + PolicyJobFromSql;
 
     /// <summary>
     /// The io daily's oldest chunk start as a UTC <c>timestamp</c>, from chunk metadata, never <c>min(bucket)</c> over compressed chunks. Null when the view
@@ -299,7 +336,7 @@ LIMIT $1";
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
-        long? offsetSeconds;
+        (int Jobs, bool Unbounded, long? OffsetSeconds) policy;
         DateTime? oldest;
         try
         {
@@ -308,7 +345,7 @@ LIMIT $1";
                 return new PassResult(0, 0, 0, true, 0, "the count table does not exist yet");
             }
 
-            offsetSeconds = await ScalarAsync(connection, PolicyStartOffsetSql, cancellationToken) as long?;
+            policy = await ReadPolicyAsync(connection, cancellationToken);
             oldest = await ScalarAsync(connection, OldestChunkSql, cancellationToken) as DateTime?;
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable || ex.SqlState == PostgresErrorCodes.InvalidSchemaName)
@@ -316,9 +353,18 @@ LIMIT $1";
             return new PassResult(0, 0, 0, true, 0, "the io daily or its job metadata is not readable on this store");
         }
 
-        if (offsetSeconds is null)
+        if (policy.Jobs == 0 || (!policy.Unbounded && policy.OffsetSeconds is null))
         {
             return new PassResult(0, 0, 0, true, 0, "the io daily's refresh window could not be read");
+        }
+
+        if (policy.Unbounded)
+        {
+            /* A policy that refreshes from the beginning can rewrite any day, so no stored count is safe: the boundary lies before every day and nothing is stored. */
+            using var everything = new NpgsqlCommand(
+                $"DELETE FROM collect.{Table} WHERE bucket >= {BoundarySql(UnboundedBoundaryDays)}", connection) { CommandTimeout = CommandTimeoutSeconds };
+            var all = await everything.ExecuteNonQueryAsync(cancellationToken);
+            return new PassResult(0, 0, all, false, 0, "the io daily's policy refreshes from the beginning (start_offset is NULL), so no count is stored");
         }
 
         if (oldest is null)
@@ -326,8 +372,7 @@ LIMIT $1";
             return new PassResult(0, 0, 0, true, 0, "the io daily has no chunk");
         }
 
-        var days = Math.Max(BoundaryDays, (int)Math.Ceiling(offsetSeconds.Value / 86400.0) + BoundaryMarginDays);
-        var boundarySql = BoundarySql(days);
+        var boundarySql = BoundarySql(EffectiveBoundaryDays(policy.OffsetSeconds!.Value));
 
         long removed;
         using (var boundaryDelete = new NpgsqlCommand($"DELETE FROM collect.{Table} WHERE bucket >= {boundarySql}", connection) { CommandTimeout = CommandTimeoutSeconds })
@@ -380,10 +425,19 @@ LIMIT $1";
     }
 
     /// <summary>
-    /// The retention step: deletes the rows older than the io daily's oldest chunk, all rows when the io daily is missing or has no chunk. Chunk metadata makes the
-    /// read cheap, and no row probes the io daily, whose old chunks are compressed. Returns the rows deleted.
+    /// The retention step: deletes the rows older than the io daily's oldest chunk. Chunk metadata makes the read cheap, and no row probes the io daily, whose old
+    /// chunks are compressed. Returns the rows deleted.
+    ///
+    /// <para>When the chunk metadata reads null, every row is deleted only if the io daily is missing or has no row, with one Information line naming which and the
+    /// rows deleted. When the io daily has rows but the metadata read null or failed with a missing-relation error (a role that cannot see it, or no
+    /// <c>timescaledb_information</c>), nothing is deleted and one Warning names the reason and that the io daily has rows, so a metadata read that cannot answer
+    /// never wipes the counts.</para>
     /// </summary>
-    public static async Task<long> PruneAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken)
+    public static Task<long> PruneAsync(NpgsqlDataSource dataSource, ILogger? logger, CancellationToken cancellationToken)
+        => PruneAsync(dataSource, logger, OldestChunkSql, cancellationToken);
+
+    /// <summary>The prune with the SQL that reads the io daily's oldest chunk named, the seam the tests use to make the metadata read answer null.</summary>
+    internal static async Task<long> PruneAsync(NpgsqlDataSource dataSource, ILogger? logger, string oldestChunkSql, CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         if (await ScalarAsync(connection, "SELECT to_regclass('collect.query_stats_io_daily_cnt') IS NOT NULL", cancellationToken) is not true)
@@ -392,23 +446,45 @@ LIMIT $1";
         }
 
         DateTime? oldest;
+        string? metadataFailure = null;
         try
         {
-            oldest = await ScalarAsync(connection, OldestChunkSql, cancellationToken) as DateTime?;
+            oldest = await ScalarAsync(connection, oldestChunkSql, cancellationToken) as DateTime?;
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable || ex.SqlState == PostgresErrorCodes.InvalidSchemaName)
         {
             oldest = null;
+            metadataFailure = ex.SqlState;
         }
 
-        using var delete = new NpgsqlCommand(
-            oldest is null ? $"DELETE FROM collect.{Table}" : $"DELETE FROM collect.{Table} WHERE bucket < $1", connection) { CommandTimeout = CommandTimeoutSeconds };
         if (oldest is DateTime floor)
         {
-            delete.Parameters.Add(new NpgsqlParameter { Value = Unspecified(floor), NpgsqlDbType = NpgsqlDbType.Timestamp });
+            using var older = new NpgsqlCommand($"DELETE FROM collect.{Table} WHERE bucket < $1", connection) { CommandTimeout = CommandTimeoutSeconds };
+            older.Parameters.Add(new NpgsqlParameter { Value = Unspecified(floor), NpgsqlDbType = NpgsqlDbType.Timestamp });
+            return await older.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        return await delete.ExecuteNonQueryAsync(cancellationToken);
+        var viewExists = await ScalarAsync(connection, $"SELECT to_regclass('collect.{SourceView}') IS NOT NULL", cancellationToken) is true;
+        var viewHasRows = viewExists
+            && await ScalarAsync(connection, $"SELECT EXISTS (SELECT 1 FROM collect.{SourceView})", cancellationToken) is true;
+        if (viewHasRows)
+        {
+            logger?.LogWarning(
+                "Query stats io daily count: the io daily has rows but its oldest chunk could not be read ({Reason}), so the stored counts were not deleted",
+                metadataFailure is null ? "the chunk metadata read null" : $"SQLSTATE {metadataFailure}");
+            return 0;
+        }
+
+        using var delete = new NpgsqlCommand($"DELETE FROM collect.{Table}", connection) { CommandTimeout = CommandTimeoutSeconds };
+        var deleted = await delete.ExecuteNonQueryAsync(cancellationToken);
+        if (deleted > 0)
+        {
+            logger?.LogInformation(
+                "Query stats io daily count: deleted every stored count ({Rows} rows) because the io daily is {Why}",
+                deleted, viewExists ? "empty" : "missing");
+        }
+
+        return deleted;
     }
 
     /// <summary>One day's recount that fails as a unit: null on a store error, which the pass counts and goes on past.</summary>
@@ -449,6 +525,18 @@ LIMIT $1";
         }
 
         return days;
+    }
+
+    private static async Task<(int Jobs, bool Unbounded, long? OffsetSeconds)> ReadPolicyAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        using var command = new NpgsqlCommand(PolicyStartOffsetSql, connection) { CommandTimeout = CommandTimeoutSeconds };
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return (0, false, null);
+        }
+
+        return (reader.GetInt32(0), reader.GetBoolean(1), reader.IsDBNull(2) ? null : reader.GetInt64(2));
     }
 
     private static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken cancellationToken)
