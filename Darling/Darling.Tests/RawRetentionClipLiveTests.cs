@@ -40,12 +40,11 @@ public sealed class RawRetentionClipLiveTests
         var ct = TestContext.Current.CancellationToken;
         var bodySucceeded = false;
 
-        await using (var connection = new NpgsqlConnection(connectionString))
-        {
-            await connection.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(connection, ct);
-            await DeleteRowsAsync(connection, ct);
-        }
+        /* One connection from the migration through the seed: the migration sets the database's search path, which a pooled connection opened before it does not have. */
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
 
         try
         {
@@ -55,9 +54,7 @@ public sealed class RawRetentionClipLiveTests
             const long perSnapshot = 100;
             var snapshots = 0;
 
-            await using (var connection = new NpgsqlConnection(connectionString))
             {
-                await connection.OpenAsync(ct);
                 await RegisterServerAsync(connection, ct);
 
                 /* Seven days of wait stats, a delta every fifteen minutes from the window start to its end. */
