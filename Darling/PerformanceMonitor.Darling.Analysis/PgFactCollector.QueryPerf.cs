@@ -107,6 +107,56 @@ ORDER BY spills DESC, v.database_name, v.query_hash
 LIMIT " + FactRanked.MaxObjects + ";";
 
     /// <summary>
+    /// #11406: the first row of raw <c>query_stats</c> inside the window. Raw query and procedure stats keep days, wait stats weeks, so a long window
+    /// reads only the retained days and the wait coverage cannot say so. One minimum per table, bounded to the window: chunk exclusion drops every chunk
+    /// outside it, and the planner reads the first matching row off the time index instead of scanning the window. Bound to <c>$1</c> server,
+    /// <c>$2</c> window start and <c>$3</c> window end, the binds the fact reads use.
+    /// </summary>
+    public const string QueryStatsFirstRowSql = @"
+SELECT MIN(collection_time)
+FROM query_stats
+WHERE server_id = $1
+AND   collection_time >= $2
+AND   collection_time <= $3";
+
+    /// <summary>#11406: <see cref="QueryStatsFirstRowSql"/> for raw <c>procedure_stats</c>.</summary>
+    public const string ProcedureStatsFirstRowSql = @"
+SELECT MIN(collection_time)
+FROM procedure_stats
+WHERE server_id = $1
+AND   collection_time >= $2
+AND   collection_time <= $3";
+
+    /// <summary>
+    /// #11406: stamps <see cref="AnalysisContext.RawFirstRows"/> from the two raw tables the query families read. It claims nothing when a read
+    /// fails or the table has no row in the window: a table that cannot be read says nothing about where its rows start, and the families' own
+    /// reads report their own failures.
+    /// </summary>
+    private async Task CollectRawFirstRowsAsync(AnalysisContext context)
+    {
+        if (context.PeriodDurationMs <= 0) return;
+
+        foreach (var (table, sql) in new[] { (RawDataClips.QueryStatsTable, QueryStatsFirstRowSql), (RawDataClips.ProcedureStatsTable, ProcedureStatsFirstRowSql) })
+        {
+            try
+            {
+                await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
+                using var cmd = new NpgsqlCommand(sql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+                cmd.Parameters.AddWithValue(context.ServerId);
+                cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+                cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+                var first = await cmd.ExecuteScalarAsync(context.CancellationToken);
+                if (first is DateTime when)
+                    context.RawFirstRows[table] = when;
+            }
+            catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+            {
+                _logger?.LogDebug(ex, "[PgFactCollector] The first {Table} row of the window could not be read on server {ServerId}; the reply makes no raw retention claim for it.", table, context.ServerId);
+            }
+        }
+    }
+
+    /// <summary>
     /// Collects query-level aggregate facts from query_stats.
     /// Focuses on spills (memory grant misestimates) and high-parallelism queries.
     /// </summary>
@@ -182,7 +232,8 @@ LIMIT " + FactRanked.MaxObjects + ";";
                     ["total_executions"] = totalExecutions,
                     ["period_duration_ms"] = context.PeriodDurationMs
                 };
-                FactCollectorHelpers.AddCoverageFraction(spillMetadata, context);
+                /* #11406: the hours the raw query stats cover, not the wait series' coverage: the raw table keeps fewer days. */
+                RawDataClips.AddCoverageFraction(spillMetadata, context, RawDataClips.QueryStatsTable);
 
                 facts.Add(new Fact
                 {
