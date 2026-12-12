@@ -47,11 +47,14 @@ const storeList = { stores: [{ name: "alpha", health: "ok", server_count: 3, adm
 let answers = [];
 let calls = 0;
 let release = null;
+/* What /api/probe answers, for the apiGet scenarios (#11444): the scenario sets it to build the Response the stand-in fetch returns. */
+let probeResponse = () => { throw new Error("no probe response set"); };
 globalThis.fetch = async (url) => {
   if (url === "/api/front-door") {
     frontDoorCalls++;
     return { ok: true, status: 200, text: async () => JSON.stringify(storeList) };
   }
+  if (url === "/api/probe") return probeResponse();
   if (url !== "/api/session") throw new Error("unexpected request " + url);
   calls++;
   if (release) await release;
@@ -141,6 +144,28 @@ try {
     }
     out.afterRecovery = state();
     out.sessionAfter = api.peekSession();
+  } else if (scenario === "body-read-aborted" || scenario === "body-read-fails") {
+    /* The headers arrive, then the body read rejects: an abort of the render's signal (AbortError) or a dropped connection. */
+    const util = await import(pathToFileURL(path.join(scratch, "util.js")).href);
+    const failure = scenario === "body-read-aborted"
+      ? Object.assign(new Error("The operation was aborted."), { name: "AbortError" })
+      : new TypeError("network error");
+    probeResponse = () => ({ ok: true, status: 200, url: "http://localhost/api/probe", text: async () => { throw failure; } });
+    try {
+      out.result = await util.apiGet("/api/probe");
+    } catch (e) {
+      out.rejectedWith = e.message;
+    }
+  } else if (scenario === "listener-throws") {
+    /* A 401 reaches the session-expired listeners. One that throws is the page's own bug, not a network failure. */
+    const util = await import(pathToFileURL(path.join(scratch, "util.js")).href);
+    util.onSessionExpired(() => { throw new Error("listener bug"); });
+    probeResponse = () => ({ ok: false, status: 401, url: "http://localhost/api/probe", text: async () => "" });
+    try {
+      out.result = await util.apiGet("/api/probe");
+    } catch (e) {
+      out.rejectedWith = e.message;
+    }
   } else {
     throw new Error("unknown scenario " + scenario);
   }
