@@ -12,6 +12,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -216,7 +217,7 @@ public sealed class QueryStatsIoDailyCountLiveTests
                 await drop.ExecuteNonQueryAsync(ct);
             }
 
-            var removed = await QueryStatsIoDailyCount.PruneAsync(source, ct);
+            var removed = await QueryStatsIoDailyCount.PruneAsync(source, null, ct);
             Assert.Equal(1L, removed);
             Assert.Equal(new[] { kept }, (await ReadStoredAsync(connection, ct)).Select(r => r.Day).ToArray());
         });
@@ -236,8 +237,52 @@ public sealed class QueryStatsIoDailyCountLiveTests
                 await drop.ExecuteNonQueryAsync(ct);
             }
 
-            Assert.Equal(1L, await QueryStatsIoDailyCount.PruneAsync(source, ct));
+            Assert.Equal(1L, await QueryStatsIoDailyCount.PruneAsync(source, null, ct));
             Assert.Empty(await ReadStoredAsync(connection, ct));
+        });
+
+    /// <summary>
+    /// The io daily has rows and the chunk metadata read answers null (the seam names a read that does): the retention step deletes no count, logs one Warning that
+    /// names the null read and the rows, and no Information line.
+    /// </summary>
+    [Fact]
+    public Task WhenTheChunkMetadataReadsNullAndTheIoDailyHasRows_TheRetentionStepDeletesNothingAndWarnsOnce() =>
+        WithStoreAsync(async (scratch, connection, today, ct) =>
+        {
+            await SeedIoDailyAsync(connection, ServerA, today.AddDays(-20), "0xH1", "Sales", ct);
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await QueryStatsIoDailyCount.RunPassAsync(source, null, ct);
+            Assert.Single(await ReadStoredAsync(connection, ct));
+
+            var logger = new CapturingTestLogger();
+            var removed = await QueryStatsIoDailyCount.PruneAsync(source, logger, "SELECT NULL::timestamp", ct);
+
+            Assert.Equal(0L, removed);
+            Assert.Single(await ReadStoredAsync(connection, ct));
+            Assert.True(1 == logger.CountAtLevel(LogLevel.Warning), "expected one Warning, the log held: " + logger.Joined);
+            Assert.Equal(0, logger.CountAtLevel(LogLevel.Information));
+            Assert.Contains("the io daily has rows", logger.Joined, StringComparison.Ordinal);
+            Assert.Contains("the chunk metadata read null", logger.Joined, StringComparison.Ordinal);
+        });
+
+    /// <summary>The io daily exists and has no row: the retention step deletes every count and logs one Information line with the reason and the rows deleted.</summary>
+    [Fact]
+    public Task WhenTheIoDailyIsEmpty_TheRetentionStepDeletesEveryCountAndLogsWhy() =>
+        WithStoreAsync(async (scratch, connection, today, ct) =>
+        {
+            await InsertCountAsync(connection, ServerA, today.AddDays(-20), 3, ct);
+            await InsertCountAsync(connection, ServerA, today.AddDays(-19), 4, ct);
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            var logger = new CapturingTestLogger();
+            var removed = await QueryStatsIoDailyCount.PruneAsync(source, logger, ct);
+
+            Assert.Equal(2L, removed);
+            Assert.Empty(await ReadStoredAsync(connection, ct));
+            Assert.True(1 == logger.CountAtLevel(LogLevel.Information), "expected one Information line, the log held: " + logger.Joined);
+            Assert.Equal(0, logger.CountAtLevel(LogLevel.Warning));
+            Assert.Contains("the io daily is empty", logger.Joined, StringComparison.Ordinal);
+            Assert.Contains("(2 rows)", logger.Joined, StringComparison.Ordinal);
         });
 
     /// <summary>

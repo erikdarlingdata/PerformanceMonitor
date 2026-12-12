@@ -1537,7 +1537,7 @@ public static class DarlingRetention
             {
                 try
                 {
-                    var ioDailyCountDeleted = await QueryStatsIoDailyCount.PruneAsync(postgres, cancellationToken);
+                    var ioDailyCountDeleted = await QueryStatsIoDailyCount.PruneAsync(postgres, logger, cancellationToken);
                     tablesPurged++;
                     totalRowsDeleted += (int)Math.Min(ioDailyCountDeleted, int.MaxValue);
                 }

@@ -44,8 +44,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// The verify sweep bounds a refresh run by hand with TimescaleDB's own call, a restore, and a rollback to an older build followed by a re-upgrade.
 /// At twelve days an hour the sweep returns to a day after one hour for each twelve days stored (a year of history is 31 hours).</para>
 ///
-/// <para><b>Retention.</b> The io daily has no purge. <see cref="PruneAsync"/> deletes the rows older than the io daily's oldest chunk, read from chunk metadata,
-/// and every row when the io daily is missing or empty.</para>
+/// <para><b>Retention.</b> The io daily has no purge. <see cref="PruneAsync"/> deletes the rows older than the io daily's oldest chunk, read from chunk metadata.
+/// When that read is null it deletes every row only if the io daily is missing or empty, and logs why. When the io daily has rows it deletes nothing and logs a
+/// Warning, so a metadata read that cannot answer never wipes the counts.</para>
 ///
 /// <para><b>Rolling back.</b> An older build never reads the table, so it reads nothing differently. See <c>docs/darling/admin.md</c> for the stale-count
 /// line.</para>
@@ -135,12 +136,12 @@ WHERE j.proc_name = 'policy_refresh_continuous_aggregate'
   AND ca.view_schema = 'collect'
   AND ca.view_name = 'query_stats_io_daily'";
 
-    /// <summary>
     /// <summary>The io daily's refresh policy window in seconds, null when the job or its offset is missing. Read from the job, not from a constant.</summary>
     public const string PolicyStartOffsetSql = @"
 SELECT EXTRACT(EPOCH FROM (j.config->>'start_offset')::interval)::bigint
 " + PolicyJobFromSql;
 
+    /// <summary>
     /// The io daily's oldest chunk start as a UTC <c>timestamp</c>, from chunk metadata, never <c>min(bucket)</c> over compressed chunks. Null when the view
     /// has no chunk. <c>to_regclass</c> guards the view, so a store without it reads null instead of an error.
     /// </summary>
@@ -403,10 +404,19 @@ LIMIT $1";
     }
 
     /// <summary>
-    /// The retention step: deletes the rows older than the io daily's oldest chunk, all rows when the io daily is missing or has no chunk. Chunk metadata makes the
-    /// read cheap, and no row probes the io daily, whose old chunks are compressed. Returns the rows deleted.
+    /// The retention step: deletes the rows older than the io daily's oldest chunk. Chunk metadata makes the read cheap, and no row probes the io daily, whose old
+    /// chunks are compressed. Returns the rows deleted.
+    ///
+    /// <para>When the chunk metadata reads null, every row is deleted only if the io daily is missing or has no row, with one Information line naming which and the
+    /// rows deleted. When the io daily has rows but the metadata read null or failed with a missing-relation error (a role that cannot see it, or no
+    /// <c>timescaledb_information</c>), nothing is deleted and one Warning names the reason and that the io daily has rows, so a metadata read that cannot answer
+    /// never wipes the counts.</para>
     /// </summary>
-    public static async Task<long> PruneAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken)
+    public static Task<long> PruneAsync(NpgsqlDataSource dataSource, ILogger? logger, CancellationToken cancellationToken)
+        => PruneAsync(dataSource, logger, OldestChunkSql, cancellationToken);
+
+    /// <summary>The prune with the SQL that reads the io daily's oldest chunk named, the seam the tests use to make the metadata read answer null.</summary>
+    internal static async Task<long> PruneAsync(NpgsqlDataSource dataSource, ILogger? logger, string oldestChunkSql, CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         if (await ScalarAsync(connection, "SELECT to_regclass('collect.query_stats_io_daily_cnt') IS NOT NULL", cancellationToken) is not true)
@@ -415,23 +425,45 @@ LIMIT $1";
         }
 
         DateTime? oldest;
+        string? metadataFailure = null;
         try
         {
-            oldest = await ScalarAsync(connection, OldestChunkSql, cancellationToken) as DateTime?;
+            oldest = await ScalarAsync(connection, oldestChunkSql, cancellationToken) as DateTime?;
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable || ex.SqlState == PostgresErrorCodes.InvalidSchemaName)
         {
             oldest = null;
+            metadataFailure = ex.SqlState;
         }
 
-        using var delete = new NpgsqlCommand(
-            oldest is null ? $"DELETE FROM collect.{Table}" : $"DELETE FROM collect.{Table} WHERE bucket < $1", connection) { CommandTimeout = CommandTimeoutSeconds };
         if (oldest is DateTime floor)
         {
-            delete.Parameters.Add(new NpgsqlParameter { Value = Unspecified(floor), NpgsqlDbType = NpgsqlDbType.Timestamp });
+            using var older = new NpgsqlCommand($"DELETE FROM collect.{Table} WHERE bucket < $1", connection) { CommandTimeout = CommandTimeoutSeconds };
+            older.Parameters.Add(new NpgsqlParameter { Value = Unspecified(floor), NpgsqlDbType = NpgsqlDbType.Timestamp });
+            return await older.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        return await delete.ExecuteNonQueryAsync(cancellationToken);
+        var viewExists = await ScalarAsync(connection, $"SELECT to_regclass('collect.{SourceView}') IS NOT NULL", cancellationToken) is true;
+        var viewHasRows = viewExists
+            && await ScalarAsync(connection, $"SELECT EXISTS (SELECT 1 FROM collect.{SourceView})", cancellationToken) is true;
+        if (viewHasRows)
+        {
+            logger?.LogWarning(
+                "Query stats io daily count: the io daily has rows but its oldest chunk could not be read ({Reason}), so the stored counts were not deleted",
+                metadataFailure is null ? "the chunk metadata read null" : $"SQLSTATE {metadataFailure}");
+            return 0;
+        }
+
+        using var delete = new NpgsqlCommand($"DELETE FROM collect.{Table}", connection) { CommandTimeout = CommandTimeoutSeconds };
+        var deleted = await delete.ExecuteNonQueryAsync(cancellationToken);
+        if (deleted > 0)
+        {
+            logger?.LogInformation(
+                "Query stats io daily count: deleted every stored count ({Rows} rows) because the io daily is {Why}",
+                deleted, viewExists ? "empty" : "missing");
+        }
+
+        return deleted;
     }
 
     /// <summary>One day's recount that fails as a unit: null on a store error, which the pass counts and goes on past.</summary>
