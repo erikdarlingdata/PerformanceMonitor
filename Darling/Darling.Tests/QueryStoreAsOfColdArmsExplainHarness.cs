@@ -169,20 +169,21 @@ FROM generate_series(@from::timestamp, @to::timestamp, interval '6 hours') AS c(
             {
                 DarlingQueryStoreRegressionReader.AddParameters(command, ServerId, windowStart, asOf, DatabaseFilter.All, 15, spans.RegularStart, plan, spans.FailureStart);
                 await using var reader = await command.ExecuteReaderAsync(ct);
-                var keep = new Regex(@"Gather|Workers|Scan on|CTE Scan|Nested Loop|Hash Join|Execution Time|Planning Time|^\s*Buffers: shared|Parallel", RegexOptions.CultureInvariant);
                 var lines = new List<string>();
                 while (await reader.ReadAsync(ct))
                 {
                     lines.Add(reader.GetString(0));
                 }
 
-                foreach (var line in lines)
+                var keep = new Regex(@"Gather|Workers Launched|Scan on (?!asof_late|deduped|recent_perf|failure_perf)|Execution Time|Planning Time", RegexOptions.CultureInvariant);
+                foreach (var line in lines.Where(l => !l.TrimStart().StartsWith("Buffers", StringComparison.Ordinal) && keep.IsMatch(l)))
                 {
-                    if (keep.IsMatch(line))
-                    {
-                        sb.AppendLine(line.Length > 170 ? line[..170] : line);
-                    }
+                    var compact = Regex.Replace(line.Trim(), @"\(cost=[^)]*\)\s*", "");
+                    compact = Regex.Replace(compact, @"\(actual time=([0-9.]+)\.\.([0-9.]+) rows=([0-9.]+) loops=([0-9]+)\)", "[$2ms r=$3 x$4]");
+                    sb.AppendLine((line.Length - line.TrimStart().Length).ToString(CultureInfo.InvariantCulture) + " " + (compact.Length > 120 ? compact[..120] : compact));
                 }
+
+                sb.AppendLine("buffers(top)=" + lines.FirstOrDefault(l => l.TrimStart().StartsWith("Buffers", StringComparison.Ordinal))?.Trim());
             }
 
             await transaction.RollbackAsync(ct);
