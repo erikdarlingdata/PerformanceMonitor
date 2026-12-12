@@ -4172,7 +4172,7 @@ internal static partial class DarlingDataReader
                interval's newest snapshot, the row the table holds. */
             var plan = await QueryStoreIntervalWide.ResolveReadAsync(
                 connection, serverId, startUtc, endUtc, literalWindowEnd: null, QueryStoreTopTableMinWindow(databases),
-                McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken);
+                McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, inTransaction: true);
             if (!plan.UseTable)
             {
                 if (plan.DecisionFailed)
@@ -4659,7 +4659,7 @@ internal static partial class DarlingDataReader
                interval's newest snapshot, the row the table holds. */
             var plan = await QueryStoreIntervalWide.ResolveReadAsync(
                 connection, serverId, startUtc, endUtc, literalWindowEnd: null, QueryStoreTopTableMinWindow(databases),
-                McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken);
+                McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, inTransaction: true);
             if (!plan.UseTable)
             {
                 if (plan.DecisionFailed)

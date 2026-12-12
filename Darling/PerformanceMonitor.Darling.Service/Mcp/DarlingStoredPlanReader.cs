@@ -1014,9 +1014,14 @@ internal static class DarlingStoredPlanReader
 
         /* #11220: the gate's decision and the statement share ONE snapshot, as the regression read's table path does, so a batch that goes
            pending between them cannot leave the table incomplete for a decision that said it was whole. The transaction is read-only, as the
-           regression read's is. A gate that faults answers raw, and only because its probes run under a savepoint: a server-side error in a
-           probe (a lock timeout, a statement timeout, a refused grant) aborts the transaction, and the statement would then fail with 25P02
-           and leave every group without a plan. Rolling back to the savepoint keeps the snapshot and lets the statement run with the table off. */
+           regression read's is. A gate that faults answers raw, and only because the transaction is rolled back to a savepoint: a server-side
+           error in a probe (a lock timeout, a statement timeout, a refused grant) aborts the transaction, and the statement would then fail
+           with 25P02 and leave every group without a plan. Rolling back to the savepoint keeps the snapshot and lets the statement run with
+           the table off.
+           #11426: the gate's one swallowed probe (the cadence override read) runs under its own savepoint (inTransaction: true), so it never
+           leaves the transaction aborted behind a "table" answer. The rollback below also runs on every path, not only a failed decision:
+           the gate only reads, a repeatable read transaction keeps its snapshot across ROLLBACK TO SAVEPOINT, and so any fault a probe
+           added later and swallowed would still leave the statement a live transaction. Only a failed decision is a fallback to note. */
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         await DarlingQueryStoreRegressionReader.SetReadOnlyAsync(connection, transaction, cancellationToken);
@@ -1025,10 +1030,10 @@ internal static class DarlingStoredPlanReader
         var gate = await QueryStoreIntervalWide.ResolveReadAsync(
             connection, serverId, windowStartUtc, windowEndUtc, windowEndUtc, TimeSpan.Zero,
             McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken,
-            splitAtLiteralEnd: true);
+            splitAtLiteralEnd: true, inTransaction: true);
+        await transaction.RollbackAsync(gateSavepoint, CancellationToken.None);
         if (gate.DecisionFailed)
         {
-            await transaction.RollbackAsync(gateSavepoint, CancellationToken.None);
             ReadScope.Note(ReadFallback.GateFailed);
         }
 
