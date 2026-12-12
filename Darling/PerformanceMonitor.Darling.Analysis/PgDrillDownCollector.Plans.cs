@@ -191,7 +191,7 @@ LIMIT 1";
         lock (reads.Gate)
         {
             var key = databaseName ?? "";
-            if (!reads.Metadata.TryGetValue(key, out var kept) || true
+            if (!reads.Metadata.TryGetValue(key, out var kept)
                 || (kept.IsCompleted && (kept.IsFaulted || kept.IsCanceled || !kept.Result.Succeeded)))
             {
                 ServerMetadataReadObserver?.Invoke(databaseName);
