@@ -57,9 +57,9 @@ FROM generate_series(TIMESTAMP '{s.BaselineStart.AddDays(-3):yyyy-MM-dd HH:mm}',
 INSERT INTO collect.query_store_interval_wide
 (collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
  query_hash, query_plan_hash, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, avg_logical_io_writes,
- avg_physical_io_reads, avg_rowcount, runtime_stats_interval_id)
+ avg_physical_io_reads, avg_rowcount, runtime_stats_interval_id, interval_start_time_utc)
 VALUES (TIMESTAMP '{s.Start:yyyy-MM-dd HH:mm:ss}', {ServerId}, '{database}', 1, 1, 'Regular', TIMESTAMP '{s.Start.AddHours(-2):yyyy-MM-dd HH:mm:ss}',
-        TIMESTAMP '{s.Start.AddHours(-1):yyyy-MM-dd HH:mm:ss}', 'qh', 'ph', 1, 1, 1, 0, 0, 0, 0, 1);", ct);
+        TIMESTAMP '{s.Start.AddHours(-1):yyyy-MM-dd HH:mm:ss}', 'qh', 'ph', 1, 1, 1, 0, 0, 0, 0, 1, date_trunc('hour', TIMESTAMP '{s.Start.AddHours(-2):yyyy-MM-dd HH:mm:ss}'));", ct);
         }
     }
 
@@ -216,8 +216,8 @@ FROM generate_series(TIMESTAMP '{s.Day0.AddDays(-10).AddMinutes(offsetMinutes):y
         Assert.Equal(live, kept);
     }
 
-    /// <summary>The grid is not shown from rows that cannot show it: a row from before the interval start column existed (NULL), and a
-    /// length test that already failed.</summary>
+    /// <summary>The grid is not shown from rows that cannot show it: a row from before the interval start column existed (NULL), a store
+    /// with no wide row, and a length test that already failed.</summary>
     [Fact]
     public async Task TheGridCheck_IsFalseForANullIntervalStart_AndWhenTheLengthTestFailed()
     {
@@ -229,7 +229,8 @@ FROM generate_series(TIMESTAMP '{s.Day0.AddDays(-10).AddMinutes(offsetMinutes):y
         Assert.True(grid.OnUtcDayGrid);
         var resolved = await QueryStoreRegressionsRecentPartialDayLiveTests.ResolveAsync(s, ct);
 
-        /* SeedHealthAsync's one wide row carries no interval start. */
+        /* No wide row at all. */
+        await ExecAsync(s.Connection, $"DELETE FROM collect.query_store_interval_wide WHERE server_id = {ServerId}", ct);
         Assert.False(await QueryStoreRegressionBaseline.ShowsUtcDayGridAsync(s.Connection, null, ServerId, resolved, s.Margin, grid.LongestSpan, grid.OnUtcDayGrid, 60, ct));
 
         await SeedWideSlotsAsync(s, 60, 0, nullStart: true, ct);
