@@ -55,8 +55,8 @@ def write(root, rel, text):
         fh.write(text)
 
 
-def test_class(name, body="", attr=""):
-    return f'namespace Darling.Tests;\n{attr}public class {name}\n{{\n    [Fact] public void Runs() {{ {body} }}\n}}\n'
+def test_class(name, body="", attr="", ns="Darling.Tests"):
+    return f'namespace {ns};\n{attr}public class {name}\n{{\n    [Fact] public void Runs() {{ {body} }}\n}}\n'
 
 
 with tempfile.TemporaryDirectory() as root:
