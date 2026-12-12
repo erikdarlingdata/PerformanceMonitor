@@ -289,8 +289,10 @@ internal static class DarlingMcpHeadroomCeilings
     }
 
     /// <summary>The missing_index read's own bound in seconds (#11159), one bound across both statements of the routed read (#11191): the
-    /// second statement's command timeout is what the first left. The read also stops at the section's deadline when that comes first, so a
-    /// slow plan read leaves the class rank read after it its time.</summary>
+    /// second statement's command timeout is what the first left. The statements also stop at the section's deadline when that comes first.
+    /// The plan parse after them has the same seconds from its own start and only the caller's request stops it (#11385), so the first
+    /// statement's links stand when the deadline ends during the older-plan statement, and the read can end up to one bound past the
+    /// section's deadline.</summary>
     internal const int MissingIndexReadSeconds = 5;
 
     /// <summary>Test seam (#11159): runs just before the missing_index read with the token it reads under, so a test can fail or stall it.</summary>
