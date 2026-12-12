@@ -407,7 +407,7 @@ FROM ({source}) s";
 
         const string keys = "database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role";
         const string cols = "collection_id, collection_time, database_name, query_id, plan_id, execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time, runtime_stats_interval_id, first_execution_time, replica_role";
-        const string where = "WHERE server_id = $1 AND collection_time >= $4 AND collection_time <= $3";
+        const string where = "WHERE server_id = $1 AND $2 IS NOT NULL AND collection_time >= $4 AND collection_time <= $3";
         var src = $"(SELECT {cols} FROM /*QSS*/v_query_store_stats {where})";
         var variants = new (string Name, string Sql)[]
         {
