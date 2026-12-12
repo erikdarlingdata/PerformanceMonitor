@@ -170,6 +170,10 @@ FROM range(1, $4 + 1) AS t(i)",
             oneLine.Replace("<value>", "<type name=\"unicode_string\" package=\"package0\"/><value>", StringComparison.Ordinal),
             oneLine.Replace("<value>STABLE</value>", "<value>GROW</value><text>GROW</text>", StringComparison.Ordinal),
             oneLine.Replace("<value>STABLE</value>", "<value>SHRINK</value><text>x</text>", StringComparison.Ordinal),
+            /* #11244: an empty text element, and the empty self-closing call_stack data element SQL Server writes at the end of the event. */
+            oneLine.Replace("<value>STABLE</value>", "<value>GROW</value><text/>", StringComparison.Ordinal),
+            RealShape("GROW"),
+            RealShape("SHRINK"),
         };
 
         using (var readLock = _duckDb.AcquireReadLock())
@@ -308,6 +312,74 @@ VALUES ($1, now()::TIMESTAMP, $2, 'TestSrv', $3::TIMESTAMP - to_minutes($1), $4,
         var (xml, isPlainShrink) = Assert.Single(xmls);
         Assert.True(isPlainShrink);
         Assert.Contains(">SHRINK<", xml, StringComparison.Ordinal);
+    }
+
+    /// <summary>The broker event in the real shape: 13 data elements and then the empty call_stack data element, which SQL Server
+    /// serializes with a self-closing value, all on one line.</summary>
+    private static string RealShape(string notification) =>
+        OneLine(LoadFixture("memory_broker.xml"))
+            .Replace("<data name=\"broker\">", "<data name=\"delta_memory\"><type name=\"int64\" package=\"package0\"/><value>4096</value></data><data name=\"broker\">", StringComparison.Ordinal)
+            .Replace("<value>STABLE</value>", "<value>" + notification + "</value>", StringComparison.Ordinal)
+            .Replace("</event>", "<data name=\"call_stack\"><value/></data></event>", StringComparison.Ordinal);
+
+    /// <summary>
+    /// #11244: every stored broker event ends with the empty call_stack data element, which SQL Server writes as a self-closing value. An event
+    /// in that real shape is plain: the store counts it by its notification, so only the SHRINK comes back as XML and the counts and rows are
+    /// those of shredding every event. An event whose notification is the empty self-closing value has no value to read (it is not given the
+    /// value of the data element after it) and counts under no notification, as a full shred counts it. Darling's twin is
+    /// <c>RealShapeBrokerEvents_AreCountedInTheStore_AnswerWhatParsingEveryEventAnswers_11244</c>.
+    /// </summary>
+    [Fact]
+    public async Task RealShapeBrokerEvents_AreCountedInTheStore_AnswerWhatShreddingEveryEventAnswers_11244()
+    {
+        var events = new[]
+        {
+            RealShape("STABLE"), RealShape("STABLE"),
+            RealShape("GROW"), RealShape("GROW"), RealShape("GROW"),
+            RealShape("SHRINK"), RealShape("SHRINK"),
+            RealShape("STABLE").Replace("<data name=\"notification\"><value>STABLE</value>","<data name=\"notification\"><value/>", StringComparison.Ordinal),
+        };
+
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync();
+            for (var i = 0; i < events.Length; i++)
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = @"
+INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
+VALUES ($1, now()::TIMESTAMP, $2, 'TestSrv', $3::TIMESTAMP - to_minutes($1), $4, $5)";
+                cmd.Parameters.Add(new DuckDBParameter { Value = (long)i + 1 });
+                cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
+                cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow });
+                cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
+                cmd.Parameters.Add(new DuckDBParameter { Value = events[i] });
+                await cmd.ExecuteNonQueryAsync();
+            }
+        }
+
+        Assert.Contains("<value/>", events[^1], StringComparison.Ordinal);
+        Assert.DoesNotContain("<value>STABLE</value>", events[^1], StringComparison.Ordinal);
+
+        var service = new LocalDataService(_duckDb);
+        var now = DateTime.UtcNow;
+        var (counted, xmls) = await service.ReadBrokerEventsForCountingAsync(ServerId, now.AddHours(-24), now);
+
+        Assert.Equal(2, counted.Single(c => c.Notification == "STABLE").Events);
+        Assert.Equal(3, counted.Single(c => c.Notification == "GROW").Events);
+        Assert.Equal(2, counted.Single(c => c.Notification == "SHRINK").Events);
+        Assert.Equal(2, xmls.Count);
+        Assert.All(xmls, x => Assert.True(x.IsPlainShrink));
+
+        var reference = await ShredEveryEventAsync();
+        Assert.Equal(1, reference.Counts[SystemHealthSignificance.NoBrokerNotification]);
+        var (rows, significant, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 24);
+        Assert.Equal(events.Length, raw);
+        Assert.Equal(reference.Raw, raw);
+        Assert.Equal(reference.Counts.ToDictionary(kv => kv.Key, kv => kv.Value), counts.ToDictionary(kv => kv.Key, kv => kv.Value));
+        Assert.Equal(reference.Significant.Select(r => (r.EventTime, r.BrokerId, r.Notification)), rows.Select(r => (r.EventTime, r.BrokerId, r.Notification)));
+        Assert.Equal(reference.Significant.Count, significant);
     }
 
     /// <summary>

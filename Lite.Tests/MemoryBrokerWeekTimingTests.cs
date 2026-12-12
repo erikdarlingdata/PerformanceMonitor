@@ -85,7 +85,7 @@ public sealed class MemoryBrokerWeekTimingTests : IDisposable
 
     /// <summary>
     /// The week: one broker event about every second, each XML in the shape the ring buffer writes (a data element per column with its
-    /// type element, on one line). A GROW every third event and a SHRINK every <c>PM_BROKER_SHRINK_EVERY</c>th (default 5, the share the field's busiest server showed), the rest STABLE. One event in 5000 writes its
+    /// type element, on one line, 13 of them and then the empty self-closing call_stack element SQL Server writes). A GROW every third event and a SHRINK every <c>PM_BROKER_SHRINK_EVERY</c>th (default 5, the share the field's busiest server showed), the rest STABLE. One event in 5000 writes its
     /// notification with a character reference, which only a full parse reads. Other event types (wait_info) fill about a third of the table.
     /// </summary>
     private async Task SeedAsync(int serverId, int brokerEvents)
@@ -108,10 +108,11 @@ SELECT i, now()::TIMESTAMP, $1, 'BrokerWeekSrv', ts, $2,
        || '<data name=""currently_predicated""><type name=""int64"" package=""package0""/><value>' || (900000 + i % 7000) || '</value></data>'
        || '<data name=""currently_allocated""><type name=""int64"" package=""package0""/><value>' || (1000000 + i % 8000) || '</value></data>'
        || '<data name=""previously_allocated""><type name=""int64"" package=""package0""/><value>' || (1100000 + i % 6000) || '</value></data>'
+       || '<data name=""delta_memory""><type name=""int64"" package=""package0""/><value>' || (4096 + i % 300) || '</value></data>'
        || '<data name=""broker""><type name=""unicode_string"" package=""package0""/><value>' || list_extract(['MEMORYBROKER_FOR_CACHE', 'MEMORYBROKER_FOR_STEAL', 'MEMORYBROKER_FOR_RESERVE', 'MEMORYBROKER_FOR_HASHED_STATS', 'MEMORYBROKER_FOR_COMMITTED'], (i % 5) + 1) || '</value></data>'
        || '<data name=""notification""><type name=""unicode_string"" package=""package0""/><value>'
        || CASE WHEN i % $6 = 0 THEN 'SHRINK' WHEN i % 5000 = 7 THEN '&#71;ROW' WHEN i % 3 = 0 THEN 'GROW' ELSE 'STABLE' END
-       || '</value></data></event>'
+       || '</value></data><data name=""call_stack""><value/></data></event>'
 FROM (SELECT i, $5::TIMESTAMP - to_microseconds(((i * $4) // $3)::BIGINT) - INTERVAL 5 MINUTE AS ts FROM range(1, $3 + 1) AS t(i))",
             serverId, SystemHealthParser.MemoryBrokerEvent, brokerEvents, weekMicros, DateTime.UtcNow, (long)EnvInt("PM_BROKER_SHRINK_EVERY", 5));
 
@@ -379,6 +380,14 @@ ORDER BY event_time DESC NULLS LAST";
         }
 
         ReadLockWaitTally.SlowReadThreshold = slowThreshold;
+
+        /* The events the store hands back as XML for the window, which is what the plain-event pattern decides: every event when it matches none. */
+        {
+            var end = DateTime.UtcNow;
+            var (counted, xmls) = await service.ReadBrokerEventsForCountingAsync(serverId, end.AddHours(-HoursBack), end, limit: 50);
+            report.AppendLine($"KEEP: store hands back {xmls.Count} XML rows and counts {counted.Sum(c => c.Events)} events ({string.Join(", ", counted.OrderBy(c => c.Notification).Select(c => c.Notification + " " + c.Events))})");
+        }
+
         report.AppendLine($"before: median {Median(oldTotals)} ms, range {oldTotals.Min()} to {oldTotals.Max()} ms");
         report.AppendLine($"now: median {Median(newTotals)} ms, range {newTotals.Min()} to {newTotals.Max()} ms");
         report.AppendLine($"KEEP: rounds {rounds}, {brokerEvents} broker events, {HoursBack} hours");
