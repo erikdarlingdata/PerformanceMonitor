@@ -1425,19 +1425,22 @@ FROM (
 
         try
         {
-            await using var cadence = new NpgsqlCommand(CadenceOverridesSql, connection) { CommandTimeout = commandTimeoutSeconds };
-            cadence.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
-            await using var reader = await cadence.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            /* The reader is closed before the RELEASE below: a statement cannot run on a connection with an open reader. */
+            await using (var cadence = new NpgsqlCommand(CadenceOverridesSql, connection) { CommandTimeout = commandTimeoutSeconds })
             {
-                var minutes = reader.IsDBNull(1) ? (int?)null : reader.GetInt32(1);
-                if (reader.IsDBNull(0))
+                cadence.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+                await using var reader = await cadence.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
                 {
-                    fleet = minutes;
-                }
-                else
-                {
-                    perServer = minutes;
+                    var minutes = reader.IsDBNull(1) ? (int?)null : reader.GetInt32(1);
+                    if (reader.IsDBNull(0))
+                    {
+                        fleet = minutes;
+                    }
+                    else
+                    {
+                        perServer = minutes;
+                    }
                 }
             }
 
