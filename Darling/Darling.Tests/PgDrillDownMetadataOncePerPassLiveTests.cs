@@ -34,6 +34,21 @@ public sealed class PgDrillDownMetadataOncePerPassLiveTests
     private const string EmptyPlan =
         "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\" Version=\"1.564\" Build=\"16.0.4215.2\"><BatchSequence><Batch><Statements/></Batch></BatchSequence></ShowPlanXML>";
 
+    private const string BatchModeDop2Xml = """
+        <ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.564" Build="16.0.4215.2"><BatchSequence><Batch><Statements>
+        <StmtSimple StatementText="SELECT SUM(a) FROM dbo.t" StatementId="1" StatementCompId="1" StatementType="SELECT" StatementSubTreeCost="5" StatementOptmLevel="FULL">
+          <QueryPlan CachedPlanSize="16" CompileTime="1" CompileCPU="1" CompileMemory="104" DegreeOfParallelism="2">
+            <RelOp NodeId="0" PhysicalOp="Hash Match" LogicalOp="Aggregate" EstimateRows="1" EstimateIO="0" EstimateCPU="0" AvgRowSize="9" EstimatedTotalSubtreeCost="5" TableCardinality="0" Parallel="1" EstimateRebinds="0" EstimateRewinds="0" EstimatedExecutionMode="Batch">
+              <OutputList/>
+              <RelOp NodeId="1" PhysicalOp="Columnstore Index Scan" LogicalOp="Columnstore Index Scan" EstimateRows="1000" EstimateIO="5" EstimateCPU="0.1" AvgRowSize="9" EstimatedTotalSubtreeCost="5" TableCardinality="1000" Parallel="1" EstimateRebinds="0" EstimateRewinds="0" EstimatedExecutionMode="Batch">
+                <OutputList/>
+              </RelOp>
+            </RelOp>
+          </QueryPlan>
+        </StmtSimple>
+        </Statements></Batch></BatchSequence></ShowPlanXML>
+        """;
+
     private static async Task<ScratchPostgres> SeedAsync(CancellationToken ct)
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -61,6 +76,20 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 0, 100, 500000)", connection);
             stats.Parameters.AddWithValue("0xH" + i);
             stats.Parameters.AddWithValue("0xPH" + i);
             await stats.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var planRow = new NpgsqlCommand(@"
+INSERT INTO query_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_xml, delta_worker_time, delta_spills)
+VALUES ($1, $2, $3, $4, $5, '0xDOP2', $6, 900000, 4)", connection))
+        {
+            planRow.Parameters.AddWithValue(CollectionIdGenerator.Next());
+            planRow.Parameters.AddWithValue(now.AddMinutes(-10));
+            planRow.Parameters.AddWithValue(TestServerId);
+            planRow.Parameters.AddWithValue(ServerName);
+            planRow.Parameters.AddWithValue(DbA);
+            planRow.Parameters.AddWithValue(BatchModeDop2Xml);
+            await planRow.ExecuteNonQueryAsync(ct);
         }
 
         await using (var props = new NpgsqlCommand(@"
@@ -168,6 +197,37 @@ VALUES ($1, $2, $3, $4, 'Standard Edition (64-bit)')", connection))
 
         /* The first read failed and was dropped, the second succeeded and the third finding used it. */
         Assert.Equal([DbA, DbA], reads);
+    }
+
+    [Fact]
+    public async Task AnOnDemandPassAtWidth4_AnswersWhatTheSerialPassAnswers()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SeedAsync(ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var collector = new PgDrillDownCollector(postgres, new Fetcher());
+
+        async Task<List<string>> PassAsync(int width)
+        {
+            var context = Context();
+            context.FamilyParallelism = width;
+            var findings = Enumerable.Range(0, 6).Select(BadActor)
+                .Concat(["PLAN_WARNING", "CPU_SPIKE", "QUERY_SPILLS", "DB_CONFIG"].Select(key => new AnalysisFinding
+                {
+                    RootFactKey = key, StoryPath = key, PathKeys = [key], Severity = 1.0,
+                }))
+                .ToList();
+            await collector.EnrichFindingsAsync(findings, context);
+            Assert.Empty(context.DrillDownsLeftOutForTime);
+            return findings.Select(f => f.RootFactKey + "=" + System.Text.Json.JsonSerializer.Serialize(f.DrillDown)).ToList();
+        }
+
+        var serial = await PassAsync(1);
+        var beside = await PassAsync(4);
+
+        /* The seeded plan reaches the answer, so the comparison is not of empty drill-downs. */
+        Assert.Contains(serial, line => line.StartsWith("PLAN_WARNING=", StringComparison.Ordinal) && line.Contains("plan_warnings", StringComparison.Ordinal));
+        Assert.Equal(serial, beside);
     }
 
     private sealed class Fetcher : IPlanFetcher

@@ -70,6 +70,16 @@ FROM generate_series(1, 100000) AS g", connection);
             return new AnalysisContext { ServerId = TestServerId, ServerName = ServerName, TimeRangeStart = end.AddHours(-4), TimeRangeEnd = end, ServerUtcOffset = TimeSpan.Zero };
         }
 
+        foreach (var width in new[] { 1, 4, 1, 4, 1, 4 })
+        {
+            var ctx = Ctx();
+            ctx.FamilyParallelism = width;
+            var all = kinds.Select(Make).ToList();
+            var sw = Stopwatch.StartNew();
+            await collector.EnrichFindingsAsync(all, ctx);
+            Console.WriteLine($"KEEP: whole pass width {width} {kinds.Length} findings total={sw.ElapsedMilliseconds}ms");
+        }
+
         for (var round = 1; round <= 3; round++)
         {
             var ctx = Ctx();
