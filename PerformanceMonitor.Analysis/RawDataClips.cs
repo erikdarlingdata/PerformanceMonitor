@@ -50,7 +50,7 @@ public static class RawDataClips
     public static IReadOnlyList<RawDataClip> For(AnalysisContext context)
     {
         var windowHours = context.PeriodDurationMs / 3_600_000.0;
-        if (windowHours <= 0 || context.RawFirstRows.Count == 0) return [];
+        if (windowHours <= 0 || context.RawFirstRows.IsEmpty) return [];
 
         var clips = new List<RawDataClip>();
         foreach (var (table, families) in Tables)
