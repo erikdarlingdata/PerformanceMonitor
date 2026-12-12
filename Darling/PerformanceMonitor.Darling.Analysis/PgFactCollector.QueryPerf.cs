@@ -255,7 +255,7 @@ AND   collection_time <= $3";
                     : await UsableHostHourlyMidAsync(connection, transaction, context);
 
                 /* #11406: the stamp is read here, on this snapshot, for the span this read takes from raw. */
-                await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.QueryStatsTable, QueryStatsFirstRowSql, null);
+                await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.QueryStatsTable, QueryStatsFirstRowSql, statsMid?.MidStart);
 
                 using var cmd = new NpgsqlCommand(statsMid is null ? QueryStatsSql : QueryStatsHostHourlySql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
                 cmd.Parameters.AddWithValue(context.ServerId);
