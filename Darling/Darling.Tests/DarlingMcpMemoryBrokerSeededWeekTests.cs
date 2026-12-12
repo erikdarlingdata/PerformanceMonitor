@@ -136,7 +136,8 @@ FROM generate_series(1, $4::int) AS g(i)",
 
             /* The store read: only the 50 newest plain SHRINK events, the oldest one and the two odd events come back as XML. */
             var (counted, xmls) = await DarlingSystemHealthReader.ReadBrokerEventsForCountingAsync(postgres, ServerId, DateTime.UtcNow.AddHours(-168), DateTime.UtcNow.AddMinutes(1), 50, ct);
-            Assert.Equal(events / 5 - 1 - 1 + 0, counted.Single(c => c.Notification == "SHRINK").Events + 0 - 0 - 0 + 0 - 0 - 0 + 0 - (events / 5 - 2 - (events / 5 - 2)) + 0 - 0);
+            /* Every fifth event is a SHRINK, except the one whose value holds a comment, which only a parse reads. */
+            Assert.Equal(events / 5 - 1, counted.Single(c => c.Notification == "SHRINK").Events);
             Assert.True(xmls.Count <= 50 + 1 + 2, $"{xmls.Count} XML payloads left the store");
             Assert.Equal(2, xmls.Count(x => !x.IsPlainShrink));
 
