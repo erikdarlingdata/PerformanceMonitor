@@ -385,6 +385,88 @@ FROM ({source}) s";
             Keep(string.Create(CultureInfo.InvariantCulture, $"  {op.Name} | {op.Rows} rows | {op.Seconds:F3} s"));
     }
 
+    /// <summary>#11245: ways to rank the newest snapshot per interval over the regressions source, alternating, on the seeded store.</summary>
+    [Fact]
+    public async Task ArchivedQueryStore_DedupeVariants()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
+        var token = TestContext.Current.CancellationToken;
+        var report = new StringBuilder();
+        var freshConfig = Path.Combine(Path.GetTempPath(), "LiteTestsCfg_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(freshConfig);
+        var serverManager = new ServerManager(freshConfig);
+        var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = ServerName, IsEnabled = true };
+        serverManager.AddServer(server);
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+        await SeedArchiveAsync(serverId, EnvInt("PM_QS_DAYS", 10), EnvInt("PM_QS_ROWS", 3000), report);
+        await QueryStoreDerivedFiles.ReconcileAsync(_duckDb!.ArchivePath, logger: null, token);
+        var end = DateTime.UtcNow;
+        var start = end.AddHours(-168);
+        var baselineStart = start.AddDays(-LocalDataService.BaselineLookbackDays);
+        var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "collection_time", baselineStart, token);
+
+        const string keys = "database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role";
+        const string cols = "collection_id, collection_time, database_name, query_id, plan_id, execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time, runtime_stats_interval_id, first_execution_time, replica_role";
+        const string where = "WHERE server_id = $1 AND collection_time >= $4 AND collection_time <= $3";
+        var src = $"(SELECT {cols} FROM /*QSS*/v_query_store_stats {where})";
+        var variants = new (string Name, string Sql)[]
+        {
+            ("window", $"SELECT count(*), sum(execution_count), sum(collection_id) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {keys} ORDER BY collection_time DESC, execution_count DESC) AS rn FROM {src}) WHERE rn = 1"),
+            ("key count only", $"SELECT count(*) FROM (SELECT {keys} FROM {src} GROUP BY {keys})"),
+            ("dup keys only", $"SELECT count(*) FROM (SELECT {keys} FROM {src} GROUP BY {keys} HAVING count(*) > 1)"),
+            ("dup keys then window on dups", $@"WITH s AS MATERIALIZED (SELECT * FROM {src}),
+d AS (SELECT {keys} FROM s GROUP BY {keys} HAVING count(*) > 1)
+SELECT count(*), sum(execution_count), sum(collection_id) FROM
+(
+    SELECT s.* FROM s ANTI JOIN d ON s.database_name IS NOT DISTINCT FROM d.database_name AND s.query_id IS NOT DISTINCT FROM d.query_id AND s.plan_id IS NOT DISTINCT FROM d.plan_id
+        AND s.runtime_stats_interval_id IS NOT DISTINCT FROM d.runtime_stats_interval_id AND s.first_execution_time IS NOT DISTINCT FROM d.first_execution_time
+        AND s.execution_type_desc IS NOT DISTINCT FROM d.execution_type_desc AND s.replica_role IS NOT DISTINCT FROM d.replica_role
+    UNION ALL
+    SELECT {cols} FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {keys} ORDER BY collection_time DESC, execution_count DESC) AS rn FROM
+        (SELECT s.* FROM s SEMI JOIN d ON s.database_name IS NOT DISTINCT FROM d.database_name AND s.query_id IS NOT DISTINCT FROM d.query_id AND s.plan_id IS NOT DISTINCT FROM d.plan_id
+            AND s.runtime_stats_interval_id IS NOT DISTINCT FROM d.runtime_stats_interval_id AND s.first_execution_time IS NOT DISTINCT FROM d.first_execution_time
+            AND s.execution_type_desc IS NOT DISTINCT FROM d.execution_type_desc AND s.replica_role IS NOT DISTINCT FROM d.replica_role)) WHERE rn = 1
+)"),
+        };
+
+        var times = variants.ToDictionary(v => v.Name, _ => new List<long>());
+        var answers = variants.ToDictionary(v => v.Name, _ => "");
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(token);
+        for (var round = 0; round < 4; round++)
+        {
+            foreach (var (name, sql) in variants)
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = sql;
+                cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+                cmd.Parameters.Add(new DuckDBParameter { Value = start });
+                cmd.Parameters.Add(new DuckDBParameter { Value = end });
+                cmd.Parameters.Add(new DuckDBParameter { Value = baselineStart });
+                await QueryStoreReducedSource.RunAsync(
+                    connection, _duckDb, plan, serverId, [new QueryStoreReducedSource.Window(baselineStart, end)],
+                    async source =>
+                    {
+                        cmd.CommandText = source.Apply(cmd, cmd.CommandText);
+                        times[name].Add(await TimeAsync(async () =>
+                        {
+                            using var reader = await cmd.ExecuteReaderAsync(token);
+                            var parts = new List<string>();
+                            while (await reader.ReadAsync(token))
+                                for (var i = 0; i < reader.FieldCount; i++) parts.Add(Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture) ?? "");
+                            answers[name] = string.Join("|", parts);
+                        }));
+                        return 0;
+                    }, token, QueryStoreReducedSource.Kind.Regressions);
+            }
+        }
+
+        foreach (var (name, _) in variants)
+            Keep($"{name}: {Spread(times[name])}; runs {string.Join(",", times[name])}; answer {answers[name]}");
+        Assert.Equal(answers["window"], answers["dup keys then window on dups"]);
+    }
+
     private static string Median(IReadOnlyList<long> ms) => ms.OrderBy(m => m).ElementAt(ms.Count / 2).ToString(CultureInfo.InvariantCulture);
 
     /// <summary>"median ms (min-max, n runs)" of a list of timings.</summary>
