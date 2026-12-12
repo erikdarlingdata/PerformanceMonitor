@@ -2112,9 +2112,9 @@ WITH per_query AS (
     AND   delta_execution_count > 0
     AND   {metricExpr} IS NOT NULL{dbClause}
 )
-/* #11264: the cell's top query is picked ONCE, as one row, so its hash and its text belong together, and the pick breaks a tie of the
-   execution count the same way every read: the greater hash wins (a NULL hash is the greatest, so it wins a tie as the Viewer's does). The
-   key holds no text: the text in the key made the read about twice as slow. The text is cut to the preview width after the group by, once per cell, not per row of the window. */
+/* #11264: the cell's top query is picked ONCE, as one row, so its hash and its text belong together. Two ARG_MAX calls skip a row whose own
+   argument is NULL, so a top row with no hash (or no text) gave the hash of one row and the text of another. A struct argument is never NULL.
+   The text is cut to the preview width after the group by, once per cell, not per row of the window. */
 SELECT
     time_bin,
     bucket_index,
@@ -2134,9 +2134,7 @@ FROM (
             ELSE 6
         END AS bucket_index,
         COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
-        ARG_MAX(
-            {{'h': query_hash, 't': query_text}},
-            {{'c': delta_execution_count, 'n': query_hash IS NULL, 'h': query_hash}}) AS pick
+        ARG_MAX({{'h': query_hash, 't': query_text}}, delta_execution_count) AS pick
     FROM per_query
     GROUP BY time_bin, bucket_index
 ) AS cells

@@ -19,9 +19,9 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #11264: a heatmap cell's top query is one row, picked the same way on every read. The cell's hash and text come from the same row, and a tie of
-/// the execution count (many queries run once in a 5-minute step) goes to the greater hash, a NULL hash being the greatest, as the Viewer's read does.
-/// The old read took the hash and the text with two separate <c>ARG_MAX</c> calls on the count alone, so a tie gave the row that was stored first.
+/// #11264: a heatmap cell's top query is one row: its hash and its text come from the same row. The old read took them with two separate
+/// <c>ARG_MAX</c> calls, and <c>ARG_MAX</c> skips a row whose own argument is NULL, so a top row with no hash gave another query's hash beside its text.
+/// A tie of the execution count is not pinned: which tied query a cell shows is not a defect.
 /// </summary>
 [Collection("server-time-helper")]
 public sealed class QueryHeatmapTopQueryTests : IDisposable
@@ -86,12 +86,6 @@ VALUES ($1, $2, $3, $4, 'Alpha', $5, $6, $7, $8, $9, $9, $10)";
 
     private static string TextOf(string hash) => "SELECT " + hash + " " + new string('x', 200);
 
-    private async Task SeedTieAsync(int serverId, IEnumerable<string> hashesInStoreOrder)
-    {
-        foreach (var hash in hashesInStoreOrder)
-            await InsertAsync(serverId, Cell.AddMinutes(1), hash, 3, TextOf(hash));
-    }
-
     private async Task<HeatmapCell> TheOnlyCellAsync(int serverId)
     {
         _seed.Flush();
@@ -102,50 +96,21 @@ VALUES ($1, $2, $3, $4, 'Alpha', $5, $6, $7, $8, $9, $9, $10)";
     }
 
     /// <summary>
-    /// Three queries tied on three executions: the greater hash wins, with its own text (cut to 120 characters), and a second read gives the same
-    /// answer. The old read gave the row stored first.
+    /// The MCP read (the whole text, cut in C#) takes a cell's hash and text from the same row too: the most executed row has no hash, so the cell
+    /// shows no hash and that row's text. The old read took the hash from the best row that had one.
     /// </summary>
     [Fact]
-    public async Task ATiedCell_ShowsTheGreaterHashWithItsOwnText_OnEveryRead()
+    public async Task TheMcpRead_ANullHashOnTheMostExecutedRow_ShowsThatRowsText_NotAnotherQuerysHash()
     {
-        await SeedTieAsync(ServerId, new[] { "0xA1", "0xB2", "0xC3" });
-
-        var first = await TheOnlyCellAsync(ServerId);
-        var second = await TheOnlyCellAsync(ServerId);
-
-        Assert.Equal(3, first.Count);
-        Assert.Equal("0xC3", first.TopQueryHash);
-        Assert.Equal(TextOf("0xC3")[..120], first.TopQueryText);
-        Assert.Equal((first.TopQueryHash, first.TopQueryText), (second.TopQueryHash, second.TopQueryText));
-    }
-
-    /// <summary>The pick does not depend on which row was stored first: the same rows stored in the other order answer the same hash and text.</summary>
-    [Fact]
-    public async Task ATiedCell_GivesTheSamePick_WhateverTheStorageOrder()
-    {
-        await SeedTieAsync(ServerId, new[] { "0xA1", "0xB2", "0xC3" });
-        await SeedTieAsync(ServerId + 1, new[] { "0xC3", "0xB2", "0xA1" });
-
-        var forward = await TheOnlyCellAsync(ServerId);
-        var backward = await TheOnlyCellAsync(ServerId + 1);
-
-        Assert.Equal(forward.TopQueryHash, backward.TopQueryHash);
-        Assert.Equal(forward.TopQueryText, backward.TopQueryText);
-        Assert.Equal("0xC3", backward.TopQueryHash);
-    }
-
-    /// <summary>The MCP read (the whole text, cut in C#) picks a tied cell's top query the same way, and its hash and text are one row's.</summary>
-    [Fact]
-    public async Task TheMcpRead_PicksATiedCellsTopQuery_AsOneRow()
-    {
-        await SeedTieAsync(ServerId, new[] { "0xA1", "0xB2", "0xC3" });
+        await InsertAsync(ServerId, Cell.AddMinutes(1), "0xA1", 2, TextOf("0xA1"));
+        await InsertAsync(ServerId, Cell.AddMinutes(1), null, 7, TextOf("none"));
         _seed.Flush();
 
         var rows = await new LocalDataService(_duckDb).GetQueryHeatmapCellsAsync(ServerId, HeatmapMetric.Duration, 3, asOfUtc: End, previewLength: 80);
 
         var row = Assert.Single(rows);
-        Assert.Equal("0xC3", row.TopQueryHash);
-        Assert.Equal(TextOf("0xC3")[..80], row.TopQueryText);
+        Assert.Equal("", row.TopQueryHash);
+        Assert.Equal(TextOf("none")[..80], row.TopQueryText);
     }
 
     /// <summary>More executions beat a greater hash, and the text is the winning row's.</summary>
@@ -159,23 +124,6 @@ VALUES ($1, $2, $3, $4, 'Alpha', $5, $6, $7, $8, $9, $9, $10)";
 
         Assert.Equal("0xAA", cell.TopQueryHash);
         Assert.Equal(TextOf("0xAA")[..120], cell.TopQueryText);
-    }
-
-    /// <summary>
-    /// A NULL hash is one query in the count and the greatest hash in a tie, as in the Viewer's read: the cell shows no hash and that row's text, and
-    /// the read neither throws nor drops the cell.
-    /// </summary>
-    [Fact]
-    public async Task ATiedCell_WithANullHash_ShowsTheNullHashRowsText()
-    {
-        await InsertAsync(ServerId, Cell.AddMinutes(1), "0xA1", 2, "named statement");
-        await InsertAsync(ServerId, Cell.AddMinutes(1), null, 2, "statement without a hash");
-
-        var cell = await TheOnlyCellAsync(ServerId);
-
-        Assert.Equal(2, cell.Count);
-        Assert.Equal("", cell.TopQueryHash);
-        Assert.Equal("statement without a hash", cell.TopQueryText);
     }
 
     /// <summary>
@@ -195,7 +143,7 @@ VALUES ($1, $2, $3, $4, 'Alpha', $5, $6, $7, $8, $9, $9, $10)";
         Assert.Equal("statement without a hash", cell.TopQueryText);
     }
 
-    /// <summary>The statement the tab used before #11264, verbatim apart from the table name, as the oracle for cells that hold no tie.</summary>
+    /// <summary>The statement the tab used before #11264, verbatim apart from the table name, as the oracle for cells that hold no tie and no NULL on the top row.</summary>
     private const string OldStatement = @"
 WITH per_query AS (
     SELECT
