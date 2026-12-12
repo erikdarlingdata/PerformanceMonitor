@@ -69,11 +69,13 @@ public partial class DuckDbFactCollector
     /// <summary>
     /// The most partial rows one store keeps, over every server and every day and hour bucket. A <see cref="BucketPartial"/> is a struct
     /// of about 192 bytes (four string references of 8 bytes, three longs of 8, and eight nullable 8-byte values of 16 each, with
-    /// padding), stored inline in its list's array, and a list that grew by doubling holds about a third more slots than rows, so a row
-    /// costs about 256 bytes (the strings are pooled and shared). 64 MiB / 256 bytes = 262,144 rows. A day past the cap goes by least
-    /// recent use across the store's servers, and a day whose rows alone pass it is not kept.
+    /// padding), stored inline in its list's array, and a list that grew by doubling holds more slots than rows; a kept scan of
+    /// 1.3 million rows measures about 200 bytes a row of managed memory (the strings are pooled and shared). A server's scan of 16 days
+    /// keeps one row a query plan and day for each day built as a day, and one row a query plan and hour for each day kept per hour (the
+    /// start days and the lookahead day), about 1.3 million rows for a busy server, so the cap is 2 Mi rows. A day past the cap goes by
+    /// least recent use across the store's servers, and a day whose rows alone pass it is not kept.
     /// </summary>
-    internal const int BucketMaxRows = 64 * 1024 * 1024 / 256;
+    internal const int BucketMaxRows = 2 * 1024 * 1024;
 
     /// <summary>A server none of whose buckets a compare or a build has used for this long drops them all.</summary>
     internal static readonly TimeSpan BucketIdleAfter = TimeSpan.FromHours(24);
