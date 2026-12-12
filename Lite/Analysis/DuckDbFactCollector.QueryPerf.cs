@@ -28,6 +28,7 @@ FROM v_query_stats AS v
 WHERE v.server_id = $1
 AND   v.collection_time >= $2
 AND   v.collection_time <= $3
+AND   v.sample_interval_seconds IS DISTINCT FROM 0
 AND   v.delta_spills > 0
 GROUP BY v.database_name, v.query_hash
 ORDER BY spills DESC, v.database_name, v.query_hash
@@ -88,7 +89,8 @@ FROM v_query_stats AS v
 LEFT JOIN current_maxdop AS m ON true
 WHERE v.server_id = $1
 AND   v.collection_time >= $2
-AND   v.collection_time <= $3";
+AND   v.collection_time <= $3
+AND   v.sample_interval_seconds IS DISTINCT FROM 0"; /* #11356: an interval-0 row (first sighting, counter reset, gap) holds zero deltas and the plan's lifetime max_dop, the population Darling's rollup and raw read drop. */
 
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
@@ -752,9 +754,10 @@ SELECT
 FROM v_procedure_stats
 WHERE server_id = $1
 AND   collection_time >= $2
-AND   collection_time <= $3";
+AND   collection_time <= $3
+AND   sample_interval_seconds IS DISTINCT FROM 0";
 
-            /* #11356: the sums take every row, with or without a completed execution. Those rows hold none of the procedures' CPU on the field
+            /* #11356: the sums take every row with an interval, with or without a completed execution (an interval-0 row carries no interval's work, as in Darling). Those rows hold none of the procedures' CPU on the field
                store, and BAD_ACTOR counts them, so the total no longer leaves out CPU its own ranking shows. */
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });

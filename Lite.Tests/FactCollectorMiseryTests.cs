@@ -733,4 +733,70 @@ VALUES (-99998, $1, $2, $3, '0xSTALE0001', 500, 16, 0, 0, 0)";
         Assert.Equal(500.0, Assert.Single(facts, f => f.Key == "QUERY_SPILLS").Value);
         Assert.Equal(1.0, Assert.Single(facts, f => f.Key == "QUERY_HIGH_DOP").Value);
     }
+
+    /// <summary>
+    /// #11356: a row with sample_interval_seconds = 0 (first sighting, counter reset, gap) holds zero deltas and the plan's lifetime max_dop. Darling
+    /// reads neither the rollup nor raw rows of that kind, so Lite's reads leave them out too. The interval-0 row of a hash that also has an
+    /// honest row adds neither a high-DOP query nor its max_dop to BAD_ACTOR, and a hash that has only the interval-0 row is not counted at all.
+    /// </summary>
+    [Fact]
+    public async Task IntervalZeroRows_DoNotRaiseHighDop_OrBadActorMaxDop_OrCountProcedures()
+    {
+        using var seeder = new TestDataSeeder(_duckDb);
+        await seeder.ClearTestDataAsync();
+        await seeder.SeedTestServerAsync();
+
+        using (_duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            var at = TestDataSeeder.TestPeriodEnd.AddMinutes(-30);
+
+            async Task QueryRowAsync(long id, string hash, int maxDop, long executions, long cpuUs, long spills, int interval)
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = @"
+INSERT INTO query_stats
+    (collection_id, collection_time, server_id, server_name, query_hash,
+     delta_spills, max_dop, delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, sample_interval_seconds)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, 1000000, $10)";
+                cmd.Parameters.Add(new DuckDBParameter { Value = id });
+                cmd.Parameters.Add(new DuckDBParameter { Value = at });
+                cmd.Parameters.Add(new DuckDBParameter { Value = TestDataSeeder.TestServerId });
+                cmd.Parameters.Add(new DuckDBParameter { Value = TestDataSeeder.TestServerName });
+                cmd.Parameters.Add(new DuckDBParameter { Value = hash });
+                cmd.Parameters.Add(new DuckDBParameter { Value = spills });
+                cmd.Parameters.Add(new DuckDBParameter { Value = maxDop });
+                cmd.Parameters.Add(new DuckDBParameter { Value = executions });
+                cmd.Parameters.Add(new DuckDBParameter { Value = cpuUs });
+                cmd.Parameters.Add(new DuckDBParameter { Value = interval });
+                await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+            }
+
+            /* One honest row at DOP 4, and an interval-0 row of the same hash at DOP 16 that also carries spills. A second hash exists only as an interval-0 row. */
+            await QueryRowAsync(-99001, "0xINTERVAL0A", 4, 200, 4_000_000_000, 0, 300);
+            await QueryRowAsync(-99002, "0xINTERVAL0A", 16, 0, 0, 500, 0);
+            await QueryRowAsync(-99003, "0xINTERVAL0B", 16, 0, 0, 500, 0);
+
+            async Task ProcedureRowAsync(long id, string name, long executions, int interval)
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = $"INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, object_type, last_execution_time, delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds) VALUES ({id}, $1, $2, $3, 'Db', 'dbo', '{name}', 'SQL_STORED_PROCEDURE', $1, {executions}, 1000, 1000, {interval})";
+                cmd.Parameters.Add(new DuckDBParameter { Value = at });
+                cmd.Parameters.Add(new DuckDBParameter { Value = TestDataSeeder.TestServerId });
+                cmd.Parameters.Add(new DuckDBParameter { Value = TestDataSeeder.TestServerName });
+                await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+            }
+
+            await ProcedureRowAsync(-99011, "usp_Counted", 10, 300);
+            await ProcedureRowAsync(-99012, "usp_FirstSighting", 0, 0);
+        }
+
+        var facts = await new DuckDbFactCollector(_duckDb).CollectFactsAsync(TestDataSeeder.CreateTestContext());
+
+        Assert.DoesNotContain(facts, f => f.Key == "QUERY_HIGH_DOP");
+        Assert.DoesNotContain(facts, f => f.Key == "QUERY_SPILLS");
+        Assert.Equal(4.0, Assert.Single(facts, f => f.Key == "BAD_ACTOR_0xINTERVAL0A").Metadata["max_dop"]);
+        Assert.Equal(1.0, Assert.Single(facts, f => f.Key == "PROCEDURE_STATS").Metadata["distinct_procedures"]);
+    }
 }

@@ -259,6 +259,64 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, P(NpgsqlDbType.Int
     }
 
     /// <summary>
+    /// #11356: a rollup that does not reach back to the window's first hours (its horizon is shorter than the window) is still read for the hours
+    /// it holds. Hours 8 to 10 have no rollup rows, so the span starts at hour 11 and the raw edge reads hours 9 and 10. With hours 11 and 12 gone from raw
+    /// the collector's totals are the full ones only if those hours came from the rollup. A hole after the first complete hour still reads raw alone.
+    /// </summary>
+    [Fact]
+    public async Task Collector_ReadsTheRollupFromTheFirstCompleteHour_AndAHoleAfterItFromRaw()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live host hourly route test.");
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, c, postgres) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = c;
+        await using var _p = postgres;
+        await SeedWindowAsync(c, ServerId, ct);
+        await BuildRollupAsync(c, postgres, ct);
+
+        await ExecAsync(c, "DELETE FROM collect.query_stats_host_hourly WHERE bucket < $1", ct, P(NpgsqlDbType.Timestamp, H11));
+        await ExecAsync(c, "DELETE FROM collect.query_stats_host_hourly_built WHERE bucket < $1", ct, P(NpgsqlDbType.Timestamp, H11));
+
+        await using (var transaction = await c.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct))
+        {
+            var mid = await QueryStatsHostHourly.UsableMidAsync(c, transaction, ServerId, H9, H13, 30, ct);
+            Assert.Equal((H11, H13), mid);
+            Assert.Null(await QueryStatsHostHourly.UsableMidEndAsync(c, transaction, ServerId, H9, H13, 30, ct));
+            await transaction.CommitAsync(ct);
+        }
+
+        var collector = new PgFactCollector(postgres);
+        async Task<List<Fact>> FactsAsync() => await collector.CollectFactsAsync(new AnalysisContext
+        {
+            ServerId = ServerId,
+            ServerName = "route-11356",
+            TimeRangeStart = WindowStart,
+            TimeRangeEnd = WindowEnd,
+            ServerUtcOffset = TimeSpan.Zero,
+        });
+
+        await DeleteRawMiddleAsync(c, H11, H13, ct);
+        var facts = await FactsAsync();
+        var spills = facts.Single(f => f.Key == "QUERY_SPILLS");
+        Assert.Equal(11.0, spills.Value);
+        Assert.Equal(new[] { "dbA/h1", "dbA/h2" }, spills.Ranked.Select(r => r.ObjectName).ToArray());
+        Assert.Equal(226.0, spills.Metadata["total_executions"]);
+        Assert.Equal(200.0, facts.Single(f => f.Key == "BAD_ACTOR_h3").Metadata["execution_count"]);
+
+        /* A late row in hour 12, after the first complete hour: the whole window reads raw, which has lost hours 11 and 12. */
+        await ExecAsync(c, "UPDATE collect.query_stats_hour_ledger SET n = n + 1 WHERE server_id = $1 AND bucket = $2", ct,
+            P(NpgsqlDbType.Integer, ServerId), P(NpgsqlDbType.Timestamp, H12));
+        await using (var transaction = await c.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct))
+        {
+            Assert.Null(await QueryStatsHostHourly.UsableMidAsync(c, transaction, ServerId, H9, H13, 30, ct));
+            await transaction.CommitAsync(ct);
+        }
+
+        Assert.Equal(2.0 + 3.0 + 0.0 + 1.0, (await FactsAsync()).Single(f => f.Key == "QUERY_SPILLS").Value);
+    }
+
+    /// <summary>
     /// A server whose max DOP setting is above the floor reads raw, because the rollup keeps one maximum per hour. Its hour 9 holds a reading of 12
     /// and one of 16 for one query under a setting of 12: the per-row test counts the 12, the hourly maximum of 16 would not.
     /// </summary>
