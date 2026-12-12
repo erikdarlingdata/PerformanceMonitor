@@ -96,19 +96,19 @@ public sealed class PlanRegressionHandoverTests : IClassFixture<SharedDuckDbFixt
         await new DuckDbFactCollector(_duckDb).CollectFactsAsync(pass);
         var factWindow = PlanRegressionHandover.For(pass)!.Window!.Value;
 
-        /* The fact's window is known, its rows are not (a family left out at its deadline, a fault): the read runs, over that window. */
+        /* The fact's window is known, its rows are not (a family left out at its deadline, a fault): the read runs (a statement for each database), over that window. */
         var windowOnly = NewContext();
         PlanRegressionHandover.SetWindow(windowOnly, factWindow);
         var reads = new List<string>();
         var rows = await DrillDownRowsAsync(windowOnly, reads);
-        Assert.Single(reads);
+        Assert.NotEmpty(reads);
         Assert.Contains(rows, r => r.GetProperty("query_id").GetInt64() == SliverQueryId);
 
         /* Not even the window: the read the drill-down always made, over the context's own window, which cannot see the sliver's cheap plan. */
         var neither = NewContext();
         var ownReads = new List<string>();
         var own = await DrillDownRowsAsync(neither, ownReads);
-        Assert.Single(ownReads);
+        Assert.NotEmpty(ownReads);
         Assert.DoesNotContain(own, r => r.GetProperty("query_id").GetInt64() == SliverQueryId);
     }
 
