@@ -1013,13 +1013,24 @@ internal static class DarlingStoredPlanReader
         var inlineTextBound = await ReadInlineTextBoundAsync(postgres, cancellationToken);
 
         /* #11220: the gate's decision and the statement share ONE snapshot, as the regression read's table path does, so a batch that goes
-           pending between them cannot leave the table incomplete for a decision that said it was whole. A gate that faults answers raw. */
+           pending between them cannot leave the table incomplete for a decision that said it was whole. The transaction is read-only, as the
+           regression read's is. A gate that faults answers raw, and only because its probes run under a savepoint: a server-side error in a
+           probe (a lock timeout, a statement timeout, a refused grant) aborts the transaction, and the statement would then fail with 25P02
+           and leave every group without a plan. Rolling back to the savepoint keeps the snapshot and lets the statement run with the table off. */
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+        await DarlingQueryStoreRegressionReader.SetReadOnlyAsync(connection, transaction, cancellationToken);
+        const string gateSavepoint = "recent_plans_gate";
+        await transaction.SaveAsync(gateSavepoint, cancellationToken);
         var gate = await QueryStoreIntervalWide.ResolveReadAsync(
             connection, serverId, windowStartUtc, windowEndUtc, windowEndUtc, TimeSpan.Zero,
-            McpCommandDeadlines.ReadSeconds, null, QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken,
+            McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken,
             splitAtLiteralEnd: true);
+        if (gate.DecisionFailed)
+        {
+            await transaction.RollbackAsync(gateSavepoint, CancellationToken.None);
+            ReadScope.Note(ReadFallback.GateFailed);
+        }
 
         await using var command = new NpgsqlCommand(QueryStoreRecentPlansSql, connection) { Transaction = transaction };
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
