@@ -185,40 +185,58 @@ public sealed partial class PgTargetFactCollector : IFactCollector
     /// </summary>
     private async Task RunFamiliesAfterCoverageAsync(AnalysisContext context, List<Fact> facts)
     {
-        await CollectServerMetadataFactsAsync(context, facts);
-        await CollectConfigFactsAsync(context, facts);
-        await ReadStatementsEvictionFactAsync(context, facts);
-        await CollectPostureFactsAsync(context, facts);
-        await CollectDatabaseFactsAsync(context, facts);
-        await CollectWriteFactsAsync(context, facts);
-        await CollectBufferFactsAsync(context, facts);
-        await CollectSessionFactsAsync(context, facts);
-        await CollectVacuumFactsAsync(context, facts);
-        await CollectWaitFactsAsync(context, facts);
-        /* #9966: the queries family here and the io family below are the two an on-demand pass runs under its family
-           deadline (RunUnderTheFamilyDeadlineAsync says why). Every other family always runs. */
-        await RunUnderTheFamilyDeadlineAsync(context, facts, CollectQueryFactsAsync, QueriesFamily);
-        await CollectCpuFactsAsync(context, facts);
-        /* v2 (#3691): the three new families, after every v1 family so a v2 fact composed at collect time can
-           read a v1 context fact already in the list (the Config-first rule, extended). Stubs until lanes 11 /
-           12 / 13 land. */
-        await RunUnderTheFamilyDeadlineAsync(context, facts, CollectIoFactsAsync, IoFamily);
-        await CollectReplicationFactsAsync(context, facts);
-        await CollectBloatFactsAsync(context, facts);
-        /* wave 3 (#3691, between waves): the blocking family, last — its chain fact reads the idle-in-transaction and
-           Lock-wait facts already in the list to attribute a root by name. Stub until lane 17 lands. */
-        await CollectBlockingFactsAsync(context, facts);
-        /* v3 (#3691 plumbing): the plan, kernel and memory families, after every earlier family — the plan facts
-           name bad actors the queries family already emitted, the kernel decomposition reads the wait facts, and the
-           memory composition reads the config family's knob facts by key. Stubs until lanes 27 / 28 / 32 land. */
-        await CollectPlanFactsAsync(context, facts);
-        await CollectKernelFactsAsync(context, facts);
-        await CollectMemoryFactsAsync(context, facts);
-        /* lane 38 (#3691): the object-growth family, last — its trend reads only its own table, and its bloat co-fire
-           (a growing database whose bloat trend also grew) is decided in the scorer and the graph over the bloat family's
-           fact already in the list; declared and filled by the content lane in one PR (P3 declared no stub). */
-        await CollectGrowthFactsAsync(context, facts);
+        /* #11356: every family is named up front, so one a cut pass never reaches is in the timeline as not started. The two heavy
+           families keep the names RunUnderTheFamilyDeadlineAsync is given (the file's, which is not what the method name
+           derives to for the queries family), the rest the name a collection failure of the family carries. */
+        (string Name, Func<AnalysisContext, List<Fact>, Task> Read)[] families =
+        [
+            (Named(CollectServerMetadataFactsAsync), CollectServerMetadataFactsAsync),
+            (Named(CollectConfigFactsAsync), CollectConfigFactsAsync),
+            (Named(ReadStatementsEvictionFactAsync), ReadStatementsEvictionFactAsync),
+            (Named(CollectPostureFactsAsync), CollectPostureFactsAsync),
+            (Named(CollectDatabaseFactsAsync), CollectDatabaseFactsAsync),
+            (Named(CollectWriteFactsAsync), CollectWriteFactsAsync),
+            (Named(CollectBufferFactsAsync), CollectBufferFactsAsync),
+            (Named(CollectSessionFactsAsync), CollectSessionFactsAsync),
+            (Named(CollectVacuumFactsAsync), CollectVacuumFactsAsync),
+            (Named(CollectWaitFactsAsync), CollectWaitFactsAsync),
+            /* #9966: the queries family here and the io family below are the two an on-demand pass runs under its family
+               deadline (RunUnderTheFamilyDeadlineAsync says why). Every other family always runs. */
+            (QueriesFamily, CollectQueryFactsAsync),
+            (Named(CollectCpuFactsAsync), CollectCpuFactsAsync),
+            /* v2 (#3691): the three new families, after every v1 family so a v2 fact composed at collect time can
+               read a v1 context fact already in the list (the Config-first rule, extended). Stubs until lanes 11 /
+               12 / 13 land. */
+            (IoFamily, CollectIoFactsAsync),
+            (Named(CollectReplicationFactsAsync), CollectReplicationFactsAsync),
+            (Named(CollectBloatFactsAsync), CollectBloatFactsAsync),
+            /* wave 3 (#3691, between waves): the blocking family, last — its chain fact reads the idle-in-transaction and
+               Lock-wait facts already in the list to attribute a root by name. Stub until lane 17 lands. */
+            (Named(CollectBlockingFactsAsync), CollectBlockingFactsAsync),
+            /* v3 (#3691 plumbing): the plan, kernel and memory families, after every earlier family — the plan facts
+               name bad actors the queries family already emitted, the kernel decomposition reads the wait facts, and the
+               memory composition reads the config family's knob facts by key. Stubs until lanes 27 / 28 / 32 land. */
+            (Named(CollectPlanFactsAsync), CollectPlanFactsAsync),
+            (Named(CollectKernelFactsAsync), CollectKernelFactsAsync),
+            (Named(CollectMemoryFactsAsync), CollectMemoryFactsAsync),
+            /* lane 38 (#3691): the object-growth family, last — its trend reads only its own table, and its bloat co-fire
+               (a growing database whose bloat trend also grew) is decided in the scorer and the graph over the bloat family's
+               fact already in the list; declared and filled by the content lane in one PR (P3 declared no stub). */
+            (Named(CollectGrowthFactsAsync), CollectGrowthFactsAsync)
+        ];
+
+        context.ReadTimeline?.Register(ReadTimeline.FamilyStage, families.Select(f => f.Name));
+
+        foreach (var (name, read) in families)
+        {
+            if (name == QueriesFamily || name == IoFamily)
+                await RunUnderTheFamilyDeadlineAsync(context, facts, read, name);
+            else
+                await StageDeadline.RunRecordedAsync(context, ReadTimeline.FamilyStage, name, () => read(context, facts));
+        }
     }
+
+    private static string Named(Func<AnalysisContext, List<Fact>, Task> family) => CollectionFailure.FamilyOf(family.Method.Name);
 
     /// <summary>
     /// Runs one heavy family of an on-demand pass under its time budget (#9966). The heavy families are the two whose

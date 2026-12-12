@@ -196,6 +196,10 @@ public class PgAnomalyDetector : IAnomalyDetector
             DetectObjectStatsAnomalies
         ];
 
+        /* No baseline yet: no detector runs and none is left out, so there is nothing to record (#11356). */
+        if (hasBaseline is false)
+            return anomalies;
+
         /* #11356: every detector is named up front, so one that never starts is in the record as not started. */
         context.ReadTimeline?.Register(ReadTimeline.DetectorStage, detectors.Select(DetectorName));
 
@@ -205,9 +209,6 @@ public class PgAnomalyDetector : IAnomalyDetector
                 context.DetectorsLeftOutForTime.Add(DetectorName(detector));
             return anomalies;
         }
-
-        if (hasBaseline is false)
-            return anomalies;
 
         await RunDetectorsAsync(context, anomalies, detectors);
         return anomalies;

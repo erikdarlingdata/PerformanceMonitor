@@ -48,6 +48,22 @@ public sealed class AnalyzeServerReadTimelineTests
         await Task.Delay(Timeout.Infinite, context.CancellationToken);
     }
 
+    private readonly TaskCompletionSource _faultThrown = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /* Takes its slot, waits until the sibling has its own, then faults. */
+    private async Task CollectFaultingDeltaFactsAsync(AnalysisContext context, List<Fact> facts)
+    {
+        await _heldBStarted.Task;
+        _faultThrown.TrySetResult();
+        throw new InvalidOperationException("planted family fault");
+    }
+
+    private async Task CollectRunsUntilFaultEpsilonFactsAsync(AnalysisContext context, List<Fact> facts)
+    {
+        _heldBStarted.TrySetResult();
+        await _faultThrown.Task;
+    }
+
     private Task CollectQueuedGammaFactsAsync(AnalysisContext context, List<Fact> facts)
     {
         Interlocked.Increment(ref _queuedCalls);
@@ -143,6 +159,52 @@ public sealed class AnalyzeServerReadTimelineTests
         Assert.Contains($"{Name(nameof(CollectHeldAlphaFactsAsync))} started at", line, StringComparison.Ordinal);
         Assert.Contains("stopped at the deadline", line, StringComparison.Ordinal);
         Assert.Contains($"{Name(nameof(CollectQueuedGammaFactsAsync))} not started", line, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AFamilyFaultAtWidthTwo_HoldingBackAQueuedFamily_LogsNoLine_WhenNoDeadlineFired()
+    {
+        await using var postgres = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=nobody;Database=nothing");
+        var logger = new CapturingTestLogger();
+        var service = new DarlingAnalysisService(postgres, logger: logger);
+        using var deadline = new CancellationTokenSource();
+        var timeline = new ReadTimeline(AnalysisPassClock.Start().StartTimestamp);
+        var context = new AnalysisContext
+        {
+            ServerName = "test", FamilyParallelism = 2, FamilyDeadline = deadline.Token, FamilyBudget = Budget, ReadTimeline = timeline
+        };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => PgFactCollector.RunFamiliesAsync(
+            context, [], [CollectFaultingDeltaFactsAsync, CollectRunsUntilFaultEpsilonFactsAsync, CollectQueuedGammaFactsAsync])
+            .WaitAsync(Limit, TestContext.Current.CancellationToken));
+        service.LogReadTimelineWhenOverBudget(context);
+
+        Assert.Equal(0, _queuedCalls);
+        Assert.False(timeline.Snapshot().Single(t => t.Name == Name(nameof(CollectQueuedGammaFactsAsync))).Started);
+        Assert.Empty(logger.Lines);
+    }
+
+    [Fact]
+    public async Task AnOnDemandPassWithNoBaselineYet_LogsNoLine()
+    {
+        /* The gate read fails against this store and reads as no baseline, the same answer a server with no history gets. */
+        await using var postgres = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=nobody;Database=nothing");
+        var logger = new CapturingTestLogger();
+        var service = new DarlingAnalysisService(postgres, logger: logger);
+        var detector = new PgAnomalyDetector(postgres, new PgBaselineProvider(postgres));
+        using var deadline = new CancellationTokenSource();
+        var timeline = new ReadTimeline(AnalysisPassClock.Start().StartTimestamp);
+        var context = new AnalysisContext
+        {
+            ServerName = "test", DetectorDeadline = deadline.Token, DetectorBudget = Budget, ReadTimeline = timeline
+        };
+
+        var anomalies = await detector.DetectAnomaliesAsync(context).WaitAsync(Limit, TestContext.Current.CancellationToken);
+        service.LogReadTimelineWhenOverBudget(context);
+
+        Assert.Empty(anomalies);
+        Assert.Empty(context.DetectorsLeftOutForTime);
+        Assert.Empty(logger.Lines);
     }
 
     /// <summary>Three planted detectors, named the way the real ones are.</summary>

@@ -1099,7 +1099,8 @@ public sealed class DarlingAnalysisService
     internal void LogReadTimelineWhenOverBudget(AnalysisContext context)
     {
         if (context.ReadTimeline?.DescribeOverBudget(
-                context.FamilyBudget, context.DetectorBudget, Math.Clamp(context.FamilyParallelism, 1, PgFactCollector.MaxFamilyParallelism)) is not { } overBudget)
+                context.FamilyBudget, context.DetectorBudget, Math.Clamp(context.FamilyParallelism, 1, PgFactCollector.MaxFamilyParallelism),
+                context.FamilyDeadline.IsCancellationRequested, context.DetectorDeadline.IsCancellationRequested) is not { } overBudget)
             return;
 
         _logger?.LogInformation(

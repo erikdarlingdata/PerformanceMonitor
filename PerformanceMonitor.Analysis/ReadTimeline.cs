@@ -93,15 +93,18 @@ public sealed class ReadTimeline
     }
 
     /// <summary>
-    /// The one line a call logs when a stage ran past its budget, or null when neither did. A stage ran past its budget when a
-    /// read in it never started, the deadline stopped one, or a read ended after the budget. It names every family and every
-    /// detector, in the order they were listed, with its start offset and elapsed time in whole milliseconds.
+    /// The one line a call logs when a stage ran past its budget, or null when neither did. A stage ran past its budget when its
+    /// deadline fired and a read in it never started, the deadline stopped one, or a read ended after the budget. A read that
+    /// never started while the stage's deadline had not fired was held back by something else (a fault in another read, a caller
+    /// that cancelled), which is not the budget. It names every family and every detector, in the order they were listed, with
+    /// its start offset and elapsed time in whole milliseconds.
     /// </summary>
-    public string? DescribeOverBudget(TimeSpan? familyBudget, TimeSpan? detectorBudget, int familyWidth)
+    public string? DescribeOverBudget(
+        TimeSpan? familyBudget, TimeSpan? detectorBudget, int familyWidth, bool familyDeadlineFired, bool detectorDeadlineFired)
     {
         var timings = Snapshot();
-        var familiesOver = RanPast(timings, FamilyStage, familyBudget);
-        var detectorsOver = RanPast(timings, DetectorStage, detectorBudget);
+        var familiesOver = RanPast(timings, FamilyStage, familyBudget, familyDeadlineFired);
+        var detectorsOver = RanPast(timings, DetectorStage, detectorBudget, detectorDeadlineFired);
         if (!familiesOver && !detectorsOver)
             return null;
 
@@ -117,13 +120,13 @@ public sealed class ReadTimeline
 
     private static long Ms(TimeSpan? budget) => budget is { } b ? (long)b.TotalMilliseconds : 0;
 
-    private static bool RanPast(IReadOnlyList<ReadTiming> timings, string stage, TimeSpan? budget)
+    private static bool RanPast(IReadOnlyList<ReadTiming> timings, string stage, TimeSpan? budget, bool deadlineFired)
     {
         if (budget is not { } limit)
             return false;
         var limitMs = (long)limit.TotalMilliseconds;
         return timings.Any(t => t.Stage == stage
-            && (!t.Started || t.StoppedAtDeadline || t.StartOffsetMs!.Value + (t.ElapsedMs ?? 0) > limitMs));
+            && ((!t.Started && deadlineFired) || t.StoppedAtDeadline || t.StartOffsetMs!.Value + (t.ElapsedMs ?? 0) > limitMs));
     }
 
     private static string Join(IReadOnlyList<ReadTiming> timings, string stage) =>
