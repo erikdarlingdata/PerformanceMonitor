@@ -313,7 +313,7 @@ g checkout -q "$main_br"
 g checkout -q -b stop-subset-lite origin/dev
 printf 'namespace Lite.Tests;\npublic class LiteSubsetTests\n{\n    [Fact]\n    public void Runs() { }\n}\npublic class LiteGhostTests\n{\n    [Fact]\n    public void Runs() { }\n}\n' > "$repo/Lite.Tests/LiteSubsetTests.cs"
 g add -A && g commit -qm subset-lite
-sel_big_nolite="{\"full\": false, \"selected\": {\"darling\": [$(printf '"%s",' $names | sed 's/,$//')], \"lite\": []}}"
+sel_big_nolite="{\"full\": false, \"guard_stage_separate\": true, \"selected\": {\"darling\": [$(printf '"%s",' $names | sed 's/,$//')], \"lite\": []}}"
 list_sub_l='["Lite.Tests.BetaTests", "Lite.Tests.LiteSubsetTests"]'
 run_gate sublite "$sel_big_nolite" "$list_big" "$list_sub_l" --skip-build
 check sublite "exit 3: a green subset still ends in GATE STOP" $([ $rc -eq 3 ] && last | grep -qF "GATE STOP: selection is the whole suite (darling 401, lite 0)"; echo $?)

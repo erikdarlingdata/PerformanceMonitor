@@ -139,6 +139,41 @@ with tempfile.TemporaryDirectory() as root:
     _c, nomap, _n = cs.stop_subset(root, "origin/dev", None, 10)
     check("without a map only the test file's and the symbol's classes", [c for _s, c, _w in nomap], ["EditedTests", "NamesOnlyTests"])
 
+# --- a class name both test projects hold (#11395) -----------------------------------------------------------------------------
+# Darling's copy of SharedOwnTests is the changed test file, and Lite's copy of SharedLiteCoverTests covers a changed product file
+# (a Lite-only fact in the map). Each goes to the suite whose project holds the reason, and a class never goes to both suites
+# because the names match.
+with tempfile.TemporaryDirectory() as root:
+    def git2(*args):
+        return subprocess.run(["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                              capture_output=True, text=True, check=True).stdout
+
+    git2("init", "-q")
+    write(root, f"{STORAGE}/Retention.cs", "namespace S; public static class Retention { }\n")
+    for suite_ns, folder in (("Darling.Tests", "Darling/Darling.Tests"), ("Lite.Tests", "Lite.Tests")):
+        for cls in ("SharedOwnTests", "SharedLiteCoverTests"):
+            write(root, f"{folder}/{cls}.cs", test_class(cls, ns=suite_ns))
+    git2("add", "-A")
+    git2("commit", "-qm", "base")
+    git2("update-ref", "refs/remotes/origin/dev", "HEAD")
+    write(root, f"{STORAGE}/Retention.cs", "namespace S;\npublic static class Retention\n{\n    public const int Limit = 1;\n}\n")
+    write(root, "Darling/Darling.Tests/SharedOwnTests.cs", test_class("SharedOwnTests", "var y = 1;"))
+    git2("add", "-A")
+    git2("commit", "-qm", "change")
+    shared_map = {"schema": 1, "sha": git2("rev-parse", "origin/dev").strip(), "built_at": "2026-12-11T00:00:00Z", "tool": "test",
+                  "files": [f"{STORAGE}/Retention.cs"],
+                  "classes": {"darling": {"SharedOwnTests": {"own": [], "files": [], "seconds": 1.0},
+                                          "SharedLiteCoverTests": {"own": [], "files": [], "seconds": 1.0}},
+                              "lite": {"SharedOwnTests": {"own": [], "files": [], "seconds": 1.0},
+                                       "SharedLiteCoverTests": {"own": [], "files": [0], "seconds": 1.0}}},
+                  "text_patterns": {}}
+    shared_path = os.path.join(root, "test-map.json")
+    with open(shared_path, "w", encoding="utf-8") as fh:
+        json.dump(shared_map, fh)
+    _c, shared, _n = cs.stop_subset(root, "origin/dev", shared_path, 10)
+    check("a class name both test projects hold goes to the suite whose project holds the reason", [(s, c, w) for s, c, w in shared],
+          [("darling", "SharedOwnTests", "own file changed"), ("lite", "SharedLiteCoverTests", "covers a changed file")])
+
 # --- name affinity among the covering classes (#11389) -----------------------------------------------------------------------
 # DarlingRollupBackfill.cs: "darling" is generic, so a class that carries only it has no affinity (a class that covers one file
 # used to lead because the word is rare in a small map). A class that carries both distinctive words leads one that carries one.
