@@ -481,7 +481,7 @@ public static class QueryStoreRegressionBaseline
     public static async Task<Plan> ResolveAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime baselineStart, DateTime windowStart,
         int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken, bool clampToRawFloor = false, DateTime? windowEnd = null,
-        ArmSpans? spans = null, bool anchored = false)
+        ArmSpans? spans = null, bool anchored = false, TimeSpan? asOfWholeMargin = null)
     {
         const string savepoint = "qs_regression_built_days";
         List<PlanRegressionDaily.BuiltDay> built;
@@ -588,7 +588,7 @@ public static class QueryStoreRegressionBaseline
         {
             /* #11358: whole days only. A partial (open) day's totals are built from the store as it stands now, and nothing here shows
                that they equal what the store held at the end. */
-            return WithRecentDays(plan, ChooseRecentAsOf(built, costStart, windowStart, windowEndValue));
+            return WithRecentDays(plan, ChooseRecentAsOf(built, costStart, windowStart, windowEndValue, asOfWholeMargin));
         }
 
         var recentDays = ChooseRecent(built, costStart, windowStart, windowEndValue);
@@ -618,11 +618,23 @@ public static class QueryStoreRegressionBaseline
     /// <para><b>The seams.</b> The live ranges and the day lower bounds are <see cref="ChooseRecent"/>'s. A day later than the last one is read
     /// from the table under <c>collection_time &lt;= end</c>, with the late set added, as it was without days.</para>
     /// </summary>
-    internal static DateOnly[] ChooseRecentAsOf(IEnumerable<PlanRegressionDaily.BuiltDay> built, DateTime baselineStart, DateTime windowStart, DateTime windowEnd)
+    internal static DateOnly[] ChooseRecentAsOf(
+        IEnumerable<PlanRegressionDaily.BuiltDay> built, DateTime baselineStart, DateTime windowStart, DateTime windowEnd, TimeSpan? measuredMargin = null)
     {
-        var wholeBy = DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified) - PlanRegressionDaily.AsOfWholeMargin;
+        var wholeBy = DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified) - WholeMarginFor(measuredMargin);
         return ChooseRecent(built.Where(b => b.ThroughOrDayEnd <= wholeBy), baselineStart, windowStart, windowEnd);
     }
+
+    /// <summary>
+    /// #11358: the margin <see cref="ChooseRecentAsOf"/> cuts the whole days by. <paramref name="measuredMargin"/> is the read's own edge margin
+    /// (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync"/>), the very value written into the statement's <c>asof_late</c>
+    /// (its <c>first_execution_time &gt;= end - margin</c>), so a day that closed by <c>end - margin</c> holds no snapshot of any interval the late
+    /// set holds, by the argument above. At a 60 minute interval that is about four hours, where <see cref="PlanRegressionDaily.AsOfWholeMargin"/>
+    /// (27 hours 10 minutes) left yesterday on the live arm for most of the day. It is never more than <see cref="PlanRegressionDaily.AsOfWholeMargin"/>
+    /// (<see cref="QueryStoreIntervalWide.EdgeMarginFor"/> caps there), and a server whose interval length is not trusted gets exactly that.
+    /// </summary>
+    internal static TimeSpan WholeMarginFor(TimeSpan? measuredMargin) =>
+        measuredMargin is TimeSpan measured && measured < PlanRegressionDaily.AsOfWholeMargin ? measured : PlanRegressionDaily.AsOfWholeMargin;
 
     /// <summary>
     /// The cost baseline's start, moved down to <paramref name="baselineDay"/> (the requested start's midnight) when the built

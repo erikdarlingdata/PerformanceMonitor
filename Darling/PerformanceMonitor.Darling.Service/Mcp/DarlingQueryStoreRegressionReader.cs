@@ -411,22 +411,24 @@ internal static class DarlingQueryStoreRegressionReader
             /* #6750: each arm's own exact start, from the table that serves it. */
             var spans = await QueryStoreRegressionBaseline.ResolveSpansAsync(
                 connection, transaction, serverId, baselineStartUtc, wide, McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, cancellationToken);
+            /* #5506 step 2: the first_execution_time floors of the live arms reach PurgeEdgeMargin (26 hours) before their bound,
+               because an interval may span a day. When the server's own intervals are shorter, the floors shrink to what they need
+               (three hours at 60-minute intervals), so the day before the baseline start and the day before the window are not
+               read whole (#5882, the same lookup as get_query_store_top and the aborts read). A server with no trustworthy
+               measurement keeps the 26 hours. The lookup is one extra round trip, 5 to 9 ms warm.
+               #11358: resolved before the plan, because an as-of read takes its whole days by the same margin it writes into asof_late (the
+               plan's start can move down by under a day, which the lookup's two-day lookback absorbs). */
+            var (edgeMargin, longestSpan) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(
+                connection, serverId, spans.RegularStart < spans.FailureStart ? spans.RegularStart : spans.FailureStart, endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
             var plan = await QueryStoreRegressionBaseline.ResolveAsync(
                 connection, transaction, serverId, spans.RegularStart, startUtc, McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, cancellationToken,
-                windowEnd: endUtc, spans: spans, anchored: wide.SplitAtEnd);
+                windowEnd: endUtc, spans: spans, anchored: wide.SplitAtEnd, asOfWholeMargin: edgeMargin);
             /* #6750: the cost start the plan chose (the baseline's first midnight when its built day serves it) is the one every
                Regular bind, the hours held and cost_baseline_start use. */
             spans = QueryStoreRegressionBaseline.WithPlanStart(spans, plan);
             plan = QueryStoreRegressionBaseline.WithArmStarts(plan, spans, wide.ClampedStart, dataStartUtc);
             var wideSql = await WithSelfKeysWhenReadyAsync(connection, transaction, TableSqlFor(plan, wide.SplitAtEnd), cancellationToken);
 
-            /* #5506 step 2: the first_execution_time floors of the live arms reach PurgeEdgeMargin (26 hours) before their bound,
-               because an interval may span a day. When the server's own intervals are shorter, the floors shrink to what they need
-               (three hours at 60-minute intervals), so the day before the baseline start and the day before the window are not
-               read whole (#5882, the same lookup as get_query_store_top and the aborts read). A server with no trustworthy
-               measurement keeps the 26 hours. The lookup is one extra round trip, 5 to 9 ms warm. */
-            var (edgeMargin, longestSpan) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(
-                connection, serverId, spans.RegularStart < spans.FailureStart ? spans.RegularStart : spans.FailureStart, endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
             wideSql = WithMeasuredMargin(wideSql, edgeMargin);
 
             /* #11220: the live arms keep a row by its last execution and floor its first execution below the edge, and the two lie inside one
