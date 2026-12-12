@@ -2358,7 +2358,7 @@ public sealed partial class DarlingWorker
     /// <summary>
     /// #11356: the connections the MCP host's pool keeps open. Npgsql closes a pooled connection that has idled 300 s down to the
     /// pool's Minimum Pool Size, which defaults to 0, so a call that follows a quiet spell opened fresh connections for the
-    /// scope reads and the gates before the first family (about 0.3 s more than a warm call, measured on a busy store). 8 is the
+    /// scope reads and the gates before the first family. 8 is the
     /// 6 family slots, the anomaly read's detector slot and the opening reads. It sits under the pool's maximum of 24 and the
     /// store's max_connections of 200 (the managed v4 block). Only the MCP host asks for it.
     /// </summary>
@@ -2366,7 +2366,13 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// #11356: <paramref name="connectionString"/> with a Minimum Pool Size of <paramref name="floor"/>, cut to the string's Maximum Pool
-    /// Size so Npgsql does not refuse it. A Minimum Pool Size the operator's string already sets (above 0) stays.
+    /// Size so Npgsql does not refuse it. A Minimum Pool Size the operator's string already sets (above 0) stays. The floor keeps
+    /// idle connections open past the point where a network device between the service and an operator-run store (a cloud load
+    /// balancer, a pooler) drops an idle flow without telling either end, and the next call would then wait on a dead socket until
+    /// the command timeout. So the same branch sets <see cref="NpgsqlConnectionStringBuilder.KeepAlive"/> to <see cref="McpKeepAliveSeconds"/>:
+    /// Npgsql arms the keepalive timer when the connector opens and re-arms it when a command ends, and stops it only while a
+    /// command runs or the connector closes, so a connector idle in the pool keeps sending it. A Keepalive the operator's string
+    /// already sets (above 0) stays.
     /// </summary>
     internal static string WithPoolFloor(string connectionString, int floor)
     {
@@ -2375,6 +2381,11 @@ public sealed partial class DarlingWorker
             return connectionString;
 
         builder.MinPoolSize = Math.Min(floor, builder.MaxPoolSize);
+        if (builder.KeepAlive <= 0)
+            builder.KeepAlive = McpKeepAliveSeconds;
         return builder.ConnectionString;
     }
+
+    /// <summary>#11356: the Npgsql Keepalive, in seconds, the MCP host's pool carries with its floor. Under the idle limits network devices apply.</summary>
+    internal const int McpKeepAliveSeconds = 30;
 }

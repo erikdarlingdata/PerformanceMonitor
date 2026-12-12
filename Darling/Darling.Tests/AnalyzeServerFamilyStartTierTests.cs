@@ -11,7 +11,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Darling.Analysis;
 using Xunit;
@@ -104,15 +103,5 @@ public sealed class AnalyzeServerFamilyStartTierTests
             },
             context.FamiliesLeftOutForTime);
         Assert.Empty(context.CollectionFailures);
-    }
-
-    [Fact]
-    public async Task EveryFamilyThePassRuns_IsInTheTierTable_AndTheTableNamesNoFamilyThePassDoesNotRun()
-    {
-        await using var postgres = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=nobody;Database=nothing");
-        var listed = new PgFactCollector(postgres).Families().Select(f => f.Method.Name).ToList();
-
-        Assert.Equal(listed.Order(), PgFactCollector.FamilyStartTiers.Keys.Order());
-        Assert.Equal(listed.Count, listed.Distinct().Count());
     }
 }

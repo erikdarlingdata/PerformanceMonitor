@@ -20,6 +20,8 @@ public sealed class McpPoolFloorTests
 
     private static int FloorOf(string connectionString) => new NpgsqlConnectionStringBuilder(connectionString).MinPoolSize;
 
+    private static int KeepAliveOf(string connectionString) => new NpgsqlConnectionStringBuilder(connectionString).KeepAlive;
+
     [Fact]
     public void AStringWithNoFloor_GetsTheMcpFloor_AndAMinimumTheOperatorSetIsLeftAlone()
     {
@@ -44,5 +46,18 @@ public sealed class McpPoolFloorTests
 
         Assert.Equal(DarlingWorker.McpPoolFloor, FloorOf(mcp.ConnectionString));
         Assert.Equal(0, FloorOf(web.ConnectionString));
+    }
+
+    [Fact]
+    public async Task TheFloor_CarriesAKeepalive_AnOperatorKeepaliveStays_AndTheDataSourceWithoutTheFloorHasNone()
+    {
+        Assert.Equal(DarlingWorker.McpKeepAliveSeconds, KeepAliveOf(DarlingWorker.WithPoolFloor(Store, DarlingWorker.McpPoolFloor)));
+        Assert.Equal(90, KeepAliveOf(DarlingWorker.WithPoolFloor(Store + ";Keepalive=90", DarlingWorker.McpPoolFloor)));
+
+        await using var mcp = DarlingWorker.CreateHostStoreDataSource(Store, "PerformanceMonitorDarling-Mcp", DarlingWorker.McpPoolFloor);
+        await using var web = DarlingWorker.CreateHostStoreDataSource(Store, "PerformanceMonitorDarling-Web");
+
+        Assert.Equal(DarlingWorker.McpKeepAliveSeconds, KeepAliveOf(mcp.ConnectionString));
+        Assert.Equal(0, KeepAliveOf(web.ConnectionString));
     }
 }
