@@ -103,6 +103,18 @@ VALUES ($1, $2, $3, $4, 'Standard Edition (64-bit)')", connection))
             await props.ExecuteNonQueryAsync(ct);
         }
 
+        /* A Standard Edition server at MAXDOP 8 makes the seeded DOP 2 plan carry a rule 38 warning. */
+        await using (var config = new NpgsqlCommand(@"
+INSERT INTO server_config (config_id, capture_time, server_id, server_name, configuration_name, value_in_use)
+VALUES ($1, $2, $3, $4, 'max degree of parallelism', 8)", connection))
+        {
+            config.Parameters.AddWithValue(CollectionIdGenerator.Next());
+            config.Parameters.AddWithValue(now.AddMinutes(-5));
+            config.Parameters.AddWithValue(TestServerId);
+            config.Parameters.AddWithValue(ServerName);
+            await config.ExecuteNonQueryAsync(ct);
+        }
+
         return scratch;
     }
 
