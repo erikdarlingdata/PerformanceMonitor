@@ -77,6 +77,7 @@ public static class RawDataClips
             if (late <= Tolerance) continue;
             /* A server whose collection began inside the window has its raw first row and the wait series' first sample together. The
                coverage caveat already reports the short window, so naming retention as the cause would be false (#11406). */
+            if (context.Coverage?.FirstSampleTime is { } waitFirst && first <= waitFirst + Tolerance) continue;
             var covered = Math.Max(0, (context.TimeRangeEnd - first).TotalHours);
             if (new RawDataClip(table, [family], first, covered, windowHours).Fraction >= MinCoveredFraction) continue;
 
