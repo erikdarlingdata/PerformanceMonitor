@@ -251,7 +251,7 @@ public sealed partial class PgFactCollector
            budget cut is not a failed read: it is named in the left-out record and records no collection failure. */
         async Task RunUnderDeadline(int index, List<Fact> familyFacts)
         {
-            if (!await StageDeadline.RunTimedAsync(context, ReadTimeline.FamilyStage, FamilyName(families[index]), () => families[index](context, familyFacts), deadline))
+            if (!await StageDeadline.RunAsync(context, () => families[index](context, familyFacts), deadline))
                 RecordBudgetCut(index);
         }
 
