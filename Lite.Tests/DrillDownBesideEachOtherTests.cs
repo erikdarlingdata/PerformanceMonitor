@@ -165,10 +165,11 @@ public sealed class DrillDownBesideEachOtherTests : IClassFixture<SharedDuckDbFi
         using (var seeder = new TestDataSeeder(_duckDb))
             await seeder.SeedEverythingOnFireServerAsync();
 
+        /* No spill or bad actor finding: those statements order by a score the seeded rows tie on, so even two serial passes may keep different tied rows. */
         static List<AnalysisFinding> Findings() =>
         [
             Finding("DEADLOCKS"), Finding("BLOCKING_EVENTS"), Finding("DB_CONFIG"), Finding("MEMORY_GRANT_PENDING"),
-            Finding("QUERY_SPILLS"), Finding("TEMPDB_USAGE"), Finding("IO_READ_LATENCY_MS"), Finding("LCK_M_S")
+            Finding("TEMPDB_USAGE"), Finding("IO_READ_LATENCY_MS"), Finding("LCK_M_S")
         ];
 
         static string Render(List<AnalysisFinding> findings) =>
