@@ -415,16 +415,57 @@ ORDER BY h.bucket;";
     {
         ArgumentNullException.ThrowIfNull(connection);
 
-        await using (var probe = new NpgsqlCommand(TablesExistSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds })
+        if (!await TablesExistAsync(connection, transaction, commandTimeoutSeconds, cancellationToken))
         {
-            if (!(bool)(await probe.ExecuteScalarAsync(cancellationToken))!)
-            {
-                return null;
-            }
+            return null;
         }
 
         var through = await BuiltThroughAsync(connection, transaction, serverId, midStart, midEnd, commandTimeoutSeconds, cancellationToken);
         return through is DateTime end && end - midStart >= MinMid ? end : null;
+    }
+
+    private static async Task<bool> TablesExistAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        await using var probe = new NpgsqlCommand(TablesExistSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+        return (bool)(await probe.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    /// <summary>
+    /// #11356: <see cref="UsableMidEndAsync"/> for a read that takes both ends of the span from raw. The rollup's horizon can be shorter than a
+    /// long window, so the window's oldest whole hours are never built. A run of incomplete hours at the start of the span (built or not) moves
+    /// the start forward to the first complete hour, as a run of unbuilt hours at the end moves the end back, and the statement's raw edge reads
+    /// the start run (<c>collection_time &lt; start</c>). An incomplete hour after the first complete hour, or a stale hour at the end, still
+    /// returns null so the whole read comes from raw, and so does a span that is under <see cref="MinMid"/> once trimmed. Same transaction rule
+    /// as <see cref="UsableMidEndAsync"/>. The Top Queries readers and the viewer keep <see cref="UsableMidEndAsync"/>, which trims the end only.
+    /// </summary>
+    public static async Task<(DateTime MidStart, DateTime MidEnd)?> UsableMidAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime midStart, DateTime midEnd, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        if (!await TablesExistAsync(connection, transaction, commandTimeoutSeconds, cancellationToken))
+        {
+            return null;
+        }
+
+        var incomplete = await ReadIncompleteHoursAsync(connection, transaction, serverId, midStart, midEnd, commandTimeoutSeconds, cancellationToken);
+        var start = midStart;
+        var first = 0;
+        while (first < incomplete.Count && incomplete[first].Bucket == start)
+        {
+            start = start.AddHours(1);
+            first++;
+        }
+
+        var end = midEnd;
+        var last = incomplete.Count - 1;
+        while (last >= first && incomplete[last].Bucket == end.AddHours(-1) && !incomplete[last].Built)
+        {
+            end = incomplete[last].Bucket;
+            last--;
+        }
+
+        return last < first && end - start >= MinMid ? (start, end) : null;
     }
 
     /// <summary>One planned hour and the servers due in it.</summary>
