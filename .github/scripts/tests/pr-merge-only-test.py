@@ -109,7 +109,7 @@ def check(name, repo, approved, new, base, expect_skip):
     if got_skip != expect_skip:
         failures.append("%s: expected %s, got exit %d (%s)" % (
             name, "merge-only (exit 0)" if expect_skip else "not merge-only (exit 1)", code, out[:200]))
-    if not expect_skip and code != 1:
+    elif not expect_skip and code != 1:
         failures.append("%s: a refusal must exit 1, got %d (%s)" % (name, code, out[:200]))
 
 
