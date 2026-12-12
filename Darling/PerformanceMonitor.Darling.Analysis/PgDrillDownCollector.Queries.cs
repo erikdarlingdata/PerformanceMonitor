@@ -1600,8 +1600,9 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 ex => AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken), context.CancellationToken);
             if (anchored)
             {
-                /* The fact's own rule: only the days that were whole by the window's end are read from their totals. */
-                var wholeBy = AsNaive(context.TimeRangeEnd).AddDays(-PgFactCollector.PlanRegressionSkewMarginDays);
+                /* The fact's own rule: only the days that were whole by the window's end less PlanRegressionDaily.AsOfWholeMargin
+                   are read from their totals (#11416). */
+                var wholeBy = AsNaive(context.TimeRangeEnd) - PlanRegressionDaily.AsOfWholeMargin;
                 builtDays = builtDays.Where(b => b.ThroughOrDayEnd <= wholeBy).ToList();
             }
         }

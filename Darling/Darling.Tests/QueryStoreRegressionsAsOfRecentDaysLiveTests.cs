@@ -26,7 +26,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #11358: an as-of read of get_query_store_regressions took no recent day from the daily totals, so its recent arm hashed every
 /// interval of the window from the interval table (a field read of 168 hours took 21 s, 18.6 of them there). It now takes the whole built days
-/// that closed by the end minus <see cref="QueryStoreRegressionBaseline.AsOfWholeMargin"/> from their totals, and reads only the time after
+/// that closed by the end minus <see cref="PlanRegressionDaily.AsOfWholeMargin"/> from their totals, and reads only the time after
 /// them from the table, with the late set (the intervals whose table row was stored after the end) still applied. The seed holds a regression
 /// whose recent rows sit on days that are built, and one interval collected twice around the end, so the table holds its later snapshot and
 /// only raw holds the value the end asks for. The answer must equal the raw read at that end and the table read with no recent day.
@@ -82,7 +82,7 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysLiveTests
 
     /// <param name="ct">The test's token.</param>
     /// <param name="fullDayInterval">#11358: puts the end at 00:30 of a day two days back (from the one clock read), where a day that closes 24 hours
-    /// before it is still inside <see cref="QueryStoreRegressionBaseline.AsOfWholeMargin"/>, and seeds a full-day interval collected twice around it.</param>
+    /// before it is still inside <see cref="PlanRegressionDaily.AsOfWholeMargin"/>, and seeds a full-day interval collected twice around it.</param>
     private static async Task<Rig> StartAsync(CancellationToken ct, bool fullDayInterval = false)
     {
         var baseCs = BaseConnectionString;
@@ -239,7 +239,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         Assert.True(plan.RecentDays.Length >= 3, "the seed builds several days inside the recent window");
         Assert.Null(plan.RecentPartialThrough);
         var lastDay = plan.RecentDays.Max().ToDateTime(TimeOnly.MinValue);
-        Assert.True(lastDay.AddDays(1) <= rig.AsOf - QueryStoreRegressionBaseline.AsOfWholeMargin);
+        Assert.True(lastDay.AddDays(1) <= rig.AsOf - PlanRegressionDaily.AsOfWholeMargin);
         Assert.True(plan.RecentDays.Min().ToDateTime(TimeOnly.MinValue) >= rig.WindowStart);
     }
 
@@ -287,7 +287,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
     /// <summary>
     /// #11358: a server whose Query Store interval is a full day. Its interval's last execution is on day D, and its later snapshot is collected
     /// two days after D, after the end (end = D + 2 days, 00:30). One skew day would take D, which closes 24 hours before the end, and its totals
-    /// carry that later snapshot, so the answer would hold 700 executions where raw at the end holds 300. <see cref="QueryStoreRegressionBaseline.AsOfWholeMargin"/>
+    /// carry that later snapshot, so the answer would hold 700 executions where raw at the end holds 300. <see cref="PlanRegressionDaily.AsOfWholeMargin"/>
     /// (27 hours 10 minutes) puts the end's cut at D 21:20, so D is read live, where the late set gives the snapshot the end asks for.
     /// </summary>
     [Fact]
