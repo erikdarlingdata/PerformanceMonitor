@@ -126,7 +126,7 @@ public sealed class ReadTimeline
             return false;
         var limitMs = (long)limit.TotalMilliseconds;
         return timings.Any(t => t.Stage == stage
-            && ((!t.Started && deadlineFired) || t.StoppedAtDeadline || t.StartOffsetMs!.Value + (t.ElapsedMs ?? 0) > limitMs));
+            && (t.Started ? t.StoppedAtDeadline || t.StartOffsetMs!.Value + (t.ElapsedMs ?? 0) > limitMs : deadlineFired));
     }
 
     private static string Join(IReadOnlyList<ReadTiming> timings, string stage) =>
