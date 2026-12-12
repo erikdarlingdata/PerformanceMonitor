@@ -43,11 +43,16 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysLiveTests
     private const long FillerQuery = 81;
     private const long RegressQuery = 82;
     private const long LateQuery = 83;
+    private const long FullDayQuery = 84;
     private const int Limit = 500;
 
     /// <summary>The late interval's execution counts: its snapshot collected before the end, and the later one the table holds.</summary>
     private const long LateCountAtEnd = 400;
     private const long LateCountAfterEnd = 900;
+
+    /// <summary>The full-day interval's execution counts: its snapshot collected before the end, and the later one (collected after it) the table holds.</summary>
+    private const long FullDayCountAtEnd = 300;
+    private const long FullDayCountAfterEnd = 700;
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -61,6 +66,9 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysLiveTests
         /// <summary>The as-of instant: two days before the seed's clock, so rows were collected after it.</summary>
         public DateTime AsOf { get; init; }
 
+        /// <summary>A full-day rig only: the day whose last execution the full-day interval holds, two days before the end's day.</summary>
+        public DateTime FullDay => AsOf.Date.AddDays(-2);
+
         public DateTime WindowStart => AsOf.AddHours(-168);
         public DateTime BaselineStart => AsOf.AddHours(-336);
 
@@ -72,7 +80,10 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysLiveTests
         }
     }
 
-    private static async Task<Rig> StartAsync(CancellationToken ct)
+    /// <param name="ct">The test's token.</param>
+    /// <param name="fullDayInterval">#11358: puts the end at 00:30 of a day two days back (from the one clock read), where a day that closes 24 hours
+    /// before it is still inside <see cref="QueryStoreRegressionBaseline.AsOfWholeMargin"/>, and seeds a full-day interval collected twice around it.</param>
+    private static async Task<Rig> StartAsync(CancellationToken ct, bool fullDayInterval = false)
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11358 live tests.");
@@ -83,7 +94,7 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysLiveTests
         await PgMigrations.MigrateAsync(connection, ct);
         var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         var now = LiveClock.NowNotAfterReal();
-        var asOf = now.AddDays(-2);
+        var asOf = fullDayInterval ? now.Date.AddDays(-2).AddMinutes(30) : now.AddDays(-2);
         asOf = asOf.AddTicks(-(asOf.Ticks % TimeSpan.TicksPerSecond));
         var rig = new Rig { Scratch = scratch, Connection = connection, Postgres = postgres, Now = now, AsOf = asOf };
 
@@ -105,13 +116,13 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         };
 
         long intervalId = 81_000;
-        QueryStoreCollector.Row Row(long queryId, DateTime lastRun, long count, long cpuUs, long? interval = null) => new()
+        QueryStoreCollector.Row Row(long queryId, DateTime lastRun, long count, long cpuUs, long? interval = null, DateTime? first = null, DateTime? intervalStart = null) => new()
         {
             DatabaseName = Db,
             QueryId = queryId,
             PlanId = queryId + 91,
             ExecutionTypeDesc = "Regular",
-            FirstExecutionTime = lastRun.AddMinutes(-50),
+            FirstExecutionTime = first ?? lastRun.AddMinutes(-50),
             LastExecutionTime = lastRun,
             QueryHash = "0x" + queryId.ToString("X8", CultureInfo.InvariantCulture),
             QueryPlanHash = "0x" + (queryId + 91).ToString("X8", CultureInfo.InvariantCulture),
@@ -123,7 +134,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
             IsForcedPlan = false,
             ForceFailureCount = 0,
             RuntimeStatsIntervalId = interval ?? ++intervalId,
-            IntervalStartTimeUtc = lastRun.AddMinutes(-60),
+            IntervalStartTimeUtc = intervalStart ?? lastRun.AddMinutes(-60),
         };
 
         var rows = new List<QueryStoreCollector.Row>();
@@ -141,6 +152,10 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
             if (t < rig.WindowStart)
             {
                 rows.Add(Row(LateQuery, t, 10, 1_000));
+                if (fullDayInterval)
+                {
+                    rows.Add(Row(FullDayQuery, t, 10, 1_000));
+                }
             }
         }
 
@@ -158,6 +173,22 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
             DateTime.SpecifyKind(rig.AsOf.AddMinutes(-20), DateTimeKind.Unspecified), context, ct);
         await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, [Row(LateQuery, lateLast, LateCountAfterEnd, 20_000, lateInterval)], server,
             DateTime.SpecifyKind(rig.AsOf.AddMinutes(30), DateTimeKind.Unspecified), context, ct);
+
+        if (fullDayInterval)
+        {
+            /* #11358: one full-day interval (it starts at the day's midnight) whose executions end on rig.FullDay at 23:50. Its snapshot 1 is
+               collected at 23:00, before the end. Its snapshot 2 is collected at 01:00 two days later, after the end (a collector catching up),
+               so the table keeps snapshot 2 and only raw holds the value the end asks for. Its first execution (22:00) is after
+               collection_time - PurgeEdgeMargin of snapshot 2 (21:50), as every stored row's is, and inside the margin before the end (21:20). */
+            var fullDayFirst = rig.FullDay.AddHours(22);
+            var fullDayIntervalId = ++intervalId;
+            await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance,
+                [Row(FullDayQuery, rig.FullDay.AddHours(22).AddMinutes(50), FullDayCountAtEnd, 20_000, fullDayIntervalId, fullDayFirst, rig.FullDay)], server,
+                DateTime.SpecifyKind(rig.FullDay.AddHours(23), DateTimeKind.Unspecified), context, ct);
+            await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance,
+                [Row(FullDayQuery, rig.FullDay.AddHours(23).AddMinutes(50), FullDayCountAfterEnd, 20_000, fullDayIntervalId, fullDayFirst, rig.FullDay)], server,
+                DateTime.SpecifyKind(rig.AsOf.AddMinutes(30), DateTimeKind.Unspecified), context, ct);
+        }
 
         await QueryStoreIntervalWideBelowFloorLiveTests.SeedQueryStoreLogAsync(connection, ServerId, rig.Now.AddDays(-20), rig.Now.AddMinutes(-30), null, null, ct);
         await QueryStoreIntervalWideBelowFloorLiveTests.ForceFilledSinceAsync(connection, rig.Now.AddDays(-20), ct);
@@ -241,10 +272,50 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
             Assert.Equal(expectedTable[i], read.Rows[i]);
         }
 
-        /* Raw at the end: the counts and the cost of each query (the per-hour rates divide by the arm's own start, which raw does not share). */
+        await AssertEqualsRawAtTheEndAsync(rig, read.Rows, ct);
+    }
+
+    /// <summary>Raw at the end: the counts and the cost of each query (the per-hour rates divide by the arm's own start, which raw does not share).</summary>
+    private static async Task AssertEqualsRawAtTheEndAsync(Rig rig, List<DarlingQueryStoreRegressionReader.RegressionRow> rows, CancellationToken ct)
+    {
         var expectedRaw = await ReadAsync(rig, DarlingQueryStoreRegressionReader.BuildSql(wide: false, useDailyTotals: false), false, rig.BaselineStart, rig.BaselineStart, ct);
         static (long, long, long, double, double) Key(DarlingQueryStoreRegressionReader.RegressionRow r) =>
             (r.QueryId, r.BaselineExecCount, r.RecentExecCount, Math.Round(r.BaselineCpuMs, 6), Math.Round(r.RecentCpuMs, 6));
-        Assert.Equal(expectedRaw.Select(Key).OrderBy(k => k.Item1), read.Rows.Select(Key).OrderBy(k => k.Item1));
+        Assert.Equal(expectedRaw.Select(Key).OrderBy(k => k.Item1), rows.Select(Key).OrderBy(k => k.Item1));
+    }
+
+    /// <summary>
+    /// #11358: a server whose Query Store interval is a full day. Its interval's last execution is on day D, and its later snapshot is collected
+    /// two days after D, after the end (end = D + 2 days, 00:30). One skew day would take D, which closes 24 hours before the end, and its totals
+    /// carry that later snapshot, so the answer would hold 700 executions where raw at the end holds 300. <see cref="QueryStoreRegressionBaseline.AsOfWholeMargin"/>
+    /// (27 hours 10 minutes) puts the end's cut at D 21:20, so D is read live, where the late set gives the snapshot the end asks for.
+    /// </summary>
+    [Fact]
+    public async Task AnAnchoredRead_WithAFullDayInterval_LeavesOutADayItsLateSnapshotLandsOn()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, fullDayInterval: true);
+        var day = DateOnly.FromDateTime(rig.FullDay);
+
+        /* Day D is built after both snapshots, so its totals carry snapshot 2: the premise a day taken whole would fail on. */
+        var dayExecs = await QueryStoreIntervalWideBelowFloorLiveTests.ScalarAsync(rig.Connection,
+            $"SELECT execs FROM plan_regression_daily WHERE server_id = @server_id AND query_id = {FullDayQuery} AND day = DATE '{day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'", ct);
+        Assert.Equal(FullDayCountAfterEnd, Convert.ToInt64(dayExecs, CultureInfo.InvariantCulture));
+
+        /* The day before D closed by the end minus the margin and is taken. D closes 24 hours before the end and is not. */
+        var plan = await ResolveAsync(rig, ct);
+        Assert.True(QueryStoreRegressionBaseline.ReadsRecentDays(plan));
+        Assert.Equal(day.AddDays(-1), plan.RecentDays.Max());
+
+        var read = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
+            rig.Postgres, ServerId, rig.WindowStart, rig.AsOf, DatabaseFilter.All, Limit, rig.BaselineStart, null, ct);
+        Assert.Equal("interval_table", read.Source);
+        /* The test store has no interval length capture, so the read keeps the full edge margin: the late set reaches the 22:00 first execution. */
+        Assert.Equal(QueryStoreIntervalWide.PurgeEdgeMargin, read.Spans!.EdgeMargin);
+
+        var fullDay = Assert.Single(read.Rows, r => r.QueryId == FullDayQuery);
+        Assert.Equal(FullDayCountAtEnd, fullDay.RecentExecCount);
+        Assert.Equal("cost", fullDay.RegressionReason);
+        await AssertEqualsRawAtTheEndAsync(rig, read.Rows, ct);
     }
 }
