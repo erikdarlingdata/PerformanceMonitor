@@ -174,7 +174,7 @@ SELECT COALESCE((SELECT MAX(version) FROM darling_schema_version), 0),
         {
             /* The proof could not be made, so the read takes raw, which answers the same figures. The undo keeps the snapshot usable; if
                it fails too the transaction cannot be trusted and the failure propagates to the fact's own catch. */
-            _logger?.LogDebug(ex, "The procedure stats hourly-edges guard did not run; the read takes raw (#11356).");
+            ReportCollectionFailure(ex, context, record: false); /* #2826: logged with its classified reason, and not recorded, because the fact still reads raw and is whole */
             await ExecuteInSnapshotAsync(connection, snapshot, "ROLLBACK TO SAVEPOINT procedure_stats_mid", context);
             return null;
         }
