@@ -258,7 +258,7 @@ public sealed partial class PgTargetFactCollector : IFactCollector
         bool finished;
         try
         {
-            finished = await StageDeadline.RunAsync(context, () => family(context, facts), deadline);
+            finished = await StageDeadline.RunTimedAsync(context, ReadTimeline.FamilyStage, familyName, () => family(context, facts), deadline);
         }
         finally
         {
