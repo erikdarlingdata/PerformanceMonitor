@@ -47,10 +47,10 @@ public sealed class DarlingMcpChangeWatchTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_change_watches"), Description(
-        "Lists a server's change watches, open and closed, newest first: a recorded change (a configuration, trace flag, plan or " +
-        "extension change) opens a 60 minute watch, and at its end Darling compares wait time per second, average CPU and query " +
-        "duration with the hour before and the same hour a week earlier. Each watch carries its changes, its measures and its result " +
-        "(flat, request_opened, moved_no_request, moved_agent_change, moved_auto_plan_correction, no_data), or its failed state. One watch: pass watch_id. From a request_id: state=request_opened, then match it. Stored read. <<GUIDE>> " +
+        "Lists a server's change watches, open and closed, newest first: a recorded change (configuration, trace flag, plan or " +
+        "extension) opens a 60 minute watch, and at its end Darling compares wait time per second, average CPU and query " +
+        "duration with the hour before and the same hour a week earlier. Each watch has its changes, measures and result " +
+        "(flat, request_opened, moved_no_request, moved_agent_change, moved_auto_plan_correction, no_data), or its failed state. One watch: pass watch_id. From a request_id: state=request_opened, then match it. Stored read, with PerfCast applied changes. <<GUIDE>> " +
         "Reads the change watch windows (config.change_watches) for SQL Server and PostgreSQL targets. A SQL Server change is a server, database or " +
         "database-scoped setting, a trace flag, a forced or unforced Query Store plan, a Query Store hint set, changed or cleared (kind query_store_hint, SQL Server 2022 and later), an instance restart (kind restart, dated at the start time and naming the resize when memory or cores moved with it, and a server, database, database-scoped setting or trace flag first captured after a restart is dated at the restart and says so), or an instance resize with no restart (kind resize, dated at the capture that first shows it); a PostgreSQL change is a server setting, a per-database " +
         "or per-role setting, or an extension install, drop or version change. Every change Darling records opens a watch of 60 " +
@@ -188,35 +188,7 @@ public sealed class DarlingMcpChangeWatchTools
                 server = resolved.DisplayName,
                 state = state ?? "all",
                 watch_count = watches.Count,
-                watches = watches.Select(w =>
-                {
-                    /* #8815: the stored averages are doubles (109.81369347172361); the reply writes them by the one reply rounding rule. */
-                    var detail = McpHelpers.RoundFloatNoise(ParseDetail(w.ResultJson));
-                    return new
-                    {
-                        watch_id = w.WatchId,
-                        state = w.State,
-                        first_change_at = w.FirstChangeUtc.ToString("o"),
-                        last_change_at = w.LastChangeUtc.ToString("o"),
-                        window_ends_at = w.WindowEndsUtc.ToString("o"),
-                        closed_at = w.ClosedUtc?.ToString("o"),
-                        result = w.Result,
-                        request_id = w.RequestId,
-                        changes = w.Changes.Select(c => new
-                        {
-                            change_time = c.ChangeTimeUtc.ToString("o"),
-                            kind = c.Kind,
-                            database = c.DatabaseName,
-                            query_id = c.QueryId,
-                            plan_forcing_type = c.PlanForcingType,
-                            hint_source = c.HintSource,
-                            what = c.Description,
-                        }),
-                        measures = detail?["measures"],
-                        not_measured = detail?["not_measured"],
-                        result_detail = WithoutRepeats(detail),
-                    };
-                }),
+                watches = watches.Select(WatchEntry),
             }, McpHelpers.JsonOptions)!.AsObject();
 
             if (applied is null)
@@ -243,6 +215,42 @@ public sealed class DarlingMcpChangeWatchTools
         {
             return McpHelpers.FormatError("get_change_watches", ex);
         }
+    }
+
+    /// <summary>
+    /// One watch as the answer writes it. #11216: each instant goes through <see cref="McpHelpers.FormatUtcInstant(DateTime)"/> so it ends in Z
+    /// whatever the DateTime's kind, as the other MCP instants do. The store stamps Utc on a read, and a row built any other way (Unspecified)
+    /// answers the same text.
+    /// </summary>
+    internal static object WatchEntry(ChangeWatchRow w)
+    {
+        ArgumentNullException.ThrowIfNull(w);
+        /* #8815: the stored averages are doubles (109.81369347172361); the reply writes them by the one reply rounding rule. */
+        var detail = McpHelpers.RoundFloatNoise(ParseDetail(w.ResultJson));
+        return new
+        {
+            watch_id = w.WatchId,
+            state = w.State,
+            first_change_at = McpHelpers.FormatUtcInstant(w.FirstChangeUtc),
+            last_change_at = McpHelpers.FormatUtcInstant(w.LastChangeUtc),
+            window_ends_at = McpHelpers.FormatUtcInstant(w.WindowEndsUtc),
+            closed_at = McpHelpers.FormatUtcInstant(w.ClosedUtc),
+            result = w.Result,
+            request_id = w.RequestId,
+            changes = w.Changes.Select(c => new
+            {
+                change_time = McpHelpers.FormatUtcInstant(c.ChangeTimeUtc),
+                kind = c.Kind,
+                database = c.DatabaseName,
+                query_id = c.QueryId,
+                plan_forcing_type = c.PlanForcingType,
+                hint_source = c.HintSource,
+                what = c.Description,
+            }),
+            measures = detail?["measures"],
+            not_measured = detail?["not_measured"],
+            result_detail = WithoutRepeats(detail),
+        };
     }
 
     /// <summary>The bytes the applied keys add beyond their own object when joined to the watches' answer: a comma, and slack for the object's braces.</summary>

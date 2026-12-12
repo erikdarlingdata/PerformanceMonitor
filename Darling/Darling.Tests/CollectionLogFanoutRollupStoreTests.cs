@@ -392,7 +392,4 @@ public class CollectionLogFanoutRollupStoreTests
         SlowestItemMs = perDatabaseMs.Max(),
         SlowestRunDurationMs = perDatabaseMs.Sum(),
     };
-
-    private static string ReadViewerSource() =>
-        ReadRepoFile(System.IO.Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs"));
 }

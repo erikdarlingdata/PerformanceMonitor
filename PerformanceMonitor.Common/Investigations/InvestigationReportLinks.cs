@@ -147,9 +147,21 @@ public static class InvestigationReportLinks
                 continue;
             }
 
-            var kind = Text(item["kind"]);
-            var url = Text(item["url"]);
-            var key = Text(item["key"])?.Trim();
+            /* #11338: the object's properties and each string are read here, first, so a repeated key (ArgumentException) or a
+               lone surrogate escape (InvalidOperationException) is this item's problem, not a tool error. */
+            string? kind, url, key;
+            try
+            {
+                kind = Text(item["kind"]);
+                url = Text(item["url"]);
+                key = Text(item["key"])?.Trim();
+            }
+            catch (Exception ex) when (JsonParseError.IsLazyReadFault(ex))
+            {
+                problems.Add($"item {i} is not valid JSON: {JsonParseError.LazyReadReason(ex)}.");
+                continue;
+            }
+
             var bad = false;
             if (kind is null || !Kinds.Contains(kind, StringComparer.Ordinal))
             {
@@ -228,6 +240,11 @@ public static class InvestigationReportLinks
         }
         catch (JsonException)
         {
+            return null;
+        }
+        catch (Exception ex) when (JsonParseError.IsLazyReadFault(ex))
+        {
+            /* #11338: a detail with a repeated key or a lone surrogate escape holds no link, as one that is not JSON holds none. */
             return null;
         }
     }

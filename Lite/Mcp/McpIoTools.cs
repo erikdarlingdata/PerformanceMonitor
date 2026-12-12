@@ -80,7 +80,7 @@ public sealed class McpIoTools
                 server = resolved.DisplayName,
                 database_name = echo,
                 /* #3541 A10: every file row shares this stamp (the read is every file at MAX(collection_time)). */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 files = result
             }, McpHelpers.JsonOptions);
         }

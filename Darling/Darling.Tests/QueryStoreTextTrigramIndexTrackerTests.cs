@@ -83,20 +83,42 @@ public sealed class QueryStoreTextTrigramIndexTrackerTests
         var off = new QueryTextTrigramIndexTracker();
         off.Configure(false);
 
-        var plain = DarlingMcpFindQueriesByTextTools.QueryStoreStoppedAdvice(null, unconfigured.Read());
-        var plainNamed = DarlingMcpFindQueriesByTextTools.QueryStoreStoppedAdvice("db_1", unconfigured.Read());
+        var plain = DarlingMcpFindQueriesByTextTools.QueryStoreStoppedAdvice(null, "cust", unconfigured.Read());
+        var plainNamed = DarlingMcpFindQueriesByTextTools.QueryStoreStoppedAdvice("db_1", "cust", unconfigured.Read());
         Assert.Equal("Name a database with database_name to narrow the search; one server and one database is much faster.", plain);
         Assert.Equal("The database named is large; use a longer, more specific pattern.", plainNamed);
 
-        var whenOn = DarlingMcpFindQueriesByTextTools.QueryStoreStoppedAdvice(null, on.Read());
+        var whenOn = DarlingMcpFindQueriesByTextTools.QueryStoreStoppedAdvice(null, "cust", on.Read());
         Assert.StartsWith(plain, whenOn, StringComparison.Ordinal);
         Assert.Contains("get_store_metrics query_store_text_index", whenOn, StringComparison.Ordinal);
         Assert.DoesNotContain(QueryStoreTextTrigramIndex.OptionName, whenOn, StringComparison.Ordinal);
 
-        var whenOff = DarlingMcpFindQueriesByTextTools.QueryStoreStoppedAdvice("db_1", off.Read());
+        var whenOff = DarlingMcpFindQueriesByTextTools.QueryStoreStoppedAdvice("db_1", "cust", off.Read());
         Assert.StartsWith(plainNamed, whenOff, StringComparison.Ordinal);
         Assert.Contains(QueryStoreTextTrigramIndex.OptionName, whenOff, StringComparison.Ordinal);
         Assert.DoesNotContain("get_store_metrics", whenOff, StringComparison.Ordinal);
+    }
+
+    /// <summary>#11214: a stop on a pattern that is already long does not advise a longer one, and says the common pieces caused it. A short
+    /// pattern keeps the advice to lengthen it, and a search with no database named keeps the advice to name one, whatever the pattern.</summary>
+    [Fact]
+    public void TheStoppedAdvice_DoesNotTellALongPatternToBeLonger()
+    {
+        var off = new QueryTextTrigramIndexTracker();
+        off.Configure(false);
+        var longPattern = new string('x', DarlingMcpFindQueriesByTextTools.LongPatternLength);
+
+        var named = DarlingMcpFindQueriesByTextTools.QueryStoreStoppedAdvice("db_1", longPattern, off.Read());
+        Assert.DoesNotContain("longer", named, StringComparison.Ordinal);
+        Assert.DoesNotContain("database_name", named, StringComparison.Ordinal);
+        Assert.Contains("common pieces", named, StringComparison.Ordinal);
+
+        var unnamed = DarlingMcpFindQueriesByTextTools.QueryStoreStoppedAdvice(null, longPattern, off.Read());
+        Assert.Contains("database_name", unnamed, StringComparison.Ordinal);
+        Assert.DoesNotContain("longer", unnamed, StringComparison.Ordinal);
+
+        var shortNamed = DarlingMcpFindQueriesByTextTools.QueryStoreStoppedAdvice("db_1", longPattern[1..], off.Read());
+        Assert.Contains("longer", shortNamed, StringComparison.Ordinal);
     }
 
     [Fact]

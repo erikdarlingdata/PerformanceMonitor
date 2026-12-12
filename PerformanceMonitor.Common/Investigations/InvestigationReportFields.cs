@@ -171,6 +171,16 @@ public static class InvestigationReportFields
         {
             if (items[i] is not JsonValue v || v.GetValueKind() != JsonValueKind.String)
                 return $"item {i} is not a string.";
+            /* #11338: GetValueKind() does not decode the string. A lone surrogate escape throws on the first read, so the
+               read is here: CapProblems, the store and the stored text then only see strings that decode. */
+            try
+            {
+                _ = v.GetValue<string>();
+            }
+            catch (Exception ex) when (JsonParseError.IsLazyReadFault(ex))
+            {
+                return $"item {i} is not valid text.";
+            }
         }
 
         queriesRunJson = items.ToJsonString();

@@ -50,6 +50,19 @@ public static class PlanRegressionDaily
     /// <summary>Days of clock skew between a monitored server and the collector that the closing of a day tolerates.</summary>
     public const int PlanRegressionSkewMarginDays = 1;
 
+    /// <summary>
+    /// #11358, #11416: how far before an as-of end a built day must close for its totals to be what the store held at that end: the skew margin
+    /// the analysis reads use (<see cref="PlanRegressionSkewMarginDays"/>), widened to <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>,
+    /// which is that margin plus the collector's catch-up, replica look-back and cadence slack. The wider term is the one that holds for a
+    /// server whose Query Store interval is a full day, where one skew day alone is a few hours short (see
+    /// <see cref="QueryStoreRegressionBaseline.ChooseRecentAsOf"/>, which gives the argument). The get_query_store_regressions as_of read, the
+    /// PLAN_REGRESSION fact and its drill-down all take a built day from its totals by this one margin.
+    /// </summary>
+    public static readonly TimeSpan AsOfWholeMargin =
+        TimeSpan.FromDays(PlanRegressionSkewMarginDays) > QueryStoreIntervalWide.PurgeEdgeMargin
+            ? TimeSpan.FromDays(PlanRegressionSkewMarginDays)
+            : QueryStoreIntervalWide.PurgeEdgeMargin;
+
     /// <summary>How many days back the hourly cleanup keeps built days: a day older than this can never be read, because
     /// the read's window is <see cref="WindowDays"/> and a row's day can be a day after the day of its first execution.
     /// V168's trigger clamps on the whole day 17 days back, one day wider, so it can mark every day this keeps (a late row

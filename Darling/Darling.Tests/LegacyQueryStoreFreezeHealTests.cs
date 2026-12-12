@@ -729,10 +729,6 @@ public sealed class LegacyQueryStoreFreezeHealTests
         return await read.ExecuteScalarAsync(ct);
     }
 
-    /// <summary>Removes the boundary_done key from the marker: the marker an older build wrote, whose copy was done without it.</summary>
-    private static async Task StripBoundaryDoneAsync(NpgsqlConnection connection, CancellationToken ct)
-        => await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BoundaryRewritten = null }, ct);
-
     /// <summary>
     /// #10637: a frozen store as it stands when it upgrades from an older build whose heal cut every pass. That build's last cut
     /// refreshed the corrected daily over [the legacy daily's first day, the day its source floor rounds up to), which recomputed the

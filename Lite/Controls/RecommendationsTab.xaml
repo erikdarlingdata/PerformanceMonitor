@@ -120,9 +120,17 @@
                             <TextBlock Text="{Binding}" Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"/>
                         </DataTemplate>
                     </Expander.HeaderTemplate>
+                    <!-- #11229: a card has no accessible name of its own, so UI Automation reads the item's type name.
+                         The container takes the card's text (its AccessibleName). -->
                     <ItemsControl ItemsSource="{Binding Cards}"
                                   ItemTemplate="{StaticResource LiteRecommendationCardTemplate}"
-                                  Margin="0,8,0,0"/>
+                                  Margin="0,8,0,0">
+                        <ItemsControl.ItemContainerStyle>
+                            <Style TargetType="ContentPresenter">
+                                <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName, Mode=OneTime}"/>
+                            </Style>
+                        </ItemsControl.ItemContainerStyle>
+                    </ItemsControl>
                 </Expander>
             </DataTemplate>
         </ResourceDictionary>
@@ -172,8 +180,15 @@
             <!-- Loaded: scrollable, grouped, collapsible sections. -->
             <ScrollViewer x:Name="SectionsScroll" VerticalScrollBarVisibility="Auto"
                           Padding="10" Visibility="Collapsed">
+                <!-- #11229: a section reads as its header, not the view-model's type name. -->
                 <ItemsControl x:Name="SectionsList"
-                              ItemTemplate="{StaticResource LiteRecommendationSectionTemplate}"/>
+                              ItemTemplate="{StaticResource LiteRecommendationSectionTemplate}">
+                    <ItemsControl.ItemContainerStyle>
+                        <Style TargetType="ContentPresenter">
+                            <Setter Property="AutomationProperties.Name" Value="{Binding Header, Mode=OneTime}"/>
+                        </Style>
+                    </ItemsControl.ItemContainerStyle>
+                </ItemsControl>
             </ScrollViewer>
 
             <!-- Empty: all-clear. -->

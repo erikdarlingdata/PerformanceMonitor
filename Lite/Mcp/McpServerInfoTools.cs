@@ -59,7 +59,7 @@ public sealed class McpServerInfoTools
                stamped itself as collection_time before that vocabulary existed and was carried as a
                named allowance on both SKUs; a cut-over rather than an alias, because the census is the
                contract and a second key for one instant is the drift it exists to refuse. */
-            captured_at = row.CollectionTime.ToString("o"),
+            captured_at = McpHelpers.FormatUtcInstant(row.CollectionTime),
             edition = row.Edition,
             engine_edition = row.EngineEdition,
             product_version = row.ProductVersion,
@@ -198,7 +198,7 @@ public sealed class McpServerInfoTools
                 server = serverName,
                 database_name = databaseEcho,
                 /* #3653: captured_at - see GetServerProperties above for why it is a cut-over, not an alias. */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 file_count = rows.Count,
                 note,
                 databases
@@ -210,7 +210,7 @@ public sealed class McpServerInfoTools
             server = serverName,
             database_name = databaseEcho,
             /* #3653: captured_at - see GetServerProperties above for why it is a cut-over, not an alias. */
-            captured_at = rows[0].CollectionTime.ToString("o"),
+            captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
             file_count = rows.Count,
             databases
         }, McpHelpers.JsonOptions);

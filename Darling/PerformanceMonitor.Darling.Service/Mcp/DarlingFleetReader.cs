@@ -1553,8 +1553,9 @@ AND   c.column_name IS NOT NULL";
 
         return new FleetOverviewResult
         {
-            /* Emit every instant as naive UTC (Kind=Unspecified) so the JSON carries no zone suffix — the
-               house rule is localize-only-in-the-browser (#1562 R5). */
+            /* The properties carry UtcInstantJsonConverter (#11216), so these instants are written as UTC with the
+               trailing Z whatever their Kind. A reader that treats an offset-less time as local time was off by its
+               own offset. The browser still localizes them (#1562 R5): util.js parseUtc passes a Z through. */
             GeneratedAt = DateTime.SpecifyKind(now, DateTimeKind.Unspecified),
             WindowStart = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified),
             WindowEnd = DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Unspecified),
@@ -1939,10 +1940,14 @@ AND   {SqlServerCollectedTargetSql}";
             }
         }
 
+        /* #11361: the servers the Severe Error alert covers now, from the one resolver the tab, the chip and get_agent_alerts use. */
+        var covered = facts.Count == 0
+            ? new HashSet<int>()
+            : await SevereErrorCoverage.ReadCoveredServerIdsAsync(postgres, nowUtc, null, McpCommandDeadlines.ReadSeconds, cancellationToken);
         var map = new Dictionary<int, IReadOnlyList<FleetAgentAlertGap>>();
         foreach (var (serverId, list) in facts)
         {
-            var status = AgentAlertStatus.Evaluate(list);
+            var status = AgentAlertStatus.Evaluate(list, covered.Contains(serverId));
             if (status.Gaps.Count > 0)
             {
                 map[serverId] = status.Gaps.Select(g => new FleetAgentAlertGap(g.Code, g.Message)).ToList();
@@ -3171,7 +3176,7 @@ public sealed class FleetServerCard
     /// registered inside the window that has not collected yet, "Offline" for one that went quiet before the
     /// window began. The WPF viewer and <c>list_servers</c> read this instant with no window, so for the
     /// second kind they show the older time this card leaves out; the band agrees.</summary>
-    [JsonPropertyName("last_collection")] public DateTime? LastCollectionTime { get; init; }
+    [JsonPropertyName("last_collection")] [JsonConverter(typeof(NullableUtcInstantJsonConverter))] public DateTime? LastCollectionTime { get; init; }
 
     /// <summary>SQL Server's OWN share of host CPU, from the ring buffer. Null on Azure SQL DB and on every
     /// PostgreSQL target: Performance Insights reports the host total and no per-process breakdown, so there
@@ -3587,9 +3592,9 @@ public sealed class FleetRankedServer
 /// <c>get_fleet_overview</c> MCP tool's serialized result.</summary>
 public sealed class FleetOverviewResult
 {
-    [JsonPropertyName("generated_at")] public DateTime GeneratedAt { get; init; }
-    [JsonPropertyName("window_start")] public DateTime WindowStart { get; init; }
-    [JsonPropertyName("window_end")] public DateTime WindowEnd { get; init; }
+    [JsonPropertyName("generated_at")] [JsonConverter(typeof(UtcInstantJsonConverter))] public DateTime GeneratedAt { get; init; }
+    [JsonPropertyName("window_start")] [JsonConverter(typeof(UtcInstantJsonConverter))] public DateTime WindowStart { get; init; }
+    [JsonPropertyName("window_end")] [JsonConverter(typeof(UtcInstantJsonConverter))] public DateTime WindowEnd { get; init; }
     [JsonPropertyName("total_servers")] public int TotalServers { get; init; }
     [JsonPropertyName("healthy_count")] public int HealthyCount { get; init; }
     [JsonPropertyName("warning_count")] public int WarningCount { get; init; }

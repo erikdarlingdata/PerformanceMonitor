@@ -297,6 +297,59 @@ VALUES ($1, $2, $3, $4, 'PC10446_BENIGN_WAIT', 50, 100)", connection);
         }
     }
 
+    /// <summary>
+    /// #11246: the slow-call line's tail phases start when the pass returns. The tool's test step holds the call for longer than the slow-call
+    /// threshold ahead of the pass, so the time belongs to the pass, and the reply's force-plan state read after it is quick on this store.
+    /// Before the fix the tail's clock started with the call, so its first phase held the hold as well.
+    /// </summary>
+    [Fact]
+    public async Task AnalyzeServer_SlowCallLine_DoesNotCountThePassInTheRemediationStateRead()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live analyze_server slow-call line test (it mints its own scratch database).");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await SeedAsync(connection, ct);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            var service = new DarlingAnalysisService(postgres).WithNoStageBudgets();
+            await DarlingMcpTools.AnalyzeServer(service, postgres, ServerName).WaitAsync(Limit, ct);
+
+            var hold = TimeSpan.FromSeconds(2.5);
+            var logger = new CapturingTestLogger();
+            DarlingMcpTools.BeforeThePassForTests.Value = () => Task.Delay(hold, ct);
+            DarlingMcpTools.FindingsForTests.Value = () => Task.FromResult(ForcePlanFindings());
+            try
+            {
+                await DarlingMcpTools.AnalyzeServer(service, postgres, ServerName, logger: logger).WaitAsync(Limit, ct);
+            }
+            finally
+            {
+                DarlingMcpTools.BeforeThePassForTests.Value = null;
+                DarlingMcpTools.FindingsForTests.Value = null;
+            }
+
+            var match = System.Text.RegularExpressions.Regex.Match(logger.Joined, @"remediation state read (\d+) ms");
+            Assert.True(match.Success, logger.Joined);
+            var stateReadMs = long.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+            Assert.True(
+                stateReadMs < hold.TotalMilliseconds / 2,
+                $"the remediation state read took {stateReadMs} ms after a pass held for {hold.TotalMilliseconds:0} ms: {logger.Joined}");
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
     [Fact]
     public async Task AReadThatFailsForItsOwnReason_AsThePassEndFires_IsNotLabelledLeftOutForTime()
     {

@@ -893,6 +893,19 @@ SELECT EXISTS
         $"interval '{(long)Math.Ceiling(FirstExecUpperSlack.TotalMinutes)} minutes'";
 
     /// <summary>
+    /// The clock slack of an as_of read's raw probe (#11340, #11347): how far before an interval's <c>first_execution_time</c> a snapshot of it
+    /// can be stamped. The service stores both stamps as UTC (<c>DateTimeOffset.UtcDateTime</c>), so a monitored server set to local time is
+    /// already normalised, and this covers only a monitored host's clock running ahead of the service's plus the collection cycle's lag, which a
+    /// read across a test fleet measured in seconds. An hour keeps each probe in the newest raw chunk, where <see cref="FirstExecUpperSlack"/>'s
+    /// twelve hours made a cold first call read two older raw chunks for every probed row. The trade: on a host whose clock runs more than an
+    /// hour ahead of the service's, an interval open at as_of drops out of the as_of answer.
+    /// </summary>
+    public static readonly TimeSpan AsOfProbeClockSlack = TimeSpan.FromHours(1);
+
+    /// <summary><see cref="AsOfProbeClockSlack"/> as a Postgres interval literal.</summary>
+    public const string AsOfProbeClockSlackSql = "interval '60 minutes'";
+
+    /// <summary>
     /// The slack either side of a window placed by <c>interval_start_time_utc</c> (#5523, the duration trend's arm 1).
     /// Both columns are the monitored server's own clock, so unlike <see cref="FirstExecUpperSlack"/> against
     /// <c>collection_time</c> no cross-clock skew or collection cycle is involved, and an hour is enough. The floor
@@ -1087,7 +1100,10 @@ FROM (
     /// <item>A literal <paramref name="literalWindowEnd"/> (a custom range, MCP <c>as_of</c>) must be at or
     /// after <paramref name="appliedThrough"/>. NULL means an open end (a preset), which skips this clause
     /// entirely: the WPF preset's own end is the viewer's clock, not the store's, so comparing it against
-    /// <paramref name="appliedThrough"/> would send a slow-clocked viewer to raw on every ordinary read (M1).</item>
+    /// <paramref name="appliedThrough"/> would send a slow-clocked viewer to raw on every ordinary read (M1).
+    /// #11340: a reader that handles the split (<paramref name="splitAtEnd"/>, see <see cref="WideReadPlan.SplitAtEnd"/>) skips this clause: the
+    /// table row of an interval collected at or before the end is already its exact as-of value, and only an interval whose table row was
+    /// collected after the end needs raw.</item>
     /// <item>The window (<paramref name="windowEnd"/> minus <paramref name="windowStart"/>) is at least
     /// <paramref name="minWindow"/> (<see cref="GridWideMinWindow"/> for the grid).</item>
     /// </list>
@@ -1106,7 +1122,8 @@ FROM (
         DateTime? tableFloor,
         TimeSpan minWindow,
         DateTime? tableFloorAllServers = null,
-        DateTime? utcNow = null)
+        DateTime? utcNow = null,
+        bool splitAtEnd = false)
     {
         if (filledSince is not DateTime f || hasPending)
         {
@@ -1153,7 +1170,7 @@ FROM (
             }
         }
 
-        if (literalWindowEnd is DateTime end && end < appliedThrough)
+        if (!splitAtEnd && literalWindowEnd is DateTime end && end < appliedThrough)
         {
             return false;
         }
@@ -1184,6 +1201,10 @@ FROM (
     /// truncated.</param>
     /// <param name="DecisionFailed">True only when the source decision itself faulted and the plan is the
     /// raw fallback; a legitimate "the gate says raw" leaves it false, so a caller can tell the two apart.</param>
+    /// <param name="SplitAtEnd">#11340: true only when the caller asked for the split (<c>splitAtLiteralEnd</c> of <see cref="ResolveReadAsync"/>), the
+    /// literal end is before the applied point and the table serves. The read then takes the table for every interval whose stored snapshot
+    /// (<c>collection_time</c>, the newest the table keeps) was collected at or before the end, and raw (the newest snapshot at or before
+    /// the end) for the intervals whose table row was collected after it. One state, asked the same way by every reader that passes the flag.</param>
     /// <param name="Source">#9287: the Viewer's Query Store reads set it to the UTC days they took from the closed-day rollups and the
     /// days they read from the interval table, with the reason when no rollup day was taken. Null elsewhere.</param>
     public readonly record struct WideReadPlan(
@@ -1193,7 +1214,8 @@ FROM (
         DateTime? BelowFloorStart,
         WideStartBound StartBound = WideStartBound.Window,
         bool DecisionFailed = false,
-        QueryStoreClosedDayRollup.ReadSource? Source = null)
+        QueryStoreClosedDayRollup.ReadSource? Source = null,
+        bool SplitAtEnd = false)
     {
         /// <summary>Where the table's proven-complete history starts for this read: <see cref="ReadStart"/>
         /// whenever the table serves. NULL when the table does not serve (the gate could not decide), because the
@@ -1382,35 +1404,69 @@ FROM (
     }
 
     /// <summary>The cadence and gap verdict for reading below raw's floor from a table whose floor is <paramref name="tableFloor"/>.
-    /// <paramref name="table"/> (#6750) keys the gap cache, so the wide table's and latest's verdicts are cached apart.</summary>
+    /// <paramref name="table"/> (#6750) keys the gap cache, so the wide table's and latest's verdicts are cached apart.
+    /// <para>#11426: <paramref name="inTransaction"/> says the connection is inside an explicit transaction. The override probe, whose
+    /// failure this method swallows, then runs under a SAVEPOINT and rolls back to it on a fault, as the table floors do
+    /// (<see cref="StoreWideInputsCache.EnsureTableFloorsAsync"/>). Without it a server-side error (a lock or statement timeout, a refused
+    /// grant) aborts the caller's transaction while the gate still answers, and the caller's next statement fails with 25P02. The gap read
+    /// after it is not swallowed here: its fault propagates to <see cref="ResolveReadAsync"/>, which answers <c>DecisionFailed</c>.</para></summary>
     internal static async Task<BelowFloorVerdict> CadenceAllowsAsync(
         NpgsqlConnection connection, int serverId, DateTime tableFloor, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken,
-        string table = TableName)
+        string table = TableName, bool inTransaction = false)
     {
         int? perServer = null;
         int? fleet = null;
+        if (inTransaction)
+        {
+            /* Outside the try: a failure here means the transaction or connection is already gone, and it must reach the caller as the
+               decision's fault, not as a slow cadence. */
+            await StoreWideInputsCache.ExecuteAsync(connection, CadenceSavepointSql, commandTimeoutSeconds, cancellationToken);
+        }
+
         try
         {
-            await using var cadence = new NpgsqlCommand(CadenceOverridesSql, connection) { CommandTimeout = commandTimeoutSeconds };
-            cadence.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
-            await using var reader = await cadence.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            /* The reader is closed before the RELEASE below: a statement cannot run on a connection with an open reader. */
+            await using (var cadence = new NpgsqlCommand(CadenceOverridesSql, connection) { CommandTimeout = commandTimeoutSeconds })
             {
-                var minutes = reader.IsDBNull(1) ? (int?)null : reader.GetInt32(1);
-                if (reader.IsDBNull(0))
+                cadence.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+                await using var reader = await cadence.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
                 {
-                    fleet = minutes;
+                    var minutes = reader.IsDBNull(1) ? (int?)null : reader.GetInt32(1);
+                    if (reader.IsDBNull(0))
+                    {
+                        fleet = minutes;
+                    }
+                    else
+                    {
+                        perServer = minutes;
+                    }
                 }
-                else
-                {
-                    perServer = minutes;
-                }
+            }
+
+            if (inTransaction)
+            {
+                await StoreWideInputsCache.ExecuteAsync(connection, CadenceReleaseSql, commandTimeoutSeconds, cancellationToken);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* The cadence is unknown, so reading below the floor is not allowed; the at-floor table read stands. */
             logger?.LogWarning(ex, "Query Store cadence probe failed for server {ServerId}; not reading below raw's floor", serverId);
+            if (inTransaction)
+            {
+                /* Undo the failed probe only, so the transaction, its snapshot and every later statement on it carry on. If this fails
+                   too, the connection is gone, and the gap read that follows (or the caller's next statement) fails and refuses. */
+                try
+                {
+                    await StoreWideInputsCache.ExecuteAsync(connection, CadenceRollbackSql, commandTimeoutSeconds, cancellationToken);
+                }
+                catch (Exception rollback) when (rollback is not OperationCanceledException)
+                {
+                    logger?.LogWarning("Query Store cadence probe: the rollback to the savepoint failed ({Failure})", rollback.Message);
+                }
+            }
+
             return BelowFloorVerdict.SlowCadence;
         }
 
@@ -1490,11 +1546,12 @@ FROM (
         int commandTimeoutSeconds,
         ILogger? logger,
         LegacyRows legacyRows,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool inTransaction = false)
     {
         var p = await ResolveReadAsync(
             connection, serverId, windowStart, windowEnd, literalWindowEnd, minWindow,
-            commandTimeoutSeconds, logger, legacyRows, cancellationToken);
+            commandTimeoutSeconds, logger, legacyRows, cancellationToken, inTransaction: inTransaction);
         return (p.UseTable, p.ClampedStart);
     }
 
@@ -1541,6 +1598,9 @@ FROM (
 
         private int[]? _floorServers;
         private bool _inTransaction;
+
+        /// <summary>#11426: the caller said the connection is inside an explicit transaction (<see cref="ReadTableFloorsTogether"/>).</summary>
+        internal bool InTransaction => _inTransaction;
         private bool _floorsTried;
 
         /// <summary>
@@ -1672,12 +1732,21 @@ FROM (
             }
         }
 
-        private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        internal static async Task ExecuteAsync(NpgsqlConnection connection, string sql, int commandTimeoutSeconds, CancellationToken cancellationToken)
         {
             await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = commandTimeoutSeconds };
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
     }
+
+    /// <summary>#11426: the savepoint the cadence override probe runs under inside an explicit transaction.</summary>
+    private const string CadenceSavepointSql = "SAVEPOINT query_store_cadence";
+
+    /// <summary>#11426: drops the savepoint once the cadence override probe answered.</summary>
+    private const string CadenceReleaseSql = "RELEASE SAVEPOINT query_store_cadence";
+
+    /// <summary>#11426: undoes a failed cadence override probe, and only it, so the transaction and its snapshot carry on.</summary>
+    private const string CadenceRollbackSql = "ROLLBACK TO SAVEPOINT query_store_cadence; RELEASE SAVEPOINT query_store_cadence";
 
     /// <summary>#6807: the savepoint the fleet floor statement runs under inside an explicit transaction.</summary>
     private const string TableFloorsSavepointSql = "SAVEPOINT query_store_table_floors";
@@ -1699,6 +1768,14 @@ FROM (
     /// Viewer's duration trend). A reader that keeps the newest snapshot per interval gets the same answer from the table,
     /// so it passes <see cref="LegacyRows.Allow"/> and never pays the probe, which on compressed chunks decompresses every
     /// batch of the server to prove there are none.</para>
+    /// <para>#11340: <paramref name="splitAtLiteralEnd"/> is the reader's promise that it handles <see cref="WideReadPlan.SplitAtEnd"/>. Without it a
+    /// literal end before <c>applied_through</c> reads raw, as before: a reader that does not know the split would let a snapshot collected
+    /// after the end into an as-of answer.</para>
+    /// <para>#11426: <paramref name="inTransaction"/> is the caller's statement that <paramref name="connection"/> is inside an explicit
+    /// transaction. The one probe whose fault this method swallows (the cadence override read) then runs under its own savepoint, so a
+    /// server-side error in it cannot abort the caller's transaction while the gate still answers "table". Every other probe's fault
+    /// propagates to <c>DecisionFailed</c>, and the caller rolls back its own savepoint. A caller whose <paramref name="storeWide"/>
+    /// named the transaction (<see cref="StoreWideInputsCache.ReadTableFloorsTogether"/>) need not repeat it.</para>
     /// </summary>
     public static async Task<WideReadPlan> ResolveReadAsync(
         NpgsqlConnection connection,
@@ -1711,7 +1788,9 @@ FROM (
         ILogger? logger,
         LegacyRows legacyRows,
         CancellationToken cancellationToken,
-        StoreWideInputsCache? storeWide = null)
+        StoreWideInputsCache? storeWide = null,
+        bool splitAtLiteralEnd = false,
+        bool inTransaction = false)
     {
         /* The probes bind these as timestamp-without-time-zone, which Npgsql refuses for Kind=Utc; a caller that
            resolves its window from DateTime.UtcNow (the MCP tool) would otherwise fail every decision and read raw. */
@@ -1746,7 +1825,7 @@ FROM (
                remaining round trips (RawChunkFloorSql's metadata read and, worse, PlainTableFloorSql's
                unindexed server-wide scan). A short window or a literal end before appliedThrough can only
                ever land on "raw" (UseTable's own tail), so failing here saves both queries. */
-            if (windowEnd - windowStart < minWindow || (literalWindowEnd is DateTime e && e < appliedThrough))
+            if (windowEnd - windowStart < minWindow || (!splitAtLiteralEnd && literalWindowEnd is DateTime e && e < appliedThrough))
             {
                 return new WideReadPlan(false, windowStart, windowStart, null);
             }
@@ -1792,7 +1871,7 @@ FROM (
                 tableFloor = await plain.ExecuteScalarAsync(cancellationToken) as DateTime?;
             }
 
-            var useTable = UseTable(filledSince, hasPending, rawFloor, windowStart, windowEnd, literalWindowEnd, appliedThrough, tableFloor, minWindow);
+            var useTable = UseTable(filledSince, hasPending, rawFloor, windowStart, windowEnd, literalWindowEnd, appliedThrough, tableFloor, minWindow, splitAtEnd: splitAtLiteralEnd);
             if (!useTable && tableFloor is DateTime ownFloor && IsYoungFloor(filledSince.Value, ownFloor))
             {
                 /* #7746: clauses 1, 2, 4 and 5 were checked above, so this refusal is clause 3's, on the server's own floor, and the server is
@@ -1802,7 +1881,7 @@ FROM (
                    here is the decision's, and reads raw; through storeWide the statement is tried once per check, and inside a transaction
                    it runs under a savepoint. */
                 var allServersFloor = await ReadTableFloorAllServersAsync(connection, storeWide, commandTimeoutSeconds, logger, cancellationToken);
-                useTable = UseTable(filledSince, hasPending, rawFloor, windowStart, windowEnd, literalWindowEnd, appliedThrough, tableFloor, minWindow, allServersFloor, storeNow);
+                useTable = UseTable(filledSince, hasPending, rawFloor, windowStart, windowEnd, literalWindowEnd, appliedThrough, tableFloor, minWindow, allServersFloor, storeNow, splitAtLiteralEnd);
             }
 
             var clampedStart = ClampedStart(rawFloor, windowStart);
@@ -1834,7 +1913,8 @@ FROM (
             var clampReason = (WideStartBound?)null;
             if (below is not null && tableFloor is DateTime tf)
             {
-                var verdict = await CadenceAllowsAsync(connection, serverId, tf, commandTimeoutSeconds, logger, cancellationToken);
+                var verdict = await CadenceAllowsAsync(
+                    connection, serverId, tf, commandTimeoutSeconds, logger, cancellationToken, inTransaction: inTransaction || storeWide is { InTransaction: true });
                 if (verdict != BelowFloorVerdict.Allowed)
                 {
                     below = null;
@@ -1850,7 +1930,8 @@ FROM (
             logger?.LogDebug(
                 "Query Store wide-table source for server {ServerId}: {Source} (coverage since {FilledSince:o}; applied through {AppliedThrough:o}; raw floor {RawFloor:o}; window {WindowStart:o}-{WindowEnd:o}; literal end {LiteralEnd:o}; table floor {TableFloor:o}; read start {ReadStart:o}; below-floor start {BelowFloorStart:o})",
                 serverId, useTable ? "interval table" : "raw", filledSince, appliedThrough, rawFloor, windowStart, windowEnd, literalWindowEnd, tableFloor, readStart, belowFloorStart);
-            return new WideReadPlan(useTable, clampedStart, readStart, belowFloorStart, useTable ? startBound : WideStartBound.Window);
+            var splitAtEnd = useTable && splitAtLiteralEnd && literalWindowEnd is DateTime splitEnd && splitEnd < appliedThrough;
+            return new WideReadPlan(useTable, clampedStart, readStart, belowFloorStart, useTable ? startBound : WideStartBound.Window, SplitAtEnd: splitAtEnd);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

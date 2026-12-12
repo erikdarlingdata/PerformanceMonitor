@@ -25,34 +25,67 @@ public sealed partial class PgFactCollector
        the fact sums the same rows and the finding's headline average and the drill-down beside it describe the
        same work. The execution bar in HAVING still gates on the execution sum, and the ordering guards its divisor.
        #9879: PostgreSQL sorts a NULL first under DESC. A group whose CPU deltas are all NULL (an unknowable counter,
-       #4394) scores NULL, so NULLS LAST keeps it behind every group with a known score instead of first in the five. */
-    public const string BadActorSql = @"
+       #4394) scores NULL, so NULLS LAST keeps it behind every group with a known score instead of first in the five.
+       #11356: the rows are the interval-honest ones (sample_interval_seconds IS DISTINCT FROM 0), the rows the hourly host rollup holds, so a whole hour
+       read from the rollup and an edge read from raw give one sum. A restart row carries no interval's work. */
+    public static string BadActorSql => BadActorStatement(hostHourly: false);
+
+    /// <summary>#11356: <see cref="BadActorSql"/> with the whole hours <c>[$4, $5)</c> read from <c>query_stats_host_hourly</c> and the rest of the window from raw. Same ten columns. Not in <see cref="AllSql"/>, for the reason <see cref="QueryStatsHostHourlySql"/> gives.</summary>
+    internal static string BadActorHostHourlySql => BadActorStatement(hostHourly: true);
+
+    private static string BadActorStatement(bool hostHourly) => $@"
 SELECT
-    database_name,
-    query_hash,
-    SUM(delta_execution_count)::BIGINT AS exec_count,
-    CASE WHEN SUM(delta_execution_count) > 0
-         THEN SUM(delta_worker_time)::DOUBLE PRECISION / SUM(delta_execution_count) / 1000.0
+    u.database_name,
+    u.query_hash,
+    SUM(u.executions)::BIGINT AS exec_count,
+    CASE WHEN SUM(u.executions) > 0
+         THEN SUM(u.cpu_time_us)::DOUBLE PRECISION / SUM(u.executions) / 1000.0
          ELSE 0 END AS avg_cpu_ms,
-    CASE WHEN SUM(delta_execution_count) > 0
-         THEN SUM(delta_elapsed_time)::DOUBLE PRECISION / SUM(delta_execution_count) / 1000.0
+    CASE WHEN SUM(u.executions) > 0
+         THEN SUM(u.elapsed_time_us)::DOUBLE PRECISION / SUM(u.executions) / 1000.0
          ELSE 0 END AS avg_elapsed_ms,
-    CASE WHEN SUM(delta_execution_count) > 0
-         THEN SUM(delta_logical_reads)::DOUBLE PRECISION / SUM(delta_execution_count)
+    CASE WHEN SUM(u.executions) > 0
+         THEN SUM(u.logical_reads)::DOUBLE PRECISION / SUM(u.executions)
          ELSE 0 END AS avg_reads,
-    SUM(delta_worker_time)::BIGINT AS total_cpu_us,
-    SUM(delta_logical_reads)::BIGINT AS total_reads,
-    SUM(delta_spills)::BIGINT AS total_spills,
-    MAX(max_dop) AS max_dop
-FROM v_query_stats
-WHERE server_id = $1
-AND   collection_time >= $2
-AND   collection_time <= $3
-GROUP BY database_name, query_hash
-HAVING SUM(delta_execution_count) >= 100
-ORDER BY SUM(delta_worker_time)::DOUBLE PRECISION / GREATEST(SUM(delta_execution_count), 1) *
-         LN(GREATEST(SUM(delta_execution_count), 1)) DESC NULLS LAST
+    SUM(u.cpu_time_us)::BIGINT AS total_cpu_us,
+    SUM(u.logical_reads)::BIGINT AS total_reads,
+    SUM(u.spills)::BIGINT AS total_spills,
+    MAX(u.max_dop) AS max_dop
+FROM
+(
+{BadActorUnits(hostHourly)}
+) AS u
+GROUP BY u.database_name, u.query_hash
+HAVING SUM(u.executions) >= 100
+ORDER BY SUM(u.cpu_time_us)::DOUBLE PRECISION / GREATEST(SUM(u.executions), 1) *
+         LN(GREATEST(SUM(u.executions), 1)) DESC NULLS LAST
 LIMIT 5";
+
+    private static string BadActorUnits(bool hostHourly) => hostHourly
+        ? @"    SELECT v.database_name, v.query_hash, CAST(v.delta_execution_count AS bigint) AS executions, CAST(v.delta_worker_time AS bigint) AS cpu_time_us,
+           CAST(v.delta_elapsed_time AS bigint) AS elapsed_time_us, CAST(v.delta_logical_reads AS bigint) AS logical_reads,
+           CAST(v.delta_spills AS bigint) AS spills, CAST(v.max_dop AS bigint) AS max_dop
+    FROM v_query_stats AS v
+    WHERE v.server_id = $1
+    AND   v.collection_time >= $2
+    AND   v.collection_time <= $3
+    AND   v.sample_interval_seconds IS DISTINCT FROM 0
+    AND   (v.collection_time < $4::timestamp OR v.collection_time >= $5::timestamp)
+    UNION ALL
+    SELECT h.database_name, h.query_hash, h.total_executions, h.total_cpu_us, h.total_elapsed_us, h.total_reads, h.total_spills, h.max_dop
+    FROM collect.query_stats_host_hourly AS h
+    WHERE h.server_id = $1
+    AND   h.bucket >= $4::timestamp
+    AND   h.bucket < $5::timestamp
+    AND   h.raw_rows > 0"
+        : @"    SELECT v.database_name, v.query_hash, CAST(v.delta_execution_count AS bigint) AS executions, CAST(v.delta_worker_time AS bigint) AS cpu_time_us,
+           CAST(v.delta_elapsed_time AS bigint) AS elapsed_time_us, CAST(v.delta_logical_reads AS bigint) AS logical_reads,
+           CAST(v.delta_spills AS bigint) AS spills, CAST(v.max_dop AS bigint) AS max_dop
+    FROM v_query_stats AS v
+    WHERE v.server_id = $1
+    AND   v.collection_time >= $2
+    AND   v.collection_time <= $3
+    AND   v.sample_interval_seconds IS DISTINCT FROM 0";
 
     /// <summary>
     /// Identifies individual queries that are consistently terrible ("bad actors").
@@ -66,10 +99,29 @@ LIMIT 5";
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
-            using var cmd = new NpgsqlCommand(BadActorSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+            /* #11344: the planner setting and the read share one transaction, because set_config(..., true) lasts only to its end,
+               so the next fact that takes this connection from the pool does not inherit it. */
+            await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, context.CancellationToken);
+            await using (var settings = new NpgsqlCommand(FactReadParallelSettingsSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds })
+            {
+                await settings.ExecuteNonQueryAsync(context.CancellationToken);
+            }
+
+            /* #11356: whole hours the host hourly rollup holds are read from it, under the coverage check on this snapshot. The rollup's
+               per-hour maximum DOP is the same maximum the statement takes per group, so no setting keeps this read on raw. */
+            var mid = await UsableHostHourlyMidAsync(connection, transaction, context);
+
+            /* #11406: this family chooses its own route, so it stamps its own first covered instant, after the route is chosen. */
+            await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.BadActorFamily, QueryStatsFirstRowSql, mid?.MidStart);
+
+            using var cmd = new NpgsqlCommand(mid is null ? BadActorSql : BadActorHostHourlySql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
             cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
             cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+            if (mid is { } span)
+            {
+                AddMidParameters(cmd, span);
+            }
 
             /* #8317: the read ranks (database, hash) pairs, so one hash running in several databases can take
                more than one of the five rows, and the key carries the hash alone. One fact per hash, for the
@@ -113,6 +165,9 @@ LIMIT 5";
                     }
                 });
             }
+
+            await reader.CloseAsync();
+            await transaction.CommitAsync(context.CancellationToken);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {

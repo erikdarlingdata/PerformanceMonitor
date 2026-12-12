@@ -285,6 +285,11 @@ plan_dedup AS
         -- does, so the pick is the same on every pass and in both products.
         arg_max(plan_id, (plan_hashes = 1, COALESCE(last_exec, '-infinity'), plan_id)) AS newest_plan_id,
         arg_max(plan_id, (plan_hashes = 1, execs, plan_id)) AS busiest_plan_id,
+        -- #11246: the group's force target, as the drill-down's plan_pick gives it (one read for the fact and its drill-down): the newest plan_id (a NULL
+        -- last_exec is the oldest, ties on plan_id) that no other hash group of the query and replica holds, NULL when every id of the group is
+        -- shared, and whether any id of the group is. The drill-down names the best group's pair.
+        arg_max(plan_id, (COALESCE(last_exec, '-infinity'), plan_id)) FILTER (WHERE plan_hashes = 1) AS force_plan_id,
+        COALESCE(bool_or(plan_hashes > 1), FALSE) AS plan_id_shared,
         -- #5631: NULL when any plan_id of the group has none.
         CASE WHEN COUNT(rows_per_exec) < COUNT(*) THEN NULL
              ELSE SUM(rows_per_exec * execs) / NULLIF(SUM(execs), 0)
@@ -367,7 +372,10 @@ compared AS
         b.rows_per_exec AS best_rows,
         l.text_collection_id,
         -- #10260: the two groups' hashes, with their plan_ids the key of the compiled-inputs check: one plan_id can stand for two plans.
-        b.query_plan_hash AS best_plan_hash
+        b.query_plan_hash AS best_plan_hash,
+        -- #11246: the best group's force target and whether one of its plan_ids is shared, for the drill-down.
+        b.force_plan_id AS best_force_plan_id,
+        b.plan_id_shared AS best_plan_id_shared
     FROM ranked AS l
     JOIN ranked AS b
       ON  b.database_name = l.database_name
@@ -438,7 +446,10 @@ SELECT
     c.latest_plan_hash,
     c.best_plan_hash,
     -- #10262: appended, the row's statement, which keys the input check's exclusion and the offender.
-    c.query_hash" + Pair(@",
+    c.query_hash,
+    -- #11246: appended, the best plan's force target and whether it is shared, the drill-down's reply (before the pair statement's window).
+    c.best_force_plan_id,
+    c.best_plan_id_shared" + Pair(@",
     -- #9994: appended, the window the row belongs to.
     c.win") + @"
 FROM candidates AS c
@@ -519,7 +530,14 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             LatestHash: reader.FieldCount > 17 && !reader.IsDBNull(17) ? reader.GetString(17) : null,
             BestHash: reader.FieldCount > 18 && !reader.IsDBNull(18) ? reader.GetString(18) : null,
             /* #10262: the row's statement. Column 19 is the statement hash in both statements (the two-window one appends its window after it). */
-            QueryHash: reader.FieldCount > 19 && !reader.IsDBNull(19) ? reader.GetString(19) : null);
+            QueryHash: reader.FieldCount > 19 && !reader.IsDBNull(19) ? reader.GetString(19) : null,
+            /* #11246: what the drill-down's reply needs beyond the fact: the two plans' duration per execution (columns 2 and 6), the replica
+               (column 16), and the best plan's force target (columns 20 and 21, before the two-window statement's window). */
+            LatestDuration: reader.IsDBNull(2) ? null : Convert.ToDouble(reader.GetValue(2)),
+            BestDuration: reader.IsDBNull(6) ? null : Convert.ToDouble(reader.GetValue(6)),
+            ReplicaRole: reader.FieldCount > 16 && !reader.IsDBNull(16) ? reader.GetString(16) : null,
+            BestForcePlanId: reader.FieldCount > 21 && !reader.IsDBNull(20) ? ToInt64(reader.GetValue(20)) : null,
+            BestPlanShared: reader.FieldCount > 21 && !reader.IsDBNull(21) && Convert.ToBoolean(reader.GetValue(21)));
         /* NULL sorts last in the statement's ORDER BY, so a row with no lost CPU ranks below every other. */
         var lostCpu = reader.FieldCount > 15 && !reader.IsDBNull(15) ? Convert.ToDouble(reader.GetValue(15)) : double.NegativeInfinity;
         return new RankedPlanRegression(candidate, lostCpu, reader.FieldCount > 16 && !reader.IsDBNull(16) ? reader.GetString(16) : null);
@@ -554,6 +572,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         }
 
         var filter = DatabaseFilter(databases);
+        /* #9994: the keyed read adds the batch's keyed query ids beside its databases, so a scan drops every other query's rows before
+           it decodes the rest of them. The semi join on the keys stays, so the rows are the same. */
+        if (keys is not null && databases is not null) filter += keys.QueryIdFilter(databases);
         using var cmd = connection.CreateCommand();
         cmd.CommandText = sql ?? (keys is null ? PlanRegressionCostPairSql : PlanRegressionCostPairKeyedSql);
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
@@ -738,6 +759,18 @@ HAVING bool_or(two_plans)";
             return databases;
         }
 
+        /// <summary><c>AND query_id IN (...)</c> over the distinct query ids of <paramref name="databases"/>' keys, or nothing when they hold none.</summary>
+        internal string QueryIdFilter(IReadOnlyList<string> databases)
+        {
+            var ids = new SortedSet<long>();
+            foreach (var database in databases)
+            {
+                if (_keys.TryGetValue(database, out var keys)) foreach (var key in keys) ids.Add(key.QueryId);
+            }
+
+            return ids.Count == 0 ? "" : "AND query_id IN (" + string.Join(", ", ids.Select(i => i.ToString(System.Globalization.CultureInfo.InvariantCulture))) + ")";
+        }
+
         /// <summary>
         /// The keys of <paramref name="databases"/> as the rows of a query, for the statement's <c>/*KEYS*/</c> marker: a VALUES list,
         /// each name a string constant (<see cref="SqlStringConstant"/>), or a query of no row when they hold none.
@@ -791,6 +824,62 @@ HAVING bool_or(two_plans)";
     internal static TimeSpan PlanRegressionOneHoldCeiling => LocalDataService.DefaultWriteLockBudget * DuckDbInitializer.MaxAdaptiveTailShare;
 
     /// <summary>
+    /// A hold's floor and time per row on this host, fitted over the holds a one-window cost read or a compare's keyed read has taken so far (#11174, #11345): least squares
+    /// of each hold's time on its rows, the first hold's database list left out of its time. The slope is never below a tenth of the cheapest hold's time per row, so holds
+    /// that read about the same rows still price a row, and the floor lies within zero and the shortest hold. Null until two holds that
+    /// read different row counts are known.
+    /// </summary>
+    internal readonly record struct PlanRegressionHoldFit(double FixedMicros, double MicrosPerRow)
+    {
+        internal static PlanRegressionHoldFit? From(IReadOnlyList<(long Rows, TimeSpan Held)> holds)
+        {
+            if (holds.Count < 2) return null;
+            var meanRows = holds.Average(h => (double)h.Rows);
+            var meanMicros = holds.Average(h => h.Held.TotalMicroseconds);
+            var sxx = holds.Sum(h => (h.Rows - meanRows) * (h.Rows - meanRows));
+            if (!(sxx > 0)) return null;
+            var sxy = holds.Sum(h => (h.Rows - meanRows) * (h.Held.TotalMicroseconds - meanMicros));
+            var slope = Math.Max(sxy / sxx, 0.1 * holds.Min(h => h.Held.TotalMicroseconds / Math.Max(1, h.Rows)));
+            var fixedMicros = Math.Clamp(meanMicros - slope * meanRows, 0, holds.Min(h => h.Held.TotalMicroseconds));
+            return new PlanRegressionHoldFit(fixedMicros, slope);
+        }
+
+        /* A fit is kept boxed and replaced whole, so a reader sees one read's fit, never half of two. Each is kept for one server and one
+           kind of read (#11345): what a row costs depends on the server's rows and on the statement that reads them, so a fit sizes only
+           the read that measured it, on the server it measured. */
+        private static readonly ConditionalWeakTable<DuckDbInitializer, System.Collections.Concurrent.ConcurrentDictionary<(int ServerId, PlanRegressionFitRead Read), object>> s_learned = new();
+
+        /// <summary>The fit the server's last <paramref name="read"/> measured, or null.</summary>
+        internal static PlanRegressionHoldFit? Learned(DuckDbInitializer store, int serverId, PlanRegressionFitRead read) =>
+            s_learned.TryGetValue(store, out var fits) && fits.TryGetValue((serverId, read), out var fit)
+                ? (PlanRegressionHoldFit?)(PlanRegressionHoldFit)fit
+                : null;
+
+        internal static void Learn(DuckDbInitializer store, int serverId, PlanRegressionFitRead read, PlanRegressionHoldFit fit) =>
+            s_learned.GetValue(store, static _ => new())[(serverId, read)] = fit;
+
+        /// <summary>
+        /// The server forgets its fit of <paramref name="read"/> (#11174), as a store just opened has none. A read that learns nothing
+        /// and ran its first hold past the estimate the fit gave it does this, so the server's next such read sizes as one with no fit
+        /// does, splits, and learns the host's fit as it is now.
+        /// </summary>
+        internal static void Forget(DuckDbInitializer store, int serverId, PlanRegressionFitRead read)
+        {
+            if (s_learned.TryGetValue(store, out var fits)) fits.TryRemove((serverId, read), out _);
+        }
+    }
+
+    /// <summary>The read a <see cref="PlanRegressionHoldFit"/> was measured over and sizes (#11345).</summary>
+    internal enum PlanRegressionFitRead
+    {
+        /// <summary>The one-window cost read (#11174).</summary>
+        OneWindowCost,
+
+        /// <summary>The compare's keyed read of both windows (#9994).</summary>
+        Compare,
+    }
+
+    /// <summary>
     /// The longest one final hold of a compare's split read is let be estimated to take (#10330): the configured park tail of a
     /// housekeeping writer (<see cref="LocalDataService.DefaultWriteLockBudget"/>, <see cref="DuckDbInitializer.ConfiguredWriteLockParkTail"/>),
     /// 1 s in the product, never past <see cref="PlanRegressionOneHoldCeiling"/>. A writer that is still polling when a hold ends woke last
@@ -812,6 +901,18 @@ HAVING bool_or(two_plans)";
     /// ends inside the park tail.
     /// </summary>
     internal const double PlanRegressionRemainderRateMargin = 1.5;
+
+    /// <summary>
+    /// How many times the key pass's time per row a keyed statement spends on a row (#9994): 2.5, the statement's two reads of a row
+    /// (its window pair) and its join. It sizes the first statement hold of a keyed read from the key pass that ran before it.
+    /// </summary>
+    internal const double PlanRegressionStatementReadsPerKeyPassRow = 2.5;
+
+    /// <summary>
+    /// How many times the setup a keyed read's first hold measured the first statement hold is set against the ceiling with (#9994): a
+    /// quarter more, the share the setup of a hold after it can run over.
+    /// </summary>
+    internal const double PlanRegressionFirstHoldSetupMargin = 1.25;
 
     /// <summary>
     /// The least share of a hold's time per row, less the setup it measured (#9994), that its statement's time per row is taken at
@@ -1267,6 +1368,16 @@ HAVING bool_or(two_plans)";
     /// </summary>
     internal static void SetKeyPassTimeForTests(TimeSpan? keyPassTime) => s_keyPassTime.Value = keyPassTime;
 
+    private static readonly AsyncLocal<TimeSpan?> s_listTime = new();
+
+    /// <summary>
+    /// A test seam, per async flow: the time a one-window cost read's list of databases counts as having taken inside its first hold
+    /// (#11174), in place of the time it took, so a test can say how much of the first hold was the list without timing anything. A
+    /// hold time given through <see cref="SetHoldTimeForTests"/> stands for the whole hold, so with it and no list time the list counts
+    /// as none. Null for the time the list took, as in production.
+    /// </summary>
+    internal static void SetListTimeForTests(TimeSpan? listTime) => s_listTime.Value = listTime;
+
     private static readonly AsyncLocal<TimeSpan?> s_firstHoldSetup = new();
 
     /// <summary>
@@ -1371,7 +1482,15 @@ HAVING bool_or(two_plans)";
     /// <para>
     /// With <paramref name="keyPass"/> (#9994, a compare's read) the first hold runs the key pass in place of the list
     /// (<see cref="PlanRegressionKeyPass"/>): it lists only the databases that hold a query with two plans, so a database with none
-    /// takes no hold, and the statements read their queries from its keys. Each later hold takes the more rows of what the rate the
+    /// takes no hold, and the statements read their queries from its keys. A read of batches on a server that holds a fit of its own
+    /// compare read (<see cref="PlanRegressionHoldFit.Learned"/>, <see cref="PlanRegressionFitRead.Compare"/>, #11345) ends that hold
+    /// with the key pass, which holds the lock alone, and the statements' first hold is sized after it from the key pass's time per
+    /// row times <see cref="PlanRegressionStatementReadsPerKeyPassRow"/>, never above the rows that fit says fit the one-hold ceiling.
+    /// The read learns that fit from its own statement holds, and forgets it when its first statement hold runs past the estimate it
+    /// gave. On a server with no fit of its own the key pass and the first batch share the first hold, the batch priced from the time
+    /// the hold has spent (<see cref="FirstBatchRows"/>). Every keyed statement of either read filters on the keyed query ids of its
+    /// databases.
+    /// Each later hold takes the more rows of what the rate the
     /// hold before it measured allows and of the row price (<see cref="PricedHoldRows"/>), never below the next database (#10689): the
     /// row price lifts the second hold no further than the first hold's rate fits inside <see cref="PlanRegressionOneSampleHoldCeiling"/>,
     /// and each hold from the third on, its rest folded into one final hold included, takes no more than the ceiling at the slower of the
@@ -1416,6 +1535,65 @@ HAVING bool_or(two_plans)";
         var lowestHoldFixedCost = TimeSpan.Zero;
         var foldBudget = 0L;
         long? previousCeilingRows = null;
+        var fitHolds = new List<(long Rows, TimeSpan Held)>();
+        var firstListTime = TimeSpan.Zero;
+        double? firstFitEstimateMicros = null;
+        var firstFitOverran = false;
+        /* #11345: the read's fit is its own, kept per server: the one-window cost read's and the compare's keyed read's are two. A read of
+           neither kind learns and reads none. */
+        PlanRegressionFitRead? fitRead = listPriceableCpu is not null ? PlanRegressionFitRead.OneWindowCost
+            : keyPass is not null ? PlanRegressionFitRead.Compare
+            : null;
+        /* The fit that sized a compare's first statement hold, until that hold ends, and what the last reported hold ran. */
+        PlanRegressionHoldFit? firstHoldSizedBy = null;
+        var lastReportedActual = TimeSpan.Zero;
+
+        /* #11174: on a host whose holds cost about their floor whatever they read, the path's fixed cost (HoldFixedCost) is far under
+           the floor, so the rate a hold measures carries the floor in it, and every later hold is sized as one database while the rest is
+           estimated far past the park tail. On the one-window cost read (listPriceableCpu), once the call has two holds, their floor and
+           time per row are fitted (PlanRegressionHoldFit), and before that the fit the server's last cost read measured stands in, and the
+           next hold and the fold are sized from the fit. Any other read, the compare's keyed read among them, keeps the sizing above
+           for every hold after its first (#10330, #10673, #10689). A hold whose time past the fitted floor is under a third of it is mostly
+           floor: it says a row costs little next to the hold, so the next hold is sized to the one-hold ceiling at the fitted rate times
+           the margin, and the rest folds when it is estimated inside the ceiling. Any other hold is sized to the target at the fitted
+           rate, and the rest folds when it is estimated inside the park tail at the rate times the margin. A hold still takes at least
+           the next database. The sizing it set is returned (null when the fit does not apply) so the remainder's log line describes it. */
+        (TimeSpan Estimate, TimeSpan FixedCost, double MicrosPerRow, TimeSpan Ceiling)? SizeFromFit(TimeSpan held)
+        {
+            if (pending.Count == 0 || listPriceableCpu is null) return null;
+            if ((PlanRegressionHoldFit.From(fitHolds) ?? StoredFit()) is not { } fit) return null;
+            var heldMicros = held.TotalMicroseconds;
+            var mostlyFloor = heldMicros - fit.FixedMicros < heldMicros / 3;
+            var limit = mostlyFloor ? PlanRegressionOneHoldCeiling : target;
+            var foldLimit = mostlyFloor ? PlanRegressionOneHoldCeiling : (s_remainderCeiling.Value ?? RemainderCeiling(duckDb));
+            var rate = fit.MicrosPerRow * (mostlyFloor ? PlanRegressionRemainderRateMargin : 1.0);
+            var room = limit.TotalMicroseconds - fit.FixedMicros;
+            var rows = room > 0 && rate > 0 ? room / rate : 0;
+            budget = Math.Max(rows >= long.MaxValue ? long.MaxValue : (long)rows, pending[0].Rows);
+            var estimate = fit.FixedMicros + pending.Sum(d => d.Rows) * fit.MicrosPerRow * PlanRegressionRemainderRateMargin;
+            foldBudget = estimate <= foldLimit.TotalMicroseconds ? long.MaxValue : 0;
+            var estimateSpan = estimate >= TimeSpan.MaxValue.TotalMicroseconds / 2 ? TimeSpan.MaxValue / 2 : TimeSpan.FromMicroseconds(estimate);
+            return (estimateSpan, TimeSpan.FromMicroseconds(fit.FixedMicros), fit.MicrosPerRow, foldLimit);
+        }
+
+        /* #11345: the fit this server's last read of this kind measured, which sizes this read's first hold. The one-window cost read
+           and the compare's keyed read each keep their own, per server. Null for a read that learns none, and when the server has
+           none. */
+        PlanRegressionHoldFit? StoredFit() =>
+            fitRead is { } read ? PlanRegressionHoldFit.Learned(duckDb, context.ServerId, read) : null;
+
+        /* #9994: the rows a fit says a hold reads inside the one-hold ceiling, at the fitted rate times the margin, the floor taken from
+           the ceiling (the fit's floor carries each hold's own connection and source build). */
+        static long FitCeilingRows(PlanRegressionHoldFit fit)
+        {
+            var room = PlanRegressionOneHoldCeiling.TotalMicroseconds - fit.FixedMicros;
+            var rate = fit.MicrosPerRow * PlanRegressionRemainderRateMargin;
+            var rows = room > 0 && rate > 0 ? room / rate : 0;
+            return rows >= long.MaxValue ? long.MaxValue : (long)rows;
+        }
+
+        /* The time a hold counts as having run: the test seams' when set, else the time it ran. */
+        TimeSpan HoldActual(long holdRows, TimeSpan actual) => s_holdTime.Value?.Invoke(holdRows, listedRows) ?? s_holdActual.Value ?? actual;
 
         /* #10330: a compare's later holds are sized from the statement's own time per row, the hold's time less the per-hold fixed cost,
            taken at whichever end of the source's fixed cost sizes fewer rows, and never below the next database. What is left goes in one
@@ -1423,7 +1601,7 @@ HAVING bool_or(two_plans)";
            fold budget is then every row. Otherwise its fold budget is none, so no batch folds the rest in
            past the tail the rule refused. The first hold's remainder logs which, with its figures, and so does a later one that goes in
            one final hold. Any other read sizes them from the whole hold and folds against that size. */
-        void SizeNextHold(long rowsRead, TimeSpan held, TimeSpan keyPassTime, TimeSpan setupTime)
+        void SizeNextHold(long rowsRead, TimeSpan held, TimeSpan keyPassTime, TimeSpan setupTime, TimeSpan listTime = default)
         {
             if (!firstBatchInListHold)
             {
@@ -1439,6 +1617,11 @@ HAVING bool_or(two_plans)";
                stays in, so the rate is the statement's on this host. */
             var keyPassLeftOut = keyPassTime < held ? keyPassTime : held;
             held -= keyPassLeftOut;
+            /* #11174: the first hold of a cost read lists the databases once, and a later hold lists none, so the list's time (listTime,
+               measured apart) is taken out of the hold's time before its point is fitted, as the keyed read takes out its key pass. The
+               fit's slope and floor then describe a hold that lists nothing, the later holds the fit sizes. */
+            var fitHeld = held - (listTime < held ? listTime : held);
+            fitHolds.Add((rowsRead, fitHeld));
             /* #9994: what a hold spent before its statement (setupTime: the connection and the source build, timed apart inside each
                hold, the first hold's key pass left out) can be most of it: the first hold reads the fewest rows of the call, often the
                smallest database alone, and a small later hold is no different. Every hold spends that before its statement, so it is a
@@ -1487,7 +1670,19 @@ HAVING bool_or(two_plans)";
             /* #10689: a remainder past capRows is not folded, however cheap the last hold was: it splits at the capped budget. */
             var folds = RemainderTakesOneHold(estimate, ceiling) && !(capRows is long cap && remainder > cap);
             if (folds) foldBudget = long.MaxValue;
-            if (folds || holds == 1)
+
+            /* #11174: when the fit sizes the next hold it replaces the sizing above, and the remainder's line is written from the
+               figures the fit set, so the line describes the hold the read takes. */
+            if (SizeFromFit(fitHeld) is { } sized)
+            {
+                if (RemainderTakesOneHold(sized.Estimate, sized.Ceiling) || holds == 1)
+                {
+                    overrunLines.Add(DescribeRemainder(
+                        context.ServerName, context.ServerId, holds, rowsRead, fitHeld, sized.FixedCost, sized.MicrosPerRow, remainder, pending.Count,
+                        sized.Estimate, sized.Ceiling));
+                }
+            }
+            else if (folds || holds == 1)
             {
                 overrunLines.Add(DescribeRemainder(
                     context.ServerName, context.ServerId, holds, rowsRead, held, estimateFixedCost, estimateRate, remainder, pending.Count, estimate, ceiling,
@@ -1521,16 +1716,19 @@ HAVING bool_or(two_plans)";
            WriteHoldLines writes once the hold's read lock is let go, so the log sink never runs under the lock. The hold's statement time
            against the time the row price gives it, whatever factor the hold was priced with, goes to the store's price: a hold past its
            target times the tolerance (an overrun) that ran slower than its price raises the factor when the first hold before it overran
-           too, and any other first hold moves it back toward 1. A first hold with no room for any database (noRoom) reads the smallest
-           alone, so its time says nothing of the read's rows and it only ages the price. A later hold of the call is sized from the first
-           hold's measured rate and teaches the price nothing: the price counts first holds only. A hold takes at least one database, so a
+           too, and any other first hold priced from the list moves it back toward 1. A first hold sized from the read's stored fit is
+           planned longer than the price would plan it, so it only ages the price (#11314). A first hold with no room for any database
+           (noRoom) reads the smallest alone, so its time says nothing of the read's rows and it only ages the price. A later hold of the
+           call is sized from the first hold's measured rate and teaches the price nothing: the price counts only first holds priced from
+           the list. A hold takes at least one database, so a
            later hold whose largest database alone is past what that rate allows runs past its target, as the hold after a first hold
            with no room does. */
         void ReportHold(long rows, TimeSpan heldBefore, TimeSpan actual, double priceFactor, bool firstHold, bool noRoom)
         {
             holds++;
             if (!firstBatchInListHold) return;
-            actual = s_holdTime.Value?.Invoke(rows, listedRows) ?? s_holdActual.Value ?? actual;
+            actual = HoldActual(rows, actual);
+            lastReportedActual = actual;
             var pastTarget = actual > target;
             /* A hold whose read faults or is cancelled throws before it is reported: it carries no time, so it neither raises the factor
                nor ends the run of overruns. */
@@ -1559,11 +1757,13 @@ HAVING bool_or(two_plans)";
             using var connection = duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
 
+            var keyPassOnly = false;
             var statementFrom = Stopwatch.GetTimestamp();
             var firstBatchRows = 0L;
             var firstCovered = 0L;
             var firstKeyPassTime = TimeSpan.Zero;
             var firstSetupTime = TimeSpan.Zero;
+            var openAndSourceTime = TimeSpan.Zero;
             if (reducedWindows is null)
             {
                 Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, priceableCpu: listPriceableCpu));
@@ -1584,9 +1784,18 @@ HAVING bool_or(two_plans)";
                         /* #9994: a keyed read lists the databases its key pass found a two-plan query in, and keeps the keys. #10673:
                            the key pass is timed apart, so the holds after this one are sized from the hold less it (SizeNextHold). */
                         var keyPassFrom = Stopwatch.GetTimestamp();
+                        /* #11314: the connection and the source build, which ran before this callback. The stored fit's floor carries each
+                           hold's own, so the first hold's estimate from the fit leaves them out of what the hold has spent. */
+                        if (listPriceableCpu is not null && s_holdTime.Value is null) openAndSourceTime = Stopwatch.GetElapsedTime(heldFrom, keyPassFrom);
                         Listed(keyPass is null
                             ? await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source, listPriceableCpu)
                             : await keyPass.ReadAsync(connection, context, plan, window ?? PlanRegressionCostWindow.Exact(context), source));
+                        /* #11174: the cost read's list is timed apart, so the first hold's point in the fit leaves it out (SizeNextHold). */
+                        if (listPriceableCpu is not null)
+                        {
+                            firstListTime = s_listTime.Value
+                                ?? (s_holdTime.Value is null ? Stopwatch.GetElapsedTime(keyPassFrom) : TimeSpan.Zero);
+                        }
                         if (keyPass is not null)
                         {
                             firstKeyPassTime = s_keyPassTime.Value
@@ -1601,6 +1810,30 @@ HAVING bool_or(two_plans)";
                                build, which the holds after this one are sized with as a fixed cost a hold (SizeNextHold). */
                             firstSetupTime = s_firstHoldSetup.Value
                                 ?? (s_holdTime.Value is null ? Stopwatch.GetElapsedTime(heldFrom) - firstKeyPassTime : TimeSpan.Zero);
+                            /* #9994: a read of batches whose server holds a fit of this read ends its first hold with the key pass, which is a
+                               hold of its own. The statement's first hold is the loop's, sized against the one-hold ceiling from the key
+                               pass's time per row times the statement's reads of a row (about two, and the join), after what a hold spends
+                               before its statement, and never more rows than the stored fit says fit the ceiling (FitCeilingRows), because a
+                               statement can cost more a row than the key pass's rate says. The fit also prices that hold, which is
+                               checked against it once it ends (firstHoldSizedBy). With no stored fit nothing bounds that first
+                               hold's rows, so the key pass stays in the first hold with the statement's first batch, priced from the
+                               list (FirstBatchRows) from the time the hold has spent: a hold of its own for the key pass costs one more
+                               hold floor, which the rows it frees repay only when the stored fit sizes the statement's hold. */
+                            if (readBatches && StoredFit() is { } storedFit)
+                            {
+                                var fitCeilingRows = FitCeilingRows(storedFit);
+                                firstHoldSizedBy = storedFit;
+                                holdFixedCost = HoldFixedCost(source);
+                                lowestHoldFixedCost = LowestHoldFixedCost(source);
+                                firstPriceFactor = holdPrice!.Factor;
+                                var statementMicrosPerRow = firstKeyPassTime.TotalMicroseconds / Math.Max(1, listedRows) * PlanRegressionStatementReadsPerKeyPassRow;
+                                var roomMicros = PlanRegressionOneHoldCeiling.TotalMicroseconds - firstSetupTime.TotalMicroseconds * PlanRegressionFirstHoldSetupMargin;
+                                var fitsRows = roomMicros > 0 && statementMicrosPerRow > 0 ? roomMicros / statementMicrosPerRow : 0;
+                                var keyPassRows = fitsRows >= long.MaxValue ? long.MaxValue : (long)fitsRows;
+                                budget = Math.Min(keyPassRows, fitCeilingRows);
+                                keyPassOnly = true;
+                                return new List<T>();
+                            }
                         }
                         var heldBefore = s_firstHeldBefore.Value ?? Stopwatch.GetElapsedTime(heldFrom);
                         firstPriced = true;
@@ -1608,6 +1841,38 @@ HAVING bool_or(two_plans)";
                         firstPriceFactor = holdPrice!.Factor;
                         firstHeldBefore = heldBefore;
                         budget = FirstBatchRows(listedRows, heldBefore, target, firstPriceFactor);
+                        /* #11174: on the one-window cost read, with the floor and time per row the store's last cost read measured,
+                           the whole read takes this hold when what the hold has spent (the list), the floor and every listed row at the
+                           rate times the margin are estimated inside the one-hold ceiling. Otherwise the hold leaves databases behind and
+                           is sized as a later hold is (SizeFromFit): to the target at the fitted rate, or, when the fit says a hold of the
+                           target's length is mostly floor, to the ceiling at the fitted rate times the margin, in each case inside what
+                           the limit has left after what the hold has spent and the floor. The hold takes the databases that fit, or the
+                           smallest alone when none does. The fit replaces the price's budget, so a fit that puts the whole read past the
+                           ceiling also vetoes a price that would take it whole. */
+                        double? fitRowMicros = null;
+                        var fitFixedMicros = 0.0;
+                        /* #11314: the floor the fit stores holds the connection and the source build of every hold it was fitted over, so
+                           what the hold has spent is counted without them here, or the whole-read estimate counts them twice. The list
+                           still counts. A read with no timed setup (a test's injected hold time) counts what the hold has spent whole. */
+                        var spentBesideFloor = heldBefore - (openAndSourceTime < heldBefore ? openAndSourceTime : heldBefore);
+                        if (listPriceableCpu is not null && StoredFit() is { } learned)
+                        {
+                            var rowMicros = learned.MicrosPerRow * PlanRegressionRemainderRateMargin;
+                            fitRowMicros = rowMicros;
+                            fitFixedMicros = learned.FixedMicros;
+                            var whole = spentBesideFloor.TotalMicroseconds + learned.FixedMicros + listedRows * rowMicros;
+                            if (whole <= PlanRegressionOneHoldCeiling.TotalMicroseconds) budget = long.MaxValue;
+                            else
+                            {
+                                var targetMicros = target.TotalMicroseconds;
+                                var mostlyFloor = targetMicros - learned.FixedMicros < targetMicros / 3;
+                                var limit = mostlyFloor ? PlanRegressionOneHoldCeiling : target;
+                                var rate = mostlyFloor ? rowMicros : learned.MicrosPerRow;
+                                var room = (limit - spentBesideFloor).TotalMicroseconds - learned.FixedMicros;
+                                var fits = room > 0 && rate > 0 ? room / rate : 0;
+                                budget = fits >= long.MaxValue ? long.MaxValue : (long)fits;
+                            }
+                        }
                         /* #10330: the fixed cost of a hold on the path in use, and the least it can be, which the holds after this one
                            are sized from and the rest is set against the writers' configured park tail with (SizeNextHold). */
                         holdFixedCost = HoldFixedCost(source);
@@ -1622,22 +1887,31 @@ HAVING bool_or(two_plans)";
                         var covered = batch is null ? listedRows : batchRows;
                         firstEstimatedHold = heldBefore + EstimatedStatement(covered, firstPriceFactor);
                         firstCovered = covered;
+                        /* #11174: what the stored fit estimates this hold at, what the hold has spent, the floor and its rows at the rate
+                           times the margin, which a hold that ran past it says the fit has gone stale by. */
+                        if (fitRowMicros is double estimatedRowMicros)
+                            firstFitEstimateMicros = spentBesideFloor.TotalMicroseconds + fitFixedMicros + covered * estimatedRowMicros;
                         return await readOne(connection, batch, source);
                     },
                     context.CancellationToken));
-                first = false;
+                first = keyPassOnly;
             }
             time.Statement += Stopwatch.GetElapsedTime(statementFrom);
             time.Held = Stopwatch.GetElapsedTime(heldFrom);
             if (firstPriced)
             {
                 time.FirstBatch = new FirstBatchPricing(listedRows, firstEstimatedHold, time.Held, firstPriceFactor);
-                ReportHold(firstCovered, firstHeldBefore, time.Held, firstPriceFactor, firstHold: true, noRoom: firstNoRoom);
+                /* #11314: a first hold the stored fit sized is planned longer than the price would plan it, so it runs past the overrun mark
+                   more often, and two overruns in a row raise the factor the compare's keyed read shares. It is reported as a later hold
+                   is, so it teaches the price nothing. */
+                ReportHold(firstCovered, firstHeldBefore, time.Held, firstPriceFactor, firstHold: firstFitEstimateMicros is null, noRoom: firstNoRoom);
+                if (firstFitEstimateMicros is double fitEstimate && HoldActual(firstCovered, time.Held).TotalMicroseconds > fitEstimate) firstFitOverran = true;
             }
+            if (keyPassOnly) s_firstHoldTimes.Value?.Add((firstKeyPassTime, firstSetupTime, time.Held));
             if (!first)
             {
                 if (keyPass is not null) s_firstHoldTimes.Value?.Add((firstKeyPassTime, firstSetupTime, time.Held));
-                SizeNextHold(firstBatchRows, time.Held, firstKeyPassTime, firstSetupTime);
+                SizeNextHold(firstBatchRows, time.Held, firstKeyPassTime, firstSetupTime, firstListTime);
             }
         }
 
@@ -1688,6 +1962,15 @@ HAVING bool_or(two_plans)";
                 var held = Stopwatch.GetElapsedTime(heldFrom);
                 if (held > time.Held) time.Held = held;
                 ReportHold(batchRows, heldBefore, held, 1.0, firstHold: false, noRoom: false);
+                /* #11345: the compare's first statement hold, sized from the server's fit of this read, past the time that fit gives it:
+                   the host is slower than the fit says, as a cost read's first hold that overruns says of its fit. The hold's whole time
+                   is compared with the floor and the rows at the rate times the margin, as the fit's own points are made. */
+                if (firstHoldSizedBy is { } sizedBy)
+                {
+                    firstHoldSizedBy = null;
+                    if (lastReportedActual.TotalMicroseconds > sizedBy.FixedMicros + batchRows * sizedBy.MicrosPerRow * PlanRegressionRemainderRateMargin)
+                        firstFitOverran = true;
+                }
                 /* #9994: what a later hold of a keyed read spent before its statement is its setup, a fixed cost the hold after it is
                    sized with, as after the first hold (SizeNextHold). Other reads time no setup, as their first hold does not. */
                 var laterSetup = keyPass is null
@@ -1699,6 +1982,16 @@ HAVING bool_or(two_plans)";
             WriteHoldLines();
         }
 
+        /* #11174: the fit of a read's holds is what the server's next read of the same kind sizes its first hold from (#11345). A read
+           that has no fit of its own (under two holds, or holds of equal rows) learns nothing, so when its first hold was sized from the
+           stored fit and ran past the estimate that fit gave it, the server forgets the fit: the host is slower than the fit says, and
+           the next read, sized as a server with no fit is, splits and learns the fit the host has now. A hold inside its estimate leaves
+           the fit as it is. */
+        if (fitRead is { } kind)
+        {
+            if (PlanRegressionHoldFit.From(fitHolds) is { } measured) PlanRegressionHoldFit.Learn(duckDb, context.ServerId, kind, measured);
+            else if (firstFitOverran) PlanRegressionHoldFit.Forget(duckDb, context.ServerId, kind);
+        }
         return (rows, time);
     }
 
@@ -2007,19 +2300,41 @@ HAVING bool_or(two_plans)";
 
             Interlocked.Increment(ref _planRegressionCostStatementRuns);
             ComparePairReadInFlightForTests?.Invoke();
-            /* The two-plan keys, read once in the first hold and kept for this read alone (PlanRegressionKeyPass). */
-            var keyPass = new PlanRegressionKeyPass(firstScan, secondScan);
-            var (rows, time) = await ReadPlanRegressionByDatabaseAsync(
-                _duckDb, first, plan,
-                (connection, databases, source) =>
-                {
-                    InPlanRegressionComparePairHoldForTests?.Invoke();
-                    return ReadRankedPlanRegressionPairAsync(connection, first, plan, databases, both, firstScan, secondScan, source, keys: keyPass);
-                },
-                AfterPlanRegressionDatabaseReadForTests, null, PlanRegressionHoldTargetForTests ?? PlanRegressionComparePairHoldTarget, both,
-                [new QueryStoreReducedSource.Window(firstScan.ScanStart, firstScan.ScanEnd), new QueryStoreReducedSource.Window(secondScan.ScanStart, secondScan.ScanEnd)],
-                firstBatchInListHold: true, keyPass: keyPass);
-            KeyPassReadsForTests = keyPass.Reads;
+            /* A server with buckets kept answers from them (PlanRegressionBuckets). A compare that finds none, or finds more missing than
+               one build hold reads, answers through the keyed read below and starts the build of its buckets once it has answered, so the
+               next compare finds them (#9994). */
+            var answeredFromBuckets = false;
+            List<WindowedPlanRegression> rows = [];
+            PlanRegressionStatementTime time = default;
+            if (PlanRegressionBucketsKept(first))
+            {
+                (rows, time) = await ReadPlanRegressionPairByBucketsAsync(first, plan, both, firstScan, secondScan);
+                /* More missing than one build hold reads: the read returned no rows, and this compare answers through the keyed read. */
+                answeredFromBuckets = !time.BuildTooLarge;
+            }
+            else
+            {
+                AppLogger.Info("DuckDbFactCollector", string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"Plan regression bucket read for server {first.ServerId}: no bucket is kept for the server, so the compare is answered through the keyed read"));
+            }
+
+            if (!answeredFromBuckets)
+            {
+                /* The two-plan keys, read once in the first hold and kept for this read alone (PlanRegressionKeyPass). */
+                var keyPass = new PlanRegressionKeyPass(firstScan, secondScan);
+                (rows, time) = await ReadPlanRegressionByDatabaseAsync(
+                    _duckDb, first, plan,
+                    (connection, databases, source) =>
+                    {
+                        InPlanRegressionComparePairHoldForTests?.Invoke();
+                        return ReadRankedPlanRegressionPairAsync(connection, first, plan, databases, both, firstScan, secondScan, source, keys: keyPass);
+                    },
+                    AfterPlanRegressionDatabaseReadForTests, null, PlanRegressionHoldTargetForTests ?? PlanRegressionComparePairHoldTarget, both,
+                    [new QueryStoreReducedSource.Window(firstScan.ScanStart, firstScan.ScanEnd), new QueryStoreReducedSource.Window(secondScan.ScanStart, secondScan.ScanEnd)],
+                    firstBatchInListHold: true, keyPass: keyPass);
+                KeyPassReadsForTests = keyPass.Reads;
+            }
+
             var firstRows = rows.Where(r => r.Window == 0).Select(r => r.Row).ToList();
             var secondRows = rows.Where(r => r.Window == 1).Select(r => r.Row).ToList();
             keep.Store(firstKey, firstRows, secondKey, secondRows);
@@ -2037,6 +2352,7 @@ HAVING bool_or(two_plans)";
                         $"longest single read lock hold {Ms(time.Held)} ms{DescribeFirstBatch(time.FirstBatch)}"));
             }
 
+            if (!answeredFromBuckets) StartPlanRegressionBucketBuildAfterAnswer(first, second);
             return true;
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, first.CancellationToken))

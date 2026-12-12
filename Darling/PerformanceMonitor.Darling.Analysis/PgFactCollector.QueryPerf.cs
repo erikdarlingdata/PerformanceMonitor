@@ -36,7 +36,56 @@ public sealed partial class PgFactCollector
        impossible, so the count is unchanged in both of those cases. The setting is the newest capture at
        or before $3, the analysis window's end, so a pass over an earlier window is held to the setting
        that window had. */
-    public static string QueryStatsSql => @"
+    public static string QueryStatsSql => QueryStatsStatement(hostHourly: false);
+
+    /// <summary>#11356: <see cref="QueryStatsSql"/> with the whole hours <c>[$4, $5)</c> read from <c>query_stats_host_hourly</c> and every other row of the window read from raw. Same five columns.
+    /// Not in <see cref="AllSql"/>: that list holds the statements the ungated pins run against the V4 views, and this one reads the rollup table.</summary>
+    internal static string QueryStatsHostHourlySql => QueryStatsStatement(hostHourly: true);
+
+    /* #11356: the rows the query stats read sums, one per snapshot row on raw, one per (hour, key) from the rollup. The rollup applies the
+       interval filter (sample_interval_seconds IS DISTINCT FROM 0) when it builds, so raw carries the same filter and a whole hour read from
+       either side gives the same sums. The read no longer filters on delta_execution_count > 0: those rows hold a sliver of CPU and spills, and
+       BAD_ACTOR already counts them. A key with no interval-honest row has no rollup row worth reading (raw_rows is 0). */
+    private static string QueryStatsUnits(bool hostHourly, string spillFilterRaw = "", string spillFilterRollup = "") => hostHourly
+        ? $@"SELECT v.database_name, v.query_hash, CAST(v.delta_spills AS bigint) AS spills, CAST(v.max_dop AS bigint) AS max_dop,
+           CAST(v.delta_execution_count AS bigint) AS executions, CAST(v.delta_worker_time AS bigint) AS cpu_time_us
+    FROM v_query_stats AS v
+    WHERE v.server_id = $1
+    AND   v.collection_time >= $2
+    AND   v.collection_time <= $3
+    AND   v.sample_interval_seconds IS DISTINCT FROM 0
+    AND   (v.collection_time < $4::timestamp OR v.collection_time >= $5::timestamp){spillFilterRaw}
+    UNION ALL
+    SELECT h.database_name, h.query_hash, h.total_spills, h.max_dop, h.total_executions, h.total_cpu_us
+    FROM collect.query_stats_host_hourly AS h
+    WHERE h.server_id = $1
+    AND   h.bucket >= $4::timestamp
+    AND   h.bucket < $5::timestamp
+    AND   h.raw_rows > 0{spillFilterRollup}"
+        : $@"SELECT v.database_name, v.query_hash, CAST(v.delta_spills AS bigint) AS spills, CAST(v.max_dop AS bigint) AS max_dop,
+           CAST(v.delta_execution_count AS bigint) AS executions, CAST(v.delta_worker_time AS bigint) AS cpu_time_us
+    FROM v_query_stats AS v
+    WHERE v.server_id = $1
+    AND   v.collection_time >= $2
+    AND   v.collection_time <= $3
+    AND   v.sample_interval_seconds IS DISTINCT FROM 0{spillFilterRaw}";
+
+    /// <summary>
+    /// #11356: the current max degree of parallelism the high-DOP test is held to, $1 server, $2 the window's end. The hourly rollup keeps one
+    /// <c>max_dop</c> per hour, and a test against that maximum differs from the per-row test only when the setting is above the floor: below
+    /// it no reading passes either test, and an unlimited or unknown setting caps nothing. A read for a server whose setting is above the floor
+    /// stays on raw.
+    /// </summary>
+    internal const string CurrentMaxDopSql = @"
+SELECT value_in_use
+FROM server_config
+WHERE server_id = $1
+AND   configuration_name = 'max degree of parallelism'
+AND   capture_time <= $2
+ORDER BY capture_time DESC
+LIMIT 1";
+
+    private static string QueryStatsStatement(bool hostHourly) => FormattableString.Invariant($@"
 WITH current_maxdop AS
 (
     SELECT value_in_use
@@ -47,40 +96,137 @@ WITH current_maxdop AS
     ORDER BY capture_time DESC
     LIMIT 1
 )
+/* #11344: one row per query, then the counts. The COUNT(DISTINCT ...) form sorted every snapshot row on its key (a spill to disk on a
+   busy store) after joining each row to current_maxdop. The group key is the one the DISTINCT counts used, so the counts are the same.
+   #5633: DISTINCT (database, query_hash), like spilling_queries. This count drives the QUERY_HIGH_DOP threshold (5/20) and its
+   N-queries text, and v_query_stats holds one row per query per snapshot, so one high-DOP query seen in 20 collections scored at full
+   severity as 20 queries. A NULL hash collapses to one per database, as for spilling_queries. The concatenated key is kept: a
+   database name that contains '/' makes a two-column key count differently. bool_or ignores a NULL test, as the CASE did, and the
+   current setting is read once as a scalar, with the same rule as QueryHighDopSignature.HighDopQueriesCountSql (a missing row and 0
+   make no claim). */
 SELECT
-    SUM(v.delta_spills) AS total_spills,
-    /* #5633: DISTINCT (database, query_hash), like spilling_queries below. This count drives the QUERY_HIGH_DOP threshold (5/20) and
-       its N-queries text, and v_query_stats holds one row per query per snapshot, so one high-DOP query seen in 20 collections
-       scored at full severity as 20 queries. A NULL hash collapses to one per database, as for spilling_queries. */
-" + QueryHighDopSignature.HighDopQueriesCountSql + @"
-    COUNT(DISTINCT CASE WHEN v.delta_spills > 0
-                        THEN COALESCE(v.database_name, '') || '/' || COALESCE(v.query_hash, '') END) AS spilling_queries,
-    SUM(v.delta_execution_count) AS total_executions,
-    SUM(v.delta_worker_time) AS total_cpu_time_us
-FROM v_query_stats AS v
-LEFT JOIN current_maxdop AS m ON true
-WHERE v.server_id = $1
-AND   v.collection_time >= $2
-AND   v.collection_time <= $3
-AND   v.delta_execution_count > 0";
+    SUM(g.spills) AS total_spills,
+    COUNT(*) FILTER (WHERE g.high_dop) AS high_dop_queries,
+    COUNT(*) FILTER (WHERE g.spilled) AS spilling_queries,
+    SUM(g.executions) AS total_executions,
+    SUM(g.cpu_time_us) AS total_cpu_time_us
+FROM
+(
+    SELECT
+        SUM(v.spills) AS spills,
+        bool_or(v.max_dop > {FactThresholds.QueryHighDop.DopFloor}
+                AND ((SELECT value_in_use FROM current_maxdop) IS NULL
+                     OR (SELECT value_in_use FROM current_maxdop) = {FactThresholds.QueryHighDop.MaxDopUnlimited}
+                     OR v.max_dop <= (SELECT value_in_use FROM current_maxdop))) AS high_dop,
+        bool_or(v.spills > 0) AS spilled,
+        SUM(v.executions) AS executions,
+        SUM(v.cpu_time_us) AS cpu_time_us
+    FROM
+    (
+    {QueryStatsUnits(hostHourly)}
+    ) AS v
+    GROUP BY COALESCE(v.database_name, '') || '/' || COALESCE(v.query_hash, '')
+) AS g");
 
-    /// <summary>#6640: the queries behind QUERY_SPILLS, most spilled pages first. Same window, same filter and same
+    /// <summary>
+    /// #11344: the planner setting of the query stats and bad actor reads, the same lower-only <c>parallel_tuple_cost</c> the plan regression daily read applies
+    /// (<see cref="PlanRegressionDailyReadSettingsSql"/>). Each read groups millions of snapshot rows into one row per query, and at the default 0.1
+    /// the planner prices the Gather of the workers' partial groups above the serial aggregate it saves and plans one serial scan. It is a
+    /// transaction-local <c>set_config</c>, so the read runs in the same transaction and the setting ends with it.
+    /// </summary>
+    internal const string FactReadParallelSettingsSql = PlanRegressionDailyReadSettingsSql;
+
+    /// <summary>#6640: the queries behind QUERY_SPILLS, most spilled pages first. Same window, same interval filter and same
     /// (database, query_hash) identity as the aggregate above, so the names are exactly the queries its spilling_query_count counts.
     /// Run only when the aggregate found spills, and capped at the ranked-list cap.</summary>
-    internal static readonly string QuerySpillsRankedSql = @"
+    internal static readonly string QuerySpillsRankedSql = QuerySpillsRankedStatement(hostHourly: false);
+
+    /// <summary>#11356: <see cref="QuerySpillsRankedSql"/> with the whole hours <c>[$4, $5)</c> read from <c>query_stats_host_hourly</c>. Not in <see cref="AllSql"/>, for the reason <see cref="QueryStatsHostHourlySql"/> gives.</summary>
+    internal static readonly string QuerySpillsRankedHostHourlySql = QuerySpillsRankedStatement(hostHourly: true);
+
+    private static string QuerySpillsRankedStatement(bool hostHourly) => $@"
 SELECT
     v.database_name,
     v.query_hash,
-    SUM(v.delta_spills) AS spills
-FROM v_query_stats AS v
-WHERE v.server_id = $1
-AND   v.collection_time >= $2
-AND   v.collection_time <= $3
-AND   v.delta_execution_count > 0
-AND   v.delta_spills > 0
+    SUM(v.spills) AS spills
+FROM
+(
+    {QueryStatsUnits(hostHourly, "\n    AND   v.delta_spills > 0", "\n    AND   h.total_spills > 0")}
+) AS v
 GROUP BY v.database_name, v.query_hash
 ORDER BY spills DESC, v.database_name, v.query_hash
 LIMIT " + FactRanked.MaxObjects + ";";
+
+    /// <summary>
+    /// #11406: the first row of raw <c>query_stats</c> in a span of the window. Raw query and procedure stats keep days, wait stats weeks, so a long
+    /// window reads only the retained days and the wait coverage cannot say so. One minimum, bounded to the span: chunk exclusion drops every chunk
+    /// outside it, and the planner reads the first matching row off the time index instead of scanning the span. Bound to <c>$1</c> server,
+    /// <c>$2</c> span start and <c>$3</c> span end (inclusive). Not in <c>AllSql</c>, which is one query per family method; it reads the same base tables.
+    /// </summary>
+    public const string QueryStatsFirstRowSql = @"
+SELECT MIN(collection_time)
+FROM query_stats
+WHERE server_id = $1
+AND   collection_time >= $2
+AND   collection_time <= $3";
+
+    /// <summary>#11406: <see cref="QueryStatsFirstRowSql"/> for raw <c>procedure_stats</c>.</summary>
+    public const string ProcedureStatsFirstRowSql = @"
+SELECT MIN(collection_time)
+FROM procedure_stats
+WHERE server_id = $1
+AND   collection_time >= $2
+AND   collection_time <= $3";
+
+    /// <summary>
+    /// #11406: a family stamps <see cref="AnalysisContext.RawFirstRows"/> under its own name at the start of its own read, on its own connection and
+    /// the transaction that carries the route, after the route is chosen. Families of one table choose their routes apart (one reads the rollup for the
+    /// middle of the window, another raw alone), so the stamp is per family. The stamp is the first instant the family's read covers:
+    /// where it takes a rollup middle, the earlier of the first raw row in the leading raw edge <c>[window start, middle start)</c> and the middle's
+    /// start, so a family that reads the window from the rollup from its first hour is not a clip. Where it reads raw alone, the first raw row of
+    /// the window. A window with no raw row and no middle claims nothing. The read runs under a savepoint, so a fault in it is undone and the
+    /// family's own read still runs in the snapshot: a failed stamp withholds a claim and nothing else (record: false).
+    /// </summary>
+    private async Task StampRawFirstRowAsync(
+        NpgsqlConnection connection, NpgsqlTransaction snapshot, AnalysisContext context, string family, string firstRowSql, DateTime? midStart)
+    {
+        if (context.PeriodDurationMs <= 0) return;
+
+        const string savepoint = "SAVEPOINT raw_first_row";
+        await ExecuteInSnapshotAsync(connection, snapshot, savepoint, context);
+        try
+        {
+            /* The edge ends before the middle starts. Timestamps keep microseconds, so one microsecond back makes the inclusive bound exclusive. */
+            var spanEnd = midStart is { } mid ? mid.AddTicks(-10) : AsNaive(context.TimeRangeEnd);
+            DateTime? first = null;
+            if (spanEnd >= AsNaive(context.TimeRangeStart))
+            {
+                await using var cmd = new NpgsqlCommand(firstRowSql, connection, snapshot) { CommandTimeout = FactCommandTimeoutSeconds };
+                cmd.Parameters.AddWithValue(context.ServerId);
+                cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+                cmd.Parameters.AddWithValue(spanEnd);
+                first = await cmd.ExecuteScalarAsync(context.CancellationToken) as DateTime?;
+            }
+
+            var stamp = (first, midStart) switch
+            {
+                ({ } edge, { } start) => edge < start ? edge : start,
+                ({ } edge, null) => edge,
+                (null, { } start) => start,
+                _ => (DateTime?)null
+            };
+            if (stamp is { } when)
+            {
+                context.RawFirstRows[family] = when;
+            }
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            /* record: false: the family's own read reports its own failures, and this one only withholds a claim. */
+            ReportCollectionFailure(ex, context, record: false);
+            await ExecuteInSnapshotAsync(connection, snapshot, "ROLLBACK TO SAVEPOINT raw_first_row", context);
+        }
+    }
 
     /// <summary>
     /// Collects query-level aggregate facts from query_stats.
@@ -92,33 +238,67 @@ LIMIT " + FactRanked.MaxObjects + ";";
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
-            using var cmd = new NpgsqlCommand(QueryStatsSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
-            cmd.Parameters.AddWithValue(context.ServerId);
-            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
-            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+            /* #11344: the setting and the read share one transaction, because set_config(..., true) lasts only to its end. */
+            long totalSpills, highDopQueries, spillingQueries, totalExecutions, totalCpuTimeUs;
+            /* #11356: repeatable read, so the rollup's coverage check and the statement see one snapshot. */
+            (DateTime MidStart, DateTime MidEnd)? statsMid;
+            await using (var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, context.CancellationToken))
+            {
+                await using (var settings = new NpgsqlCommand(FactReadParallelSettingsSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds })
+                {
+                    await settings.ExecuteNonQueryAsync(context.CancellationToken);
+                }
 
-            using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
-            if (!await reader.ReadAsync(context.CancellationToken)) return;
+                /* #11356: whole hours the host hourly rollup holds are read from it. A server whose max DOP setting is above the high-DOP floor
+                   stays on raw, because the rollup's per-hour maximum can pass a reading the per-row test against that setting would not. */
+                statsMid = await MaxDopCapsAboveFloorAsync(connection, transaction, context)
+                    ? null
+                    : await UsableHostHourlyMidAsync(connection, transaction, context);
 
-            var totalSpills = reader.IsDBNull(0) ? 0L : ToInt64(reader.GetValue(0));
-            var highDopQueries = reader.IsDBNull(1) ? 0L : ToInt64(reader.GetValue(1));
-            var spillingQueries = reader.IsDBNull(2) ? 0L : ToInt64(reader.GetValue(2));
-            var totalExecutions = reader.IsDBNull(3) ? 0L : ToInt64(reader.GetValue(3));
-            var totalCpuTimeUs = reader.IsDBNull(4) ? 0L : ToInt64(reader.GetValue(4));
+                /* #11406: the stamp is read here, on this snapshot, for the span this read takes from raw. */
+                await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.QueryStatsFamily, QueryStatsFirstRowSql, statsMid?.MidStart);
+
+                using var cmd = new NpgsqlCommand(statsMid is null ? QueryStatsSql : QueryStatsHostHourlySql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
+                cmd.Parameters.AddWithValue(context.ServerId);
+                cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+                cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+                if (statsMid is { } statsSpan)
+                {
+                    AddMidParameters(cmd, statsSpan);
+                }
+
+                using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+                if (!await reader.ReadAsync(context.CancellationToken)) return;
+
+                totalSpills = reader.IsDBNull(0) ? 0L : ToInt64(reader.GetValue(0));
+                highDopQueries = reader.IsDBNull(1) ? 0L : ToInt64(reader.GetValue(1));
+                spillingQueries = reader.IsDBNull(2) ? 0L : ToInt64(reader.GetValue(2));
+                totalExecutions = reader.IsDBNull(3) ? 0L : ToInt64(reader.GetValue(3));
+                totalCpuTimeUs = reader.IsDBNull(4) ? 0L : ToInt64(reader.GetValue(4));
+                await reader.CloseAsync();
+                await transaction.CommitAsync(context.CancellationToken);
+            }
 
             /* #6640: name the spilling queries, most spilled pages first. A second small read on the same connection,
                only when the aggregate found spills. The aggregate's figures above are unchanged. */
             var spillRanked = new List<RankedObject>();
             if (totalSpills > 0)
             {
-                await reader.CloseAsync();
                 /* Its own try, as in Lite: a throw here loses the names and nothing else (record: false, the facts below are whole). */
                 try
                 {
-                    using var rankCmd = new NpgsqlCommand(QuerySpillsRankedSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+                    /* #11356: the ranking reads the same whole hours from the rollup, under its own coverage check on its own snapshot. */
+                    await using var rankTransaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, context.CancellationToken);
+                    var rankMid = await UsableHostHourlyMidAsync(connection, rankTransaction, context);
+                    using var rankCmd = new NpgsqlCommand(rankMid is null ? QuerySpillsRankedSql : QuerySpillsRankedHostHourlySql, connection, rankTransaction) { CommandTimeout = FactCommandTimeoutSeconds };
                     rankCmd.Parameters.AddWithValue(context.ServerId);
                     rankCmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
                     rankCmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+                    if (rankMid is { } rankSpan)
+                    {
+                        AddMidParameters(rankCmd, rankSpan);
+                    }
+
                     using var rankReader = await rankCmd.ExecuteReaderAsync(context.CancellationToken);
                     while (await rankReader.ReadAsync(context.CancellationToken))
                     {
@@ -127,6 +307,9 @@ LIMIT " + FactRanked.MaxObjects + ";";
                         var pages = rankReader.IsDBNull(2) ? 0.0 : Convert.ToDouble(rankReader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture);
                         spillRanked.Add(new RankedObject(FactRanked.QueryName(db, hash), string.IsNullOrEmpty(db) ? null : db, pages));
                     }
+
+                    await rankReader.CloseAsync();
+                    await rankTransaction.CommitAsync(context.CancellationToken);
                 }
                 catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
                 {
@@ -147,7 +330,8 @@ LIMIT " + FactRanked.MaxObjects + ";";
                     ["total_executions"] = totalExecutions,
                     ["period_duration_ms"] = context.PeriodDurationMs
                 };
-                FactCollectorHelpers.AddCoverageFraction(spillMetadata, context);
+                /* #11406: the hours the raw query stats cover, not the wait series' coverage: the raw table keeps fewer days. */
+                RawDataClips.AddCoverageFraction(spillMetadata, context, RawDataClips.QueryStatsFamily);
 
                 facts.Add(new Fact
                 {
@@ -308,6 +492,9 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             await using var transaction = await connection.BeginTransactionAsync(context.CancellationToken);
             await using (var set = new NpgsqlCommand(ParameterSensitivityParallelCostsSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds })
                 await set.ExecuteNonQueryAsync(context.CancellationToken);
+
+            /* #11406: this family reads raw alone, so its first covered instant is the first raw row of the window, whatever route the query family took. */
+            await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.ParameterSensitivityFamily, QueryStatsFirstRowSql, null);
 
             using var cmd = new NpgsqlCommand(ParameterSensitivitySql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
@@ -560,8 +747,13 @@ plan_agg AS
     private const string PlanRegressionTablePrefix = PlanRegressionTableHead + PlanRegressionTableTail;
 
     /// <summary><see cref="PlanRegressionTablePrefix"/> up to the end of the snapshot filter, where a read that ends at an instant adds its bound.</summary>
-    private const string PlanRegressionTableHead = @"
-WITH plan_agg AS
+    private const string PlanRegressionTableHead = PlanRegressionTableWith + PlanRegressionTablePlanAggSelect + PlanRegressionTableFrom + PlanRegressionTableWhere;
+
+    private const string PlanRegressionTableWith = @"
+WITH ";
+
+    /// <summary>The table read's <c>plan_agg</c> down to its select list, which the anchored form (<see cref="PlanRegressionTableAsOfSql"/>) shares.</summary>
+    private const string PlanRegressionTablePlanAggSelect = @"plan_agg AS
 (
     -- #3953: the table twin. query_store_interval_latest already holds each interval's latest snapshot -- the
     -- raw twin's deduped CTE, maintained as raw is written -- so this aggregates it directly. $2/$3 are the raw
@@ -600,8 +792,12 @@ WITH plan_agg AS
         MAX(last_execution_time) AS last_exec,
         bool_or(is_forced_plan) AS is_forced_plan,
         MAX(force_failure_count) AS force_failure_count
-    FROM query_store_interval_latest
-    WHERE server_id = $1
+";
+
+    private const string PlanRegressionTableFrom = @"    FROM query_store_interval_latest
+";
+
+    private const string PlanRegressionTableWhere = @"    WHERE server_id = $1
     AND   last_execution_time >= $2
     AND   collection_time >= $3
     AND   first_execution_time >= $4
@@ -619,25 +815,64 @@ WITH plan_agg AS
 " + PlanRegressionRawTail + PlanRegressionSuffix;
 
     /// <summary>
-    /// <see cref="PlanRegressionTableSql"/> for a pass anchored at an instant. $5 is the window's end. The table holds one snapshot
-    /// of each interval, the newest, so an interval whose snapshot was stored after the window's end is left out whole.
+    /// The columns the anchored interval table reads take from the late set (#11347): what <c>plan_agg</c> and the daily live half read, and the
+    /// two columns the daily live half filters on.
     /// </summary>
-    internal const string PlanRegressionTableAsOfSql = PlanRegressionTableHead + @"    AND   collection_time <= $5
-" + PlanRegressionTableTail + PlanRegressionSuffix;
+    private static readonly string[] s_planRegressionLateColumns =
+    [
+        "database_name", "query_id", "plan_id", "replica_role", "query_plan_hash", "query_hash", "execution_count", "avg_cpu_time_us",
+        "avg_duration_us", "avg_rowcount", "last_execution_time", "is_forced_plan", "force_failure_count", "first_execution_time"
+    ];
+
+    /// <summary>
+    /// <see cref="PlanRegressionTableSql"/> for a pass anchored at an instant. $5 is the window's end. The table holds one snapshot
+    /// of each interval, the newest, so a row stored after the window's end is read as raw's newest snapshot of that interval at or before
+    /// the end (#11347, <see cref="QueryStoreAsOfSplit"/>), and the rows stored at or before it stand as they are.
+    /// </summary>
+    internal static readonly string PlanRegressionTableAsOfSql = PlanRegressionTableWith
+        + QueryStoreAsOfSplit.LateCte("v_query_store_stats", "query_store_interval_latest", s_planRegressionLateColumns, false,
+            "$1", "$5", "last_execution_time >= $2 AND first_execution_time >= $4",
+            "s.execution_type_desc = 'Regular' AND s.last_execution_time >= $2 AND s.collection_time >= $3")
+        + ",\n" + PlanRegressionTablePlanAggSelect
+        + "    FROM\n    (\n        SELECT " + string.Join(", ", s_planRegressionLateColumns) + "\n        FROM query_store_interval_latest\n"
+        + PlanRegressionTableWhere + "        AND   collection_time <= $5\n"
+        + "        UNION ALL\n        SELECT " + string.Join(", ", s_planRegressionLateColumns) + "\n        FROM late\n    ) AS q\n"
+        + PlanRegressionTableTail + PlanRegressionSuffix;
+
+    /// <summary>The caveat read's first half (#11347): whether raw holds a snapshot in the margin before the window's end ($1 server, $2 end).</summary>
+    internal static readonly string PlanRegressionRawReachesTheEndSql = "SELECT " + QueryStoreAsOfSplit.ReachesTheEnd("v_query_store_stats", "$1", "$2");
+
+    /// <summary>The caveat read's second half (#11347): whether the table holds a row stored after the window's end that the late set carries ($1 server, $2 window start, $3 end, $4 first-execution bound).</summary>
+    internal static readonly string PlanRegressionLateRowsSql = QueryStoreAsOfSplit.LateRowsExist(
+        "query_store_interval_latest", "$1", "$3", "last_execution_time >= $2 AND first_execution_time >= $4");
+
+    /// <summary>The live half's late rows (#11347): $2 and $5 are the daily read's window start and collection bound, $4 its live floor, and <paramref name="end"/> the window's end.</summary>
+    private static string DailyLateCte(string end) => QueryStoreAsOfSplit.LateCte(
+        "v_query_store_stats", "query_store_interval_latest", s_planRegressionLateColumns, false,
+        "$1::integer", end, "last_execution_time >= $2::timestamp AND first_execution_time >= $4::timestamp",
+        "s.execution_type_desc = 'Regular' AND s.last_execution_time >= $2::timestamp AND s.collection_time >= $5::timestamp");
+
+    /// <summary>The daily read's live half, anchored (#11347): the table rows stored at or before the end, and the late rows.</summary>
+    private static string DailyLiveFromAsOf(string end) =>
+        "        FROM\n        (\n            SELECT " + string.Join(", ", s_planRegressionLateColumns.Select(c => "l." + c)) + "\n            FROM query_store_interval_latest AS l\n"
+        + PlanRegressionDailyLiveWhere + "            AND   l.collection_time <= " + end + "::timestamp\n"
+        + "            UNION ALL\n            SELECT " + string.Join(", ", s_planRegressionLateColumns) + "\n            FROM late\n        ) AS l\n        WHERE TRUE\n";
 
     /// <summary>
     /// <see cref="PlanRegressionDailySql"/> for a pass anchored at an instant. $7 is the window's end, the bound of the interval
     /// table half; the caller hands $3 only the days that were whole by that instant.
     /// </summary>
-    internal const string PlanRegressionDailyAsOfSql = PlanRegressionDailyHead + @"        AND   l.collection_time <= $7::timestamp
-" + PlanRegressionDailyTail + PlanRegressionSuffix;
+    internal static readonly string PlanRegressionDailyAsOfSql = PlanRegressionDailyStatementSplit + DailyLateCte("$7::timestamp") + ",\n"
+        + PlanRegressionDailyPlanAggTop + "$3" + PlanRegressionDailyDaysEnd + PlanRegressionDailyLiveSelect + DailyLiveFromAsOf("$7")
+        + PlanRegressionDailyTail + PlanRegressionSuffix;
 
     /// <summary>
     /// <see cref="PlanRegressionDailyBlocksSql"/> for a pass anchored at an instant (#9225). The window's end is $9: $7 and $8 are the day and
     /// block lists, which the anchored read of whole days does not carry.
     /// </summary>
-    internal const string PlanRegressionDailyBlocksAsOfSql = PlanRegressionDailyBlocksHead + @"        AND   l.collection_time <= $9::timestamp
-" + PlanRegressionDailyTail + PlanRegressionSuffix;
+    internal static readonly string PlanRegressionDailyBlocksAsOfSql = PlanRegressionDailyStatementSplit + DailyLateCte("$9::timestamp") + ",\n"
+        + PlanRegressionDailyPlanAggTop + "$7" + PlanRegressionDailyDaysEnd + PlanRegressionBlockHalf + PlanRegressionDailyLiveSelect + DailyLiveFromAsOf("$9")
+        + PlanRegressionDailyTail + PlanRegressionSuffix;
 
     /// <summary>
     /// PLAN_REGRESSION over per-day totals for the closed days and the interval table for the rest (#5448):
@@ -684,7 +919,10 @@ WITH plan_agg AS
     private const string PlanRegressionDailyBlocksHead = PlanRegressionDailyHeadTop + "$7" + PlanRegressionDailyDaysEnd + PlanRegressionBlockHalf + PlanRegressionDailyLiveHalf;
 
     /// <summary>The start of <c>plan_agg</c> up to the daily half's day list, which is the one place the block read differs.</summary>
-    private const string PlanRegressionDailyHeadTop = @"
+    private const string PlanRegressionDailyHeadTop = PlanRegressionDailyStatementSplit + PlanRegressionDailyPlanAggTop;
+
+    /// <summary>The daily read's <c>statement_split</c> CTE, up to the comma that precedes <c>plan_agg</c>. The anchored forms put the late rows' CTEs after it.</summary>
+    private const string PlanRegressionDailyStatementSplit = @"
 WITH statement_split AS
 (
     -- #10262: whether the read keys by statement. Not while any built day it takes ($3) still awaits its rebuild with the statement hash
@@ -700,7 +938,9 @@ WITH statement_split AS
         AND   h.rehash_due
     ) AS split
 ),
-plan_agg AS
+";
+
+    private const string PlanRegressionDailyPlanAggTop = @"plan_agg AS
 (
     -- #5448: built days from collect.plan_regression_daily (summed totals, so days recombine exactly), every other row
     -- from the interval table with the daily builder's own aggregate, taken in double precision (#8570). A row is in
@@ -767,7 +1007,9 @@ plan_agg AS
 ";
 
     /// <summary>The interval table half of <c>plan_agg</c>, up to the end of its snapshot filter, where a read that ends at an instant adds its bound.</summary>
-    private const string PlanRegressionDailyLiveHalf = @"
+    private const string PlanRegressionDailyLiveHalf = PlanRegressionDailyLiveSelect + PlanRegressionDailyLiveFrom + PlanRegressionDailyLiveWhere;
+
+    private const string PlanRegressionDailyLiveSelect = @"
         UNION ALL
 
         SELECT
@@ -779,8 +1021,12 @@ plan_agg AS
             MAX(l.last_execution_time),
             bool_or(l.is_forced_plan),
             MAX(l.force_failure_count)
-        FROM query_store_interval_latest AS l
-        WHERE l.server_id = $1::integer
+";
+
+    private const string PlanRegressionDailyLiveFrom = @"        FROM query_store_interval_latest AS l
+";
+
+    private const string PlanRegressionDailyLiveWhere = @"        WHERE l.server_id = $1::integer
         AND   l.last_execution_time >= $2::timestamp
         AND   l.collection_time >= $5::timestamp
         AND   l.first_execution_time >= $4::timestamp
@@ -906,14 +1152,26 @@ plan_agg AS
     /// threw away every row of it but the few that cross midnight (no index finds those), which is most of what a read anchored a few
     /// hours back read. The server's interval length is looked up only when the unbuilt day sets the floor: a partial built day's
     /// watermark that is already lower sets it exactly, and a server whose length cannot be trusted keeps the whole day.
+    ///
+    /// <para>#11408: the walk over the built days starts at the later of the window floor's day and the day of the server's oldest
+    /// row in the latest table. The latest table keeps 15 days, so on a long window the window floor is older than every row it holds,
+    /// the days from there to the oldest row are unbuilt and empty, and a walk that started at the window floor would stop on the first of
+    /// them and bind a floor below every row of every latest partition. A row's first execution is at or after its server's oldest first
+    /// execution, so no row sits below the day the walk starts at. The bound floor is at or below the first execution of every latest row whose
+    /// last-execution day is not a built day, which is what keeps the read's rows the same. With no row for the server the walk starts at the
+    /// window floor.</para>
     /// </summary>
     internal static async Task<DateTime> ResolvePlanRegressionLiveFloorAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime windowFloor,
         IReadOnlyCollection<PlanRegressionDaily.BuiltDay> builtDays, DateTime end, DateTime utcNow, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        var wholeDay = PlanRegressionLiveFloorWithWatermarks(windowFloor, builtDays);
+        var oldestRow = await ReadOldestLatestRowTimeAsync(connection, transaction, serverId, commandTimeoutSeconds, cancellationToken);
+        var walkStart = oldestRow is { } oldest && oldest.Date > windowFloor.Date
+            ? DateTime.SpecifyKind(oldest.Date, DateTimeKind.Unspecified)
+            : windowFloor;
+        var wholeDay = PlanRegressionLiveFloorWithWatermarks(walkStart, builtDays);
         var days = builtDays.Select(b => b.Day).ToHashSet();
-        var cursor = DateOnly.FromDateTime(windowFloor);
+        var cursor = DateOnly.FromDateTime(walkStart);
         while (days.Contains(cursor))
         {
             cursor = cursor.AddDays(1);
@@ -935,7 +1193,21 @@ plan_agg AS
 
         var reach = await QueryStoreIntervalWide.ResolveLongestIntervalSpanAsync(
             connection, transaction, serverId, firstUnbuilt, end, commandTimeoutSeconds, cancellationToken);
-        return PlanRegressionLiveFloorWithWatermarks(windowFloor, builtDays, reach);
+        return PlanRegressionLiveFloorWithWatermarks(walkStart, builtDays, reach);
+    }
+
+    /// <summary>#11408: the oldest <c>first_execution_time</c> the server holds in the latest interval table, or null when it holds no row.
+    /// One ordered probe of the <c>(server_id, first_execution_time)</c> index: a limit over the partitions' index scans, not a scan of the table.</summary>
+    internal const string OldestLatestRowSql =
+        "SELECT first_execution_time FROM collect.query_store_interval_latest WHERE server_id = $1 ORDER BY first_execution_time LIMIT 1";
+
+    private static async Task<DateTime?> ReadOldestLatestRowTimeAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(OldestLatestRowSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, Value = serverId });
+        var value = await command.ExecuteScalarAsync(cancellationToken);
+        return value is DateTime time ? time : null;
     }
 
     /// <summary>Test seam (#5448): runs between the PLAN_REGRESSION built-days read and the daily read, so a test can change the
@@ -1184,6 +1456,56 @@ LEFT JOIN query_store_text AS x
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", c.database_name, c.query_id, c.query_hash NULLS LAST, c.replica_role NULLS LAST";
 
     /// <summary>
+    /// #11347: the caveat of an anchored read of an interval table. <paramref name="reachSql"/> ($1 server, $2 end) says whether raw holds a
+    /// snapshot in the margin before the end, and <paramref name="lateSql"/> ($1 server, $2 window start, $3 end, and $4 when
+    /// <paramref name="firstBound"/> is set) whether the table holds a row stored after the end that the read counts. Raw that does not
+    /// reach the end leaves every such row standing, so the caveat is recorded when both hold; the second read runs only then.
+    ///
+    /// <para>Best effort, like the failure read beside it: the candidates are already read, so a timeout or a transient error here
+    /// logs and records no caveat, and the fact stands. A shutdown's abandonment is not swallowed.</para>
+    /// </summary>
+    private async Task RecordLateSnapshotCaveatAsync(
+        NpgsqlConnection connection, AnalysisContext context, string reachSql, string lateSql, DateTime windowStart, DateTime? firstBound, string read)
+    {
+        try
+        {
+            var end = AsNaive(context.TimeRangeEnd);
+            bool reaches;
+            await using (var reach = new NpgsqlCommand(reachSql, connection) { CommandTimeout = FactCommandTimeoutSeconds })
+            {
+                reach.Parameters.AddWithValue(context.ServerId);
+                reach.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, end);
+                reaches = (bool)(await reach.ExecuteScalarAsync(context.CancellationToken))!;
+            }
+
+            if (reaches)
+                return;
+
+            await using var late = new NpgsqlCommand(lateSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+            late.Parameters.AddWithValue(context.ServerId);
+            late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, windowStart);
+            late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, end);
+            if (firstBound is { } bound)
+                late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, bound);
+
+            if ((bool)(await late.ExecuteScalarAsync(context.CancellationToken))!)
+            {
+                context.RecordCollectionCaveat(
+                    CollectionFailure.FamilyOf(nameof(CollectPlanRegressionFactsAsync)), read,
+                    "Some intervals were counted from a snapshot stored after the window's end, because raw Query Store history no longer reaches the end.");
+            }
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            _logger?.LogWarning(ex, "[PgFactCollector] The late-snapshot caveat read for {Read} failed for server {ServerId}: the fact stands and a caveat says the check did not finish", read, context.ServerId);
+            // #11347: a failed check is otherwise indistinguishable from "nothing to caveat". Fixed text, never the exception's.
+            context.RecordCollectionCaveat(
+                CollectionFailure.FamilyOf(nameof(CollectPlanRegressionFactsAsync)), read,
+                "Whether some intervals were counted from a snapshot stored after the window's end could not be checked.");
+        }
+    }
+
+    /// <summary>
     /// Detects plan regressions: a query whose currently-active plan has per-execution
     /// cost >= 2x the best plan that query is known to perform well with. Emits one
     /// aggregate PLAN_REGRESSION fact. Sourced from Query Store (v_query_store_stats);
@@ -1262,10 +1584,12 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                     ex => AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken), context.CancellationToken);
                 if (anchored)
                 {
-                    /* A day's totals are built from the newest snapshot of each of its intervals. One skew margin after the
-                       day's watermark every one of those snapshots is stored, so the totals are what the store held at the
-                       window's end; a later day is read from the interval table, under the bound. */
-                    var wholeBy = AsNaive(context.TimeRangeEnd).AddDays(-PlanRegressionSkewMarginDays);
+                    /* A day's totals are built from the newest snapshot of each of its intervals. A day that closed by the
+                       window's end less PlanRegressionDaily.AsOfWholeMargin has every one of those snapshots stored before the
+                       end, so the totals are what the store held at the end; a later day is read from the interval table, under
+                       the bound. One skew day is too short for a full-day Query Store interval, whose late snapshot can land on
+                       a day that closed a day before the end (#11416, the argument is on QueryStoreRegressionBaseline.ChooseRecentAsOf). */
+                    var wholeBy = AsNaive(context.TimeRangeEnd) - PlanRegressionDaily.AsOfWholeMargin;
                     builtDays = builtDays.Where(b => b.ThroughOrDayEnd <= wholeBy).ToList();
                 }
 
@@ -1309,6 +1633,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             }
 
             var readsDays = builtDays.Count > 0;
+            /* #11347: the daily read's live floor, set below when the pass reads days. The caveat's second read binds it, as the late set does. */
+            var liveFloor = default(DateTime);
             if (snapshot is null)
             {
                 /* #5812 (M2): the exact-bound reads (the table read while no day is built or after a failed built-days read,
@@ -1336,6 +1662,14 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                     : anchored ? PlanRegressionDailyAsOfSql : PlanRegressionDailySql)
                 : anchored ? (readsTable ? PlanRegressionTableAsOfSql : PlanRegressionAsOfSql)
                 : readsTable ? PlanRegressionTableSql : PlanRegressionSql, context.CancellationToken);
+            if (anchored && readsTable)
+            {
+                /* #11358: the late set's table half starts at the measured edge margin below the end, not at the live floor. Resolved once,
+                   on this read's connection, in its transaction. A fault is this read's own (the catch below). */
+                regressionSql = await QueryStoreAsOfSplit.WithMeasuredLateFloorAsync(
+                    regressionSql, connection, context.ServerId, AsNaive(context.TimeRangeEnd), DateTime.UtcNow, FactCommandTimeoutSeconds, context.CancellationToken);
+            }
+
             using var cmd = new NpgsqlCommand(regressionSql, connection, snapshot)
             { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
@@ -1349,7 +1683,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                     Value = builtDays.Select(b => b.Day).ToArray()
                 });
                 /* #9225: one interval length below the first unbuilt day, not a day, where the server's interval length can be trusted. */
-                var liveFloor = await ResolvePlanRegressionLiveFloorAsync(
+                liveFloor = await ResolvePlanRegressionLiveFloorAsync(
                     connection, snapshot, context.ServerId, windowFloor, builtDays, AsNaive(context.TimeRangeEnd), DateTime.UtcNow, FactCommandTimeoutSeconds, context.CancellationToken);
                 TestOnlyLiveFloorBound.Value?.Invoke(liveFloor);
                 cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, liveFloor);
@@ -1473,6 +1807,16 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             {
                 await snapshot.DisposeAsync();
                 snapshot = null;
+            }
+
+            /* #11347: an anchored read of the interval table counts a row stored after the window's end as raw's newest snapshot of its
+               interval at or before the end, and where raw no longer reaches the end it counts the stored row itself (see
+               QueryStoreAsOfSplit). Only that last case is a caveat: two small reads, the second only when raw does not reach. */
+            if (anchored && readsTable)
+            {
+                await RecordLateSnapshotCaveatAsync(
+                    connection, context, PlanRegressionRawReachesTheEndSql, PlanRegressionLateRowsSql,
+                    readsDays ? windowFloor : rawWindowStart, readsDays ? liveFloor : collectionBound, nameof(CollectPlanRegressionFactsAsync));
             }
 
             /* #6267: the queries whose timeouts or errors rose. The cost read above counts Regular runs only, so a plan that
@@ -1838,18 +2182,36 @@ AND   m.plan_id = ANY($3)";
                 : new PlanInputJudgement(planOutcome, Unverified: planOutcome == PlanInputOutcome.KeepUnverified || textUnknown);
     }
 
+    /* #11344: one row per procedure, then the counts. COUNT(DISTINCT object_name) sorted every snapshot row on object_name within each
+       chunk. COUNT(g.object_name) counts the groups with a name, as COUNT(DISTINCT) did: a NULL name makes a group of its own that adds to
+       the sums and not to the count.
+       #11356: the sums take every row with a measured interval, with or without a completed execution (those rows hold none of the
+       procedures' CPU on the field store, and BAD_ACTOR counts them). The interval filter is the population procedure_stats_io_hourly
+       and the hour ledger hold, so this read and the hourly-plus-edges read below (ProcedureStatsHourlyEdgesSql) return the same
+       figures. A restart row (interval 0) carries no delta, so the sums do not move, and a procedure seen only in restart rows is no
+       longer one of distinct_procs. */
     public const string ProcedureStatsSql = @"
 SELECT
-    COUNT(DISTINCT object_name) AS distinct_procs,
-    SUM(delta_execution_count) AS total_executions,
-    SUM(delta_worker_time) AS total_cpu_time_us,
-    SUM(delta_elapsed_time) AS total_elapsed_time_us,
-    SUM(delta_logical_reads) AS total_logical_reads
-FROM procedure_stats
-WHERE server_id = $1
-AND   collection_time >= $2
-AND   collection_time <= $3
-AND   delta_execution_count > 0";
+    COUNT(g.object_name) AS distinct_procs,
+    SUM(g.executions) AS total_executions,
+    SUM(g.cpu_time_us) AS total_cpu_time_us,
+    SUM(g.elapsed_time_us) AS total_elapsed_time_us,
+    SUM(g.logical_reads) AS total_logical_reads
+FROM
+(
+    SELECT
+        object_name,
+        SUM(delta_execution_count) AS executions,
+        SUM(delta_worker_time) AS cpu_time_us,
+        SUM(delta_elapsed_time) AS elapsed_time_us,
+        SUM(delta_logical_reads) AS logical_reads
+    FROM procedure_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   collection_time <= $3
+    AND   sample_interval_seconds IS DISTINCT FROM 0
+    GROUP BY object_name
+) AS g";
 
     /// <summary>
     /// Collects procedure stats: top procedure by delta CPU time in the period.
@@ -1860,10 +2222,27 @@ AND   delta_execution_count > 0";
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
-            using var cmd = new NpgsqlCommand(ProcedureStatsSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+            /* #11356: one snapshot for the count guard and the read it vouches for. The middle whole hours come from
+               procedure_stats_io_hourly when the guard proves it holds every raw row of them, and the rest reads raw. */
+            await using var snapshot = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, context.CancellationToken);
+            var start = AsNaive(context.TimeRangeStart);
+            var end = AsNaive(context.TimeRangeEnd);
+            var mid = await PlanProcedureStatsMidAsync(connection, snapshot, context.ServerId, start, end, context);
+
+            /* #11406: the stamp is read here, on this snapshot, for the span this read takes from raw. */
+            await StampRawFirstRowAsync(connection, snapshot, context, RawDataClips.ProcedureStatsFamily, ProcedureStatsFirstRowSql, mid?.Start);
+
+            using var cmd = mid is not null
+                ? new NpgsqlCommand(ProcedureStatsHourlyEdgesSql, connection, snapshot) { CommandTimeout = FactCommandTimeoutSeconds }
+                : new NpgsqlCommand(ProcedureStatsSql, connection, snapshot) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
-            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
-            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+            cmd.Parameters.AddWithValue(start);
+            cmd.Parameters.AddWithValue(end);
+            if (mid is { } hours)
+            {
+                cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, hours.Start);
+                cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, hours.End);
+            }
 
             using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
             if (!await reader.ReadAsync(context.CancellationToken)) return;
@@ -2064,7 +2443,11 @@ ORDER BY r.delta_worker_time DESC";
                the parse, even though PG holds no lock. */
             await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken))
             {
-                using var command = new NpgsqlCommand(PlanAdvisorySql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+                /* #11406: this family reads raw alone, so its first covered instant is the first raw row of the window. The transaction carries the stamp's savepoint. */
+                await using var transaction = await connection.BeginTransactionAsync(context.CancellationToken);
+                await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.PlanAdvisoryFamily, QueryStatsFirstRowSql, null);
+
+                using var command = new NpgsqlCommand(PlanAdvisorySql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
                 command.Parameters.AddWithValue(context.ServerId);
                 command.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
                 command.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));

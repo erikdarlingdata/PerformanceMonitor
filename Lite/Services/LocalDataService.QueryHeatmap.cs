@@ -136,15 +136,25 @@ binned AS (
         query_preview,
         delta_execution_count
     FROM per_query
+),
+cells AS (
+    /* #11264: the cell's top query is picked once, as one row, so its hash and its text belong together. Two ARG_MAX calls skip a row whose
+       own argument is NULL, so a top row with no hash (or no text) gave the hash of one row and the text of another. A struct argument is never NULL. */
+    SELECT
+        time_bin,
+        bucket_index,
+        COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
+        ARG_MAX({{'query_hash': query_hash, 'query_text': query_preview}}, delta_execution_count) AS pick
+    FROM binned
+    GROUP BY time_bin, bucket_index
 )
 SELECT
     time_bin,
     bucket_index,
-    COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
-    ARG_MAX(query_hash, delta_execution_count) AS top_query_hash,
-    ARG_MAX(query_preview, delta_execution_count) AS top_query_text
-FROM binned
-GROUP BY time_bin, bucket_index
+    query_count,
+    pick.query_hash AS top_query_hash,
+    pick.query_text AS top_query_text
+FROM cells
 ORDER BY time_bin DESC, bucket_index
 LIMIT ${limitIndex}";
         command.CommandText = command.CommandText.Replace("v_query_stats", relation, StringComparison.Ordinal);

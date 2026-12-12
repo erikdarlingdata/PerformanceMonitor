@@ -26,9 +26,6 @@ namespace Darling.Tests;
 [Collection("timing")]
 public sealed class BoundedCompressionDdlTests
 {
-    private static string Storage() =>
-        RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "TimescaleSupport.cs").Replace("\r\n", "\n");
-
 
 
 

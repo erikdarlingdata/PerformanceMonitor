@@ -63,39 +63,14 @@ public sealed class PgMuteRuleStore : IMuteRuleStore
 
         await using var scope = await OpenAsync(cancellationToken);
         using var command = new NpgsqlCommand(@"
-SELECT id, enabled, created_at_utc, expires_at_utc, reason,
-       server_name, metric_name, database_pattern,
-       query_text_pattern, wait_type_pattern, job_name_pattern, server_id, client_app_pattern, external_source, starts_at_utc,
-       recur_days, recur_start_time, recur_end_time, recur_time_zone, action
+SELECT " + MuteRuleRows.Columns + @"
 FROM config_mute_rules
 ORDER BY created_at_utc DESC", scope.Connection, scope.Transaction) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
 
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            rules.Add(new MuteRule
-            {
-                Id = reader.GetString(0),
-                Enabled = reader.GetBoolean(1),
-                CreatedAtUtc = DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc),
-                ExpiresAtUtc = reader.IsDBNull(3) ? null : DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc),
-                Reason = reader.IsDBNull(4) ? null : reader.GetString(4),
-                ServerName = reader.IsDBNull(5) ? null : reader.GetString(5),
-                MetricName = reader.IsDBNull(6) ? null : reader.GetString(6),
-                DatabasePattern = reader.IsDBNull(7) ? null : reader.GetString(7),
-                QueryTextPattern = reader.IsDBNull(8) ? null : reader.GetString(8),
-                WaitTypePattern = reader.IsDBNull(9) ? null : reader.GetString(9),
-                JobNamePattern = reader.IsDBNull(10) ? null : reader.GetString(10),
-                ServerId = reader.IsDBNull(11) ? null : reader.GetInt32(11),
-                ClientAppPattern = reader.IsDBNull(12) ? null : reader.GetString(12),
-                ExternalSource = reader.IsDBNull(13) ? null : reader.GetString(13),
-                StartsAtUtc = reader.IsDBNull(14) ? null : DateTime.SpecifyKind(reader.GetDateTime(14), DateTimeKind.Utc),
-                RecurDays = reader.IsDBNull(15) ? null : reader.GetInt16(15),
-                RecurStartTime = reader.IsDBNull(16) ? null : reader.GetFieldValue<TimeOnly>(16),
-                RecurEndTime = reader.IsDBNull(17) ? null : reader.GetFieldValue<TimeOnly>(17),
-                RecurTimeZone = reader.IsDBNull(18) ? null : reader.GetString(18),
-                Action = MuteRuleActions.Normalize(reader.GetString(19))
-            });
+            rules.Add(MuteRuleRows.Read(reader));
         }
 
         return rules;

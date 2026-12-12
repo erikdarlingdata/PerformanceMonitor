@@ -114,7 +114,7 @@ public sealed class DarlingMcpPgCpuUtilizationTools
 
                 bucket = TrendBuckets.Word(bucketMinutes),
                 bucket_minutes = bucketMinutes,
-                aggregate_note = TrendBuckets.LevelNote(bucketMinutes, bucket_minutes is not null, budget.AutoPoints, firstAtWindowStart: false),
+                aggregate_note = TrendBuckets.LevelNote(bucketMinutes, bucket_minutes is not null, budget.AutoPoints),
                 note = "cpu_percent is os.cpuUtilization.total.avg from AWS Performance Insights - percent "
                      + "of the capacity CURRENTLY ALLOCATED, not of a fixed ceiling. On Aurora Serverless "
                      + "v2 the allocation is re-sized continuously, so a 1-vCPU instance reads 100% "

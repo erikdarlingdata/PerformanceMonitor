@@ -32,8 +32,6 @@ namespace Darling.Tests;
 public sealed class McpAlertAdminLiveTests
 {
     private const string Hook = "http://127.0.0.1:18080/hook-secret-token";
-    private const string Hook2 = "http://127.0.0.1:18081/second-secret-token";
-
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static async Task<ScratchPostgres> MintAsync(CancellationToken ct)

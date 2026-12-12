@@ -126,8 +126,6 @@ public sealed class DarlingMcpGuideSkillTests
 
     private static string TextOf(ReadResourceResult result) => ((TextResourceContents)result.Contents[0]).Text!;
 
-    private static string TextOf(IEnumerable<ResourceContents> contents) => ((TextResourceContents)contents.First()).Text!;
-
     private static async Task<(int StatusCode, string Body)> ResourceReadAsync(TestServer server, string uri, string? bearer)
     {
         var ctx = await server.SendAsync(c =>

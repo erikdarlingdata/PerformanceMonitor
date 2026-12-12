@@ -1915,8 +1915,13 @@ public sealed class DarlingManagedPostgresTests
         Assert.Contains("effective_cache_size = 24576MB", block, StringComparison.Ordinal);  /* 75% of 32 GB (was 11.86 GB = 75% of 16 GB) */
         Assert.Contains("maintenance_work_mem = 1638MB", block, StringComparison.Ordinal);   /* 5% of 32 GB, past the 1536 floor, under the 2 GB cap */
         Assert.Contains("work_mem = 64MB", block, StringComparison.Ordinal);                 /* RAM/512 = 64 MB, exactly the ceiling */
-        Assert.Contains("timescaledb.max_background_workers = 178", block, StringComparison.Ordinal);  /* 32 GB x 16 = 512, clamped to the ceiling 40 + 3 x 40 aggregates + 2 + 16 (30 since V259, 31 since V263, #8549, 32 since V272, #8824, 34 since V323, #9960, 36 since V331, 38 with the io dailies, #10226, 40 with the CPU hourlies, #10530), #5633 item 14 */
-        Assert.Contains("max_worker_processes = 189", block, StringComparison.Ordinal);      /* 3 + 178 + 8 */
+        /* 32 GB x 16 = 512, clamped to the ceiling: the 40 hypertables passed in, the policy jobs of every continuous aggregate, the store-wide jobs and the headroom, from the formula's own parts (#5633 item 14).
+           A new aggregate moves the ceiling by itself (the grant hourly and the pick hourly, #11213), so no literal here goes stale with it. */
+        var expectedBackgroundWorkers = 40 + DarlingManagedPostgres.PolicyJobsPerContinuousAggregate * TimescaleSupport.ContinuousAggregateCount
+            + DarlingManagedPostgres.NonObjectPolicyJobs + DarlingManagedPostgres.WorkerSlotHeadroom;
+        Assert.True(32 * DarlingManagedPostgres.WorkerSlotsPerGb > expectedBackgroundWorkers, "32 GB must sit above the ceiling for this test to read the clamp");
+        Assert.Contains($"timescaledb.max_background_workers = {expectedBackgroundWorkers}", block, StringComparison.Ordinal);
+        Assert.Contains($"max_worker_processes = {3 + expectedBackgroundWorkers + 8}", block, StringComparison.Ordinal);
     }
 
     /// <summary>

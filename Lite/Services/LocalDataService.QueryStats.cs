@@ -595,6 +595,49 @@ FULL OUTER JOIN baseline_period b
     }
 
     /// <summary>
+    /// #11325: the host object of one query_hash, as Darling's twin reads it (DarlingTrendReader.HostObjectSql): the same table, the
+    /// interval-honest rows (a stored interval of 0 is a restart row, as <see cref="GetQueryStatsSlicerDataAsync"/> leaves it out), and
+    /// one database. A hash with no host object (ad-hoc rows keep host_object_name NULL) answers null. A hash seen under more than one
+    /// host object takes its newest host object in the window. The count of distinct hashes the host object holds is not read: no
+    /// index bounds it. Not wrapped in a try/catch, so an error in this read is an error and not an answer without the host_object keys.
+    /// </summary>
+    public async Task<string?> GetHostObjectAsync(
+        int serverId, string databaseName, string queryHash, int hoursBack = 24, DateTime? asOfUtc = null)
+    {
+        var (startTime, endTime) = GetTimeRange(hoursBack, null, null, asOfUtc);
+
+        return await ReadWindowSkippingEmptyArchiveAsync("query_stats", "collection_time", startTime, ReadAsync, CancellationToken.None);
+
+        async Task<string?> ReadAsync(string relation)
+        {
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = @"
+SELECT host_object_name
+FROM v_query_stats
+WHERE server_id = $1
+AND   database_name = $2
+AND   query_hash = $3
+AND   collection_time > $4
+AND   collection_time <= $5
+AND   host_object_name IS NOT NULL
+AND   sample_interval_seconds IS DISTINCT FROM 0
+ORDER BY collection_time DESC, host_object_name
+LIMIT 1";
+
+        command.CommandText = SwapArchiveView(command.CommandText, "query_stats", relation);
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = databaseName });
+        command.Parameters.Add(new DuckDBParameter { Value = queryHash });
+        command.Parameters.Add(new DuckDBParameter { Value = startTime });
+        command.Parameters.Add(new DuckDBParameter { Value = endTime });
+
+        using var reader = await command.ExecuteReaderAsync();
+        return await reader.ReadAsync() && !reader.IsDBNull(0) ? reader.GetString(0) : null;
+        }
+    }
+
+    /// <summary>
     /// Gets collection-level history for a specific query hash (for drilldown).
     /// </summary>
     public async Task<List<QueryStatsHistoryRow>> GetQueryStatsHistoryAsync(int serverId, string databaseName, string queryHash, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null)
@@ -1927,8 +1970,6 @@ ORDER BY 1";
         return await command.ExecuteScalarAsync() is not null and not DBNull;
     }
 
-    private static readonly double[] HeatmapBucketThresholds = { 0, 1, 10, 100, 1000, 10000, 100000, 1000000 };
-
     private static readonly Dictionary<HeatmapMetric, string[]> BucketLabelsMap = new()
     {
         [HeatmapMetric.Duration] = new[] { "0-1ms", "1-10ms", "10-100ms", "100ms-1s", "1-10s", "10-100s", ">100s" },
@@ -2062,7 +2103,7 @@ WITH per_query AS (
         time_bucket(INTERVAL '5 minutes', collection_time) AS time_bin,
         {metricExpr} AS metric_value,
         query_hash,
-        LEFT(query_text, 120) AS query_preview,
+        query_text,
         delta_execution_count
     FROM v_query_stats
     WHERE server_id = $1
@@ -2071,22 +2112,32 @@ WITH per_query AS (
     AND   delta_execution_count > 0
     AND   {metricExpr} IS NOT NULL{dbClause}
 )
+/* #11264: the cell's top query is picked ONCE, as one row, so its hash and its text belong together. Two ARG_MAX calls skip a row whose own
+   argument is NULL, so a top row with no hash (or no text) gave the hash of one row and the text of another. A struct argument is never NULL.
+   The text is cut to the preview width after the group by, once per cell, not per row of the window. */
 SELECT
     time_bin,
-    CASE
-        WHEN metric_value < 1 THEN 0
-        WHEN metric_value < 10 THEN 1
-        WHEN metric_value < 100 THEN 2
-        WHEN metric_value < 1000 THEN 3
-        WHEN metric_value < 10000 THEN 4
-        WHEN metric_value < 100000 THEN 5
-        ELSE 6
-    END AS bucket_index,
-    COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
-    ARG_MAX(query_hash, delta_execution_count) AS top_query_hash,
-    ARG_MAX(query_preview, delta_execution_count) AS top_query_text
-FROM per_query
-GROUP BY time_bin, bucket_index
+    bucket_index,
+    query_count,
+    pick.query_hash AS top_query_hash,
+    LEFT(pick.query_text, 120) AS top_query_text
+FROM (
+    SELECT
+        time_bin,
+        CASE
+            WHEN metric_value < 1 THEN 0
+            WHEN metric_value < 10 THEN 1
+            WHEN metric_value < 100 THEN 2
+            WHEN metric_value < 1000 THEN 3
+            WHEN metric_value < 10000 THEN 4
+            WHEN metric_value < 100000 THEN 5
+            ELSE 6
+        END AS bucket_index,
+        COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
+        ARG_MAX({{'query_hash': query_hash, 'query_text': query_text}}, delta_execution_count) AS pick
+    FROM per_query
+    GROUP BY time_bin, bucket_index
+) AS cells
 ORDER BY time_bin, bucket_index";
 
         command.CommandText = SwapArchiveView(command.CommandText, "query_stats", relation);

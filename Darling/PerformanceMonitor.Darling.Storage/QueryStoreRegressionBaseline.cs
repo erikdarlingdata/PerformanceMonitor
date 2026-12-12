@@ -244,7 +244,7 @@ public static class QueryStoreRegressionBaseline
         if (below is { } b && latestFloor is DateTime lf)
         {
             var verdict = await QueryStoreIntervalWide.CadenceAllowsAsync(
-                connection, serverId, lf, commandTimeoutSeconds, logger, cancellationToken, QueryStoreIntervalLatest.TableName);
+                connection, serverId, lf, commandTimeoutSeconds, logger, cancellationToken, QueryStoreIntervalLatest.TableName, inTransaction: true);
             if (verdict == QueryStoreIntervalWide.BelowFloorVerdict.Allowed)
             {
                 regularStart = b.Start;
@@ -351,10 +351,13 @@ public static class QueryStoreRegressionBaseline
     /// The high live range's start raised from the last run day's midnight to the next midnight minus
     /// <paramref name="edgeMargin"/> (#5506), on the latest form only. A row of the high range has its last execution on a
     /// day after the run, so at or after that next midnight, and its first execution is within one interval before its last
-    /// (both inside one Query Store interval, on the monitored server's clock). The measured margin
-    /// (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/>) is at least the server's longest interval, so no row of
-    /// the high range starts below the raised bound. Never below today's bound, so the full 26-hour margin leaves it as it
-    /// is. Not applied to the wide form: measured on a production store, the narrower range flipped the wide table's plan
+    /// (both inside one Query Store interval, on the monitored server's clock). The callers pass <see cref="LiveFloorFor"/>
+    /// (#11220): the server's longest interval itself. That is enough because a row of the high range starts no further below
+    /// the next midnight than one interval, so no row starts below the raised bound. A read placed by <c>collection_time</c>
+    /// needs more (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/>: the interval plus the collector's catch-up,
+    /// look-back and cadence), and this one does not, since it places the range by <c>last_execution_time</c>. Any margin at or
+    /// above the longest interval returns the same rows, and a wider one only reads more of them. Never below today's bound, so
+    /// the full 27 hour 10 minute margin leaves it as it is. Not applied to the wide form: measured on a production store, the narrower range flipped the wide table's plan
     /// from a bitmap scan to a slower plain index scan, while on latest it cut the last run day's node from about 116 MB to
     /// 12 MB read cold, the plan unchanged.
     /// </summary>
@@ -395,6 +398,42 @@ public static class QueryStoreRegressionBaseline
         return plan;
     }
 
+    /// <summary>
+    /// #11220: the <c>first_execution_time</c> floor of the live arms (the baseline's low arm, the recent arm and the failure arm, and
+    /// the recent days' text probe), written as seconds so it is text of its own. <see cref="QueryStoreIntervalWide.WithEdgeMargin"/>
+    /// rewrites <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> and leaves this alone, and <see cref="WithLiveFloor"/> rewrites
+    /// this and nothing else. Unrewritten it is the same 27 hours and 10 minutes as <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>,
+    /// so a statement that never meets <see cref="WithLiveFloor"/> reads what it read before.
+    /// </summary>
+    public static readonly string LiveFloorMarginSql =
+        $"interval '{(long)Math.Ceiling(QueryStoreIntervalWide.PurgeEdgeMargin.TotalMinutes) * 60} seconds'";
+
+    /// <summary>
+    /// #11220: how far below an edge the live arms read <c>first_execution_time</c>, from the server's longest interval
+    /// (<paramref name="longestSpan"/>, <see cref="QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync"/>'s second answer: a
+    /// day wherever the length cannot be trusted). Every live arm keeps a row by its <c>last_execution_time</c> (at or after the
+    /// edge) and floors <c>first_execution_time</c> below the edge. A row's first and last execution lie inside one Query Store
+    /// interval, so they are no further apart than that interval is long, and a row whose last execution is at or after the edge
+    /// has a first execution at or after the edge less the longest interval. That argument holds for any length (one that does not
+    /// divide a day too), for any offset of the server's clock (the two stamps are of one clock, stored as UTC, and only their
+    /// difference counts), and for a length that changed inside the window (the longest length any capture reports over the read's window is the one used, and a server whose captures do not reach
+    /// back a day before it, or have a database with none, gets the day). It does not
+    /// rely on where intervals start. <see cref="QueryStoreIntervalWide.EdgeMarginFor"/> adds the collector's catch-up, replica
+    /// look-back and a cadence to that, for reads that place their window by <c>collection_time</c>. These arms place it by
+    /// <c>last_execution_time</c>, so the addition read about three hours more than any row could need. A span of a day or more
+    /// keeps the full <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>.
+    /// </summary>
+    public static TimeSpan LiveFloorFor(TimeSpan longestSpan) =>
+        longestSpan < QueryStoreIntervalWide.IntervalSpanMargin ? longestSpan : QueryStoreIntervalWide.PurgeEdgeMargin;
+
+    /// <summary>#11220: <paramref name="sql"/> with the live arms' floor (<see cref="LiveFloorMarginSql"/>) written as <paramref name="floor"/>
+    /// (<see cref="LiveFloorFor"/>), rounded up to whole minutes so it is never shorter than the span. A floor at or above
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> leaves the text as it is. The as-of probe's margin is not touched.</summary>
+    public static string WithLiveFloor(string sql, TimeSpan floor) =>
+        floor < QueryStoreIntervalWide.PurgeEdgeMargin
+            ? sql.Replace(LiveFloorMarginSql, QueryStoreIntervalWide.EdgeMarginSqlFor(floor), StringComparison.Ordinal)
+            : sql;
+
     /// <summary>The plan that reads nothing from the daily totals: the whole baseline is live.</summary>
     public static Plan AllLive(DateTime windowStart) =>
         new(Array.Empty<DateOnly>(), DateTime.SpecifyKind(windowStart, DateTimeKind.Unspecified), DateTime.SpecifyKind(windowStart, DateTimeKind.Unspecified));
@@ -434,11 +473,15 @@ public static class QueryStoreRegressionBaseline
     /// <para><b>The open day (#9606).</b> Under the same gates the day after those whole days, or the latest open day when
     /// there is none, is read from the totals up to its partial build's watermark (<see cref="ChooseRecentPartial"/>,
     /// <see cref="Plan.RecentPartialThrough"/>), and only its rows from the watermark on are read live.</para>
+    ///
+    /// <para><b>An anchored read (#11358).</b> With <paramref name="anchored"/> the window end is the as-of instant, below
+    /// <c>applied_through</c>, so the gate above is not asked. The recent days are the whole builds that closed by the end minus
+    /// <see cref="PlanRegressionDaily.AsOfWholeMargin"/> (<see cref="ChooseRecentAsOf"/>, which gives the argument), and there is no open day.</para>
     /// </summary>
     public static async Task<Plan> ResolveAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime baselineStart, DateTime windowStart,
         int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken, bool clampToRawFloor = false, DateTime? windowEnd = null,
-        ArmSpans? spans = null)
+        ArmSpans? spans = null, bool anchored = false)
     {
         const string savepoint = "qs_regression_built_days";
         List<PlanRegressionDaily.BuiltDay> built;
@@ -482,7 +525,13 @@ public static class QueryStoreRegressionBaseline
             regularFromLatest = (spans?.RegularFromLatestAllowed ?? true) && LatestCoversRegularArms(filledSince, hasPending, latestFloor, baselineStart);
 
             /* Read before the built days: that read swallows its own fault, which leaves the transaction aborted. */
-            if (regularFromLatest && !clampToRawFloor && windowEnd is DateTime end)
+            if (anchored && regularFromLatest && !clampToRawFloor && windowEnd is not null)
+            {
+                /* #11358: an anchored read's end is below applied_through by construction, so that gate would refuse every time. What it
+                   guards (a row of a recent day collected after the end) is what ChooseRecentAsOf's margin rules out day by day. */
+                recentAllowed = true;
+            }
+            else if (regularFromLatest && !clampToRawFloor && windowEnd is DateTime end)
             {
                 await using var applied = new NpgsqlCommand(QueryStoreIntervalLatest.AppliedThroughSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
                 applied.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, Value = serverId });
@@ -535,8 +584,44 @@ public static class QueryStoreRegressionBaseline
             return plan;
         }
 
+        if (anchored)
+        {
+            /* #11358: whole days only. A partial (open) day's totals are built from the store as it stands now, and nothing here shows
+               that they equal what the store held at the end. */
+            return WithRecentDays(plan, ChooseRecentAsOf(built, costStart, windowStart, windowEndValue));
+        }
+
         var recentDays = ChooseRecent(built, costStart, windowStart, windowEndValue);
         return WithRecentDays(plan, recentDays, ChooseRecentPartial(built, costStart, windowStart, windowEndValue, recentDays));
+    }
+
+    /// <summary>
+    /// #11358: <see cref="ChooseRecent"/> for an anchored (as-of) read, over the whole built days that were whole by <paramref name="windowEnd"/>:
+    /// those whose next midnight is at or before <paramref name="windowEnd"/> minus <see cref="PlanRegressionDaily.AsOfWholeMargin"/>.
+    ///
+    /// <para><b>Why such a day's totals are what the store held at the end.</b> A day's totals sum the newest snapshot of each interval whose
+    /// last execution is in the day, as the table holds them when the day was built. The as-of answer takes, for each interval, its newest snapshot
+    /// collected at or before the end. The two differ only for an interval whose table row was collected AFTER the end (the late set,
+    /// <see cref="AsOfLateSelectSql"/>): its newer snapshot is in the totals, the older one is the answer. Every stored row has
+    /// <c>first_execution_time &gt; collection_time - PurgeEdgeMargin</c> (<see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>), so a row
+    /// collected after the end began after <c>end - PurgeEdgeMargin</c>, and every snapshot of it has its last execution at or after that
+    /// first execution. A day that closes by <c>end - PurgeEdgeMargin</c> has every last execution before that, so no interval of the late set
+    /// has a snapshot dated on it, in the totals or as of the end. The totals then hold exactly the intervals the as-of read would have kept
+    /// from the table, each with its final value, and the late part of the statement dates only after the day. The days are also valid builds
+    /// (<c>built_seq = late_seq</c>), so no later write to the table changed them since they were built.</para>
+    ///
+    /// <para><b>The margin.</b> One skew day (<see cref="PlanRegressionDaily.PlanRegressionSkewMarginDays"/>) is exact while the server's
+    /// intervals are at most about 21 hours, which every Query Store interval setting but a full day is. With a full day interval a row
+    /// can be collected after the end and still be dated a day before it, so the margin is the whole <c>PurgeEdgeMargin</c>, which holds for
+    /// any server. The cost is up to about three hours of day coverage, read live.</para>
+    ///
+    /// <para><b>The seams.</b> The live ranges and the day lower bounds are <see cref="ChooseRecent"/>'s. A day later than the last one is read
+    /// from the table under <c>collection_time &lt;= end</c>, with the late set added, as it was without days.</para>
+    /// </summary>
+    internal static DateOnly[] ChooseRecentAsOf(IEnumerable<PlanRegressionDaily.BuiltDay> built, DateTime baselineStart, DateTime windowStart, DateTime windowEnd)
+    {
+        var wholeBy = DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified) - PlanRegressionDaily.AsOfWholeMargin;
+        return ChooseRecent(built.Where(b => b.ThroughOrDayEnd <= wholeBy), baselineStart, windowStart, windowEnd);
     }
 
     /// <summary>
@@ -819,11 +904,39 @@ public static class QueryStoreRegressionBaseline
     /// the recent window's whole days from the daily totals (<see cref="RecentDaysArmsSql"/>); every other form is the text
     /// it was before.
     /// </summary>
-    public static string Statement(bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false)
+    public static string Statement(bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false, bool splitAtEnd = false)
     {
         var recent = wide && regularFromLatest && recentFromDaily;
-        return (wide ? TableArmsSql(regularFromLatest, recent) : RawArmsSql)
-            + "\n" + AggregatesSql(useDailyTotals, recent) + "\n" + (recent ? RecentDaysSuffixSql : SuffixSql);
+        var suffix = recent ? RecentDaysSuffixSql : SuffixSql;
+        if (wide && splitAtEnd)
+        {
+            suffix = WithAsOfAfterEndColumn(suffix);
+        }
+
+        return (wide ? (splitAtEnd ? TableArms(regularFromLatest, recent, splitAtEnd: true) : TableArmsSql(regularFromLatest, recent)) : RawArmsSql)
+            + "\n" + AggregatesSql(useDailyTotals) + "\n" + suffix;
+    }
+
+    /// <summary>The ordinal of <see cref="AsOfAfterEndColumn"/> in an as-of statement's projection: the column after <c>total_count</c>.</summary>
+    internal const int AsOfAfterEndOrdinal = 36;
+
+    /// <summary>#11340: the as-of read's note count, as a last column of the statement's own projection. It is computed from <c>asof_late</c>, the
+    /// materialized late set the arms already read, so counting the intervals served from a table row collected after the end costs no second
+    /// read of it (a separate statement rebuilt the materialized set a second time). The value is the one
+    /// <c>AsOfAfterEndCountSql</c> gives: distinct (database, interval) of the late rows that stand on their table row. The column is on every
+    /// row of the answer, so an answer with no rows carries no count.</summary>
+    private const string AsOfAfterEndColumn =
+        "(SELECT COUNT(DISTINCT (late.database_name, late.runtime_stats_interval_id)) FROM asof_late AS late WHERE late.from_after_end) AS asof_after_end";
+
+    private static string WithAsOfAfterEndColumn(string suffix)
+    {
+        const string last = "r.total_count";
+        if (suffix.Split(last).Length != 2)
+        {
+            throw new InvalidOperationException("#11340: the projection's last column was not found once in the suffix");
+        }
+
+        return suffix.Replace(last, last + ",\n            " + AsOfAfterEndColumn, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -864,20 +977,32 @@ public static class QueryStoreRegressionBaseline
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
         ),
         deduped_baseline AS (
-            SELECT database_name, query_id, plan_id, execution_count, avg_duration_us, avg_cpu_time_us, 1 AS rn
+            /* #11220: summed per plan here, so the aggregates after it add partial sums. The products stay numeric inside the
+               sums: a per-row bigint product can pass 2^63. */
+            SELECT database_name, query_id, plan_id,
+                   SUM(CAST(execution_count AS numeric)) AS execs,
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us,
+                   SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us
             FROM latest
             WHERE rn = 1
             AND   execution_type_desc = 'Regular'
             AND   last_execution_time >= @@B
             AND   last_execution_time < $2
             AND   NOT (CAST(last_execution_time AS date) = ANY(@@DAYS))
+            GROUP BY database_name, query_id, plan_id
         ),
         deduped_recent AS (
-            SELECT database_name, query_id, plan_id, query_text, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time, 1 AS rn
+            /* #11220: summed per plan here, with the text sample of each plan's rows (MAX, as recent_performance takes it). */
+            SELECT database_name, query_id, plan_id, MAX(query_text) AS query_text_sample,
+                   SUM(CAST(execution_count AS numeric)) AS execs,
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us,
+                   SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
+                   MAX(last_execution_time) AS last_execution_time
             FROM latest
             WHERE rn = 1
             AND   execution_type_desc = 'Regular'
             AND   last_execution_time >= $2
+            GROUP BY database_name, query_id, plan_id
         ),
         nonregular_rows AS (
             /* #5506: the Aborted and Exception rows, the same dedupe, both sides in one set. is_recent splits them at the
@@ -928,24 +1053,29 @@ public static class QueryStoreRegressionBaseline
         regularFromLatest ? (recentFromDaily ? RecentDaysArmsSql : LatestArmsSql) : WideArmsSql;
 
     /// <summary>The recent arm of <see cref="RecentDaysArmsSql"/>: two live ranges and the daily totals of the recent days.</summary>
-    private static string RecentFromDailyCte => $$"""
+    /// <param name="lateRecent">#11358: an as-of read's late part (<c>asof_late</c>, the intervals whose table row was stored after the end), empty on
+    /// every other form. The days' totals hold no such interval (<see cref="ChooseRecentAsOf"/>), so the late part adds the rows the live ranges cannot carry.</param>
+    private static string RecentFromDailyCteFor(string lateRecent) => $$"""
         deduped_recent AS MATERIALIZED (
-            SELECT database_name, query_id, plan_id, query_text, CAST(execution_count AS numeric) AS execs,
-                   CAST(avg_cpu_time_us AS numeric) * execution_count AS cpu_us, CAST(avg_duration_us AS numeric) * execution_count AS dur_us, last_execution_time
+            SELECT database_name, query_id, plan_id, MAX(query_text) AS query_text_sample, SUM(CAST(execution_count AS numeric)) AS execs,
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
+                   MAX(last_execution_time) AS last_execution_time
             FROM {{QueryStoreIntervalLatest.TableName}}
             WHERE server_id = $1
             AND   collection_time >= @@B
             AND   collection_time <= $3
-            AND   first_execution_time >= $2 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+            AND   first_execution_time >= $2 - {{LiveFloorMarginSql}}
             AND   first_execution_time < @@RLOW
             AND   last_execution_time >= $2
             AND   {{RecentNotInTotalsSql}}
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
+            GROUP BY database_name, query_id, plan_id
 
             UNION ALL
 
-            SELECT database_name, query_id, plan_id, query_text, CAST(execution_count AS numeric) AS execs,
-                   CAST(avg_cpu_time_us AS numeric) * execution_count AS cpu_us, CAST(avg_duration_us AS numeric) * execution_count AS dur_us, last_execution_time
+            SELECT database_name, query_id, plan_id, MAX(query_text) AS query_text_sample, SUM(CAST(execution_count AS numeric)) AS execs,
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
+                   MAX(last_execution_time) AS last_execution_time
             FROM {{QueryStoreIntervalLatest.TableName}}
             WHERE server_id = $1
             AND   collection_time >= @@B
@@ -955,18 +1085,93 @@ public static class QueryStoreRegressionBaseline
             AND   last_execution_time >= $2
             AND   {{RecentNotInTotalsSql}}
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
+            GROUP BY database_name, query_id, plan_id
 
             UNION ALL
 
-            SELECT d.database_name, d.query_id, d.plan_id, CAST(NULL AS text) AS query_text, d.execs, d.cpu_us_sum AS cpu_us, d.dur_us_sum AS dur_us, d.last_exec AS last_execution_time
+            SELECT d.database_name, d.query_id, d.plan_id, CAST(NULL AS text) AS query_text_sample, SUM(d.execs) AS execs, SUM(d.cpu_us_sum) AS cpu_us, SUM(d.dur_us_sum) AS dur_us,
+                   MAX(d.last_exec) AS last_execution_time
             FROM plan_regression_daily AS d
             WHERE d.server_id = $1
             AND   d.day = ANY(@@RDAYS)
             AND   ($4::text[] IS NULL OR d.database_name = ANY($4))
+            GROUP BY d.database_name, d.query_id, d.plan_id{{lateRecent}}
         ),
         """;
 
-    private static string TableArms(bool regularFromLatest, bool recentFromDaily = false)
+    /// <summary>
+    /// #11340: the intervals whose interval-table row was collected after the window end, each as it stood at the end. The table keeps the
+    /// newest snapshot of an interval, so a row collected after the end must not answer an as-of read. Its as-of value is the newest raw
+    /// snapshot collected at or before the end (<c>query_store_stats</c>, the identity of <see cref="QueryStoreIntervalWide.IdentityColumns"/>).
+    /// Where raw holds no such snapshot and raw does not reach the end either (no snapshot of the server in the margin before the end:
+    /// raw drops whole chunks), the table row stands, because raw no longer holds the as-of value and the interval is usually the one an
+    /// incident ended in. Where raw reaches the end and holds no snapshot of the interval, it had not been collected by the end and is
+    /// left out, as the raw read leaves it out. <c>from_after_end</c> marks the table rows that stand, which the read's note counts.
+    /// Only intervals that began inside the margin before the end can be here (a table row's <c>first_execution_time</c> is within the
+    /// margin of its own <c>collection_time</c>, which is after the end). The probe of raw is bounded below by that same margin
+    /// (<c>end - margin - AsOfProbeClockSlack</c>), not by the baseline start: a snapshot is not collected before its interval's first
+    /// execution by more than <see cref="QueryStoreIntervalWide.AsOfProbeClockSlack"/> (the cycle stamps <c>collection_time</c> once, at its start, by the service's
+    /// clock, while <c>first_execution_time</c> is the monitored server's clock, and a later database of the cycle is read minutes after the stamp.
+    /// Both are stored as UTC, so the slack is one hour, not the wide gate's twelve, which made a cold first call read two older raw chunks per probed row),
+    /// and the late set requires
+    /// <c>first_execution_time &gt;= end - margin</c>, so no snapshot below that bound can be the one asked for. Bounded by the baseline start the probe
+    /// of a row raw holds nothing for walked every raw chunk back to it (a field read took over a minute, #11340). Rows that began after
+    /// the end by more than that slack cannot have a snapshot collected by the end, so they are dropped before the probe. The probe also
+    /// carries a per-row floor, <c>s.collection_time &gt;= w.first_execution_time - AsOfProbeClockSlack</c>, for the same reason. It is an
+    /// outer-row parameter, so the planner excludes raw chunks at run time and each probe reads the newest chunk only, where the literal
+    /// floor alone still reached every chunk of the margin for a row raw holds nothing for. The three
+    /// arguments are the SQL text of the server, the end and the database filter.
+    /// </summary>
+    internal static string AsOfLateSelectSql(string server, string end, string databases) => $$"""
+            SELECT w.database_name, w.runtime_stats_interval_id, w.query_id, w.plan_id, w.execution_type_desc,
+                   CASE WHEN r.found THEN r.query_text ELSE w.query_text END AS query_text,
+                   CASE WHEN r.found THEN r.execution_count ELSE w.execution_count END AS execution_count,
+                   CASE WHEN r.found THEN r.avg_duration_us ELSE w.avg_duration_us END AS avg_duration_us,
+                   CASE WHEN r.found THEN r.avg_cpu_time_us ELSE w.avg_cpu_time_us END AS avg_cpu_time_us,
+                   CASE WHEN r.found THEN r.last_execution_time ELSE w.last_execution_time END AS last_execution_time,
+                   NOT COALESCE(r.found, FALSE) AS from_after_end
+            FROM query_store_interval_wide AS w
+            CROSS JOIN (
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM query_store_stats AS h
+                    WHERE h.server_id = {{server}}
+                    AND   h.collection_time <= {{end}}
+                    AND   h.collection_time > {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+                ) AS covers
+            ) AS c
+            LEFT JOIN LATERAL (
+                SELECT TRUE AS found, s.query_text, s.execution_count, s.avg_duration_us, s.avg_cpu_time_us, s.last_execution_time
+                FROM query_store_stats AS s
+                WHERE s.server_id = w.server_id
+                AND   s.database_name = w.database_name
+                AND   s.query_id = w.query_id
+                AND   s.plan_id = w.plan_id
+                AND   s.runtime_stats_interval_id IS NOT DISTINCT FROM w.runtime_stats_interval_id
+                AND   s.first_execution_time IS NOT DISTINCT FROM w.first_execution_time
+                AND   s.execution_type_desc IS NOT DISTINCT FROM w.execution_type_desc
+                AND   s.replica_role IS NOT DISTINCT FROM w.replica_role
+                AND   s.collection_time >= {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}} - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
+                AND   s.collection_time >= w.first_execution_time - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
+                AND   s.collection_time <= {{end}}
+                ORDER BY s.collection_time DESC, s.execution_count DESC
+                LIMIT 1
+            ) AS r ON TRUE
+            WHERE w.server_id = {{server}}
+            AND   w.collection_time > {{end}}
+            AND   w.first_execution_time >= {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+            AND   w.first_execution_time <= {{end}} + {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
+            AND   ({{databases}}::text[] IS NULL OR w.database_name = ANY({{databases}}))
+            AND   (r.found OR (NOT c.covers AND w.first_execution_time <= {{end}}))
+""";
+
+    /// <summary>#11340: how many Query Store intervals (a database and a runtime stats interval) of an as-of read were served from a table row collected after the end because raw no longer
+    /// holds their as-of snapshot. $1 server_id, $2 window end, $3 database filter (text[] or NULL). The read runs it with the read's own
+    /// measured edge margin written in, as it does its statement.</summary>
+    internal static readonly string AsOfAfterEndCountSql =
+        "SELECT COUNT(DISTINCT (late.database_name, late.runtime_stats_interval_id)) FROM (" + AsOfLateSelectSql("$1", "$2", "$3") + ") AS late WHERE late.from_after_end";
+
+    private static string TableArms(bool regularFromLatest, bool recentFromDaily = false, bool splitAtEnd = false)
     {
         var regular = regularFromLatest ? QueryStoreIntervalLatest.TableName : QueryStoreIntervalWide.TableName;
         /* Latest holds Regular rows only, so its arms carry no outcome filter. */
@@ -980,41 +1185,90 @@ public static class QueryStoreRegressionBaseline
            that range is empty, but the first_execution_time range below @@B still scanned latest's day before it: 16 MB and about
            0.2 s cold on the large production store, for no row. "@@LOW > @@B" compares two parameters, so the planner folds it
            into a one-time filter and that scan never runs. It holds for every row the arm could keep, so the answer is unchanged. */
+        /* #11340: an as-of read (splitAtEnd) keeps from the table only the intervals collected at or before the end, and takes every
+           other interval's as-of value from asof_late. The late parts are summed per plan, like the arms they join. */
+        var upToEnd = splitAtEnd ? "\n            AND   collection_time <= $3" : "";
+        var nonRegularEnd = splitAtEnd ? "collection_time <= $3" : "(last_execution_time < $2 OR collection_time <= $3)";
+        var lateBaseline = splitAtEnd ? """
+
+
+            UNION ALL
+
+            SELECT database_name, query_id, plan_id, SUM(CAST(execution_count AS numeric)) AS execs,
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us
+            FROM asof_late
+            WHERE execution_type_desc = 'Regular'
+            AND   last_execution_time >= @@B
+            AND   last_execution_time < $2
+            AND   NOT (CAST(last_execution_time AS date) = ANY(@@DAYS))
+            GROUP BY database_name, query_id, plan_id
+            """ : "";
+        var lateRecent = splitAtEnd ? """
+
+
+            UNION ALL
+
+            SELECT database_name, query_id, plan_id, MAX(query_text) AS query_text_sample, SUM(CAST(execution_count AS numeric)) AS execs,
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
+                   MAX(last_execution_time) AS last_execution_time
+            FROM asof_late
+            WHERE execution_type_desc = 'Regular'
+            AND   last_execution_time >= $2
+            GROUP BY database_name, query_id, plan_id
+            """ : "";
+        var lateNonRegular = splitAtEnd ? """
+
+
+            UNION ALL
+
+            SELECT database_name, query_id, execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time,
+                   (last_execution_time >= $2) AS is_recent
+            FROM asof_late
+            WHERE execution_type_desc <> 'Regular'
+            AND   last_execution_time >= @@BF
+            """ : "";
         var arms = $$"""
         WITH deduped_baseline AS (
-            SELECT database_name, query_id, plan_id, execution_count, avg_duration_us, avg_cpu_time_us, 1 AS rn
+            SELECT database_name, query_id, plan_id, SUM(CAST(execution_count AS numeric)) AS execs,
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us
             FROM {{regular}}
             WHERE server_id = $1{{onlyRegular}}
-            AND   first_execution_time >= @@B - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+            AND   first_execution_time >= @@B - {{LiveFloorMarginSql}}
             AND   first_execution_time < @@LOW
             AND   @@LOW > @@B
             AND   last_execution_time >= @@B
             AND   last_execution_time < $2
-            AND   NOT (CAST(last_execution_time AS date) = ANY(@@DAYS))
+            AND   NOT (CAST(last_execution_time AS date) = ANY(@@DAYS)){{upToEnd}}
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
+            GROUP BY database_name, query_id, plan_id
 
             UNION ALL
 
-            SELECT database_name, query_id, plan_id, execution_count, avg_duration_us, avg_cpu_time_us, 1 AS rn
+            SELECT database_name, query_id, plan_id, SUM(CAST(execution_count AS numeric)) AS execs,
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us
             FROM {{regular}}
             WHERE server_id = $1{{onlyRegular}}
             AND   first_execution_time >= @@HIGH
             AND   first_execution_time < $2
             AND   last_execution_time >= @@B
             AND   last_execution_time < $2
-            AND   NOT (CAST(last_execution_time AS date) = ANY(@@DAYS))
+            AND   NOT (CAST(last_execution_time AS date) = ANY(@@DAYS)){{upToEnd}}
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
+            GROUP BY database_name, query_id, plan_id{{lateBaseline}}
         ),
         {{recentCte}}
-            SELECT database_name, query_id, plan_id, query_text, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time, 1 AS rn
+            SELECT database_name, query_id, plan_id, MAX(query_text) AS query_text_sample, SUM(CAST(execution_count AS numeric)) AS execs,
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
+                   MAX(last_execution_time) AS last_execution_time
             FROM {{regular}}
             WHERE server_id = $1{{onlyRegular}}
             AND   collection_time >= @@B
             AND   collection_time <= $3
-            AND   first_execution_time >= $2 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+            AND   first_execution_time >= $2 - {{LiveFloorMarginSql}}
             AND   first_execution_time <= $3 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
             AND   last_execution_time >= $2
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
+            GROUP BY database_name, query_id, plan_id{{lateRecent}}
         ),
         nonregular_rows AS (
             /* #5506: the Aborted and Exception rows of the baseline and the recent window, read live in one scan. The predicate
@@ -1026,19 +1280,25 @@ public static class QueryStoreRegressionBaseline
             FROM query_store_interval_wide
             WHERE server_id = $1
             AND   {{NonRegularPredicate}}
-            AND   first_execution_time >= @@BF - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+            AND   first_execution_time >= @@BF - {{LiveFloorMarginSql}}
             AND   first_execution_time <= $3 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
             AND   last_execution_time >= @@BF
-            AND   (last_execution_time < $2 OR collection_time <= $3)
-            AND   ($4::text[] IS NULL OR database_name = ANY($4))
+            AND   {{nonRegularEnd}}
+            AND   ($4::text[] IS NULL OR database_name = ANY($4)){{lateNonRegular}}
         ),
         """;
+        if (splitAtEnd)
+        {
+            arms = "WITH asof_late AS MATERIALIZED (\n" + AsOfLateSelectSql("$1", "$3", "$4") + "        ),\n        " + arms["WITH ".Length..];
+        }
+
         if (!recentFromDaily)
         {
             return arms;
         }
 
-        /* The recent-days form swaps the recent arm whole; the baseline arms and nonregular_rows are the latest text's. */
+        /* The recent-days form swaps the recent arm whole; the baseline arms and nonregular_rows are the latest text's. An as-of read
+           (#11358) keeps its late part in the swapped arm: the live ranges are bounded by collection_time <= $3 already. */
         var from = arms.IndexOf(recentCte, StringComparison.Ordinal);
         var to = arms.IndexOf("nonregular_rows AS (", StringComparison.Ordinal);
         if (from < 0 || to < from)
@@ -1046,7 +1306,7 @@ public static class QueryStoreRegressionBaseline
             throw new InvalidOperationException("#5506: the recent arm of the latest text was not found");
         }
 
-        return arms[..from] + RecentFromDailyCte + "\n" + arms[to..];
+        return arms[..from] + RecentFromDailyCteFor(lateRecent) + "\n" + arms[to..];
     }
 
     /// <summary>The run days' per-plan totals from <c>plan_regression_daily</c> (#5448), as <c>baseline_parts</c>' first part.
@@ -1057,13 +1317,14 @@ public static class QueryStoreRegressionBaseline
                 d.database_name,
                 d.query_id,
                 d.plan_id,
-                d.execs AS execs,
-                d.cpu_us_sum AS cpu_us,
-                d.dur_us_sum AS dur_us
+                SUM(d.execs) AS execs,
+                SUM(d.cpu_us_sum) AS cpu_us,
+                SUM(d.dur_us_sum) AS dur_us
             FROM plan_regression_daily AS d
             WHERE d.server_id = $1
             AND   d.day = ANY(@@DAYS)
             AND   ($4::text[] IS NULL OR d.database_name = ANY($4))
+            GROUP BY d.database_name, d.query_id, d.plan_id
 
             UNION ALL
 
@@ -1074,11 +1335,10 @@ public static class QueryStoreRegressionBaseline
                 b.database_name,
                 b.query_id,
                 b.plan_id,
-                CAST(b.execution_count AS numeric) AS execs,
-                CAST(b.avg_cpu_time_us AS numeric) * b.execution_count AS cpu_us,
-                CAST(b.avg_duration_us AS numeric) * b.execution_count AS dur_us
+                b.execs,
+                b.cpu_us,
+                b.dur_us
             FROM deduped_baseline AS b
-            WHERE b.rn = 1
 """;
 
     /// <summary>
@@ -1087,97 +1347,19 @@ public static class QueryStoreRegressionBaseline
     /// so a store without it still answers) unioned with the live half's weighted totals; <c>baseline_performance</c> and
     /// <c>recent_performance</c> both divide the sum of cost by the sum of executions, the weighted per-execution average
     /// (before this the baseline was an average of interval averages). Cost is CPU and duration only: logical reads are not
-    /// read.
+    /// read. #11220: each part is already summed per plan (the arms group before they are unioned), so these steps add partial sums.
     /// </summary>
-    public static string AggregatesSql(bool useDailyTotals, bool recentPreWeighted = false) =>
+    public static string AggregatesSql(bool useDailyTotals) =>
         "        baseline_parts AS (\n" + (useDailyTotals ? DailyPartSql : "") + LivePartSql + "        ),\n"
-        + (recentPreWeighted ? s_aggregatesTailPreWeightedSql : AggregatesTailSql);
-
-    /// <summary>Today's <c>recent_performance</c>, which weights each interval's averages by its count.</summary>
-    private const string RecentPerformanceSql = """
-        recent_performance AS (
-            /* #9148: per plan first, then per query, as baseline_performance is. */
-            SELECT
-                database_name,
-                query_id,
-                MAX(query_text_sample) AS query_text_sample,
-                CAST(SUM(dur_us) AS double precision) / NULLIF(SUM(execs), 0) / 1000.0 AS avg_duration_ms,
-                CAST(SUM(cpu_us) AS double precision) / NULLIF(SUM(execs), 0) / 1000.0 AS avg_cpu_time_ms,
-                CAST(SUM(execs) AS bigint) AS exec_count,
-                CAST(COUNT(plan_id) AS integer) AS plan_count,
-                MAX(last_execution_time) AS last_execution_time
-            FROM
-            (
-                SELECT
-                    database_name,
-                    query_id,
-                    plan_id,
-                    MAX(query_text) AS query_text_sample,
-                    SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
-                    SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us,
-                    SUM(execution_count) AS execs,
-                    MAX(last_execution_time) AS last_execution_time
-                FROM deduped_recent
-                WHERE rn = 1
-                GROUP BY database_name, query_id, plan_id
-            ) AS recent_plans
-            GROUP BY database_name, query_id
-        ),
-        """;
-
-    /// <summary>
-    /// <c>recent_performance</c> over the recent-days arm (#5506), whose rows are already weighted. The same numeric sums and
-    /// the same casts as <see cref="RecentPerformanceSql"/>: the sum of <c>CAST(avg AS numeric) * execution_count</c> per
-    /// interval and the daily <c>cpu_us_sum</c>, built by that expression, add up exactly, so the output is the same.
-    /// </summary>
-    private const string RecentPerformancePreWeightedSql = """
-        recent_performance AS (
-            /* #9148: per plan first, then per query, as baseline_performance is. */
-            SELECT
-                database_name,
-                query_id,
-                MAX(query_text_sample) AS query_text_sample,
-                CAST(SUM(dur_us) AS double precision) / NULLIF(SUM(execs), 0) / 1000.0 AS avg_duration_ms,
-                CAST(SUM(cpu_us) AS double precision) / NULLIF(SUM(execs), 0) / 1000.0 AS avg_cpu_time_ms,
-                CAST(SUM(execs) AS bigint) AS exec_count,
-                CAST(COUNT(plan_id) AS integer) AS plan_count,
-                MAX(last_execution_time) AS last_execution_time
-            FROM
-            (
-                SELECT
-                    database_name,
-                    query_id,
-                    plan_id,
-                    MAX(query_text) AS query_text_sample,
-                    SUM(dur_us) AS dur_us,
-                    SUM(cpu_us) AS cpu_us,
-                    SUM(execs) AS execs,
-                    MAX(last_execution_time) AS last_execution_time
-                FROM deduped_recent
-                GROUP BY database_name, query_id, plan_id
-            ) AS recent_plans
-            GROUP BY database_name, query_id
-        ),
-        """;
-
-    private static readonly string s_aggregatesTailPreWeightedSql = PreWeightedTail();
-
-    private static string PreWeightedTail()
-    {
-        if (!AggregatesTailSql.Contains(RecentPerformanceSql, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException("#5506: recent_performance was not found in the aggregates");
-        }
-
-        return AggregatesTailSql.Replace(RecentPerformanceSql, RecentPerformancePreWeightedSql, StringComparison.Ordinal);
-    }
+        + AggregatesTailSql;
 
     private const string AggregatesTailSql = """
         baseline_performance AS (
             /* #9148: summed per plan first, then per query. COUNT(DISTINCT plan_id) over the parts forced a sort of every part
                row (315,000 on a measured store, about 1.3 s of the read); the per-plan step hashes them to one row per plan and
                the second step counts those rows. The sums are exact numeric sums, so they add up to the same totals, and a NULL
-               plan_id is one group that COUNT(plan_id) skips, as COUNT(DISTINCT) did. */
+               plan_id is one group that COUNT(plan_id) skips, as COUNT(DISTINCT) did.
+               #11220: each part is summed per plan before the UNION, and this step sums those partial sums again by plan. */
             SELECT
                 database_name,
                 query_id,
@@ -1194,7 +1376,9 @@ public static class QueryStoreRegressionBaseline
             GROUP BY database_name, query_id
         ),
         recent_performance AS (
-            /* #9148: per plan first, then per query, as baseline_performance is. */
+            /* #9148: per plan first, then per query, as baseline_performance is. #11220: deduped_recent's arms are already summed
+               per plan with their cost weighted per row, so this adds partial sums (a plan in two arms is one row after the
+               first GROUP BY), and the text sample is the MAX over the arms' own. */
             SELECT
                 database_name,
                 query_id,
@@ -1210,13 +1394,12 @@ public static class QueryStoreRegressionBaseline
                     database_name,
                     query_id,
                     plan_id,
-                    MAX(query_text) AS query_text_sample,
-                    SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
-                    SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us,
-                    SUM(execution_count) AS execs,
+                    MAX(query_text_sample) AS query_text_sample,
+                    SUM(dur_us) AS dur_us,
+                    SUM(cpu_us) AS cpu_us,
+                    SUM(execs) AS execs,
                     MAX(last_execution_time) AS last_execution_time
                 FROM deduped_recent
-                WHERE rn = 1
                 GROUP BY database_name, query_id, plan_id
             ) AS recent_plans
             GROUP BY database_name, query_id
@@ -1324,7 +1507,7 @@ public static class QueryStoreRegressionBaseline
     /// first_execution_time)</c> index.</summary>
     private static string RecentDaysTextProbe(string alias) =>
         $"(SELECT MAX(l.query_text) FROM {QueryStoreIntervalLatest.TableName} AS l WHERE l.server_id = $1 AND l.database_name = {alias}.database_name AND l.query_id = {alias}.query_id"
-        + $" AND l.first_execution_time >= $2 - {QueryStoreIntervalWide.PurgeEdgeMarginSql} AND l.first_execution_time <= $3 + {QueryStoreIntervalWide.FirstExecUpperSlackSql}"
+        + $" AND l.first_execution_time >= $2 - {LiveFloorMarginSql} AND l.first_execution_time <= $3 + {QueryStoreIntervalWide.FirstExecUpperSlackSql}"
         + " AND CAST(l.last_execution_time AS date) = ANY(@@RDAYS) AND l.last_execution_time >= $2"
         + " AND l.collection_time >= @@B AND l.collection_time <= $3)";
 

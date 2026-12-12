@@ -136,6 +136,7 @@ public class LocalClockBucketKeyTests : IClassFixture<SharedDuckDbFixture>, IDis
         var bareKey = new Regex(@"EXTRACT\s*\(\s*(HOUR|DOW)\s+FROM\s+collection_time\s*\)", RegexOptions.IgnoreCase);
         var bareDate = new Regex(@"(?<![\w.])collection_time::DATE", RegexOptions.IgnoreCase);
         var ownExtract = new HashSet<string>(StringComparer.Ordinal) { MetricNames.Blocking, MetricNames.BlockingSnapshot, MetricNames.Deadlock };
+        var pairedScaffold = new HashSet<string>(StringComparer.Ordinal) { MetricNames.IoLatency, MetricNames.IoWriteLatency };
 
         foreach (var (metric, sql) in statements)
         {
@@ -144,7 +145,7 @@ public class LocalClockBucketKeyTests : IClassFixture<SharedDuckDbFixture>, IDis
                              && sql.Contains("EXTRACT(DOW FROM " + BaselineProvider.LocalCollectionTime + ")", StringComparison.Ordinal);
 
             Assert.True(endsInScaffold || extractsLocal, $"[{metric}] keys on neither the scaffold nor the local-time expression:\n{sql}");
-            Assert.Equal(ownExtract.Contains(metric), !endsInScaffold);
+            Assert.Equal(ownExtract.Contains(metric) || pairedScaffold.Contains(metric), !endsInScaffold);
             Assert.DoesNotMatch(bareKey, sql);
             Assert.DoesNotMatch(bareDate, sql);
             foreach (var parameter in new[] { "$3", "$4", "$5", "$6" })

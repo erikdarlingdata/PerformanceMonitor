@@ -529,7 +529,7 @@ public sealed class DarlingMcpBlockingTools
 
             var result = page.Select((r, i) => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 deadlock_time = r.DeadlockTime?.ToString("o"),
                 database_name = r.DatabaseName,
                 victim_process_id = r.VictimProcessId,
@@ -740,7 +740,7 @@ public sealed class DarlingMcpBlockingTools
                     : SensitiveStatements.Xml(r.DeadlockGraphXml, DeadlockGraphPreviewLength) ?? SensitiveStatements.PlaceholderText;
                 return new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 deadlock_time = r.DeadlockTime?.ToString("o"),
                 victim_process_id = r.VictimProcessId,
                 dedup_key = keys[i],
@@ -1302,8 +1302,8 @@ public sealed class DarlingMcpBlockingTools
             {
                 collector = c.CollectorName,
                 runs = c.Runs,
-                first_run_at = c.FirstRunAt?.ToString("o"),
-                last_run_at = c.LastRunAt?.ToString("o"),
+                first_run_at = McpHelpers.FormatUtcInstant(c.FirstRunAt),
+                last_run_at = McpHelpers.FormatUtcInstant(c.LastRunAt),
             }),
         };
         /* #7010: the window keys, beside the run counts. An empty trend over a window the store does not reach back to is not a true

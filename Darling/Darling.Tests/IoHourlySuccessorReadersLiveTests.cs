@@ -835,8 +835,6 @@ public sealed class IoHourlySuccessorReadersLiveTests
         await drop.ExecuteNonQueryAsync(ct);
     }
 
-    private static string Ts(DateTime value) => value.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
-
     private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 300 };
@@ -852,8 +850,8 @@ public sealed class IoHourlySuccessorReadersLiveTests
     /// <summary>EXCEPT both ways between two statements over [start, end), whole rows; returns the row count.</summary>
     private static async Task<long> AssertSameAsync(NpgsqlConnection connection, string sqlA, string sqlB, DateTime start, DateTime end, CancellationToken ct)
     {
-        const string types = "int, timestamp, timestamp, timestamp";
-        var args = $"{ServerId}, '{Ts(start)}', '{Ts(end)}', '{Ts(EventWindowFloor.For(start))}'";
+        const string types = DailySummaryRunBinder.PrepareTypes;
+        var args = await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct);
         await ExecuteAsync(connection, "DROP TABLE IF EXISTS pg_temp.qs_a", ct);
         await ExecuteAsync(connection, "DROP TABLE IF EXISTS pg_temp.qs_b", ct);
         await ExecuteAsync(connection, "DEALLOCATE ALL", ct);
@@ -872,9 +870,9 @@ public sealed class IoHourlySuccessorReadersLiveTests
     private static async Task<object?> ExplainAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, CancellationToken ct)
     {
         await ExecuteAsync(connection, "DEALLOCATE ALL", ct);
-        await ExecuteAsync(connection, $"PREPARE qs_rows_q(int, timestamp, timestamp, timestamp) AS {sql}", ct);
+        await ExecuteAsync(connection, $"PREPARE qs_rows_q({DailySummaryRunBinder.PrepareTypes}) AS {sql}", ct);
         await using var command = new NpgsqlCommand(
-            $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE qs_rows_q({ServerId}, '{Ts(start)}', '{Ts(end)}', '{Ts(EventWindowFloor.For(start))}')", connection)
+            $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE qs_rows_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", connection)
         { CommandTimeout = 300 };
         return await command.ExecuteScalarAsync(ct);
     }

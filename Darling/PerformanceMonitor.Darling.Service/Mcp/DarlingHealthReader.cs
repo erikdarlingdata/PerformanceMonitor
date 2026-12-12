@@ -555,7 +555,11 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
             string sql, IReadOnlyList<string>? scope, DateTime start, DateTime end, CancellationToken ct)
         {
             var rows = new List<DailySummaryReadRow>();
-            await using var command = postgres.CreateCommand(sql);
+            /* #11247: one REPEATABLE READ READ ONLY transaction holds the run read and the statement, so a writer pass between them cannot move a stored day. */
+            await using var connection = await postgres.OpenConnectionAsync(ct);
+            await using var transaction = await CollectionLogDaily.BeginReadAsync(connection, ct);
+            var run = await CollectionLogDaily.ReadRunAsync(connection, transaction, serverId, start.Date, end.Date, DateTime.UtcNow, ct);
+            await using var command = new NpgsqlCommand(sql, connection, transaction);
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
             DarlingMcpReadParameters.AddTimestamp(command, start.Date);
@@ -565,6 +569,8 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
             {
                 command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = scope.ToArray() });
             }
+
+            CollectionLogDaily.BindRun(command.Parameters, run, scope is not null);
 
             await using (var reader = await command.ExecuteReaderAsync(ct))
             {
@@ -693,7 +699,10 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
         async Task<List<DailySummaryReadRow>> ReadAsync(string sql, IReadOnlyList<string>? scope)
         {
             var results = new List<DailySummaryReadRow>();
-            await using var command = postgres.CreateCommand(sql);
+            await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+            await using var transaction = await CollectionLogDaily.BeginReadAsync(connection, cancellationToken);
+            var run = await CollectionLogDaily.ReadRunAsync(connection, transaction, serverId, fromUtc, toUtc, DateTime.UtcNow, cancellationToken);
+            await using var command = new NpgsqlCommand(sql, connection, transaction);
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
             DarlingMcpReadParameters.AddTimestamp(command, fromUtc);
@@ -703,6 +712,8 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
             {
                 command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = scope.ToArray() });
             }
+
+            CollectionLogDaily.BindRun(command.Parameters, run, scope is not null);
 
             await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
             {

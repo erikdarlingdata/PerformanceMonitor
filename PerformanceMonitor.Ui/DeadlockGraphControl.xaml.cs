@@ -57,7 +57,6 @@ public partial class DeadlockGraphControl : UserControl, IGraphViewer
     // Accent brushes — chosen to read on every theme (same palette family as the other viewers).
     private static readonly SolidColorBrush VictimBadgeBrush = new(Color.FromRgb(0xE5, 0x39, 0x35)); // VICTIM badge fill (red)
     private static readonly SolidColorBrush SelectionBrush = new(Color.FromRgb(0x8E, 0x5B, 0xFF));    // selected node border (purple)
-    private static readonly SolidColorBrush ProcBadgeBrush = new(Color.FromRgb(0x4F, 0xA3, 0xFF));    // procedure badge fill (blue)
 
     // Theme-aware chrome resolved at call time from the app's merged resource dictionaries.
     private Brush NodeBackgroundBrush =>

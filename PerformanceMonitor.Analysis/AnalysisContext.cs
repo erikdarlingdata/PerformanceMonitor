@@ -50,6 +50,13 @@ public class AnalysisContext
     public bool InteractiveRead { get; set; }
 
     /// <summary>
+    /// #9994: true only on the context of the app's scheduled analysis pass. Lite's plan regression family builds the compare's buckets
+    /// after such a pass has read its own window, and for no other context: not the windows of a compare, not an on-demand read, not
+    /// the Recommendations tab. Darling does not read it.
+    /// </summary>
+    public bool ScheduledPass { get; set; }
+
+    /// <summary>
     /// The live plan fetches an interactive read may make, shared by every context of one call so that
     /// <c>compare_analysis</c>'s two windows together stay inside one allowance (#9195). Created on first use when the caller set none.
     /// </summary>
@@ -112,6 +119,13 @@ public class AnalysisContext
     /// its own name and never counted as a family that could not be read.
     /// </summary>
     public List<string> FamiliesLeftOutForTime { get; } = [];
+
+    /// <summary>
+    /// #11356: the record of when each family and each anomaly detector of an on-demand pass started and how long it took,
+    /// counted from the start of the call. Null for a pass that keeps none (the scheduled pass, a comparison), and then the
+    /// stages record nothing.
+    /// </summary>
+    public ReadTimeline? ReadTimeline { get; set; }
 
     /// <summary>
     /// The facts each family that read under <see cref="FamilyDeadline"/> and finished added, by family name (#10096).
@@ -373,6 +387,18 @@ public class AnalysisContext
     public WindowCoverage? Coverage { get; set; }
 
     /// <summary>
+    /// The first instant of the window that each family reading a raw table covers, keyed by family name
+    /// (<see cref="RawDataClips.Families"/>), stamped by the family itself after it has chosen its route (#11406): the first raw row
+    /// where it reads raw, the earlier of the first raw row of its leading edge and the start of its rollup middle where it reads the
+    /// rollup. The families of one table choose their routes apart, so each has its own stamp. A family with no stamp makes no claim.
+    /// Raw tables are kept for fewer days than the wait series <see cref="Coverage"/> reads, so <see cref="RawDataClips.For"/> reads
+    /// this to say which families start after the window does. Families run side by side (6 at a time in Darling, 4 in Lite), so the
+    /// writes are concurrent: a concurrent dictionary, and <see cref="RawDataClips.For"/> walks the fixed family list, so the reply's
+    /// order does not depend on who wrote first.
+    /// </summary>
+    public System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> RawFirstRows { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// The denominator for every rate and fraction fact: wall-clock milliseconds inside the window over
     /// which collected deltas actually accrued (<see cref="WindowCoverage.ObservedMs"/>), or 0 when the
     /// coverage has not been stamped or the window was not observed at all. A site dividing by this must
@@ -515,6 +541,14 @@ public class AnalysisContext
         (_failureBuffer.Value ?? CollectionFailures).Add(new CollectionFailure(family, read, outcome, CollectionFailure.Describe(exception, outcome)));
 
     /// <summary>
+    /// #11347: records a read that answered, with a caveat on what it counted, as a collection caveat. <paramref name="message"/> is
+    /// fixed text the caller owns, never an exception's. The family answered, so the entry has the <see cref="CollectionFailureOutcome.Caveat"/>
+    /// outcome: the renderers carry its message as it is, and nothing that counts unread families counts it.
+    /// </summary>
+    public void RecordCollectionCaveat(string family, string read, string message) =>
+        (_failureBuffer.Value ?? CollectionFailures).Add(new CollectionFailure(family, read, CollectionFailureOutcome.Caveat, message));
+
+    /// <summary>
     /// How many family reads a collector may run at the same time on this pass (#9149). 1, the default, is the serial
     /// pass every caller had before: the scheduled worker keeps it, because its sweeps already share the store's
     /// connection pool. An on-demand read (<c>analyze_server</c>, <c>get_analysis_facts</c>) sets it above 1 so a
@@ -642,13 +676,22 @@ public enum CollectionFailureOutcome
     MissingSchema,
 
     /// <summary>Anything else. A fault until someone says otherwise.</summary>
-    Error
+    Error,
+
+    /// <summary>#11347: not a failure. The family answered, and the entry says what the answer counted
+    /// (<see cref="AnalysisContext.RecordCollectionCaveat"/>). It is never an unread family: <see cref="CollectionCaveats.Describe"/>
+    /// and <see cref="CollectionCaveats.ToPayload"/> keep it out of the unread count, and the unread-family writes skip it
+    /// (<see cref="CollectionFailure.IsUnread"/>).</summary>
+    Caveat
 }
 
 /// <summary>One failed read: which family, which read of it, how it failed, and <see cref="Describe"/>'s
 /// non-message text for it — never the exception's own message (#4316).</summary>
 public sealed record CollectionFailure(string Family, string Read, CollectionFailureOutcome Outcome, string Message)
 {
+    /// <summary>True for a read that did not complete (every outcome but <see cref="CollectionFailureOutcome.Caveat"/>, #11347).</summary>
+    public bool IsUnread => Outcome != CollectionFailureOutcome.Caveat;
+
     /// <summary>#4316: the only text a collection-failure record carries: the exception's type, plus its SQLSTATE
     /// when it is a database error, and where the full error is. Never the message: a PostgreSQL or DuckDB message
     /// can name roles, hosts and relations, and this record is served to MCP clients.</summary>
@@ -723,6 +766,7 @@ public sealed record CollectionFailure(string Family, string Read, CollectionFai
         CollectionFailureOutcome.Timeout => "timeout",
         CollectionFailureOutcome.Cancelled => "cancelled",
         CollectionFailureOutcome.MissingSchema => "missing_schema",
+        CollectionFailureOutcome.Caveat => "caveat",
         _ => "error"
     };
 }
@@ -751,11 +795,13 @@ public sealed record CollectionCaveatState(
         ArgumentNullException.ThrowIfNull(context);
         return new(context.CollectionFailures, context.CollectionFamilyCount, context.SecondaryReplicaDatabases, context.FactSourcesNarrowed, context.PlanRegressionCostNote)
         {
+            RawClips = RawDataClips.For(context),
             FamiliesLeftOutForTime = context.FamiliesLeftOutForTime,
             FamilyBudget = context.FamilyBudget,
+            ReadTimeline = context.ReadTimeline,
             StageCuts = context.DetectorsLeftOutForTime.Count == 0
                 ? StageTimeCuts.None
-                : new StageTimeCuts(context.DetectorsLeftOutForTime, context.DetectorBudget, [], null)
+                : new StageTimeCuts(context.DetectorsLeftOutForTime, context.DetectorBudget, [], null) { Timeline = context.ReadTimeline }
         };
     }
 
@@ -767,6 +813,9 @@ public sealed record CollectionCaveatState(
 
     /// <summary>The budget the read gave its family reads (#10096), null when it had none.</summary>
     public TimeSpan? FamilyBudget { get; init; }
+
+    /// <summary>#11356: the read's record of each family's start, so a <c>families_left_out</c> entry says whether it started. Null when none was kept.</summary>
+    public ReadTimeline? ReadTimeline { get; init; }
 
     /// <summary>The anomaly detectors the read left out because their time budget ended (#10096). No cut for a read with
     /// no budget and for one whose detectors all finished.</summary>
@@ -786,14 +835,14 @@ public sealed record CollectionCaveatState(
     /// <see cref="Describe"/> followed by <see cref="DescribeTimeBudget"/> (#10096): the families that could not be read,
     /// then what the read left out for time. Null when neither has anything to say.
     /// </summary>
-    public string? DescribeWithTimeBudget() => CollectionCaveats.Compose(Describe(), DescribeTimeBudget());
+    public string? DescribeWithTimeBudget() => CollectionCaveats.Compose(CollectionCaveats.Compose(Describe(), RawDataClips.Describe(RawClips)), DescribeTimeBudget());
 
     /// <summary>
     /// Adds <c>families_left_out</c> and <c>detectors_left_out</c> only when owed (<see cref="FamilyTimeBudget.Attach"/>,
     /// <see cref="StageTimeBudget.Attach"/>). A read that left nothing out gets its payload back untouched.
     /// </summary>
     public object AttachTimeBudget(object payload, JsonSerializerOptions options) =>
-        StageTimeBudget.Attach(FamilyTimeBudget.Attach(payload, FamiliesLeftOutForTime, FamilyBudget, options), StageCuts, options);
+        StageTimeBudget.Attach(FamilyTimeBudget.Attach(payload, FamiliesLeftOutForTime, FamilyBudget, options, ReadTimeline), StageCuts, options);
 
     /// <summary>True when at least one family failed — the only case in which anything is emitted.</summary>
     public bool Any => Failures.Count > 0;
@@ -802,7 +851,14 @@ public sealed record CollectionCaveatState(
     public string? Describe() => CollectionCaveats.Describe(Failures, FamiliesTotal);
 
     /// <summary>Adds <c>collection_caveats</c> only when owed (<see cref="CollectionCaveats.Attach"/>).</summary>
-    public object Attach(object payload, JsonSerializerOptions options) => CollectionCaveats.Attach(payload, Failures, FamiliesTotal, options);
+    public object Attach(object payload, JsonSerializerOptions options)
+    {
+        var attached = CollectionCaveats.Attach(payload, Failures, FamiliesTotal, options);
+        return RawDataClips.Attach(attached, RawClips, options);
+    }
+
+    /// <summary>The raw tables whose rows start after the window (#11406), named in the reply's raw_data_coverage block. Empty adds nothing.</summary>
+    public IReadOnlyList<RawDataClip> RawClips { get; init; } = [];
 }
 
 /// <summary>
@@ -844,13 +900,21 @@ public static class CollectionCaveats
     public static string? Describe(IReadOnlyList<CollectionFailure> failures, int familiesTotal)
     {
         if (failures is null || failures.Count == 0) return null;
+
+        /* #11347: a caveat is a family that answered, so its message goes after the unread sentence as it is, and it
+           is not in the unread count. A pass with only caveats has no unread sentence. */
+        var caveats = string.Join(" ", failures.Where(f => !f.IsUnread).Select(f => f.Message).Distinct(StringComparer.Ordinal));
         var byFamily = failures
+            .Where(f => f.IsUnread)
             .GroupBy(f => f.Family, StringComparer.Ordinal)
             .Select(g => $"{g.Key} ({string.Join("/", g.Select(f => CollectionFailure.Label(f.Outcome)).Distinct())})")
             .ToList();
+        if (byFamily.Count == 0) return caveats;
+
         var list = string.Join(", ", byFamily);
         var total = familiesTotal > 0 ? familiesTotal.ToString(System.Globalization.CultureInfo.InvariantCulture) : "an unknown number of";
-        return $"{byFamily.Count} of {total} fact families could not be read ({list}), the absence of findings is not evidence: nothing from those families was scored this pass, and a finding they would have rooted or corroborated is simply missing. The service log carries each failure; check get_collection_health for the store.";
+        var unread = $"{byFamily.Count} of {total} fact families could not be read ({list}), the absence of findings is not evidence: nothing from those families was scored this pass, and a finding they would have rooted or corroborated is simply missing. The service log carries each failure; check get_collection_health for the store.";
+        return caveats.Length == 0 ? unread : unread + " " + caveats;
     }
 
     /// <summary>The structured block: <c>families_failed</c> (DISTINCT families — a family whose two reads both
@@ -861,7 +925,7 @@ public static class CollectionCaveats
         if (failures is null || failures.Count == 0) return null;
         return new
         {
-            families_failed = failures.Select(f => f.Family).Distinct(StringComparer.Ordinal).Count(),
+            families_failed = failures.Where(f => f.IsUnread).Select(f => f.Family).Distinct(StringComparer.Ordinal).Count(),
             families_total = familiesTotal,
             entries = failures.Select(f => new
             {

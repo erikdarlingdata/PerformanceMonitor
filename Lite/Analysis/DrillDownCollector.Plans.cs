@@ -42,36 +42,22 @@ public partial class DrillDownCollector
         int? statementEndOffset = null;
         try
         {
+            /* #11246: the newest row with a plan handle is the newest of the window and everything after it when any such row
+               exists, because every older row is older than all of those. So the lookup reads from the window start first, where
+               the archive plan prunes to the files that overlap it, and reads the whole history only for a hash with no handle
+               in that span. Unbounded, each bad actor's lookup scanned every archived file of the largest table. */
+            var lookupPlan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
 
-            using var cmd = connection.CreateCommand();
-            cmd.CommandText = @"
-SELECT plan_handle, statement_start_offset, statement_end_offset
-FROM v_query_stats
-WHERE server_id = $1
-AND   query_hash = $2
-AND   ($3 = '' OR database_name = $3)
-AND   plan_handle IS NOT NULL AND plan_handle != ''
-ORDER BY collection_time DESC
-LIMIT 1";
+            var found = await ReadPlanHandleAsync(connection, context, queryHash, finding.DatabaseName ?? "", lookupPlan, windowed: true);
+            if (found.PlanHandle is null)
+                found = await ReadPlanHandleAsync(connection, context, queryHash, finding.DatabaseName ?? "", lookupPlan, windowed: false);
 
-            cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
-            cmd.Parameters.Add(new DuckDBParameter { Value = queryHash });
-            cmd.Parameters.Add(new DuckDBParameter { Value = finding.DatabaseName ?? "" });
-
-            using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
-            if (await reader.ReadAsync(context.CancellationToken) && !reader.IsDBNull(0))
-            {
-                planHandle = reader.GetString(0);
-                /* A row collected before the offsets were stored has neither: the whole batch's plan is fetched. */
-                if (!reader.IsDBNull(1) && !reader.IsDBNull(2))
-                {
-                    statementStartOffset = reader.GetInt32(1);
-                    statementEndOffset = reader.GetInt32(2);
-                }
-            }
+            planHandle = found.PlanHandle;
+            statementStartOffset = found.StartOffset;
+            statementEndOffset = found.EndOffset;
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
         {
@@ -102,8 +88,8 @@ LIMIT 1";
             if (!string.IsNullOrWhiteSpace(plan.ParseError))
                 return;
 
-            // #4530: one store read per drill-down call so rule 38 can see the server's edition/MAXDOP.
-            var metadata = await ReadServerMetadataForPlanAnalysisAsync(context.ServerId, context.TimeRangeEnd, context.CancellationToken);
+            // #4530: one store read per pass (#11246) so rule 38 can see the server's edition/MAXDOP.
+            var metadata = await ServerMetadataOncePerPassAsync(context);
             PlanAnalysisPipeline.Run(plan, App.AnalyzerConfig, metadata, context.CancellationToken);
 
             // #4514: includes statements nested inside a stored procedure or UDF body, so a
@@ -152,6 +138,104 @@ LIMIT 1";
         }
     }
 
+    /// <summary>The plan handle of the newest row of a query hash, with the statement's offsets from that same row. Null handle when no row has one.</summary>
+    private readonly record struct PlanHandleRow(string? PlanHandle, int? StartOffset, int? EndOffset);
+
+    /// <summary>
+    /// The plan handle lookup of <see cref="CollectPlanAnalysis"/> (#8317, #9195): the newest row of the hash, in the finding's
+    /// database when it names one. <paramref name="windowed"/> reads only rows at or after the window start (#11246).
+    /// </summary>
+    private async Task<PlanHandleRow> ReadPlanHandleAsync(
+        DuckDBConnection connection, AnalysisContext context, string queryHash, string databaseName, ArchiveReadPlan plan, bool windowed)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = $@"
+SELECT plan_handle, statement_start_offset, statement_end_offset
+FROM v_query_stats
+WHERE server_id = $1
+AND   query_hash = $2
+AND   ($3 = '' OR database_name = $3)
+AND   plan_handle IS NOT NULL AND plan_handle != ''
+{(windowed ? "AND   collection_time >= $4" : string.Empty)}
+ORDER BY collection_time DESC
+LIMIT 1";
+
+        cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = queryHash });
+        cmd.Parameters.Add(new DuckDBParameter { Value = databaseName });
+        if (windowed)
+        {
+            cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
+            cmd.CommandText = plan.Apply(cmd.CommandText);
+        }
+
+        StatementObserver?.Invoke("plan_handle_lookup", cmd.CommandText);
+        using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+        if (!await reader.ReadAsync(context.CancellationToken) || reader.IsDBNull(0))
+            return new PlanHandleRow(null, null, null);
+
+        /* A row collected before the offsets were stored has neither: the whole batch's plan is fetched. */
+        return !reader.IsDBNull(1) && !reader.IsDBNull(2)
+            ? new PlanHandleRow(reader.GetString(0), reader.GetInt32(1), reader.GetInt32(2))
+            : new PlanHandleRow(reader.GetString(0), null, null);
+    }
+
+    /// <summary>What a pass has read for its findings so far, so findings that need the same figure read it once (#11246).</summary>
+    private sealed class PassReads
+    {
+        /// <summary>The pass's one metadata read, started by the first finding that needs it. Guarded by a lock on this object.</summary>
+        internal TaskCompletionSource<(PerformanceMonitor.PlanAnalysis.ServerMetadata? Metadata, bool Succeeded)>? MetadataRead;
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<AnalysisContext, PassReads> s_passReads = new();
+
+    /// <summary>
+    /// The server metadata of <see cref="ReadServerMetadataForPlanAnalysisAsync"/> for this pass, read once. It depends on the server and the
+    /// window end alone, which a pass fixes, yet every bad actor's plan analysis and the plan advisory read it again, each over every archived
+    /// file of the properties and configuration tables (#11246). Findings run beside each other, so the first one to ask starts the read and
+    /// every other finding of the pass awaits that same read instead of starting its own. A read that failed is dropped from the cache before
+    /// it completes, so the next finding to ask tries again as before.
+    /// </summary>
+    internal async Task<PerformanceMonitor.PlanAnalysis.ServerMetadata?> ServerMetadataOncePerPassAsync(AnalysisContext context)
+    {
+        var reads = s_passReads.GetOrCreateValue(context);
+        TaskCompletionSource<(PerformanceMonitor.PlanAnalysis.ServerMetadata? Metadata, bool Succeeded)> read;
+        bool owner;
+        lock (reads)
+        {
+            owner = reads.MetadataRead is null;
+            if (owner)
+                reads.MetadataRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            read = reads.MetadataRead!;
+        }
+
+        if (owner)
+        {
+            try
+            {
+                var result = await ReadServerMetadataCoreAsync(context.ServerId, context.TimeRangeEnd, context.CancellationToken);
+                if (!result.Succeeded)
+                {
+                    lock (reads)
+                    {
+                        if (ReferenceEquals(reads.MetadataRead, read))
+                            reads.MetadataRead = null;
+                    }
+                }
+
+                read.SetResult(result);
+            }
+            catch (Exception ex)
+            {
+                /* Only the pass's own abandonment gets here: the same token ends every finding's read the same way. */
+                read.SetException(ex);
+                throw;
+            }
+        }
+
+        return (await read.Task).Metadata;
+    }
+
     /// <summary>
     /// #4530: the drill-down's own store read for rule 38 (edition/MAXDOP), against the same DuckDB
     /// connection pattern the collector's other reads here use. Mirrors
@@ -159,7 +243,11 @@ LIMIT 1";
     /// MAXDOP capture are the newest at or before <paramref name="windowEndUtc"/>, the analysis window's end, so a pass as
     /// of a past instant analyzes its plans against the server that instant had.
     /// </summary>
-    internal async Task<PerformanceMonitor.PlanAnalysis.ServerMetadata?> ReadServerMetadataForPlanAnalysisAsync(int serverId, DateTime windowEndUtc, System.Threading.CancellationToken cancellationToken)
+    internal async Task<PerformanceMonitor.PlanAnalysis.ServerMetadata?> ReadServerMetadataForPlanAnalysisAsync(int serverId, DateTime windowEndUtc, System.Threading.CancellationToken cancellationToken) =>
+        (await ReadServerMetadataCoreAsync(serverId, windowEndUtc, cancellationToken)).Metadata;
+
+    /// <summary>The read of <see cref="ReadServerMetadataForPlanAnalysisAsync"/>, and whether it ran: no rows is a successful read of null, a failure is not.</summary>
+    private async Task<(PerformanceMonitor.PlanAnalysis.ServerMetadata? Metadata, bool Succeeded)> ReadServerMetadataCoreAsync(int serverId, DateTime windowEndUtc, System.Threading.CancellationToken cancellationToken)
     {
         try
         {
@@ -186,8 +274,9 @@ LIMIT 1";
             cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
             cmd.Parameters.Add(new DuckDBParameter { Value = windowEndUtc });
 
+            StatementObserver?.Invoke("server_metadata", cmd.CommandText);
             using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken)) return null;
+            if (!await reader.ReadAsync(cancellationToken)) return (null, true);
 
             /* Same rule as LocalDataService.GetServerMetadataForPlanAnalysisAsync: an Azure SQL Database's stored
                physical_memory_mb is the HOST's, so the drill-down's server context carries no RAM figure, and its Hardware row
@@ -197,7 +286,7 @@ LIMIT 1";
             int? storedCpuCount = reader.IsDBNull(3) ? null : reader.GetInt32(3);
             long? storedPhysicalMemoryMb = reader.IsDBNull(4) ? null : Convert.ToInt64(reader.GetValue(4));
 
-            return new PerformanceMonitor.PlanAnalysis.ServerMetadata
+            return (new PerformanceMonitor.PlanAnalysis.ServerMetadata
             {
                 Edition = reader.IsDBNull(0) ? null : reader.GetString(0),
                 ProductVersion = reader.IsDBNull(1) ? null : reader.GetString(1),
@@ -207,11 +296,11 @@ LIMIT 1";
                 EngineEdition = engineEdition,
                 VcoreCount = vcoreCount,
                 MaxDop = reader.IsDBNull(5) ? 0 : Convert.ToInt32(Convert.ToDouble(reader.GetValue(5))),
-            };
+            }, true);
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, cancellationToken))
         {
-            return null;
+            return (null, false);
         }
     }
 
@@ -252,8 +341,8 @@ LIMIT 1";
             if (planXmls.Count == 0)
                 return;
 
-            // #4530: one store read per collector call so rule 38 can see the server's edition/MAXDOP.
-            var metadata = await ReadServerMetadataForPlanAnalysisAsync(context.ServerId, context.TimeRangeEnd, context.CancellationToken);
+            // #4530: one store read per pass (#11246) so rule 38 can see the server's edition/MAXDOP.
+            var metadata = await ServerMetadataOncePerPassAsync(context);
             var details = PlanAdvisoryAggregator.ExtractCancellable(planXmls, App.AnalyzerConfig, metadata, context.CancellationToken);
 
             if (pathKeys.Contains("MISSING_INDEX") && details.MissingIndexes.Count > 0)

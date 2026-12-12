@@ -33,6 +33,26 @@ public sealed class McpHealthTools
     /// <c>DarlingHealthReader.ServerSummaryCountsWindowHours</c>.</summary>
     internal const int ServerSummaryCountsWindowHours = 1;
 
+    /// <summary>The get_server_summary reply for one summary card. Every collection stamp in it is a UTC instant ending in Z (#11216).</summary>
+    internal static string ServerSummaryPayload(string displayName, ServerSummaryItem summary)
+    {
+        return JsonSerializer.Serialize(new
+        {
+            server = displayName,
+            cpu_percent = summary.ShownCpuPercent,
+            /* #3541 A10: each latest figure carries ITS OWN clock. last_collection below is the newest
+               collection of ANY collector — a live collection log beside a dead CPU collector made a
+               day-old cpu_percent read as current, because the only stamp on the payload was fresh. */
+            cpu_captured_at = McpHelpers.FormatUtcInstant(summary.ShownCpuCollectionTime),
+            memory_mb = summary.MemoryMb,
+            memory_captured_at = McpHelpers.FormatUtcInstant(summary.MemoryCollectionTime),
+            blocking_count = summary.BlockingCount,
+            deadlock_count = summary.DeadlockCount,
+            counts_window_hours = ServerSummaryCountsWindowHours,
+            last_collection = McpHelpers.FormatUtcInstant(summary.LastCollectionTime)
+        }, McpHelpers.JsonOptions);
+    }
+
     [McpServerTool(Name = "get_server_summary"), Description(ServerSummaryDescription)]
     public static async Task<string> GetServerSummary(
         LocalDataService dataService,
@@ -53,21 +73,7 @@ public sealed class McpHealthTools
                     $"No data available for {resolved.DisplayName}. The collector may not have run yet.");
             }
 
-            return JsonSerializer.Serialize(new
-            {
-                server = resolved.DisplayName,
-                cpu_percent = summary.ShownCpuPercent,
-                /* #3541 A10: each latest figure carries ITS OWN clock. last_collection below is the newest
-                   collection of ANY collector — a live collection log beside a dead CPU collector made a
-                   day-old cpu_percent read as current, because the only stamp on the payload was fresh. */
-                cpu_captured_at = summary.ShownCpuCollectionTime?.ToString("o"),
-                memory_mb = summary.MemoryMb,
-                memory_captured_at = summary.MemoryCollectionTime?.ToString("o"),
-                blocking_count = summary.BlockingCount,
-                deadlock_count = summary.DeadlockCount,
-                counts_window_hours = ServerSummaryCountsWindowHours,
-                last_collection = summary.LastCollectionTime?.ToString("o")
-            }, McpHelpers.JsonOptions);
+            return ServerSummaryPayload(resolved.DisplayName, summary);
         }
         catch (Exception ex)
         {
@@ -458,7 +464,7 @@ public sealed class McpHealthTools
                 rows_stored = r.RowsStored,
                 runs_with_rows = r.RunsWithRows,
                 productive_run_pct = Math.Round(r.ProductiveRunPercent, 1),
-                last_success = r.LastSuccessTime?.ToString("o"),
+                last_success = McpHelpers.FormatUtcInstant(r.LastSuccessTime),
                 last_error = r.LastError,
                 /* #3010: WHEN that error was, which the field never carried. `last_error` is a single slot
                    holding the newest ERROR/PERMISSIONS message in the window, and it was served with no
@@ -958,7 +964,7 @@ public sealed class McpHealthTools
             total_runs = r.TotalRuns,
             rows_stored = r.RowsStored,
             avg_duration_ms = Math.Round(r.AvgDurationMs, 0),
-            last_success = r.LastSuccessTime?.ToString("o"),
+            last_success = McpHelpers.FormatUtcInstant(r.LastSuccessTime),
         }
         /* #4938: a compact row exists to stay small, so two null keys on every one of ~40 rows would only make it
            bigger. A compact row carries the run time only when the collector has one, which is the row that needs it:
@@ -973,7 +979,7 @@ public sealed class McpHealthTools
             total_runs = r.TotalRuns,
             rows_stored = r.RowsStored,
             avg_duration_ms = Math.Round(r.AvgDurationMs, 0),
-            last_success = r.LastSuccessTime?.ToString("o"),
+            last_success = McpHelpers.FormatUtcInstant(r.LastSuccessTime),
             run_at = (string?)runTime.RunAt,
             next_run_utc = runTime.NextRunUtcText,
         };
@@ -1261,7 +1267,7 @@ public sealed class McpHealthTools
             var result = rows.Select(r => new
             {
                 collector = r.CollectorName,
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 duration_ms = r.DurationMs,
                 /*
                     The split matters more than the total: a collector slow because the monitored server
@@ -1442,7 +1448,7 @@ public sealed class McpHealthTools
             {
                 server_name = r.ServerName,
                 collector = r.CollectorName,
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 duration_ms = r.DurationMs,
                 sql_duration_ms = r.SqlDurationMs,
                 store_duration_ms = r.DuckDbDurationMs,

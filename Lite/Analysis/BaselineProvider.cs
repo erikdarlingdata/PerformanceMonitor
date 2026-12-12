@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -248,7 +249,13 @@ public class BaselineProvider
             return cached!;
         }
 
-        var (buckets, clock, utcOffsetMinutes, timeZoneId) = await ComputeBaselinesAsync(serverId, metricName, analysisTime, cancellationToken);
+        var computeStarted = Stopwatch.GetTimestamp();
+        var (buckets, clock, utcOffsetMinutes, timeZoneId, siblingMetric, siblingBuckets) =
+            await ComputeBaselinesAsync(serverId, metricName, analysisTime, cancellationToken);
+        /* #11246: a cold baseline is the largest single read of an anomaly pass, and the pass's per-detector line cannot say which of
+           its reads that was. One Debug line per compute names the metric and how long it took. */
+        AppLogger.Debug("BaselineProvider",
+            $"Baseline {metricName} computed in {(long)Stopwatch.GetElapsedTime(computeStarted).TotalMilliseconds} ms (server {serverId})");
 
         var realTime = DateTime.UtcNow;
         var entry = new CachedBaseline
@@ -267,6 +274,25 @@ public class BaselineProvider
         if (buckets is not null)
         {
             _shared?.Put(serverId, cacheKey, entry);
+        }
+
+        /* #11246: the I/O read and write baselines come out of one scan, so the metric the scan also answered is cached now, as a
+           compute of its own would have cached it, and its own lookup finds it. */
+        if (siblingMetric is not null && siblingBuckets is not null)
+        {
+            var siblingKey = $"{serverId}:{siblingMetric}";
+            var sibling = new CachedBaseline
+            {
+                ComputedAt = roundedHour,
+                RealTime = realTime,
+                Buckets = siblingBuckets,
+                FreshUntilUtc = realTime.AddDays(1),
+                Clock = clock,
+                UtcOffsetMinutes = utcOffsetMinutes,
+                TimeZoneId = timeZoneId
+            };
+            _cache[siblingKey] = sibling;
+            _shared?.Put(serverId, siblingKey, sibling);
         }
 
         return entry;
@@ -305,7 +331,11 @@ LIMIT 1";
                 reader.IsDBNull(1) ? null : reader.GetString(1));
     }
 
-    private async Task<(Dictionary<(int HourOfDay, int DayOfWeek), BaselineBucket>? Buckets, LocalClockWindow Clock, int? UtcOffsetMinutes, string? TimeZoneId)> ComputeBaselinesAsync(
+    /// <summary>The statement a baseline compute is about to run, with its metric: a test seam for counting the scans of a store table (#11246). Null in production.</summary>
+    internal Action<string, string>? StatementObserver { get; set; }
+
+    private async Task<(Dictionary<(int HourOfDay, int DayOfWeek), BaselineBucket>? Buckets, LocalClockWindow Clock, int? UtcOffsetMinutes, string? TimeZoneId,
+        string? SiblingMetric, Dictionary<(int HourOfDay, int DayOfWeek), BaselineBucket>? SiblingBuckets)> ComputeBaselinesAsync(
         int serverId, string metricName, DateTime analysisTime, CancellationToken cancellationToken)
     {
         /* #3941: the window ends at the analysis HOUR, not the analysis instant. The cache has always keyed an entry on
@@ -317,7 +347,7 @@ LIMIT 1";
         var windowEnd = RoundedKeyTime(metricName, analysisTime);
         var query = GetBaselineQuery(metricName);
         var clock = LocalClockWindow.Utc(windowEnd);
-        if (query == null) return (null, clock, null, null);
+        if (query == null) return (null, clock, null, null, null, null);
 
         var absStdDevFloor = BaselineMath.AbsStdDevFloorFor(metricName);
         var windowStart = windowEnd.AddDays(-BaselineMath.BaselineWindowDays);
@@ -340,6 +370,7 @@ LIMIT 1";
 
             using var cmd = connection.CreateCommand();
             cmd.CommandText = query;
+            StatementObserver?.Invoke(metricName, query);
             cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
             cmd.Parameters.Add(new DuckDBParameter { Value = windowStart });
             cmd.Parameters.Add(new DuckDBParameter { Value = windowEnd });
@@ -352,24 +383,34 @@ LIMIT 1";
 
             var buckets = new Dictionary<(int, int), BaselineBucket>();
 
+            /* #11246: the I/O pair's statement answers both metrics, each row led by metric_idx (0 read, 1 write). The rows of the
+               metric asked for fill its buckets and the other's fill the sibling's, which the caller caches beside it. */
+            var isPair = ReferenceEquals(query, IoLatencyPairSql);
+            var askedIdx = metricName == MetricNames.IoWriteLatency ? 1 : 0;
+            var siblingMetric = isPair ? (askedIdx == 0 ? MetricNames.IoWriteLatency : MetricNames.IoLatency) : null;
+            var siblingBuckets = isPair ? new Dictionary<(int, int), BaselineBucket>() : null;
+            var siblingFloor = siblingMetric is null ? 0.0 : BaselineMath.AbsStdDevFloorFor(siblingMetric);
+            var skip = isPair ? 1 : 0;
+
             using var reader = await cmd.ExecuteProfiledReaderAsync($"baseline-{metricName}", cancellationToken);
             /* #1743: the robust-scaffold metrics return eight columns (…, median_val, mad_val)
                and carry sentinel tier rows — every Lite arm except the two event-family ones,
                which keep the six-column classical shape (detected by column count) and whose
                buckets read Median=0/Mad=0, degrading the robust path to the classical one. */
-            var hasRobustColumns = reader.FieldCount >= 8;
+            var hasRobustColumns = reader.FieldCount - skip >= 8;
             while (await reader.ReadAsync(cancellationToken))
             {
-                var hour = Convert.ToInt32(reader.GetValue(0));
-                var dow = Convert.ToInt32(reader.GetValue(1));
-                var mean = reader.IsDBNull(2) ? 0.0 : Convert.ToDouble(reader.GetValue(2));
-                var stddev = reader.IsDBNull(3) ? 0.0 : Convert.ToDouble(reader.GetValue(3));
-                var count = reader.IsDBNull(4) ? 0L : Convert.ToInt64(reader.GetValue(4));
-                var distinctDays = reader.IsDBNull(5) ? 0L : Convert.ToInt64(reader.GetValue(5));
-                var median = hasRobustColumns && !reader.IsDBNull(6) ? Convert.ToDouble(reader.GetValue(6)) : 0.0;
-                var mad = hasRobustColumns && !reader.IsDBNull(7) ? Convert.ToDouble(reader.GetValue(7)) : 0.0;
+                var isSibling = isPair && Convert.ToInt32(reader.GetValue(0)) != askedIdx;
+                var hour = Convert.ToInt32(reader.GetValue(skip));
+                var dow = Convert.ToInt32(reader.GetValue(skip + 1));
+                var mean = reader.IsDBNull(skip + 2) ? 0.0 : Convert.ToDouble(reader.GetValue(skip + 2));
+                var stddev = reader.IsDBNull(skip + 3) ? 0.0 : Convert.ToDouble(reader.GetValue(skip + 3));
+                var count = reader.IsDBNull(skip + 4) ? 0L : Convert.ToInt64(reader.GetValue(skip + 4));
+                var distinctDays = reader.IsDBNull(skip + 5) ? 0L : Convert.ToInt64(reader.GetValue(skip + 5));
+                var median = hasRobustColumns && !reader.IsDBNull(skip + 6) ? Convert.ToDouble(reader.GetValue(skip + 6)) : 0.0;
+                var mad = hasRobustColumns && !reader.IsDBNull(skip + 7) ? Convert.ToDouble(reader.GetValue(skip + 7)) : 0.0;
 
-                buckets[(hour, dow)] = new BaselineBucket
+                (isSibling ? siblingBuckets! : buckets)[(hour, dow)] = new BaselineBucket
                 {
                     HourOfDay = hour,
                     DayOfWeek = dow,
@@ -377,7 +418,7 @@ LIMIT 1";
                     StdDev = stddev,
                     SampleCount = count,
                     DistinctDays = distinctDays,
-                    AbsStdDevFloor = absStdDevFloor,
+                    AbsStdDevFloor = isSibling ? siblingFloor : absStdDevFloor,
                     Median = median,
                     Mad = mad,
                     /* Sentinel rows from the GROUPING SETS scaffold carry their tier in their key:
@@ -391,7 +432,7 @@ LIMIT 1";
                 };
             }
 
-            return (buckets, clock, rawUtcOffsetMinutes, rawTimeZoneId);
+            return (buckets, clock, rawUtcOffsetMinutes, rawTimeZoneId, siblingMetric, siblingBuckets);
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, cancellationToken))
         {
@@ -400,7 +441,7 @@ LIMIT 1";
                called off, and five of the seven lines #2299 was filed about came from exactly this
                catch on the Darling twin. */
             AppLogger.Error("BaselineProvider", $"Failed to compute baselines for {metricName}: {ex.Message}");
-            return (null, clock, rawUtcOffsetMinutes, rawTimeZoneId);
+            return (null, clock, rawUtcOffsetMinutes, rawTimeZoneId, null, null);
         }
     }
 
@@ -421,14 +462,20 @@ LIMIT 1";
     /// distinct_days counts the server's days and a Wednesday 03:00Z row at UTC−5 is a Tuesday-22h sample with
     /// a Tuesday date. Internal (was private) so the tests can run the real text over a fixture.</para>
     /// </summary>
-    internal const string RobustTierScaffold = @"
+    internal const string RobustTierScaffold = RobustTierKeyedCte + RobustTierAggregate;
+
+    /// <summary>The first half of <see cref="RobustTierScaffold"/>: the CTE that keys <c>clean</c>'s rows by local hour, day of week and date.</summary>
+    private const string RobustTierKeyedCte = @"
 keyed AS (
     SELECT v,
            EXTRACT(HOUR FROM " + LocalCollectionTime + @")::INT AS hh,
            EXTRACT(DOW FROM " + LocalCollectionTime + @")::INT AS dw,
            " + LocalCollectionTime + @"::DATE AS d
     FROM clean
-)
+)";
+
+    /// <summary>The second half of <see cref="RobustTierScaffold"/>: the aggregate over <c>keyed</c> at the three tiers.</summary>
+    private const string RobustTierAggregate = @"
 SELECT COALESCE(hh, -1) AS hour_of_day,
        COALESCE(dw, -1) AS day_of_week,
        AVG(v) AS mean_val,
@@ -669,17 +716,9 @@ clean AS (
     FROM per_collection
 )," + RobustTierScaffold,
 
-            // Point-in-time metric — no restart exclusion needed
-            /* v stays NULLABLE here (a write-only row has no read latency): AVG/STDDEV always
-               ignored those rows and median()/mad() do the same, while COUNT(*) keeps counting
-               them — sample_count semantics unchanged from the pre-#1743 shape. */
-            MetricNames.IoLatency => @"
-WITH clean AS (
-    SELECT collection_time, delta_stall_read_ms * 1.0 / NULLIF(delta_reads, 0) AS v
-    FROM v_file_io_stats
-    WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
-    AND   (delta_reads > 0 OR delta_writes > 0)
-)," + RobustTierScaffold,
+            /* #11246: the read and the write latency baselines are one 30-day scan of the file I/O rows, read once for both
+               (see IoLatencyPairSql). */
+            MetricNames.IoLatency or MetricNames.IoWriteLatency => IoLatencyPairSql,
 
             /* #7644: the Overview strip's unit, Darling's PgBaselineProvider IoLatencyChart arm twinned. The arm above judges each FILE ROW, so a
                file with ten slow reads weighs as much as the busy file with ten thousand fast ones, and the band sat far from the line the
@@ -692,18 +731,6 @@ WITH clean AS (
     WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
     AND   delta_reads > 0
     GROUP BY collection_time
-)," + RobustTierScaffold,
-
-            /* #6696: the write-latency twin of the arm above (Darling's PgBaselineProvider has the long note), for the
-               ANOMALY_WRITE_LATENCY gate, which used to be scored against the read series. WHERE delta_writes > 0
-               keeps v non-null, so sample_count counts write-bearing file rows. #6959: the write side reads log files and tempdb data files only. User data files take background checkpoint and lazy-writer writes that no session waits on, so a multi-file database's data rows (a small high group) were the window peak against a baseline median they sat far above. */
-            MetricNames.IoWriteLatency => @"
-WITH clean AS (
-    SELECT collection_time, delta_stall_write_ms * 1.0 / NULLIF(delta_writes, 0) AS v
-    FROM v_file_io_stats
-    WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
-    AND   delta_writes > 0
-    AND   (file_type = 'LOG' OR lower(database_name) = 'tempdb')
 )," + RobustTierScaffold,
 
             // #6645: the baseline counts the same reports the current window does (BlockingWaits.NotSelfWaitSql), so the 3x ratio
@@ -792,6 +819,43 @@ clean AS (
             _ => null
         };
     }
+
+    /// <summary>
+    /// #11246: the I/O read latency and write latency baselines from ONE scan of <c>v_file_io_stats</c>. They were two statements
+    /// over the same 30 days of the same table (an archived store pays each read of every file twice), and a baseline compute is the
+    /// largest single read of an anomaly pass. The window's rows are read once into <c>io</c>, and each metric keeps the filter its own
+    /// statement had. The result is the robust-tier scaffold's eight columns for each metric, with <c>metric_idx</c> ahead of them: 0 is
+    /// <see cref="MetricNames.IoLatency"/>, 1 is <see cref="MetricNames.IoWriteLatency"/>.
+    ///
+    /// <para>Read: <c>v</c> stays NULLABLE (a write-only row has no read latency): AVG/STDDEV always ignored those rows and
+    /// median()/mad() do the same, while COUNT(*) keeps counting them, so sample_count keeps the semantics it had before #1743.</para>
+    ///
+    /// <para>Write (#6696, the write-latency twin of the read arm, for the ANOMALY_WRITE_LATENCY gate, which used to be scored against
+    /// the read series): WHERE delta_writes > 0 keeps v non-null, so sample_count counts write-bearing file rows. #6959: the write side
+    /// reads log files and tempdb data files only. User data files take background checkpoint and lazy-writer writes that no session
+    /// waits on, so a multi-file database's data rows (a small high group) were the window peak against a baseline median they sat far
+    /// above.</para>
+    /// </summary>
+    internal static readonly string IoLatencyPairSql = @"
+WITH io AS MATERIALIZED (
+    SELECT collection_time, delta_stall_read_ms, delta_reads, delta_stall_write_ms, delta_writes, file_type, database_name
+    FROM v_file_io_stats
+    WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
+    AND   (delta_reads > 0 OR delta_writes > 0)
+),
+clean AS (
+    SELECT collection_time, delta_stall_read_ms * 1.0 / NULLIF(delta_reads, 0) AS v
+    FROM io
+),
+write_clean AS (
+    SELECT collection_time, delta_stall_write_ms * 1.0 / NULLIF(delta_writes, 0) AS v
+    FROM io
+    WHERE delta_writes > 0
+    AND   (file_type = 'LOG' OR lower(database_name) = 'tempdb')
+)," + RobustTierKeyedCte + "," + RobustTierKeyedCte.Replace("keyed", "write_keyed").Replace("FROM clean", "FROM write_clean") + @"
+SELECT 0 AS metric_idx, * FROM (" + RobustTierAggregate + @")
+UNION ALL
+SELECT 1 AS metric_idx, * FROM (" + RobustTierAggregate.Replace("FROM keyed", "FROM write_keyed") + ")";
 
     /// <summary>One computed series. Internal, not private, since #3941: <see cref="BaselineCache"/> holds the same
     /// objects, and an entry is never mutated after it is built, so two tiers can share it.</summary>

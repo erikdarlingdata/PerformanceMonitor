@@ -311,6 +311,54 @@ internal static class DarlingStoredPlanReader
         """;
 
     /// <summary>
+    /// #11220: how far back from the window end the recent-plan pick looks first, as a Postgres interval literal. The newest chunks
+    /// are uncompressed (compression waits <c>TimescaleSupport.CompressAfterDays</c> plus the heavy-table offset), so a read of the last day
+    /// is answered from the index. A group whose plan the slice settles never makes the read touch a compressed chunk.
+    /// </summary>
+    public const string RecentSliceSql = "interval '24 hours'";
+
+    /// <summary>
+    /// #11220: how far a snapshot's <c>last_execution_time</c> may sit AFTER its <c>collection_time</c> (collector and monitored server
+    /// clocks differ by seconds, not hours). The slice settles a group only when its newest <c>last_execution_time</c> is at least this
+    /// far past the slice start, so no older snapshot (collected before the slice start) can carry a later one. A group the slice does
+    /// not settle is read again over the rest of the window, as before.
+    /// </summary>
+    public const string RecentSliceClockSlackSql = "interval '1 hour'";
+
+    /// <summary>
+    /// #11333: the first store migration a build containing #2210 applies (the Query Store plan map, V72, merged 2026-08-14 in 53878d000).
+    /// #2210 moved plan XML out of <c>query_store_stats.query_plan_text</c>, so a snapshot collected by a build that applied this rung
+    /// carries no inline text. The inline text read stops at this rung's <c>darling_schema_version.applied_at</c> plus
+    /// <see cref="RecentSliceClockSlackSql"/>: a build that applies the rung already contains #2210, so the stamp is never before the
+    /// time the store stopped receiving inline text, and a store installed later has no inline row at all.
+    /// <para>Every rung writes its own <c>darling_schema_version</c> row, with the time it was applied, in the rung's own transaction
+    /// (<c>PgMigrations.MigrateAsync</c>, the <c>INSERT INTO darling_schema_version</c> after <c>apply.ExecuteNonQueryAsync</c>). There is no
+    /// baseline script that stamps rungs it did not apply, so a store built fresh has a real <c>applied_at</c> for this rung too (its install
+    /// time). When the row is missing anyway, <see cref="InlineTextBoundSql"/> answers no row and the read runs with NO bound, as it did before.</para>
+    /// <para>No guard stops an older build from running against a newer store: <c>PgMigrations.WarnIfStoreNewerThanBuild</c> (#5773) only logs
+    /// a warning, because refusing would break the documented rollback. So a rollback to a build older than this rung could write inline
+    /// text again after the stamp, and the bound would not read it. The plan map rows such a build never writes make that text the only
+    /// copy of its plans, so rolling back past this rung loses those plans from this read.</para>
+    /// </summary>
+    public const int InlineTextLastRung = 72;
+
+    /// <summary>
+    /// #11333: the upper bound of the <c>inline_text</c> read, read once before the statement and passed as its $6: the stamp of
+    /// <see cref="InlineTextLastRung"/> plus <see cref="RecentSliceClockSlackSql"/> (the store's clock against the collectors'). Both columns are
+    /// naive UTC <c>timestamp</c>. No row means no bound.
+    /// </summary>
+    public static readonly string InlineTextBoundSql =
+        $"SELECT applied_at + {RecentSliceClockSlackSql} FROM darling_schema_version WHERE version = {InlineTextLastRung}";
+
+    /// <summary>#11333: the bound <see cref="InlineTextBoundSql"/> reads, or null when this store has no stamp for the rung (no bound).</summary>
+    public static async Task<DateTime?> ReadInlineTextBoundAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand(InlineTextBoundSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime at ? at : null;
+    }
+
+    /// <summary>
     /// #10842: the plan each of a page of (database, query_id) groups ran under LAST in the recent window, with its stored text, in ONE
     /// statement (get_query_store_regressions reads this for every row it returns, so a read per row would grow with the page). The
     /// recent plan of a group is the plan_id of its newest <c>last_execution_time</c> at or after the window start, among snapshots
@@ -319,43 +367,202 @@ internal static class DarlingStoredPlanReader
     /// map has no row for that plan_id. A group with no snapshot in the window has no row. $1 server_id, $2 database names (text[]),
     /// $3 query ids (bigint[], the same length, paired by position), $4 window start, $5 window end.
     /// <para>
+    /// The raw pick reads in two steps (#11220). First the slice, the last <see cref="RecentSliceSql"/> of the window, where the chunks are
+    /// uncompressed and the (server_id, database_name, query_id) index takes the page's pairs as an index condition. A group whose newest
+    /// <c>last_execution_time</c> there is at least <see cref="RecentSliceClockSlackSql"/> past the slice start is settled: a snapshot collected
+    /// before the slice start cannot carry a later one. Only when a group is not settled does the second step read the rest of the window,
+    /// and then only for those groups, with the same two filters the join already implies, which a compressed chunk applies in one
+    /// vectorized pass. The filters take the OPEN groups' arrays (<c>= ANY((SELECT array_agg(...) FROM open_groups)::bigint[])</c>), not the
+    /// page's: a compressed scan checks the query_id bloom filter of each batch against that array, and the page's 50 ids let most batches
+    /// through while the few open groups' ids drop most of them (a scalar subquery's value feeds the bloom check, the plan shows
+    /// <c>(InitPlan n).col1</c> as its argument, and it drops the same batches as the literal array). The cast is required: without it
+    /// <c>= ANY((SELECT ...))</c> parses as the subquery form and compares a bigint with a bigint[]. With no open group the array is NULL
+    /// and no row passes, as the EXISTS gate already says. Without the slice every page read every compressed batch of
+    /// the server in the window, cold from disk on a first run. A probe per wanted group (a LATERAL top-1) reads fewer rows but walks and
+    /// decompresses every compressed chunk once per group, which loses at the default page of 30 groups. The two steps return the plan the
+    /// single read returned: the same newest <c>last_execution_time</c>, the same higher plan_id on a tie.
+    /// <para>
+    /// The older step reads the interval table for the open groups it may, and compressed raw for the rest (#11220). A compressed
+    /// scan decompresses every batch of the server whose bloom check passes, and a query id repeats across databases while the segment
+    /// is server_id only, so the pair filter threw away almost every row it decompressed (552,413 removed to keep 300 on a large store).
+    /// $7 and $8 are the gate's answer: <see cref="QueryStoreIntervalWide.ResolveReadAsync"/>'s <c>UseTable</c> and
+    /// <c>ClampedStart</c> (max(window start, raw's chunk floor)), taken in the read's own snapshot
+    /// (<see cref="ReadRecentQueryStorePlansAsync"/>). When $7 is false the table is never read and the older step is the raw read, as before.
+    /// An open group is answered from the table (<c>older_tab</c>) only when all of these hold, and any other open group stays on
+    /// <c>older_raw</c>:
+    /// <list type="number">
+    /// <item>The gate said table: coverage exists and reaches back to max(window start, raw floor), no batch of the server is pending
+    /// apply (the gate refuses the whole server on any pending row, so a failed apply of one database refuses every group), and the
+    /// purge edge is below the window. That is the gate every table reader uses, so the table holds every snapshot raw holds from
+    /// the clamp on. The minimum window is zero: the pick is by last_execution_time and no interval is cut by the window.</item>
+    /// <item>No interval row of the group, among the rows the first_execution_time bounds of the interval pick keep, was collected after
+    /// $5. The table keeps only an interval's NEWEST snapshot, so a row collected after the end hides the snapshots at or before it that
+    /// raw counts (the as_of late set of #11340, <see cref="QueryStoreIntervalWide.WideReadPlan.SplitAtEnd"/>). A row with no
+    /// last_execution_time collected in the window routes the same way: its older snapshots may carry one.</item>
+    /// <item>The table read takes <c>collection_time &gt;= $8</c> and <c>last_execution_time &gt;= $4</c>, the lower bounds raw takes
+    /// (raw holds no snapshot below its chunk floor, and chunks drop whole, so max($4, floor) is exactly what raw reads).</item>
+    /// </list>
+    /// Then the pick is the same. Each interval's table row is its newest snapshot, which carries the interval's latest
+    /// last_execution_time (the premise every table reader shares), so the largest last_execution_time over the group's interval rows is
+    /// the largest over the group's raw snapshots in [$4, $5], and a tie names the higher plan_id on both sides, because the plan is part
+    /// of the interval's identity. The answer is the larger of that and the slice's, as before: every table value is a real snapshot
+    /// value from inside the window, so it cannot exceed what raw holds, and the slice's snapshots are read as before.
+    /// A legacy interval (no <c>interval_start_time_utc</c>) is one identity with its newest snapshot too, which is why the gate is
+    /// asked with <c>LegacyRows.Allow</c>. A group the table holds no row for has no older raw snapshot either, so it joins
+    /// <c>raw_missing</c> exactly as when <c>older_raw</c> found nothing.
+    /// </para>
     /// The raw snapshots answer first. A group with NO raw snapshot in the window (a regression read from the interval tables, for an
     /// <c>as_of</c> older than raw retention or a long window, names groups raw no longer holds) takes the same pick from
     /// <c>query_store_interval_wide</c>, as the regression read falls back to that tier (#10848 review). Without it both fields would
     /// be null, which reads as "the plan has no parameter list". The interval pick keeps the read's own first/last execution bounds
     /// (<see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> before the start, <see cref="QueryStoreIntervalWide.FirstExecUpperSlackSql"/>
     /// after the end) so it stays on the table's first_execution_time index.
-    /// The interval pick is gated on an uncorrelated EXISTS (some wanted group has no raw row), so PostgreSQL evaluates it once as a
-    /// one-time filter and the default path, where raw answers every group, never reads the interval table (#10861 item B).
+    /// The inline text of the groups with no map row is ONE set-based read (#11220), not a subquery per group: a correlated
+    /// lookup walked every compressed chunk once per unmapped group and found nothing for most of them. The <c>inline_text</c> read joins
+    /// the unmapped groups to the window's snapshots on (database, query_id, plan_id), carries the same two <c>= ANY</c> filters as the
+    /// pick, and takes the newest snapshot holding text for each plan. An EXISTS gate on the unmapped groups means a page whose groups all
+    /// have a map row reads no snapshot. A mapped group's <c>inline_plan_text</c> stays NULL, as before.
+    /// The <c>inline_text</c> read is also bounded above by $6 (#11333), the stamp of <see cref="InlineTextLastRung"/> read by
+    /// <see cref="ReadInlineTextBoundAsync"/>: no snapshot collected after the store began running a build with the plan map carries inline
+    /// text, so a bound before the window start reads no snapshot at all. NULL ($6 of a store with no stamp for that rung) means no bound.
+    /// The interval pick joins <c>raw_missing</c>, the wanted groups with no raw row, not every wanted group (#11220): a probe per wanted
+    /// key read the interval rows of every key to keep the few the raw pick had not answered. It is gated on an uncorrelated EXISTS over
+    /// <c>raw_missing</c>, so PostgreSQL evaluates it once as a one-time filter and the default path, where raw answers every group, never
+    /// reads the interval table (#10861 item B).
     /// </para>
     /// </summary>
     public static readonly string QueryStoreRecentPlansSql = $$"""
         WITH wanted AS
         (
-            SELECT w.database_name, w.query_id
+            SELECT DISTINCT w.database_name, w.query_id
             FROM unnest($2::text[], $3::bigint[]) AS w(database_name, query_id)
         ),
-        picked_raw AS
+        slice_raw AS
         (
             SELECT DISTINCT ON (s.database_name, s.query_id)
-                s.database_name, s.query_id, s.plan_id
+                s.database_name, s.query_id, s.plan_id, s.last_execution_time
             FROM query_store_stats AS s
             JOIN wanted AS w
               ON  w.database_name = s.database_name
               AND w.query_id = s.query_id
             WHERE s.server_id = $1
             AND   s.collection_time >= $4
+            AND   s.collection_time >= $5::timestamp - {{RecentSliceSql}}
             AND   s.collection_time <= $5
             AND   s.last_execution_time >= $4
             AND   s.plan_id IS NOT NULL
+            AND   s.query_id = ANY($3::bigint[])
+            AND   s.database_name = ANY($2::text[])
             ORDER BY s.database_name, s.query_id, s.last_execution_time DESC, s.plan_id DESC
+        ),
+        open_groups AS
+        (
+            SELECT w.database_name, w.query_id
+            FROM wanted AS w
+            LEFT JOIN slice_raw AS r
+              ON  r.database_name = w.database_name
+              AND r.query_id = w.query_id
+            WHERE r.query_id IS NULL
+            OR    r.last_execution_time < $5::timestamp - {{RecentSliceSql}} + {{RecentSliceClockSlackSql}}
+        ),
+        tab_rows AS
+        (
+            SELECT i.database_name, i.query_id, i.plan_id, i.last_execution_time, i.collection_time
+            FROM collect.query_store_interval_wide AS i
+            JOIN open_groups AS o
+              ON  o.database_name = i.database_name
+              AND o.query_id = i.query_id
+            WHERE $7::boolean
+            AND   i.server_id = $1
+            AND   i.first_execution_time >= $4 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+            AND   i.first_execution_time <= $5 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
+        ),
+        tab_groups AS
+        (
+            SELECT o.database_name, o.query_id
+            FROM open_groups AS o
+            WHERE $7::boolean
+            AND   NOT EXISTS
+                  (
+                      SELECT 1
+                      FROM tab_rows AS t
+                      WHERE t.database_name = o.database_name
+                      AND   t.query_id = o.query_id
+                      AND   (t.collection_time > $5 OR (t.last_execution_time IS NULL AND t.collection_time >= $8))
+                  )
+        ),
+        raw_groups AS
+        (
+            SELECT o.database_name, o.query_id
+            FROM open_groups AS o
+            WHERE NOT EXISTS
+                  (
+                      SELECT 1
+                      FROM tab_groups AS g
+                      WHERE g.database_name = o.database_name
+                      AND   g.query_id = o.query_id
+                  )
+        ),
+        older_tab AS
+        (
+            SELECT t.database_name, t.query_id, t.plan_id, t.last_execution_time
+            FROM tab_rows AS t
+            JOIN tab_groups AS g
+              ON  g.database_name = t.database_name
+              AND g.query_id = t.query_id
+            WHERE t.collection_time >= $8
+            AND   t.collection_time <= $5
+            AND   t.last_execution_time >= $4
+            AND   t.plan_id IS NOT NULL
+        ),
+        older_raw AS
+        (
+            SELECT s.database_name, s.query_id, s.plan_id, s.last_execution_time
+            FROM query_store_stats AS s
+            JOIN raw_groups AS o
+              ON  o.database_name = s.database_name
+              AND o.query_id = s.query_id
+            WHERE s.server_id = $1
+            AND   s.collection_time >= $4
+            AND   s.collection_time < $5::timestamp - {{RecentSliceSql}}
+            AND   s.last_execution_time >= $4
+            AND   s.plan_id IS NOT NULL
+            AND   s.query_id = ANY((SELECT array_agg(o2.query_id) FROM raw_groups AS o2)::bigint[])
+            AND   s.database_name = ANY((SELECT array_agg(o2.database_name) FROM raw_groups AS o2)::text[])
+            AND   EXISTS (SELECT 1 FROM raw_groups)
+        ),
+        picked_raw AS
+        (
+            SELECT DISTINCT ON (c.database_name, c.query_id)
+                c.database_name, c.query_id, c.plan_id
+            FROM
+            (
+                SELECT database_name, query_id, plan_id, last_execution_time FROM slice_raw
+                UNION ALL
+                SELECT database_name, query_id, plan_id, last_execution_time FROM older_raw
+                UNION ALL
+                SELECT database_name, query_id, plan_id, last_execution_time FROM older_tab
+            ) AS c
+            ORDER BY c.database_name, c.query_id, c.last_execution_time DESC, c.plan_id DESC
+        ),
+        raw_missing AS
+        (
+            SELECT w.database_name, w.query_id
+            FROM wanted AS w
+            WHERE NOT EXISTS
+                  (
+                      SELECT 1
+                      FROM picked_raw AS r
+                      WHERE r.database_name = w.database_name
+                      AND   r.query_id = w.query_id
+                  )
         ),
         picked_interval AS
         (
             SELECT DISTINCT ON (i.database_name, i.query_id)
                 i.database_name, i.query_id, i.plan_id
             FROM collect.query_store_interval_wide AS i
-            JOIN wanted AS w
+            JOIN raw_missing AS w
               ON  w.database_name = i.database_name
               AND w.query_id = i.query_id
             WHERE i.server_id = $1
@@ -364,25 +571,7 @@ internal static class DarlingStoredPlanReader
             AND   i.last_execution_time >= $4
             AND   i.collection_time <= $5
             AND   i.plan_id IS NOT NULL
-            AND   EXISTS
-                  (
-                      SELECT 1
-                      FROM wanted AS w2
-                      WHERE NOT EXISTS
-                            (
-                                SELECT 1
-                                FROM picked_raw AS r2
-                                WHERE r2.database_name = w2.database_name
-                                AND   r2.query_id = w2.query_id
-                            )
-                  )
-            AND   NOT EXISTS
-                  (
-                      SELECT 1
-                      FROM picked_raw AS r
-                      WHERE r.database_name = i.database_name
-                      AND   r.query_id = i.query_id
-                  )
+            AND   EXISTS (SELECT 1 FROM raw_missing)
             ORDER BY i.database_name, i.query_id, i.last_execution_time DESC, i.plan_id DESC
         ),
         picked AS
@@ -390,6 +579,38 @@ internal static class DarlingStoredPlanReader
             SELECT database_name, query_id, plan_id FROM picked_raw
             UNION ALL
             SELECT database_name, query_id, plan_id FROM picked_interval
+        ),
+        unmapped AS
+        (
+            SELECT p.database_name, p.query_id, p.plan_id
+            FROM picked AS p
+            WHERE NOT EXISTS
+                  (
+                      SELECT 1
+                      FROM collect.query_store_plan_map AS m2
+                      WHERE m2.server_id = $1
+                      AND   m2.database_name = p.database_name
+                      AND   m2.plan_id = p.plan_id
+                  )
+        ),
+        inline_text AS
+        (
+            SELECT DISTINCT ON (t.database_name, t.query_id, t.plan_id)
+                t.database_name, t.query_id, t.plan_id, t.query_plan_text
+            FROM query_store_stats AS t
+            JOIN unmapped AS u
+              ON  u.database_name = t.database_name
+              AND u.query_id = t.query_id
+              AND u.plan_id = t.plan_id
+            WHERE t.server_id = $1
+            AND   t.collection_time >= $4
+            AND   t.collection_time <= $5
+            AND   t.collection_time <= COALESCE($6::timestamp, 'infinity'::timestamp)
+            AND   t.query_plan_text IS NOT NULL
+            AND   t.query_id = ANY($3::bigint[])
+            AND   t.database_name = ANY($2::text[])
+            AND   EXISTS (SELECT 1 FROM unmapped)
+            ORDER BY t.database_name, t.query_id, t.plan_id, t.collection_time DESC
         )
         SELECT
             p.database_name,
@@ -397,20 +618,7 @@ internal static class DarlingStoredPlanReader
             p.plan_id,
             d.query_plan_xml,
             d.query_plan_gz,
-            CASE WHEN m.plan_id IS NULL THEN
-            (
-                SELECT t.query_plan_text
-                FROM query_store_stats AS t
-                WHERE t.server_id = $1
-                AND   t.database_name = p.database_name
-                AND   t.query_id = p.query_id
-                AND   t.plan_id = p.plan_id
-                AND   t.collection_time >= $4
-                AND   t.collection_time <= $5
-                AND   t.query_plan_text IS NOT NULL
-                ORDER BY t.collection_time DESC
-                LIMIT 1
-            ) END AS inline_plan_text
+            it.query_plan_text AS inline_plan_text
         FROM picked AS p
         LEFT JOIN collect.query_store_plan_map AS m
           ON  m.server_id = $1
@@ -418,6 +626,10 @@ internal static class DarlingStoredPlanReader
           AND m.plan_id = p.plan_id
         LEFT JOIN query_plan_dim AS d
           ON d.digest = m.digest
+        LEFT JOIN inline_text AS it
+          ON  it.database_name = p.database_name
+          AND it.query_id = p.query_id
+          AND it.plan_id = p.plan_id
         """;
 
     /// <summary>
@@ -530,7 +742,7 @@ internal static class DarlingStoredPlanReader
             return $"Runtime statistics are stored for {where} in database '{databaseName}', but its {what} was not collected. The likely reason: the plan may not have "
                 + $"ranked in the top {n} plans of its database-hour on CPU, duration, physical reads, writes, memory grant, tempdb or executions, and may not have been a forced plan "
                 + "or one plan correction names when it was read (setting query_store_fetch_top_n; 0 fetches every new plan). Its fetch may also still be waiting on a run budget. "
-                + "A later collection fetches it if it ranks then.";
+                + "A later collection fetches it if it ranks then, or once it has run in at least 6 different Query Store intervals within 24 hours.";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -798,13 +1010,43 @@ internal static class DarlingStoredPlanReader
             return found;
         }
 
-        await using var command = postgres.CreateCommand(QueryStoreRecentPlansSql);
+        var inlineTextBound = await ReadInlineTextBoundAsync(postgres, cancellationToken);
+
+        /* #11220: the gate's decision and the statement share ONE snapshot, as the regression read's table path does, so a batch that goes
+           pending between them cannot leave the table incomplete for a decision that said it was whole. The transaction is read-only, as the
+           regression read's is. A gate that faults answers raw, and only because the transaction is rolled back to a savepoint: a server-side
+           error in a probe (a lock timeout, a statement timeout, a refused grant) aborts the transaction, and the statement would then fail
+           with 25P02 and leave every group without a plan. Rolling back to the savepoint keeps the snapshot and lets the statement run with
+           the table off.
+           #11426: the gate's one swallowed probe (the cadence override read) runs under its own savepoint (inTransaction: true), so it never
+           leaves the transaction aborted behind a "table" answer. The rollback below also runs on every path, not only a failed decision:
+           the gate only reads, a repeatable read transaction keeps its snapshot across ROLLBACK TO SAVEPOINT, and so any fault a probe
+           added later and swallowed would still leave the statement a live transaction. Only a failed decision is a fallback to note. */
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+        await DarlingQueryStoreRegressionReader.SetReadOnlyAsync(connection, transaction, cancellationToken);
+        const string gateSavepoint = "recent_plans_gate";
+        await transaction.SaveAsync(gateSavepoint, cancellationToken);
+        var gate = await QueryStoreIntervalWide.ResolveReadAsync(
+            connection, serverId, windowStartUtc, windowEndUtc, windowEndUtc, TimeSpan.Zero,
+            McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken,
+            splitAtLiteralEnd: true, inTransaction: true);
+        await transaction.RollbackAsync(gateSavepoint, CancellationToken.None);
+        if (gate.DecisionFailed)
+        {
+            ReadScope.Note(ReadFallback.GateFailed);
+        }
+
+        await using var command = new NpgsqlCommand(QueryStoreRecentPlansSql, connection) { Transaction = transaction };
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = groups.Select(g => g.DatabaseName ?? "").ToArray() });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = groups.Select(g => g.QueryId).ToArray() });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = inlineTextBound is { } b ? DateTime.SpecifyKind(b, DateTimeKind.Unspecified) : (object)DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = gate.UseTable });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(gate.ClampedStart, DateTimeKind.Unspecified) });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

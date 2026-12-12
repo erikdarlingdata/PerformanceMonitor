@@ -721,7 +721,7 @@ public sealed class ReportNoticeDeliveryLiveTests
     [Fact]
     public void AChangeObject_AtMaskLiterals_KeepsAnApostropheInsideAWord_AndMasksTheQuotedValues()
     {
-        Assert.Equal("O'Brien guide '?' ? in Sales", InvestigationEventDelivery.ChangeObject("O'Brien guide 'x' 5", "Sales", McpDataDetail.MaskLiterals));
+        Assert.Equal("The guide doesn't use '?' ? in Sales", InvestigationEventDelivery.ChangeObject("The guide doesn't use 'x' 5", "Sales", McpDataDetail.MaskLiterals));
     }
 
     private async Task RunAsync(Func<InvestigationRequestStore, NpgsqlConnection, CancellationToken, Task> body)

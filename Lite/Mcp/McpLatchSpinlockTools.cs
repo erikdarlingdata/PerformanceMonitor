@@ -88,7 +88,7 @@ public sealed class McpLatchSpinlockTools
                 hours_back,
                 /* #3541 A10: hours_back here is the span SEARCHED for the newest snapshot (its description says
                    so); the snapshot's own clock and its distance from the anchor are what make that honest. */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 age_seconds = McpLatestSnapshotStamp.AgeSeconds(rows[0].CollectionTime, windowEnd),
                 /* #3653: the page described as a page, on the #3594 names — latch_count read as the snapshot's
                    population and was the cap. */
@@ -162,7 +162,7 @@ public sealed class McpLatchSpinlockTools
             {
                 server = resolved.DisplayName,
                 hours_back,
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 age_seconds = McpLatestSnapshotStamp.AgeSeconds(rows[0].CollectionTime, windowEnd),
                 spinlocks_returned = page.Count,
                 truncated,

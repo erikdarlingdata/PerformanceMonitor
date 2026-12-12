@@ -108,8 +108,15 @@ public class ArchivableTableBareReadSweepTests
 
         /* #9994 part 2: the reduced cost source reads the hot table in its hot parts (the raw rows of a store whose newest table is not
            ready, and the raw rows of the intervals a window cuts through) and takes an empty read of it for the column types of the raw
-           archive files. The archive's rows come from its own derived and raw file reads, in the same source. */
-        [("QueryStoreReducedSource.cs", "query_store_stats")] = 3,
+           archive files. The archive's rows come from its own derived and raw file reads, in the same source. #11245: the regressions source reads
+           the hot table whole, every execution type, the one more read (the newest table holds Regular rows only). */
+        [("QueryStoreReducedSource.cs", "query_store_stats")] = 4,
+
+        /* #9994: the plan regression bucket reads count the hot table's rows per hour and its newest collection id over the hours they check
+           or stamp, to tell which kept buckets a collection or a backfill since the build has made stale. Only the hot table can change after
+           a build (archival moves rows older than a week and the archive's own files are signed separately), so this read is of the hot
+           table on purpose. The rows of the buckets themselves come from v_query_store_stats, which reads the archive too. */
+        [("QueryStoreHotHours.cs", "query_store_stats")] = 1,
         [("RemoteCollectorService.QueryStoreBackfill.cs", "database_states")] = 3,
         [("RemoteCollectorService.cs", "collection_log")] = 1,
 

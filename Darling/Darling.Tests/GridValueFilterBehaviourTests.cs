@@ -356,6 +356,28 @@ public sealed class GridValueFilterBehaviourTests
     }
 
     [Fact]
+    public void ADoesNotContainFilter_IsKeptUnderAFieldAnOlderBuildDoesNotRead_AndAnUnknownOperatorIsDropped()
+    {
+        var r = Run("keptNotContains");
+        Assert.Equal(new[] { 0, 1 }, Ints(r.GetProperty("shown")));
+        // The text is not in `text`, so an older build reads no text for the column and drops it. It never reads Contains.
+        var entry = r.GetProperty("entry");
+        Assert.Equal("notContains", entry.GetProperty("op").GetString());
+        Assert.Equal("", entry.GetProperty("text").GetString());
+        Assert.Equal("SVC, etl", entry.GetProperty("notText").GetString());
+        // A restart reads it back as Does not contain, not as Contains.
+        Assert.Equal(new[] { 0, 1 }, Ints(r.GetProperty("restartShown")));
+        Assert.Equal(new[] { "Login: Does not contain SVC, etl×" }, Strs(r.GetProperty("restartChip")));
+        Assert.Equal("notContains", r.GetProperty("restartOp").GetString());
+        Assert.Equal("SVC, etl", r.GetProperty("restartText").GetString());
+        // An operator the page does not know, or none, drops the column. It is not read as Contains.
+        Assert.Equal(new[] { 0, 1, 2, 3 }, Ints(r.GetProperty("unknownOpShown")));
+        Assert.Equal(new[] { 0, 1, 2, 3 }, Ints(r.GetProperty("unknownOpWithValuesShown")));
+        Assert.Equal(new[] { 0, 1, 2, 3 }, Ints(r.GetProperty("textFieldOnlyShown")));
+        Assert.Equal(new[] { 0, 1, 2, 3 }, Ints(r.GetProperty("noOpShown")));
+    }
+
+    [Fact]
     public void AStoreThatIsBadOrRefused_NeverStopsAGridDrawing()
     {
         var r = Run("keptBad");

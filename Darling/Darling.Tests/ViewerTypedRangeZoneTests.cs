@@ -210,8 +210,6 @@ public sealed class ViewerTypedRangeTests
 
 
 
-    private static string ThisFile([CallerFilePath] string thisFile = "") => thisFile;
-
 
     /* ---- helpers ---- */
 

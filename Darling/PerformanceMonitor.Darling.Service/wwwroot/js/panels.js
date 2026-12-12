@@ -633,7 +633,9 @@ function gridTools(desc, cols, tbody) {
 /* Column filters (#4843). Every column that has text to match carries a small header button (`filter: false` on a
    column or the descriptor opts out; a `copy: false` control column has none) that opens a text box above the
    table. Typing alone is a case-insensitive substring match of the cell's rendered text, so it matches what the
-   user sees, a list-valued cell included. A small "Match" list beside the box offers the desktop's other operators
+   user sees, a list-valued cell included. A comma in Contains separates alternatives (a cell holding any of them
+   matches), and Does not contain, offered wherever Contains is, passes a cell holding none of them (a blank cell
+   passes), as on the desktop (#11288). A small "Match" list beside the box offers the desktop's other operators
    for the column's kind (the kind the sort decides, sortKindOf): a number column adds Equals, Not equals, >, >=, <
    and <=, which compare the SAME raw value the sort orders by (sortKeyOf over columnValue), never the formatted text,
    so "> 900" does not match "1,000" the way a string comparison would; a text column adds Equals, Not equals, Starts
@@ -673,6 +675,7 @@ const tbodyFilter = new WeakMap();
 
 const FILTER_OP_LABELS = {
   contains: "Contains",
+  notContains: "Does not contain",
   equals: "Equals",
   notEquals: "Not equals",
   gt: ">",
@@ -685,9 +688,9 @@ const FILTER_OP_LABELS = {
   isNotEmpty: "Is not empty",
 };
 const FILTER_OPS_BY_KIND = {
-  number: ["contains", "equals", "notEquals", "gt", "gte", "lt", "lte", "isEmpty", "isNotEmpty"],
-  time: ["contains", "isEmpty", "isNotEmpty"],
-  text: ["contains", "equals", "notEquals", "startsWith", "endsWith", "isEmpty", "isNotEmpty"],
+  number: ["contains", "notContains", "equals", "notEquals", "gt", "gte", "lt", "lte", "isEmpty", "isNotEmpty"],
+  time: ["contains", "notContains", "isEmpty", "isNotEmpty"],
+  text: ["contains", "notContains", "equals", "notEquals", "startsWith", "endsWith", "isEmpty", "isNotEmpty"],
 };
 const filterNeedsNoText = (op) => op === "isEmpty" || op === "isNotEmpty";
 /* Whether the text part of a filter narrows anything, and whether the filter as a whole does. */
@@ -771,6 +774,15 @@ function filterCellEmpty(c, raw, text) {
   return t === "" || t === "\u2014";
 }
 
+/* The terms of a Contains or Does not contain filter (#11288). A comma separates alternatives, except inside a number
+   written with thousands separators (an optional sign, 1 to 3 digits, one or more ",ddd" groups, an optional decimal
+   part: 1,000 or -12,345.6). Contains reads the rendered cell text and a number column renders 1,000 with its
+   separator, so typing what the cell shows has to stay one term and not split into 1 and 000. */
+const THOUSANDS_TERM = /\s*-?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?=\s*(?:,|$))|[^,]+/g;
+function containsTerms(t) {
+  return (String(t).match(THOUSANDS_TERM) || []).map((x) => x.trim()).filter(Boolean);
+}
+
 /* Whether one cell passes one filter. `kind` is the column's sort kind, `text` the rendered cell text, `raw` the
    value the sort reads. A numeric operator needs a number on both sides; otherwise the row does not match. */
 function filterPasses(op, kind, term, c, raw, text) {
@@ -778,7 +790,13 @@ function filterPasses(op, kind, term, c, raw, text) {
   if (op === "isNotEmpty") return !filterCellEmpty(c, raw, text);
   const lower = text.toLowerCase();
   const t = String(term).trim().toLowerCase();
-  if (op === "contains") return lower.includes(t);
+  if (op === "contains" || op === "notContains") {
+    /* A comma separates alternatives, as on the desktop (#11288): Contains matches a cell holding any of them, Does
+       not contain passes a cell holding none of them. A blank cell holds none, so it passes Does not contain. */
+    const parts = containsTerms(t);
+    if (!parts.length) return true;
+    return op === "contains" ? parts.some((x) => lower.includes(x)) : parts.every((x) => !lower.includes(x));
+  }
   if (kind === "number" && op !== "startsWith" && op !== "endsWith") {
     const want = parseFilterNumber(term);
     const have = sortKeyOf("number", raw);

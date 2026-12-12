@@ -107,7 +107,7 @@ public sealed class McpConfigHistoryTools
                 change_count = rows.Count,
                 changes = rows.Select(r => new
                 {
-                    change_time = r.ChangeTime.ToString("o"),
+                    change_time = McpHelpers.FormatUtcInstant(r.ChangeTime),
                     configuration_name = r.ConfigurationName,
                     old_value_configured = r.OldValueConfigured,
                     new_value_configured = r.NewValueConfigured,
@@ -117,7 +117,7 @@ public sealed class McpConfigHistoryTools
                     is_dynamic = r.DynamicDisplay,
                     is_advanced = r.AdvancedDisplay,
                     /* #7662: change_time is the first capture that held the new value; the change happened after this one. */
-                    previous_capture_time = r.PreviousCaptureTime?.ToString("o"),
+                    previous_capture_time = McpHelpers.FormatUtcInstant(r.PreviousCaptureTime),
                     change_description = r.ChangeDescription
                 })
             }, McpHelpers.JsonOptions);
@@ -180,23 +180,23 @@ public sealed class McpConfigHistoryTools
                 change_count = rows.Count,
                 changes = rows.Select(r => new
                 {
-                    change_time = r.ChangeTime.ToString("o"),
+                    change_time = McpHelpers.FormatUtcInstant(r.ChangeTime),
                     database_name = r.DatabaseName,
                     setting_name = r.SettingName,
                     old_value = r.OldValue,
                     new_value = r.NewValue,
-                    previous_capture_time = r.PreviousCaptureTime?.ToString("o"),
+                    previous_capture_time = McpHelpers.FormatUtcInstant(r.PreviousCaptureTime),
                     change_description = r.ChangeDescription
                 }),
                 status_change_count = statusRows.Count,
                 status_changes = statusRows.Select(r => new
                 {
-                    change_time = r.ChangeTime.ToString("o"),
+                    change_time = McpHelpers.FormatUtcInstant(r.ChangeTime),
                     database_name = r.DatabaseName,
                     setting_name = r.SettingName,
                     old_value = r.OldValue,
                     new_value = r.NewValue,
-                    previous_capture_time = r.PreviousCaptureTime?.ToString("o")
+                    previous_capture_time = McpHelpers.FormatUtcInstant(r.PreviousCaptureTime)
                 })
             }, McpHelpers.JsonOptions);
         }
@@ -258,9 +258,9 @@ public sealed class McpConfigHistoryTools
                 change_count = rows.Count,
                 changes = rows.Select(r => new
                 {
-                    change_time = r.ChangeTime.ToString("o"),
+                    change_time = McpHelpers.FormatUtcInstant(r.ChangeTime),
                     /* #11187: change_time is the first capture that showed the new state; the change happened after this earlier capture. */
-                    previous_capture_time = r.PreviousCaptureTime?.ToString("o"),
+                    previous_capture_time = McpHelpers.FormatUtcInstant(r.PreviousCaptureTime),
                     trace_flag = r.TraceFlag,
                     previous_status = r.PreviousStatusDisplay,
                     new_status = r.NewStatusDisplay,

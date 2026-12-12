@@ -221,9 +221,11 @@ public sealed class UsedDataReadRunLogTests : IDisposable
         }
     }
 
-    private sealed record Host(CollectionBackgroundService Service, DuckDbInitializer DuckDb, Func<Task> Tick);
+    private sealed record Host(CollectionBackgroundService Service, DuckDbInitializer DuckDb, Func<Task> Tick, Func<CancellationToken, Task> TickWith);
 
-    private async Task<Host> OpenHostAsync()
+    /// <param name="productionLockWait">False (the default) shortens the read-lock wait to the status bar's 100 ms, so the tests that hold the
+    /// lock for several ticks do not wait out the full housekeeping wait each tick.</param>
+    private async Task<Host> OpenHostAsync(bool productionLockWait = false)
     {
         var duckDb = new DuckDbInitializer(Path.Combine(_dir, "pm.duckdb"));
         _initializers.Add(duckDb);
@@ -239,11 +241,66 @@ public sealed class UsedDataReadRunLogTests : IDisposable
         const BindingFlags nonPublic = BindingFlags.NonPublic | BindingFlags.Instance;
         typeof(CollectionBackgroundService).GetField("_lastArchiveTime", nonPublic)!.SetValue(service, DateTime.UtcNow);
         var step = typeof(CollectionBackgroundService).GetMethod("RunArchivalIfDueAsync", nonPublic)!;
-        var args = step.GetParameters()
-            .Select(p => p.ParameterType == typeof(CancellationToken) ? (object)CancellationToken.None : null)
-            .ToArray();
+        Task TickWith(CancellationToken token) => (Task)step.Invoke(service,
+            step.GetParameters().Select(p => p.ParameterType == typeof(CancellationToken) ? (object)token : null).ToArray())!;
 
-        return new Host(service, duckDb, () => (Task)step.Invoke(service, args)!);
+        if (!productionLockWait)
+        {
+            service.UsedDataReadLockWait = TimeSpan.FromMilliseconds(100);
+        }
+
+        return new Host(service, duckDb, () => TickWith(CancellationToken.None), TickWith);
+    }
+
+    /// <summary>
+    /// #11410: a tick whose read lock is busy for longer than the status bar's 100 ms still reads the data, so the reset fires on the data
+    /// ("Store data ... reached") and not on the file ceiling ("twice"). The old read gave up at 100 ms and left only the ceiling. The
+    /// status bar's own read gives up at its limit while the same hold continues, which is the gate the test releases the hold on.
+    /// </summary>
+    [Fact]
+    public async Task ATickWhoseReadLockIsBusyPast100Ms_StillReadsTheData_AndResetsOnIt()
+    {
+        var host = await OpenHostAsync(productionLockWait: true);
+        /* A tiny reset point: the data is over it, and the file is over twice it, so only the log line tells which read decided. */
+        host.Service.HotStoreReset = new HotStoreResetLimit(0.001, HotStoreResetSetting.SourceSetting);
+        /* A pending restore defers the reset itself, so the test reads the decision and leaves the store alone. */
+        File.WriteAllText(Path.Combine(_dir, "archive", PreservedTableRestore.RestoreMarkerFileName), "pending");
+
+        Task tick;
+        using (new HeldWrite(host.DuckDb))
+        {
+            tick = Task.Run(() => host.Tick());
+
+            /* The status bar's read starts after the tick's, gives up at 100 ms with the hold still in place, and returns nothing: the
+               tick has by then waited past the old 100 ms limit and is still waiting. */
+            Assert.Null(host.DuckDb.GetUsedDataSizeMb());
+            Assert.False(tick.IsCompleted, "the tick gave up at the status bar's limit");
+        }
+
+        await tick.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Contains(_log, l => l.Message.Contains("Store data (", StringComparison.Ordinal));
+        Assert.DoesNotContain(_log, l => l.Message.Contains("twice", StringComparison.Ordinal));
+    }
+
+    /// <summary>#11410: the longer wait ends at once when the service stops.</summary>
+    [Fact]
+    public async Task ATickWaitingForTheReadLock_EndsWhenTheStopTokenIsCancelled()
+    {
+        var host = await OpenHostAsync(productionLockWait: true);
+        host.Service.HotStoreReset = new HotStoreResetLimit(0.001, HotStoreResetSetting.SourceSetting);
+        using var stop = new CancellationTokenSource();
+
+        using (new HeldWrite(host.DuckDb))
+        {
+            var tick = Task.Run(() => host.TickWith(stop.Token));
+            Assert.Null(host.DuckDb.GetUsedDataSizeMb());
+            Assert.False(tick.IsCompleted);
+
+            stop.Cancel();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tick.WaitAsync(TimeSpan.FromSeconds(30)));
+        }
     }
 
     /// <summary>A reset point just under the file, so the tick attempts the data read and the file ceiling (twice it) is far off.</summary>

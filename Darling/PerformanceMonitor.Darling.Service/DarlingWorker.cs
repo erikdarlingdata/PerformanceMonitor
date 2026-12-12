@@ -2451,6 +2451,13 @@ LIMIT 1";
            failure in some leaves a partial note on the run instead. Written on the pool thread only (INV-2). */
         public DarlingXeSessions.CaptureEnsureOutcome CaptureEnsure { get; set; } = new();
 
+        /* #11261: per database on Azure SQL Database, how many ensures in a row failed to open its connection. The first failures
+           are transient (asked again in five minutes, no fault). At DarlingXeSessions.MaxTransientOpenFailures the database is
+           recorded as unreached and goes back to the hourly ensure, so a database the login can never open stops retrying every
+           five minutes for as long as the service runs. A successful open removes the entry. In memory, so a restart starts at
+           zero. Written on the pool thread only (INV-2). */
+        public Dictionary<string, int> XeOpenFailures { get; } = new(StringComparer.OrdinalIgnoreCase);
+
         /* #8528: the capture collectors whose session the last ensure found stopped or absent and started, until each one's next run
            writes its row (LogRunAsync clears it). A restart or a failover leaves the sessions stopped, and a run that read one before
            the ensure recorded SESSION_MISSING; that row is from before the start, and the Capture Down self-alert, handed
@@ -2574,7 +2581,7 @@ LIMIT 1";
         server.XeSessionsEnsuredAtUtc = utcNow;
         server.AttentionXeEnsuredWhileEnabled = attentionEnabled;
         var captureOutcome = new DarlingXeSessions.CaptureEnsureOutcome();
-        var attentionFault = await DarlingXeSessions.EnsureAllAsync(server.Runtime, runner, logger, cancellationToken, attentionEnabled, captureOutcome);
+        var attentionFault = await DarlingXeSessions.EnsureAllAsync(server.Runtime, runner, logger, cancellationToken, attentionEnabled, captureOutcome, server.XeOpenFailures);
         ApplyCaptureEnsure(server, captureOutcome, attentionFault, utcNow);
     }
 

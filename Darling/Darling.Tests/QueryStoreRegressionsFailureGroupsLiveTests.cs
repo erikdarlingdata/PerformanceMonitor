@@ -104,11 +104,14 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
 
         /* The window starts at 06:00 yesterday, ends now: at any hour the baseline [start - 7 days, start) is whole days apart
            from its two ends, and the recent window is 24 h or more. */
-        var today = LiveClock.Now().Date;
+        /* #11272: the read ends at the product's own clock, so a row stamped from a test clock ahead of the real clock is in the
+           product's future and left out. One NowNotAfterReal() call gives the date, the collection time and the window end. */
+        var seedNow = LiveClock.NowNotAfterReal();
+        var today = seedNow.Date;
         var start = today.AddDays(-1).AddHours(6);
         var baselineStart = start.AddDays(-DarlingQueryStoreRegressionReader.BaselineLookbackDays);
         var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
-        var context = new CollectorContext { ServerId = ServerId, ServerName = "qsfail-host", CollectionTime = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc), Deltas = new CollectorDeltaCalculator() };
+        var context = new CollectorContext { ServerId = ServerId, ServerName = "qsfail-host", CollectionTime = DateTime.SpecifyKind(seedNow, DateTimeKind.Utc), Deltas = new CollectorDeltaCalculator() };
         var server = new ServerRuntime
         {
             Config = new MonitoredServer { Name = "qsfail", Host = "qsfail-host" },
@@ -120,7 +123,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         };
         await seed(runner, server, context, today, start);
 
-        var end = LiveClock.Now();
+        var end = seedNow;
         end = end.AddTicks(-(end.Ticks % TimeSpan.TicksPerSecond)).AddSeconds(1);
         await QueryStoreIntervalWideBelowFloorLiveTests.SeedQueryStoreLogAsync(connection, ServerId, baselineStart.AddDays(-5), end, null, null, ct);
         await QueryStoreIntervalWideBelowFloorLiveTests.ForceFilledSinceAsync(connection, baselineStart.AddDays(-3), ct);
@@ -242,7 +245,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #6654 live tests.");
         var ct = TestContext.Current.CancellationToken;
         const string Gone = "qsGone";
-        var now = LiveClock.Now();
+        var now = LiveClock.NowNotAfterReal();
         await using var rig = await OpenAsync(async (runner, server, context, today, start) =>
         {
             long id = 9500;
@@ -530,8 +533,6 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         Assert.False(q10.TryGetProperty("baseline_reads", out _));
         Assert.Contains("timeouts", doc.RootElement.GetProperty("gate").GetString(), StringComparison.Ordinal);
     }
-
-    private static System.Text.Json.JsonValueKind JsonValueKind(System.Text.Json.JsonElement row, string name) => row.GetProperty(name).ValueKind;
 
     [Fact]
     public async Task TheReadGivesTheSameRows_WithAndWithoutThePartialIndex_AndTheBuilderCreatesIt()

@@ -520,6 +520,17 @@ public sealed class CollectorRunTimeScheduleTests : IDisposable
     }
 
     [Fact]
+    public void TheEditorCheck_RefusesALookBackUnderADay_AndTheTextNamesLookBackNotRetention()
+    {
+        var error = ScheduleManager.LookBackError("wait_stats", 0);
+
+        Assert.NotNull(error);
+        Assert.Contains("Look back", error, StringComparison.Ordinal);
+        Assert.DoesNotContain("retention", error, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(ScheduleManager.LookBackError("wait_stats", 1));
+    }
+
+    [Fact]
     public void TheEditorNote_SaysLiteRunsTheCollectorOnlyWhileItIsOpen()
     {
         Assert.Equal(

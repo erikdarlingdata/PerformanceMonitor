@@ -1479,6 +1479,7 @@ public static class DarlingRetention
             }
             /* collect.query_stats_collection (#9147, V286): the per-collection summary of query_stats that the duration trend reads for a window
                its oldest row covers. NOT in CollectorCatalog.All (the collector runner's COPY transaction writes it), so the loop above skips it.
+               #11226: the Past week form of the trend reads this table, which ages at the query_stats days (30 by default), so it needs no floor.
                It ages with the raw collector it summarises, at the same resolved days as query_stats (EffectivePurgeRetentionDays, so a
                per-collector override moves both), in the same pass as the raw purge above, so the read never shows a collection raw has dropped:
                raw holds a chunk past that cutoff when a purge gate holds it, which only leaves raw with MORE than the summary, and a window the
@@ -1527,6 +1528,26 @@ public static class DarlingRetention
                     }
                 }
             }
+            /* collect.query_stats_io_daily_cnt (#11247, V358): the stored per-day unique-query count of the io daily's closed days. NOT in
+               CollectorCatalog.All (the store-maintenance pass writes it). The io daily has no purge of its own, so the count follows the io daily's oldest
+               chunk, read from chunk metadata: a row older than the oldest chunk is deleted, and every row when the io daily is missing or empty. Failure-isolated
+               like every sibling. Runs only where TimescaleDB is available: the io daily is a continuous aggregate and the writer reads it, so a store without
+               TimescaleDB has no io daily and no writer and the count table stays empty. */
+            if (timescaleAvailable)
+            {
+                try
+                {
+                    var ioDailyCountDeleted = await QueryStatsIoDailyCount.PruneAsync(postgres, logger, cancellationToken);
+                    tablesPurged++;
+                    totalRowsDeleted += (int)Math.Min(ioDailyCountDeleted, int.MaxValue);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger?.LogWarning(ex, "Retention purge: pruning the io daily's stored unique-query counts failed: {Message}", ex.Message);
+                    tablesFailed++;
+                }
+            }
+
             /* collect.oversized_plan_backlog (#3392) purges on last_seen_at at
                OversizedPlanBacklogRetentionDays. NOT in CollectorCatalog.All (it is written by the collector
                runner's post-write hook and by the backlog sweep, not by a collector definition), so the loop

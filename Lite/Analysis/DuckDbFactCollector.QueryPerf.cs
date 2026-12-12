@@ -17,8 +17,8 @@ namespace PerformanceMonitorLite.Analysis;
 
 public partial class DuckDbFactCollector
 {
-    /// <summary>#6640: the queries behind QUERY_SPILLS, most spilled pages first. Same window, filter and (database, query_hash)
-    /// identity as the aggregate, so the names are the queries its spilling_query_count counts. Run only when spills exist.</summary>
+    /// <summary>#6640: the queries behind QUERY_SPILLS, most spilled pages first. Same window and (database, query_hash)
+    /// identity as the aggregate (#11356: neither read filters on delta_execution_count, so a row with CPU or spills and no completed execution counts), so the names are the queries its spilling_query_count counts. Run only when spills exist.</summary>
     private static readonly string QuerySpillsRankedSql = @"
 SELECT
     v.database_name,
@@ -28,11 +28,43 @@ FROM v_query_stats AS v
 WHERE v.server_id = $1
 AND   v.collection_time >= $2
 AND   v.collection_time <= $3
-AND   v.delta_execution_count > 0
+AND   v.sample_interval_seconds IS DISTINCT FROM 0
 AND   v.delta_spills > 0
 GROUP BY v.database_name, v.query_hash
 ORDER BY spills DESC, v.database_name, v.query_hash
 LIMIT " + FactRanked.MaxObjects + ";";
+
+    /// <summary>
+    /// #11406: a family stamps <see cref="AnalysisContext.RawFirstRows"/> under its own name at the start of its own read, on its own connection:
+    /// the first row inside the window that the read covers. Lite has no query or procedure rollup, so the family reads the window from
+    /// <c>v_query_stats</c> or <c>v_procedure_stats</c> through <c>PlanArchiveReadAsync</c> (hot table and archived months together), and the
+    /// minimum reads the same relation under the same plan the family's read uses (<paramref name="plan"/> null when the family already named
+    /// the one relation it reads). A read that fails claims nothing: the family's own read reports
+    /// its own failures.
+    /// </summary>
+    private static async Task StampRawFirstRowAsync(DuckDBConnection connection, ArchiveReadPlan? plan, AnalysisContext context, string family, string relation)
+    {
+        if (context.PeriodDurationMs <= 0) return;
+
+        try
+        {
+            using var cmd = connection.CreateCommand();
+            var sql = "SELECT MIN(collection_time) FROM " + relation + " WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3";
+            cmd.CommandText = plan is null ? sql : plan.Apply(sql);
+            cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
+            cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
+
+            var first = await cmd.ExecuteScalarAsync(context.CancellationToken);
+            if (first is DateTime when)
+                context.RawFirstRows[family] = when;
+        }
+        catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
+        {
+            /* record: false: the family's own read reports its own failures, and this one only withholds a claim. */
+            ReportCollectionFailure(ex, context, record: false);
+        }
+    }
 
     /// <summary>
     /// Collects query-level aggregate facts from query_stats.
@@ -46,6 +78,7 @@ LIMIT " + FactRanked.MaxObjects + ";";
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
+            await StampRawFirstRowAsync(connection, plan, context, RawDataClips.QueryStatsFamily, "v_query_stats"); /* #11406 */
 
             using var cmd = connection.CreateCommand();
             /* #2705/#2999: max_dop on v_query_stats is sys.dm_exec_query_stats' lifetime-max for the
@@ -90,7 +123,7 @@ LEFT JOIN current_maxdop AS m ON true
 WHERE v.server_id = $1
 AND   v.collection_time >= $2
 AND   v.collection_time <= $3
-AND   v.delta_execution_count > 0";
+AND   v.sample_interval_seconds IS DISTINCT FROM 0"; /* #11356: an interval-0 row (first sighting, counter reset, gap) holds zero deltas and the plan's lifetime max_dop, the population Darling's rollup and raw read drop. */
 
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
@@ -151,7 +184,8 @@ AND   v.delta_execution_count > 0";
                     ["total_executions"] = totalExecutions,
                     ["period_duration_ms"] = context.PeriodDurationMs
                 };
-                FactCollectorHelpers.AddCoverageFraction(spillMetadata, context);
+                /* #11406: the hours the raw query stats cover, not the wait series' coverage: the raw table keeps fewer days. */
+                RawDataClips.AddCoverageFraction(spillMetadata, context, RawDataClips.QueryStatsFamily);
 
                 facts.Add(new Fact
                 {
@@ -206,6 +240,7 @@ AND   v.delta_execution_count > 0";
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
+            await StampRawFirstRowAsync(connection, plan, context, RawDataClips.ParameterSensitivityFamily, "v_query_stats"); /* #11406 */
 
             using var cmd = connection.CreateCommand();
             cmd.CommandText = @"
@@ -416,6 +451,12 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         /// <summary>#9888: true when the rows came from the kept result of an earlier read, so no statement ran.</summary>
         public bool FromKeep;
 
+        /// <summary>#9994: true when a read through the kept buckets found more to build than one build hold reads and returned no rows: the compare answers through the keyed read.</summary>
+        public bool BuildTooLarge;
+
+        /// <summary>#9994: why a read through the kept buckets returned no rows (a day past the row cap, the hold budget, an abandoned read, an edge cap), set with <see cref="BuildTooLarge"/> and logged.</summary>
+        public string? BucketLeftReason;
+
         /// <summary>#9957: on a read that ran the statement, how many reads the keep answered since the previous statement was stored (the hit rate, since a keep answer is too fast to log).</summary>
         public int KeepHitsSincePreviousStatement;
 
@@ -522,6 +563,8 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         context.PlanRegressionOffenders = null;
         context.PlanRegressionFailures = null;
         context.PlanRegressionCostNote = null;
+        /* #11246: and what the drill-down takes from this pass, for the same reason. */
+        PlanRegressionHandover.Clear(context);
 
         try
         {
@@ -536,6 +579,8 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             /* #9957: the cost statement's window first, because the archive plan must be taken for its start: a read whose end is the clock
                ends at the newest row the store holds, so its start is earlier than the context's. */
             var costWindow = await ResolvePlanRegressionCostWindowAsync(context);
+            /* #11246: the drill-down of this pass reads the window the fact is scored on, from here on. */
+            PlanRegressionHandover.SetWindow(context, costWindow);
             var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", costWindow.ScanStart, context.CancellationToken);
             var archivePlanTime = Stopwatch.GetElapsedTime(passStarted);
 
@@ -647,6 +692,8 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
 
             context.PlanRegressionOffenders = offenders;
             context.PlanRegressionFailures = failures;
+            /* #11246: the kept rows, the drill-down's reply. A pass that kept none hands over none: its drill-down reads, as it always did. */
+            if (kept.Count > 0) PlanRegressionHandover.SetKept(context, kept);
 
             if (offenderCount == 0 && failures.Count == 0) return;
 
@@ -704,6 +751,12 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             }
 
             facts.Add(fact);
+
+            /* A scheduled pass's own reads have ended without a fault or a cancel: the buckets of the compare of its window against the day
+               before are built or refreshed on a thread of their own, one group of days for each hold, so the pass never waits for them and
+               no hold of theirs passes the one-hold ceiling. A window of a compare, an on-demand read and a pass that faulted or was
+               cancelled start none (PlanRegressionBuckets). */
+            if (!_compareOverlaps.TryGetValue(context, out _)) StartPlanRegressionBucketBuildAfterPass(context);
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
         {
@@ -715,7 +768,10 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         finally
         {
             /* #9994: the second window of a compare starts its plan check when the first window's has ended, however it ended. */
-            if (_compareOverlaps.TryGetValue(context, out var overlap)) overlap.PlanCheckEnded(context);
+            if (_compareOverlaps.TryGetValue(context, out var overlap))
+            {
+                overlap.PlanCheckEnded(context);
+            }
         }
     }
 
@@ -730,6 +786,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
+            await StampRawFirstRowAsync(connection, plan, context, RawDataClips.ProcedureStatsFamily, "v_procedure_stats"); /* #11406 */
 
             using var cmd = connection.CreateCommand();
             cmd.CommandText = @"
@@ -743,8 +800,10 @@ FROM v_procedure_stats
 WHERE server_id = $1
 AND   collection_time >= $2
 AND   collection_time <= $3
-AND   delta_execution_count > 0";
+AND   sample_interval_seconds IS DISTINCT FROM 0";
 
+            /* #11356: the sums take every row with an interval, with or without a completed execution (an interval-0 row carries no interval's work, as in Darling). Those rows hold none of the procedures' CPU on the field
+               store, and BAD_ACTOR counts them, so the total no longer leaves out CPU its own ranking shows. */
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
@@ -848,6 +907,7 @@ ORDER BY top.delta_worker_time DESC";
             using (var connection = _duckDb.CreateConnection())
             {
                 await connection.OpenAsync(context.CancellationToken);
+                await StampRawFirstRowAsync(connection, plan, context, RawDataClips.PlanAdvisoryFamily, "v_query_stats"); /* #11406 */
 
                 using var command = connection.CreateCommand();
                 command.CommandText = DuckDbFactCollector.PlanAdvisorySql;

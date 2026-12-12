@@ -40,8 +40,6 @@ public sealed class McpRouteDestinationAnswersLiveTests
 
     private sealed record Store(NpgsqlDataSource Mcp, NpgsqlDataSource Owner, IPasswordKeyRing Ring);
 
-    private static readonly DarlingMcpAlertTools.RouteDestinationRequest NoDestinations = new(null, null, null, null, null);
-
     /// <summary>Runs <paramref name="body"/> on a scratch store with the managed roles provisioned, as the owner and as the mcp login.</summary>
     private static async Task RunAsync(Func<Store, CancellationToken, Task> body)
     {
