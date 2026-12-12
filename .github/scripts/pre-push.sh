@@ -315,7 +315,7 @@ names = json.loads(rows[0]) if len(rows) == 1 else []
 open(sys.argv[2], "w", encoding="utf-8", newline="\n").write("".join(n + "\n" for n in names))
 sys.exit(0 if names else 1)' "$out.raw" "$out"
 }
-declare -A sel_n=() miss_n=(); resolved=1; guard_out=""
+declare -A sel_n=() miss_n=() list_failed=(); resolved=1; guard_out=""
 for suite in darling lite; do
   if [ $suite = darling ]; then proj=$DARLING; keys=("${!want_d[@]}"); else proj=$LITE; keys=("${!want_l[@]}"); fi
   : > "$SCRATCH/keys-$suite.txt"; : > "$SCRATCH/selected-$suite.txt"; : > "$SCRATCH/unlisted-$suite.txt"
@@ -327,6 +327,7 @@ for suite in darling lite; do
       # no Debug build to list: the batches below are cut from the simple names, so their lengths run short
       resolved=0; cp "$SCRATCH/keys-$suite.txt" "$SCRATCH/selected-$suite.txt"
     else
+      list_failed[$suite]=1
       echo "  [classes-$suite] the class listing of $proj failed (log $SCRATCH/listing-$suite.txt.raw)"
       red+=("classes-$suite class listing failed (log $SCRATCH/listing-$suite.txt.raw)")
     fi
@@ -386,14 +387,35 @@ if [ $stop -eq 1 ] && [ "$SUBCAP" -gt 0 ]; then
   if timeout 300 python .github/scripts/ci-select.py stop-subset --base "$base" --cap "$SUBCAP" ${mapfile:+--map "$mapfile"} > "$SCRATCH/subset.tsv" 2> "$SCRATCH/subset.log"; then
     subset_on=1
     for suite in darling lite; do
+      if [ $suite = darling ]; then proj=$DARLING; else proj=$LITE; fi
       awk -F'\t' -v s=$suite '$1 == s { sub(/\r$/, "", $2); print $2 }' "$SCRATCH/subset.tsv" | sort -u > "$SCRATCH/keys-$suite.txt"
-      if [ -s "$SCRATCH/listing-$suite.txt" ]; then
-        awk 'NR == FNR { want[$0] = 1; next } { k = $0; sub(/.*[.+\/]/, "", k); if (k in want) print }' "$SCRATCH/keys-$suite.txt" "$SCRATCH/listing-$suite.txt" | sort -u > "$SCRATCH/selected-$suite.txt"
-      else
-        cp "$SCRATCH/keys-$suite.txt" "$SCRATCH/selected-$suite.txt"
+      # the subset replaces the suite's selection and its unlisted names
+      : > "$SCRATCH/selected-$suite.txt"; : > "$SCRATCH/unlisted-$suite.txt"
+      if [ -s "$SCRATCH/keys-$suite.txt" ]; then
+        # #11395: a suite whose own selection was empty was never listed, and a bare name matches no class of the runner's -class
+        # filter (a run of no test, RED by #11349). List it now, as the selection above does. A listing that failed there is already RED.
+        if [ ! -s "$SCRATCH/listing-$suite.txt" ] && [ -z "${list_failed[$suite]:-}" ] && ! list_classes "$proj" "$SCRATCH/listing-$suite.txt"; then
+          if [ $DRY -eq 1 ]; then
+            resolved=0; cp "$SCRATCH/keys-$suite.txt" "$SCRATCH/selected-$suite.txt"
+          else
+            list_failed[$suite]=1
+            echo "  [classes-$suite] the class listing of $proj failed (log $SCRATCH/listing-$suite.txt.raw)"
+            red+=("classes-$suite class listing failed (log $SCRATCH/listing-$suite.txt.raw)")
+          fi
+        elif [ -s "$SCRATCH/listing-$suite.txt" ]; then
+          # a key with no class in the listing is counted as unlisted, never run as a bare name
+          awk -v miss="$SCRATCH/unlisted-$suite.txt" '
+            NR == FNR { want[$0] = 1; next }
+            { k = $0; sub(/.*[.+\/]/, "", k); if (k in want) { print; hit[k] = 1 } }
+            END { for (w in want) if (!(w in hit)) print w > miss }' "$SCRATCH/keys-$suite.txt" "$SCRATCH/listing-$suite.txt" | sort -u > "$SCRATCH/selected-$suite.txt"
+        fi
       fi
       sub_n[$suite]=$(wc -l < "$SCRATCH/selected-$suite.txt" | tr -d ' ')
+      miss_n[$suite]=$(wc -l < "$SCRATCH/unlisted-$suite.txt" | tr -d ' ')
     done
+    if [ $resolved -eq 1 ] && [ $((miss_n[darling] + miss_n[lite])) -gt 0 ]; then
+      echo "stop subset unlisted: darling ${miss_n[darling]}, lite ${miss_n[lite]} names are no test class of this build, not run (e.g. $(cat "$SCRATCH/unlisted-darling.txt" "$SCRATCH/unlisted-lite.txt" | sort | head -n 5 | tr '\n' ' ' | cut -c1-160))"
+    fi
     grep -E '^stop-subset: (darling|lite) ' "$SCRATCH/subset.log" | cut -c1-200
   else
     echo "stop subset: ci-select stop-subset failed (log $SCRATCH/subset.log); the gate stops with the Guard stage only"
