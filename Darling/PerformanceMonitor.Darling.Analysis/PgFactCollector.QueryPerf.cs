@@ -151,7 +151,8 @@ AND   collection_time <= $3";
             }
             catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
             {
-                _logger?.LogDebug(ex, "[PgFactCollector] The first {Table} row of the window could not be read on server {ServerId}; the reply makes no raw retention claim for it.", table, context.ServerId);
+                /* record: false: the families' own reads report their own failures, and this one only withholds a claim. */
+                ReportCollectionFailure(ex, context, record: false);
             }
         }
     }

@@ -70,7 +70,8 @@ LIMIT " + FactRanked.MaxObjects + ";";
             }
             catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
             {
-                System.Diagnostics.Debug.WriteLine($"[DuckDbFactCollector] The first {table} row of the window could not be read; the reply makes no raw retention claim for it: {ex.Message}");
+                /* record: false: the families' own reads report their own failures, and this one only withholds a claim. */
+                ReportCollectionFailure(ex, context, record: false);
             }
         }
     }
