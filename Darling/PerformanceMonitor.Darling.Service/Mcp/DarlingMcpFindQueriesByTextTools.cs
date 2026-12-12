@@ -1264,7 +1264,9 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
                     /* #11371: a match read under way with no answer at the stop is the cause: still running, or ended on its own timeout or a failure (matchCancel fires
                        only after the source returns, so a null answer here is not the source's doing). */
                     matchReading && (!matchAhead.IsCompletedSuccessfully || matchAhead.Result.Matched is null),
-                    matchedOverCap ? planCacheBudget.DigestCap : null),
+                    /* #11371: a match read that answered over the cap while a span statement ran reaches the stop with no Settle after it. */
+                    matchedOverCap || (matchAhead.IsCompletedSuccessfully && matchAhead.Result is (true, { Count: var matchedCount }) && matchedCount > planCacheBudget.DigestCap)
+                        ? planCacheBudget.DigestCap : null),
                 completedSteps => completedSteps == 0
                     ? $"before the newest span of the {RawTierDays} raw tier had been searched"
                     : $"after the newest {DescribeSearched(completedSteps, floor, now)} of the {RawTierDays} raw tier had been searched, newest first, and the rest had not",
