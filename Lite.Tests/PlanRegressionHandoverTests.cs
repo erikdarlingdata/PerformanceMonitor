@@ -131,6 +131,97 @@ public sealed class PlanRegressionHandoverTests : IClassFixture<SharedDuckDbFixt
         Assert.StartsWith("0xCHEAP", sliver.GetProperty("best_plan_hash").GetString());
     }
 
+    /// <summary>
+    /// #11246: the parameter sensitivity flag on a handover pass comes from the narrow read, which renumbers the shared statement's parameters
+    /// and scopes it to the kept rows' hashes. The fact pass and the drill-down run on ONE context, so the handover is taken (no regression read
+    /// runs). A query whose plan cache row carries the detector's firing signature, compiled before the window, is flagged. The others are not.
+    /// </summary>
+    [Fact]
+    public async Task WithTheHandover_TheParameterSensitivityFlag_IsTrueForTheFlaggedQueriesAndFalseForTheRest()
+    {
+        await SeedAsync();
+        /* Flagged: the sliver (database 0), query 4 (database 0) and query 3 (database 1). Query 5 and 6 carry the plan cache rows of a quiet plan. */
+        await SeedCacheAsync(DatabaseFor(SliverQueryId), "0xQH" + SliverQueryId, firing: true);
+        await SeedCacheAsync(DatabaseFor(4), "0xQH4", firing: true);
+        await SeedCacheAsync(DatabaseFor(3), "0xQH3", firing: true);
+        await SeedCacheAsync(DatabaseFor(5), "0xQH5", firing: false);
+        await SeedCacheAsync(DatabaseFor(6), "0xQH6", firing: false);
+
+        var flags = await HandedFlagsAsync();
+
+        Assert.True(flags[SliverQueryId]);
+        Assert.True(flags[4]);
+        Assert.True(flags[3]);
+        Assert.False(flags[5]);
+        Assert.False(flags[6]);
+    }
+
+    /// <summary>
+    /// The flag is per (database, query_hash). The narrow read scopes both databases and every kept hash at once, so a hash that fires in one
+    /// database comes back beside the same hash in another: only the query that lives in the firing database is flagged.
+    /// </summary>
+    [Fact]
+    public async Task WithTheHandover_TheParameterSensitivityFlag_FollowsTheDatabaseTheHashFiredIn()
+    {
+        await SeedAsync();
+        /* Query 6 fires in its own database. Query 4 (database 0) and query 3 (database 1) share their hashes with firing rows of the OTHER database. */
+        await SeedCacheAsync(DatabaseFor(6), "0xQH6", firing: true);
+        await SeedCacheAsync(DatabaseFor(5), "0xQH4", firing: true);
+        await SeedCacheAsync(DatabaseFor(4), "0xQH3", firing: true);
+        await SeedCacheAsync(DatabaseFor(4), "0xQH4", firing: false);
+        await SeedCacheAsync(DatabaseFor(3), "0xQH3", firing: false);
+
+        var flags = await HandedFlagsAsync();
+
+        Assert.True(flags[6]);
+        Assert.False(flags[4]);
+        Assert.False(flags[3]);
+        Assert.False(flags[5]);
+        Assert.False(flags[SliverQueryId]);
+    }
+
+    /// <summary>The fact pass and the drill-down on one context, the handover asserted, and each returned row's flag by query id.</summary>
+    private async Task<Dictionary<long, bool>> HandedFlagsAsync()
+    {
+        var pass = NewContext();
+        await new DuckDbFactCollector(_duckDb).CollectFactsAsync(pass);
+
+        var reads = new List<string>();
+        var rows = await DrillDownRowsAsync(pass, reads);
+        Assert.Empty(reads);
+        Assert.Equal(5, rows.Count);
+
+        return rows.ToDictionary(r => r.GetProperty("query_id").GetInt64(), r => r.GetProperty("parameter_sensitivity_cofired").GetBoolean());
+    }
+
+    /* One plan cache row, compiled three days before the window: the parameter sensitivity floors are met by a dearest run of 20 s against a cheapest of 20 ms. */
+    private async Task SeedCacheAsync(string database, string queryHash, bool firing)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        if (_seedConn is null)
+        {
+            _seedConn = _duckDb.CreateConnection();
+            await _seedConn.OpenAsync();
+        }
+
+        using var cmd = _seedConn.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO query_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_hash,
+     creation_time, execution_count, min_worker_time, max_worker_time, min_grant_kb, max_grant_kb,
+     min_spills, max_spills, query_text, delta_execution_count)
+VALUES ($1, $2, $3, $4, $5, $6, 'PH' || $6, $7, 5000, 20000, $8, 1024, 1048576, 0, 50, 'cache text', 500)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+        cmd.Parameters.Add(new DuckDBParameter { Value = PeriodEnd.AddMinutes(-5) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        cmd.Parameters.Add(new DuckDBParameter { Value = database });
+        cmd.Parameters.Add(new DuckDBParameter { Value = queryHash });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ReadEnd.AddHours(-4).AddDays(-3) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = firing ? 20_000_000L : 20_000L });
+        await cmd.ExecuteNonQueryAsync();
+    }
+
     private async Task<List<JsonElement>> DrillDownRowsAsync(AnalysisContext context, List<string> regressionReads)
     {
         var finding = new AnalysisFinding
