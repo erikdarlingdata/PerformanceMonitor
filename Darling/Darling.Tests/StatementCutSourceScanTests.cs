@@ -137,7 +137,7 @@ public sealed class StatementCutSourceScanTests
             "QueryPreview: the desktop grid cell; the same row carries FullQueryText whole and no Lite MCP tool reads QueryPreview"),
         new("Lite/Services/LocalDataService.FinOps.Workload.cs", "left(coalesce(t.query_text,e.query_text),200)", 1,
             "SampleQueryText: the desktop grid cell; the same row carries FullQueryText whole and no Lite MCP tool reads SampleQueryText"),
-        new("Lite/Services/LocalDataService.QueryStats.cs", "left(pick.t,{})", 1,
+        new("Lite/Services/LocalDataService.QueryStats.cs", "left(pick.t,120)", 1,
             "the desktop heatmap hover (GetQueryHeatmapAsync, one cut per cell after the group by, #11264); the get_query_heatmap tool reads LocalDataService.QueryHeatmap.cs, which fetches whole text and cuts after the filter"),
         new("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingQueryHeatmapReader.cs", "left(query_text,{})", 1,
             "the heat map statement keeps each cell's top row as a 120-character preview, the width the hourly cell table holds (#10243): CompleteTextsAsync completes a full-width preview to the whole statement and CellRow judges the whole text before it cuts to the caller's preview, so a cut preview never reaches a client unjudged"),

@@ -1996,9 +1996,6 @@ ORDER BY 1";
     /// </summary>
     internal const int HeatmapBucketMinutes = 5;
 
-    /// <summary>#11264: the characters of a cell's top query text the tab's heatmap read returns, cut once per cell after the group by.</summary>
-    internal const int QueryHeatmapPreviewWidth = 120;
-
     /// <summary>
     /// #4966: one column per <see cref="HeatmapBucketMinutes"/>-minute bucket across the asked range, from the bucket
     /// that holds <paramref name="startUtc"/> (the range's start, or where the data starts when the range starts before
@@ -2123,7 +2120,7 @@ SELECT
     bucket_index,
     query_count,
     pick.h AS top_query_hash,
-    LEFT(pick.t, {QueryHeatmapPreviewWidth}) AS top_query_text
+    LEFT(pick.t, 120) AS top_query_text
 FROM (
     SELECT
         time_bin,
