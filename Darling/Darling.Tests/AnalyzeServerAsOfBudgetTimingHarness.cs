@@ -15,6 +15,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -28,7 +29,7 @@ namespace Darling.Tests;
 /// store. It seeds one busy SQL Server target (30 days of waits, 8 days of query, procedure, counter, plan cache and active
 /// query rows at the collectors' own one-minute cadence, and Query Store plans with built days), runs the pass with the
 /// shipped budgets, runs it again with none, and prints each family and detector left out, the slowest statements the store
-/// saw and an EXPLAIN (ANALYZE, BUFFERS) of the family statements. It asserts no defect and seeds a large store, so it does
+/// saw and an EXPLAIN (ANALYZE, BUFFERS) of the family statements. Its seed must match its plan and the shipped-budget pass must leave nothing out (#11360). It seeds a large store, so it does
 /// nothing unless PM_TIMING_HARNESS=1. The reading goes to the test output and, when PM_TIMING_OUT names a file, to it.
 /// </summary>
 /* #1776 own-store: this class mints its own scratch database through ScratchPostgres and never touches another test's rows.
@@ -38,6 +39,32 @@ public sealed class AnalyzeServerAsOfBudgetTimingHarness
 {
     private const string ServerName = "asof-budget-busy-11344";
     private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
+
+    /* #11360: the plan the seed runs from. Each table's row count is worked out from these numbers (SeedPlan), and the test asserts
+       the store holds exactly that many rows for the server before it times anything, so a seed that came up short, or a store
+       that dropped rows, cannot pass for a busy store. */
+    private const int WaitDays = 30, WaitTypes = 12;
+    private const int RecentDays = 8, QueryCount = 60, ColdStepMinutes = 30;
+    private const int ProcedureCount = 40, CounterCount = 25;
+    private const int PlanCacheStepMinutes = 5, CacheObjectTypes = 4;
+    private const int SnapshotDays = 7, SessionCount = 30;
+    private const int StorePlans = 20000, StoreDays = 15;
+
+    private static long Points(TimeSpan span, TimeSpan step) => (span.Ticks / step.Ticks) + 1;
+
+    /// <summary>The rows each seeded table holds for the target: a generate_series of the span at the step, crossed with the keys.</summary>
+    private static Dictionary<string, long> SeedPlan() => new()
+    {
+        ["wait_stats"] = Points(TimeSpan.FromDays(WaitDays), TimeSpan.FromMinutes(1)) * WaitTypes,
+        ["query_stats"] = (Points(TimeSpan.FromDays(RecentDays), TimeSpan.FromMinutes(1))
+            + Points(TimeSpan.FromDays(WaitDays - RecentDays) - TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(ColdStepMinutes))) * QueryCount,
+        ["procedure_stats"] = Points(TimeSpan.FromDays(RecentDays), TimeSpan.FromMinutes(1)) * ProcedureCount,
+        ["perfmon_stats"] = Points(TimeSpan.FromDays(RecentDays), TimeSpan.FromMinutes(1)) * CounterCount,
+        ["plan_cache_stats"] = Points(TimeSpan.FromDays(RecentDays), TimeSpan.FromMinutes(PlanCacheStepMinutes)) * CacheObjectTypes,
+        ["query_snapshots"] = Points(TimeSpan.FromDays(SnapshotDays), TimeSpan.FromMinutes(1)) * SessionCount,
+        ["plan_regression_daily"] = (long)StoreDays * StorePlans,
+        ["query_store_interval_latest"] = StorePlans,
+    };
 
     private static string Env(string name, string fallback) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } v ? v : fallback;
 
@@ -68,6 +95,29 @@ public sealed class AnalyzeServerAsOfBudgetTimingHarness
         var seedWatch = System.Diagnostics.Stopwatch.StartNew();
         await SeedAsync(connection, anchor, Say, ct);
         Say($"seeded in {seedWatch.ElapsedMilliseconds} ms");
+
+        /* #11360: the pass is timed on the store the plan describes, or not at all. */
+        var plan = SeedPlan();
+        var seeded = new List<string>();
+        foreach (var (table, expected) in plan)
+        {
+            await using var count = new NpgsqlCommand($"SELECT count(*) FROM collect.{table} WHERE server_id = @s", connection);
+            count.Parameters.AddWithValue("s", ServerId);
+            var actual = (long)(await count.ExecuteScalarAsync(ct))!;
+            Say($"seeded {table}: {actual} rows, the plan says {expected}");
+            if (actual != expected)
+                seeded.Add($"{table} holds {actual} rows for the target, the seed plan says {expected}");
+        }
+
+        async Task WriteReportAsync()
+        {
+            if (Environment.GetEnvironmentVariable("PM_TIMING_OUT") is { Length: > 0 } outPath)
+                await File.WriteAllTextAsync(outPath, report.ToString(), ct);
+        }
+
+        if (seeded.Count > 0)
+            await WriteReportAsync();
+        Assert.True(seeded.Count == 0, "The seeded store does not match the seed plan: " + string.Join("; ", seeded));
 
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
@@ -127,8 +177,21 @@ public sealed class AnalyzeServerAsOfBudgetTimingHarness
         foreach (var (name, sql) in statements)
             await ExplainAsync(connection, name, sql, ServerId, start, end, Say, ct);
 
-        if (Environment.GetEnvironmentVariable("PM_TIMING_OUT") is { Length: > 0 } path)
-            await File.WriteAllTextAsync(path, report.ToString(), ct);
+        /* #11360: the report is written first, so a failed assert below still leaves the reading. The shipped budgets are meant to
+           cover this store: a pass that names a family, a detector, a compare, a drill-down or a read it left out for time, or
+           that ended without an answer, is the defect the harness exists to find. */
+        var cut = new List<string>();
+        if (service.LastFamiliesLeftOutForTime.Count > 0)
+            cut.Add("families left out: " + string.Join(",", service.LastFamiliesLeftOutForTime));
+        if (service.LastStageCuts.Any)
+            cut.Add("stage cuts: " + StageTimeBudget.Describe(service.LastStageCuts));
+        if (service.LastPassLeftOutForTime)
+            cut.Add("the pass reports it left something out for time");
+        if (service.LastCollectionFamilyCount == 0)
+            cut.Add("the pass collected no family at all");
+        Say(cut.Count == 0 ? "BUDGET OK: nothing left out" : "BUDGET FAILED: " + string.Join("; ", cut));
+        await WriteReportAsync();
+        Assert.True(cut.Count == 0, $"The as_of pass with the shipped budgets took {budgetMs} ms and left work out: " + string.Join("; ", cut));
     }
 
     /// <summary>Every Npgsql command the process runs while it is alive: start, duration and the text as Npgsql sends it (with its $n placeholders).</summary>
@@ -292,7 +355,7 @@ VALUES (@s, @sn, @sn, TRUE, 15, @n, @n)", c))
         waits["delta_waiting_tasks"] = "50 + (w.w * 13 + extract(minute FROM t.t)::int) % 400";
         waits["delta_wait_time_ms"] = "100 + (w.w * 977 + extract(minute FROM t.t)::int * 31) % 9000";
         waits["sample_interval_seconds"] = "60";
-        await InsertAsync(c, "wait_stats", waits, Minutes("30 days") + " CROSS JOIN generate_series(1, 12) AS w (w)", anchor, say, ct);
+        await InsertAsync(c, "wait_stats", waits, Minutes($"{WaitDays} days") + $" CROSS JOIN generate_series(1, {WaitTypes}) AS w (w)", anchor, say, ct);
 
         /* Query stats: eight days a minute, sixty distinct queries in every snapshot, then the rest of the 30 days every half hour. */
         var qs = Base();
@@ -311,9 +374,9 @@ VALUES (@s, @sn, @sn, TRUE, 15, @n, @n)", c))
         qs["min_dop"] = "1";
         qs["max_dop"] = "CASE WHEN q.q % 9 = 0 THEN 8 ELSE 1 END";
         qs["sample_interval_seconds"] = "60";
-        await InsertAsync(c, "query_stats", qs, "generate_series(@n - interval '8 days', @n, interval '1 minute') AS t (t) CROSS JOIN generate_series(1, 60) AS q (q)", anchor, say, ct);
+        await InsertAsync(c, "query_stats", qs, $"generate_series(@n - interval '{RecentDays} days', @n, interval '1 minute') AS t (t) CROSS JOIN generate_series(1, {QueryCount}) AS q (q)", anchor, say, ct);
         qs["sample_interval_seconds"] = "1800";
-        await InsertAsync(c, "query_stats", qs, "generate_series(@n - interval '30 days', @n - interval '8 days' - interval '1 minute', interval '30 minutes') AS t (t) CROSS JOIN generate_series(1, 60) AS q (q)", anchor, say, ct);
+        await InsertAsync(c, "query_stats", qs, $"generate_series(@n - interval '{WaitDays} days', @n - interval '{RecentDays} days' - interval '1 minute', interval '{ColdStepMinutes} minutes') AS t (t) CROSS JOIN generate_series(1, {QueryCount}) AS q (q)", anchor, say, ct);
 
         var ps = Base();
         ps["collection_time"] = "t.t";
@@ -324,7 +387,7 @@ VALUES (@s, @sn, @sn, TRUE, 15, @n, @n)", c))
         ps["delta_elapsed_time"] = "(5 + (p.p * 3 + extract(minute FROM t.t)::int) % 40) * (1800 + p.p * 90)";
         ps["delta_logical_reads"] = "(5 + (p.p * 3 + extract(minute FROM t.t)::int) % 40) * (80 + p.p * 20)";
         ps["sample_interval_seconds"] = "60";
-        await InsertAsync(c, "procedure_stats", ps, "generate_series(@n - interval '8 days', @n, interval '1 minute') AS t (t) CROSS JOIN generate_series(1, 40) AS p (p)", anchor, say, ct);
+        await InsertAsync(c, "procedure_stats", ps, $"generate_series(@n - interval '{RecentDays} days', @n, interval '1 minute') AS t (t) CROSS JOIN generate_series(1, {ProcedureCount}) AS p (p)", anchor, say, ct);
 
         var pm = Base();
         pm["collection_time"] = "t.t";
@@ -332,7 +395,7 @@ VALUES (@s, @sn, @sn, TRUE, 15, @n, @n)", c))
         pm["cntr_value"] = "1000 + k.k * 10 + extract(minute FROM t.t)::int";
         pm["delta_cntr_value"] = "60 + k.k + extract(minute FROM t.t)::int";
         pm["sample_interval_seconds"] = "60";
-        await InsertAsync(c, "perfmon_stats", pm, "generate_series(@n - interval '8 days', @n, interval '1 minute') AS t (t) CROSS JOIN generate_series(1, 25) AS k (k)", anchor, say, ct);
+        await InsertAsync(c, "perfmon_stats", pm, $"generate_series(@n - interval '{RecentDays} days', @n, interval '1 minute') AS t (t) CROSS JOIN generate_series(1, {CounterCount}) AS k (k)", anchor, say, ct);
 
         var pc = Base();
         pc["collection_time"] = "t.t";
@@ -341,7 +404,7 @@ VALUES (@s, @sn, @sn, TRUE, 15, @n, @n)", c))
         pc["single_use_plans"] = "9000 + k.k * 30";
         pc["total_size_mb"] = "800 + k.k * 10";
         pc["single_use_size_mb"] = "300 + k.k * 5";
-        await InsertAsync(c, "plan_cache_stats", pc, "generate_series(@n - interval '8 days', @n, interval '5 minutes') AS t (t) CROSS JOIN generate_series(1, 4) AS k (k)", anchor, say, ct);
+        await InsertAsync(c, "plan_cache_stats", pc, $"generate_series(@n - interval '{RecentDays} days', @n, interval '{PlanCacheStepMinutes} minutes') AS t (t) CROSS JOIN generate_series(1, {CacheObjectTypes}) AS k (k)", anchor, say, ct);
 
         var qsn = Base();
         qsn["collection_time"] = "t.t";
@@ -350,13 +413,13 @@ VALUES (@s, @sn, @sn, TRUE, 15, @n, @n)", c))
         qsn["blocking_session_id"] = "CASE WHEN s.s % 11 = 0 THEN 51 ELSE 0 END";
         qsn["dop"] = "CASE WHEN s.s % 5 = 0 THEN 4 ELSE 1 END";
         qsn["program_name"] = "'app' || (s.s % 4)";
-        await InsertAsync(c, "query_snapshots", qsn, "generate_series(@n - interval '7 days', @n, interval '1 minute') AS t (t) CROSS JOIN generate_series(1, 30) AS s (s)", anchor, say, ct);
+        await InsertAsync(c, "query_snapshots", qsn, $"generate_series(@n - interval '{SnapshotDays} days', @n, interval '1 minute') AS t (t) CROSS JOIN generate_series(1, {SessionCount}) AS s (s)", anchor, say, ct);
 
         /* Query Store: fifteen days of per-day totals and built days, the open day's intervals after its watermark. */
         var today = anchor.AddHours(-1).Date;
         var watermark = anchor.AddHours(-2) > today ? anchor.AddHours(-2) : today;
-        var windowStart = today.AddDays(-14);
-        const int plans = 20000;
+        var windowStart = today.AddDays(1 - StoreDays);
+        const int plans = StorePlans;
         await using (var cmd = new NpgsqlCommand(@"
 INSERT INTO collect.plan_regression_daily
     (server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash, execs, cpu_us_sum, dur_us_sum, last_exec, is_forced_plan, force_failure_count)
@@ -387,7 +450,7 @@ ALTER TABLE collect.query_store_interval_latest ENABLE TRIGGER trg_plan_regressi
             await cmd.ExecuteNonQueryAsync(ct);
         }
 
-        say($"seed query store: {15 * plans} daily rows, {plans} open-day interval rows");
+        say($"seed query store: {StoreDays * plans} daily rows, {plans} open-day interval rows");
         await ExecAsync(c, "ANALYZE", ct);
     }
 }
