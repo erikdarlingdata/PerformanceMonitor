@@ -238,7 +238,7 @@ CROSS JOIN generate_series(0, 59) AS h (q)", ct, ServerId, end);
 
     /// <summary>
     /// A store whose free space cannot be read (the delegate answers null, or there is none) has no query_stats chunk touched, with one Information
-    /// line saying why.
+    /// line saying why per drain instance: a second run on the same instance (the next hourly pass) logs it at Debug.
     /// </summary>
     [Fact]
     public async Task AFreeFigureThatCannotBeRead_TouchesNoQueryStatsChunk()
@@ -252,10 +252,14 @@ CROSS JOIN generate_series(0, 59) AS h (q)", ct, ServerId, end);
         var before = await ChunksAsync(c, ct);
 
         var logger = new CapturingTestLogger();
-        var unreadable = await NewDrain(scratch.ConnectionString, () => null, logger).RunQueryStatsDetailedAsync(ct);
+        var drain = NewDrain(scratch.ConnectionString, () => null, logger);
+        var unreadable = await drain.RunQueryStatsDetailedAsync(ct);
         Assert.Equal(0, unreadable.Done);
         Assert.Equal(PerfmonRegroupRunEnd.Blocked, unreadable.End);
-        Assert.Contains(logger.Lines, line => line.StartsWith("Information:", StringComparison.Ordinal) && line.Contains("free space cannot be read", StringComparison.Ordinal));
+        var again = await drain.RunQueryStatsDetailedAsync(ct);
+        Assert.Equal(0, again.Done);
+        Assert.Equal(PerfmonRegroupRunEnd.Blocked, again.End);
+        Assert.Single(logger.Lines, line => line.StartsWith("Information:", StringComparison.Ordinal) && line.Contains("free space cannot be read", StringComparison.Ordinal));
 
         var noDelegate = await NewDrain(scratch.ConnectionString, null).RunQueryStatsDetailedAsync(ct);
         Assert.Equal(0, noDelegate.Done);

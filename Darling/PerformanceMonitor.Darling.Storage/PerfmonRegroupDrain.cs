@@ -574,8 +574,8 @@ public sealed class PerfmonRegroupDrain
     /// The free-disk bar of a job that decompresses a whole chunk (#11404): the store volume's free bytes must be at least
     /// <see cref="TimescaleSupport.QueryStatsRegroupFreeDiskMultiplier"/> times the chunk's uncompressed size
     /// (<c>chunk_compression_stats</c>) plus <see cref="TimescaleSupport.QueryStatsRegroupFreeDiskHeadroomBytes"/>, because the decompressed heap and about as much WAL sit on
-    /// the disk until the compress half frees them. A free figure that cannot be read is <see cref="FreeDiskVerdict.Unreadable"/> (one Information line per pass: the
-    /// old-order chunks age out of the raw tier instead); a chunk whose size the catalog cannot give is skipped for this pass. A chunk under the bar gets one Warning.
+    /// the disk until the compress half frees them. A free figure that cannot be read is <see cref="FreeDiskVerdict.Unreadable"/> (one Information line per drain instance, the
+    /// service keeps one for the process, and Debug after: the old-order chunks age out of the raw tier instead); a chunk whose size the catalog cannot give is skipped for this pass. A chunk under the bar gets one Warning.
     /// </summary>
     private async Task<FreeDiskVerdict> CheckFreeDiskAsync(NpgsqlConnection connection, Job job, string chunk, CancellationToken cancellationToken)
     {
@@ -591,9 +591,18 @@ public sealed class PerfmonRegroupDrain
 
         if (free is null)
         {
-            _logger?.LogInformation(
-                "TimescaleDB: the {Label} re-group does not run: the store volume's free space cannot be read here (a remote store, or an unreadable drive), and a decompressed chunk needs room on that disk, so the chunks in the old order age out of the raw tier's retention instead (#11404)",
-                job.Label);
+            if (!job.LoggedFreeDiskUnreadable)
+            {
+                job.LoggedFreeDiskUnreadable = true;
+                _logger?.LogInformation(
+                    "TimescaleDB: the {Label} re-group does not run: the store volume's free space cannot be read here (a remote store, or an unreadable drive), and a decompressed chunk needs room on that disk, so the chunks in the old order age out of the raw tier's retention instead; this is logged once per service run and repeated only at Debug (#11404)",
+                    job.Label);
+            }
+            else
+            {
+                _logger?.LogDebug("TimescaleDB: the {Label} re-group does not run: the store volume's free space still cannot be read (#11404)", job.Label);
+            }
+
             return FreeDiskVerdict.Unreadable;
         }
 
@@ -745,6 +754,9 @@ public sealed class PerfmonRegroupDrain
         public bool WarnedReadFailure { get; set; }
 
         public bool WarnedRepeatCandidate { get; set; }
+
+        /// <summary>Whether this process has already logged, at Information, that the store volume's free space cannot be read (#11404).</summary>
+        public bool LoggedFreeDiskUnreadable { get; set; }
 
         public HashSet<string> LoggedNoPolicy { get; } = new(StringComparer.Ordinal);
     }
