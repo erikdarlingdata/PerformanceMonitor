@@ -239,8 +239,15 @@ public sealed class DarlingMcpTools
                is serialized exactly as before, so a clean pass's bytes are unchanged. When a family failed,
                the sentence joins the caveat and the structured block is appended to the payload, because
                "no finding from the write family" and "the write family was not read" must not look alike. */
-            var collection = new CollectionCaveatState(analysisService.LastCollectionFailures, analysisService.LastCollectionFamilyCount);
-            var collectionCaveat = CollectionCaveats.Compose(collection.Describe(), timeBudgetCaveat);
+            var collection = new CollectionCaveatState(analysisService.LastCollectionFailures, analysisService.LastCollectionFamilyCount)
+            {
+                RawClips = analysisService.LastRawDataClips
+            };
+            /* #11406: the raw query and procedure tables keep fewer days than the wait series the coverage above reads. A family whose rows start
+               after the window does is named with the hours it covers, beside the coverage text, in the caveat and in raw_data_coverage (added by collection.Attach). */
+            var rawClips = analysisService.LastRawDataClips;
+            var rawCaveat = RawDataClips.Describe(rawClips);
+            var collectionCaveat = CollectionCaveats.Compose(CollectionCaveats.Compose(collection.Describe(), rawCaveat), timeBudgetCaveat);
 
             if (findings.Count == 0)
             {
@@ -304,7 +311,7 @@ public sealed class DarlingMcpTools
                 timeBudgetCaveat = CollectionCaveats.Compose(
                     CollectionCaveats.Compose(FamilyTimeBudget.Describe(familiesLeftOut, familyBudget), StageTimeBudget.Describe(stageCuts)),
                     leftOutForTime ? StageTimeBudget.NotStored : null);
-                collectionCaveat = CollectionCaveats.Compose(collection.Describe(), timeBudgetCaveat);
+                collectionCaveat = CollectionCaveats.Compose(CollectionCaveats.Compose(collection.Describe(), rawCaveat), timeBudgetCaveat);
                 ReadScope.NoteLeftOutForTime();
             }
 

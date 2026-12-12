@@ -205,6 +205,12 @@ public sealed class DarlingAnalysisService
     public WindowCoverage? LastWindowCoverage { get; private set; }
 
     /// <summary>
+    /// The raw tables whose rows start after the last pass's window (#11406), with the hours they cover. Empty when none does. The reply names the
+    /// query families behind each beside the coverage text, because the wait coverage cannot say it.
+    /// </summary>
+    public IReadOnlyList<RawDataClip> LastRawDataClips { get; private set; } = [];
+
+    /// <summary>
     /// The fact families whose read FAILED in the last pass (#3691), carried out the way
     /// <see cref="LastWindowCoverage"/> is and for the same reason: the findings list cannot say it. A pass
     /// in which every family failed returns the same empty list as a quiet server, and until now the tools
@@ -576,6 +582,7 @@ public sealed class DarlingAnalysisService
         WindowEmptyMessage = null;
         WindowEmptyRemovedByRetention = false;
         LastWindowCoverage = null;
+        LastRawDataClips = [];
         LastCollectionFailures = [];
         LastCollectionFamilyCount = 0;
         LastPlanRegressionReadMs = null;
@@ -697,6 +704,7 @@ public sealed class DarlingAnalysisService
             var facts = await engine.Collector.CollectFactsAsync(context);
             phases.Mark("fact pass");
             LastWindowCoverage = context.Coverage;
+            LastRawDataClips = RawDataClips.For(context); /* #11406 */
             LastCollectionFailures = context.CollectionFailures;
             LastCollectionFamilyCount = context.CollectionFamilyCount;
 

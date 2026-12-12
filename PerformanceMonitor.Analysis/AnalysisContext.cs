@@ -387,6 +387,18 @@ public class AnalysisContext
     public WindowCoverage? Coverage { get; set; }
 
     /// <summary>
+    /// The first instant of the window that each family reading a raw table covers, keyed by family name
+    /// (<see cref="RawDataClips.Families"/>), stamped by the family itself after it has chosen its route (#11406): the first raw row
+    /// where it reads raw, the earlier of the first raw row of its leading edge and the start of its rollup middle where it reads the
+    /// rollup. The families of one table choose their routes apart, so each has its own stamp. A family with no stamp makes no claim.
+    /// Raw tables are kept for fewer days than the wait series <see cref="Coverage"/> reads, so <see cref="RawDataClips.For"/> reads
+    /// this to say which families start after the window does. Families run side by side (6 at a time in Darling, 4 in Lite), so the
+    /// writes are concurrent: a concurrent dictionary, and <see cref="RawDataClips.For"/> walks the fixed family list, so the reply's
+    /// order does not depend on who wrote first.
+    /// </summary>
+    public System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> RawFirstRows { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// The denominator for every rate and fraction fact: wall-clock milliseconds inside the window over
     /// which collected deltas actually accrued (<see cref="WindowCoverage.ObservedMs"/>), or 0 when the
     /// coverage has not been stamped or the window was not observed at all. A site dividing by this must
@@ -783,6 +795,7 @@ public sealed record CollectionCaveatState(
         ArgumentNullException.ThrowIfNull(context);
         return new(context.CollectionFailures, context.CollectionFamilyCount, context.SecondaryReplicaDatabases, context.FactSourcesNarrowed, context.PlanRegressionCostNote)
         {
+            RawClips = RawDataClips.For(context),
             FamiliesLeftOutForTime = context.FamiliesLeftOutForTime,
             FamilyBudget = context.FamilyBudget,
             ReadTimeline = context.ReadTimeline,
@@ -822,7 +835,7 @@ public sealed record CollectionCaveatState(
     /// <see cref="Describe"/> followed by <see cref="DescribeTimeBudget"/> (#10096): the families that could not be read,
     /// then what the read left out for time. Null when neither has anything to say.
     /// </summary>
-    public string? DescribeWithTimeBudget() => CollectionCaveats.Compose(Describe(), DescribeTimeBudget());
+    public string? DescribeWithTimeBudget() => CollectionCaveats.Compose(CollectionCaveats.Compose(Describe(), RawDataClips.Describe(RawClips)), DescribeTimeBudget());
 
     /// <summary>
     /// Adds <c>families_left_out</c> and <c>detectors_left_out</c> only when owed (<see cref="FamilyTimeBudget.Attach"/>,
@@ -838,7 +851,14 @@ public sealed record CollectionCaveatState(
     public string? Describe() => CollectionCaveats.Describe(Failures, FamiliesTotal);
 
     /// <summary>Adds <c>collection_caveats</c> only when owed (<see cref="CollectionCaveats.Attach"/>).</summary>
-    public object Attach(object payload, JsonSerializerOptions options) => CollectionCaveats.Attach(payload, Failures, FamiliesTotal, options);
+    public object Attach(object payload, JsonSerializerOptions options)
+    {
+        var attached = CollectionCaveats.Attach(payload, Failures, FamiliesTotal, options);
+        return RawDataClips.Attach(attached, RawClips, options);
+    }
+
+    /// <summary>The raw tables whose rows start after the window (#11406), named in the reply's raw_data_coverage block. Empty adds nothing.</summary>
+    public IReadOnlyList<RawDataClip> RawClips { get; init; } = [];
 }
 
 /// <summary>

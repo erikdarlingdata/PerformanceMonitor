@@ -100,6 +100,9 @@ public class AnalysisService
     /// </summary>
     public WindowCoverage? LastWindowCoverage { get; private set; }
 
+    /// <summary>The raw tables whose rows start after the last pass's window (#11406), with the hours they cover. Empty when none does.</summary>
+    public IReadOnlyList<RawDataClip> LastRawDataClips { get; private set; } = [];
+
     /// <summary>
     /// The fact families whose read FAILED in the last pass (#3691), carried out the way
     /// <see cref="LastWindowCoverage"/> is and for the same reason: the findings list cannot say it. A pass
@@ -293,6 +296,7 @@ public class AnalysisService
         WindowEmptyMessage = null;
         WindowEmptyRemovedByRetention = false;
         LastWindowCoverage = null;
+        LastRawDataClips = [];
         LastCollectionFailures = [];
         LastCollectionFamilyCount = 0;
         LastFactCount = null;
@@ -367,6 +371,7 @@ public class AnalysisService
             var facts = await _collector.CollectFactsAsync(context);
             phases.Mark("fact pass");
             LastWindowCoverage = context.Coverage;
+            LastRawDataClips = RawDataClips.For(context); /* #11406 */
             LastCollectionFailures = context.CollectionFailures;
             LastCollectionFamilyCount = context.CollectionFamilyCount;
 

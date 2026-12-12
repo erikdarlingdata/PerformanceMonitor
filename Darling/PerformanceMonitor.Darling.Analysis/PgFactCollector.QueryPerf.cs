@@ -158,6 +158,77 @@ ORDER BY spills DESC, v.database_name, v.query_hash
 LIMIT " + FactRanked.MaxObjects + ";";
 
     /// <summary>
+    /// #11406: the first row of raw <c>query_stats</c> in a span of the window. Raw query and procedure stats keep days, wait stats weeks, so a long
+    /// window reads only the retained days and the wait coverage cannot say so. One minimum, bounded to the span: chunk exclusion drops every chunk
+    /// outside it, and the planner reads the first matching row off the time index instead of scanning the span. Bound to <c>$1</c> server,
+    /// <c>$2</c> span start and <c>$3</c> span end (inclusive). Not in <c>AllSql</c>, which is one query per family method; it reads the same base tables.
+    /// </summary>
+    public const string QueryStatsFirstRowSql = @"
+SELECT MIN(collection_time)
+FROM query_stats
+WHERE server_id = $1
+AND   collection_time >= $2
+AND   collection_time <= $3";
+
+    /// <summary>#11406: <see cref="QueryStatsFirstRowSql"/> for raw <c>procedure_stats</c>.</summary>
+    public const string ProcedureStatsFirstRowSql = @"
+SELECT MIN(collection_time)
+FROM procedure_stats
+WHERE server_id = $1
+AND   collection_time >= $2
+AND   collection_time <= $3";
+
+    /// <summary>
+    /// #11406: a family stamps <see cref="AnalysisContext.RawFirstRows"/> under its own name at the start of its own read, on its own connection and
+    /// the transaction that carries the route, after the route is chosen. Families of one table choose their routes apart (one reads the rollup for the
+    /// middle of the window, another raw alone), so the stamp is per family. The stamp is the first instant the family's read covers:
+    /// where it takes a rollup middle, the earlier of the first raw row in the leading raw edge <c>[window start, middle start)</c> and the middle's
+    /// start, so a family that reads the window from the rollup from its first hour is not a clip. Where it reads raw alone, the first raw row of
+    /// the window. A window with no raw row and no middle claims nothing. The read runs under a savepoint, so a fault in it is undone and the
+    /// family's own read still runs in the snapshot: a failed stamp withholds a claim and nothing else (record: false).
+    /// </summary>
+    private async Task StampRawFirstRowAsync(
+        NpgsqlConnection connection, NpgsqlTransaction snapshot, AnalysisContext context, string family, string firstRowSql, DateTime? midStart)
+    {
+        if (context.PeriodDurationMs <= 0) return;
+
+        const string savepoint = "SAVEPOINT raw_first_row";
+        await ExecuteInSnapshotAsync(connection, snapshot, savepoint, context);
+        try
+        {
+            /* The edge ends before the middle starts. Timestamps keep microseconds, so one microsecond back makes the inclusive bound exclusive. */
+            var spanEnd = midStart is { } mid ? mid.AddTicks(-10) : AsNaive(context.TimeRangeEnd);
+            DateTime? first = null;
+            if (spanEnd >= AsNaive(context.TimeRangeStart))
+            {
+                await using var cmd = new NpgsqlCommand(firstRowSql, connection, snapshot) { CommandTimeout = FactCommandTimeoutSeconds };
+                cmd.Parameters.AddWithValue(context.ServerId);
+                cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+                cmd.Parameters.AddWithValue(spanEnd);
+                first = await cmd.ExecuteScalarAsync(context.CancellationToken) as DateTime?;
+            }
+
+            var stamp = (first, midStart) switch
+            {
+                ({ } edge, { } start) => edge < start ? edge : start,
+                ({ } edge, null) => edge,
+                (null, { } start) => start,
+                _ => (DateTime?)null
+            };
+            if (stamp is { } when)
+            {
+                context.RawFirstRows[family] = when;
+            }
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            /* record: false: the family's own read reports its own failures, and this one only withholds a claim. */
+            ReportCollectionFailure(ex, context, record: false);
+            await ExecuteInSnapshotAsync(connection, snapshot, "ROLLBACK TO SAVEPOINT raw_first_row", context);
+        }
+    }
+
+    /// <summary>
     /// Collects query-level aggregate facts from query_stats.
     /// Focuses on spills (memory grant misestimates) and high-parallelism queries.
     /// </summary>
@@ -183,6 +254,9 @@ LIMIT " + FactRanked.MaxObjects + ";";
                 statsMid = await MaxDopCapsAboveFloorAsync(connection, transaction, context)
                     ? null
                     : await UsableHostHourlyMidAsync(connection, transaction, context);
+
+                /* #11406: the stamp is read here, on this snapshot, for the span this read takes from raw. */
+                await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.QueryStatsFamily, QueryStatsFirstRowSql, statsMid?.MidStart);
 
                 using var cmd = new NpgsqlCommand(statsMid is null ? QueryStatsSql : QueryStatsHostHourlySql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
                 cmd.Parameters.AddWithValue(context.ServerId);
@@ -256,7 +330,8 @@ LIMIT " + FactRanked.MaxObjects + ";";
                     ["total_executions"] = totalExecutions,
                     ["period_duration_ms"] = context.PeriodDurationMs
                 };
-                FactCollectorHelpers.AddCoverageFraction(spillMetadata, context);
+                /* #11406: the hours the raw query stats cover, not the wait series' coverage: the raw table keeps fewer days. */
+                RawDataClips.AddCoverageFraction(spillMetadata, context, RawDataClips.QueryStatsFamily);
 
                 facts.Add(new Fact
                 {
@@ -417,6 +492,9 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             await using var transaction = await connection.BeginTransactionAsync(context.CancellationToken);
             await using (var set = new NpgsqlCommand(ParameterSensitivityParallelCostsSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds })
                 await set.ExecuteNonQueryAsync(context.CancellationToken);
+
+            /* #11406: this family reads raw alone, so its first covered instant is the first raw row of the window, whatever route the query family took. */
+            await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.ParameterSensitivityFamily, QueryStatsFirstRowSql, null);
 
             using var cmd = new NpgsqlCommand(ParameterSensitivitySql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
@@ -2151,6 +2229,9 @@ FROM
             var end = AsNaive(context.TimeRangeEnd);
             var mid = await PlanProcedureStatsMidAsync(connection, snapshot, context.ServerId, start, end, context);
 
+            /* #11406: the stamp is read here, on this snapshot, for the span this read takes from raw. */
+            await StampRawFirstRowAsync(connection, snapshot, context, RawDataClips.ProcedureStatsFamily, ProcedureStatsFirstRowSql, mid?.Start);
+
             using var cmd = mid is not null
                 ? new NpgsqlCommand(ProcedureStatsHourlyEdgesSql, connection, snapshot) { CommandTimeout = FactCommandTimeoutSeconds }
                 : new NpgsqlCommand(ProcedureStatsSql, connection, snapshot) { CommandTimeout = FactCommandTimeoutSeconds };
@@ -2362,7 +2443,11 @@ ORDER BY r.delta_worker_time DESC";
                the parse, even though PG holds no lock. */
             await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken))
             {
-                using var command = new NpgsqlCommand(PlanAdvisorySql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+                /* #11406: this family reads raw alone, so its first covered instant is the first raw row of the window. The transaction carries the stamp's savepoint. */
+                await using var transaction = await connection.BeginTransactionAsync(context.CancellationToken);
+                await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.PlanAdvisoryFamily, QueryStatsFirstRowSql, null);
+
+                using var command = new NpgsqlCommand(PlanAdvisorySql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
                 command.Parameters.AddWithValue(context.ServerId);
                 command.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
                 command.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));

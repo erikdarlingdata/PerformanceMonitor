@@ -124,8 +124,13 @@ public sealed class McpAnalysisTools
                is serialized exactly as before, so a clean pass's bytes are unchanged. When a family failed,
                the sentence joins the caveat and the structured block is appended to the payload, because
                "no finding from the write family" and "the write family was not read" must not look alike. */
-            var collection = new CollectionCaveatState(analysisService.LastCollectionFailures, analysisService.LastCollectionFamilyCount);
-            var collectionCaveat = collection.Describe();
+            /* #11406: the raw query and procedure tables keep fewer days than the wait series the coverage above reads. A family whose rows start
+               after the window does is named with the hours it covers, in the caveat and in raw_data_coverage (added by collection.Attach). */
+            var collection = new CollectionCaveatState(analysisService.LastCollectionFailures, analysisService.LastCollectionFamilyCount)
+            {
+                RawClips = analysisService.LastRawDataClips
+            };
+            var collectionCaveat = CollectionCaveats.Compose(collection.Describe(), RawDataClips.Describe(analysisService.LastRawDataClips));
 
             if (findings.Count == 0)
             {
@@ -424,7 +429,7 @@ public sealed class McpAnalysisTools
 
             /* #3691: null on a clean read, and then every envelope below is byte-for-byte what it was; when
                a family failed, the sentence is appended to the message and collection_caveats to the payload. */
-            var collectionCaveat = collection.Describe();
+            var collectionCaveat = CollectionCaveats.Compose(collection.Describe(), RawDataClips.Describe(collection.RawClips)); /* #11406 */
 
             if (facts.Count == 0)
             {
