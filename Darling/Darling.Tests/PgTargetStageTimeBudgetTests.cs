@@ -358,6 +358,44 @@ public sealed class PgTargetStageBudgetLiveTests
     }
 
     [Fact]
+    public async Task APassCutAtTheDeadline_NamesEveryFamilyInItsTimeline_TheHeavyOnesNotStartedAndTheRestStarted()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live PostgreSQL-target timeline test (it mints its own scratch database).");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var windowEnd = await PlantTargetAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var collector = new PgTargetFactCollector(postgres);
+
+        /* #11356: a deadline that fired before the pass starts leaves the two heavy families unstarted. The timeline still
+           names every family, and the line a pass logs names them all, not only the two that went through the deadline. */
+        using var fired = new CancellationTokenSource();
+        fired.Cancel();
+        var timeline = new ReadTimeline(AnalysisPassClock.Start().StartTimestamp);
+        var cut = Pass(windowEnd, ct);
+        cut.FamilyDeadline = fired.Token;
+        cut.FamilyBudget = TimeSpan.FromSeconds(3);
+        cut.ReadTimeline = timeline;
+        await collector.CollectFactsAsync(cut).WaitAsync(Limit, ct);
+
+        var families = timeline.Snapshot().Where(t => t.Stage == ReadTimeline.FamilyStage).ToList();
+        Assert.Equal(new[] { "queries", "io" }, families.Where(t => !t.Started).Select(t => t.Name));
+        Assert.All(families.Where(t => t.Name is not ("queries" or "io")), t => Assert.True(t.Started));
+        Assert.Contains(families, t => t.Name == "server_metadata");
+        Assert.Contains(families, t => t.Name == "growth");
+
+        var line = timeline.DescribeOverBudget(cut.FamilyBudget, null, 1, familyDeadlineFired: true, detectorDeadlineFired: false);
+        Assert.NotNull(line);
+        Assert.Contains("queries not started", line, StringComparison.Ordinal);
+        Assert.Contains("growth started at", line, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ADetectorHeldOnItsBaselineRead_IsNamedAtTheDeadline_AndWithNoDeadlineEveryDetectorIsRead()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");

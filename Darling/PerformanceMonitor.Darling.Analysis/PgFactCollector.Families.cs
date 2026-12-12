@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Analysis;
@@ -114,6 +115,9 @@ public sealed partial class PgFactCollector
         startsLate ??= StartsLate;
         var leftOut = new bool[families.Count];
 
+        /* #11356: every family is named up front, so one that never gets a slot is in the record as not started. */
+        context.ReadTimeline?.Register(ReadTimeline.FamilyStage, families.Select(FamilyName));
+
         var parallelism = Math.Clamp(context.FamilyParallelism, 1, MaxFamilyParallelism);
         if (parallelism == 1 || families.Count < 2)
         {
@@ -121,7 +125,7 @@ public sealed partial class PgFactCollector
             {
                 if (!deadline.CanBeCanceled || !underDeadline(families[i]))
                 {
-                    await families[i](context, facts);
+                    await StageDeadline.RunRecordedAsync(context, ReadTimeline.FamilyStage, FamilyName(families[i]), () => families[i](context, facts));
                     continue;
                 }
 
@@ -230,7 +234,7 @@ public sealed partial class PgFactCollector
                 if (deadline.CanBeCanceled && underDeadline(families[index]))
                     await RunUnderDeadline(index, lists[index]!);
                 else
-                    await families[index](context, lists[index]!);
+                    await StageDeadline.RunRecordedAsync(context, ReadTimeline.FamilyStage, FamilyName(families[index]), () => families[index](context, lists[index]!));
                 finished = true;
             }
             finally
@@ -247,7 +251,7 @@ public sealed partial class PgFactCollector
            budget cut is not a failed read: it is named in the left-out record and records no collection failure. */
         async Task RunUnderDeadline(int index, List<Fact> familyFacts)
         {
-            if (!await StageDeadline.RunAsync(context, () => families[index](context, familyFacts), deadline))
+            if (!await StageDeadline.RunTimedAsync(context, ReadTimeline.FamilyStage, FamilyName(families[index]), () => families[index](context, familyFacts), deadline))
                 RecordBudgetCut(index);
         }
 
