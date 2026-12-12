@@ -799,8 +799,12 @@ jobs:
             POSTING. Use `gh pr comment ${{ github.event.pull_request.number }} --body-file - <<'EOF'` (the note, then a
             line with EOF) for top-level notes and
             `mcp__github_inline_comment__create_inline_comment` (with confirmed: true) for
-            line-level findings. Only post GitHub comments and reviews — do not emit review text
-            as plain messages.
+            line-level findings. An inline comment opens a thread, and an open thread stops the
+            merge, so post inline comments ONLY for substantive findings (the ones that make the
+            verdict CHANGES REQUESTED, as the VERDICT PROTOCOL defines them). Put every
+            non-blocking note (a style nit, an observation you label non-blocking, a low) in ONE
+            top-level `gh pr comment` that names the file and line of each note (#11400). Only
+            post GitHub comments and reviews — do not emit review text as plain messages.
 
             GH COMMANDS. Every `gh` command this run may use is one of these, exactly, where N is
             ${{ github.event.pull_request.number }}: `gh pr diff N`, `gh pr diff N --name-only`, `gh pr view N`,
