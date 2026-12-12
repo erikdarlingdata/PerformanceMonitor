@@ -1996,9 +1996,6 @@ ORDER BY 1";
     /// </summary>
     internal const int HeatmapBucketMinutes = 5;
 
-    /// <summary>#11264: the characters of a cell's top query text the tab's heatmap read returns, cut once per cell after the group by.</summary>
-    internal const int QueryHeatmapPreviewWidth = 120;
-
     /// <summary>
     /// #4966: one column per <see cref="HeatmapBucketMinutes"/>-minute bucket across the asked range, from the bucket
     /// that holds <paramref name="startUtc"/> (the range's start, or where the data starts when the range starts before
@@ -2106,7 +2103,7 @@ WITH per_query AS (
         time_bucket(INTERVAL '5 minutes', collection_time) AS time_bin,
         {metricExpr} AS metric_value,
         query_hash,
-        query_text,
+        LEFT(query_text, 120) AS query_preview,
         delta_execution_count
     FROM v_query_stats
     WHERE server_id = $1
@@ -2115,34 +2112,22 @@ WITH per_query AS (
     AND   delta_execution_count > 0
     AND   {metricExpr} IS NOT NULL{dbClause}
 )
-/* #11264: the cell's top query is picked ONCE, as one row, so its hash and its text belong together, and the pick breaks a tie of the
-   execution count the same way every read: the greater hash wins (a NULL hash is the greatest, so it wins a tie as the Viewer's does), then the
-   greater text. The text is cut to the preview width after the group by, once per cell, not per row of the window. */
 SELECT
     time_bin,
-    bucket_index,
-    query_count,
-    pick.h AS top_query_hash,
-    LEFT(pick.t, {QueryHeatmapPreviewWidth}) AS top_query_text
-FROM (
-    SELECT
-        time_bin,
-        CASE
-            WHEN metric_value < 1 THEN 0
-            WHEN metric_value < 10 THEN 1
-            WHEN metric_value < 100 THEN 2
-            WHEN metric_value < 1000 THEN 3
-            WHEN metric_value < 10000 THEN 4
-            WHEN metric_value < 100000 THEN 5
-            ELSE 6
-        END AS bucket_index,
-        COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
-        ARG_MAX(
-            {{'h': query_hash, 't': query_text}},
-            {{'c': delta_execution_count, 'n': query_hash IS NULL, 'h': query_hash, 't': query_text}}) AS pick
-    FROM per_query
-    GROUP BY time_bin, bucket_index
-) AS cells
+    CASE
+        WHEN metric_value < 1 THEN 0
+        WHEN metric_value < 10 THEN 1
+        WHEN metric_value < 100 THEN 2
+        WHEN metric_value < 1000 THEN 3
+        WHEN metric_value < 10000 THEN 4
+        WHEN metric_value < 100000 THEN 5
+        ELSE 6
+    END AS bucket_index,
+    COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
+    ARG_MAX(query_hash, delta_execution_count) AS top_query_hash,
+    ARG_MAX(query_preview, delta_execution_count) AS top_query_text
+FROM per_query
+GROUP BY time_bin, bucket_index
 ORDER BY time_bin, bucket_index";
 
         command.CommandText = SwapArchiveView(command.CommandText, "query_stats", relation);
