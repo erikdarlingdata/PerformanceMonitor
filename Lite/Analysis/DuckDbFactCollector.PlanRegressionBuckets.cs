@@ -141,6 +141,19 @@ public partial class DuckDbFactCollector
     /// <summary>Called with the rows a capped count read and the cap it stopped at (one more than the rows the count may pass).</summary>
     internal Action<long, long>? BucketCappedCountForTests { get; set; }
 
+    /// <summary>
+    /// The build hold budgets a split day's grouped hour count may read before it is not used (#11429). A split day holds more than one
+    /// budget by definition, so the day count's own bound (one budget) cannot bound the grouped count. Two budgets keep the grouped
+    /// count's hold at about twice the rows of the count it replaces, and a day past them is counted hour by hour, each hour capped at one budget.
+    /// </summary>
+    internal const int BucketGroupedHourCountBudgets = 2;
+
+    /// <summary>A test's value for <see cref="BucketGroupedHourCountBudgets"/>: 0 counts every split day hour by hour, 1 makes the grouped count stop at the first budget, so it trips for every split day.</summary>
+    internal int? BucketGroupedHourCountBudgetsForTests { get; set; }
+
+    /// <summary>Called with the log line a split day's grouped hour count writes when it stops at its limit and the day's hours are counted one at a time.</summary>
+    internal Action<string>? BucketGroupedCountFellBackForTests { get; set; }
+
     private static readonly DateTime s_epoch = new(1970, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
 
     private static long BucketOf(DateTime t, int hours) => (long)Math.Floor((t - s_epoch).TotalSeconds / (3600.0 * hours));
@@ -1499,8 +1512,60 @@ GROUP BY b", countValues);
         var splitDays = new HashSet<long>();
         var pendingDays = new Dictionary<long, PendingDay>();
 
+        /* The split days whose 24 hour counts came from one grouped count, and the split days that count was tried for. */
+        var groupedDays = new HashSet<long>();
+        var groupedTried = new HashSet<long>();
+
+        /* The hour counts of a split day in one hold: one statement over the day's range, grouped by hour, stopping once it has read
+           more than BucketGroupedHourCountBudgets build hold budgets of raw rows, so no count reads without a limit. An hour with no row
+           counts 0. A count that stops at its limit is not used: it returns false and the day's hours are counted one at a time. */
+        async Task<bool> CountSplitDayHoursAsync(long day)
+        {
+            var budgets = BucketGroupedHourCountBudgetsForTests ?? BucketGroupedHourCountBudgets;
+            var budget = BuildHoldBudgetRows();
+            var limit = budget * budgets + 1;
+            var perHour = new Dictionary<long, long>();
+            await HoldAsync(async connection =>
+            {
+                var values = new SqlParams();
+                var (cmd, sql) = Prepare(connection, $@"SELECT b, count(*)::BIGINT FROM (
+SELECT CAST(floor(epoch(first_execution_time) / 3600.0) AS BIGINT) AS b
+FROM v_query_store_stats
+WHERE server_id = $1 AND execution_type_desc = 'Regular' AND database_name IS NOT NULL AND query_id IS NOT NULL AND ({RangePredicate(RangesOf([(day, hours)]), values)})
+/*SEC*/
+LIMIT {limit})
+GROUP BY b", values);
+                using (cmd)
+                {
+                    cmd.CommandText = sql;
+                    using var reader = await cmd.ExecuteReaderAsync(token);
+                    while (await reader.ReadAsync(token)) perHour[Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture)] = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
+                }
+
+                /* A count's rows are no build's rows: none goes into the fit of the build's time per row. */
+                return 0L;
+            });
+            if (abandoned) return false;
+            var read = perHour.Values.Sum();
+            BucketCappedCountForTests?.Invoke(read, limit);
+            if (read >= limit)
+            {
+                var message = string.Create(CultureInfo.InvariantCulture,
+                    $"Plan regression bucket {(buildOnly ? "build" : "read")} for server {context.ServerId}: the grouped hour count of day {day} stopped after {read} raw rows, its limit of {limit} ({budgets} build hold budgets of {budget}), so the day's hours are counted one at a time");
+                AppLogger.Info("DuckDbFactCollector", message);
+                BucketGroupedCountFellBackForTests?.Invoke(message);
+                return false;
+            }
+
+            for (var h = day * hours; h < (day + 1) * hours; h++) lazyCounts[(1, h)] = perHour.TryGetValue(h, out var n) ? n : 0;
+            groupedDays.Add(day);
+            return true;
+        }
+
         /* The raw rows of one missing bucket. Hold 1's counts are exact when they stopped under the budget; past it the bucket is counted
-           in a hold of its own, the count stopping once it has read more than one build hold's budget, so no count reads past a hold. */
+           in a hold of its own, the count stopping once it has read more than one build hold's budget, so no count reads past a hold. An
+           hour of a split day is counted with the day's other hours in one grouped hold; a count from it is clamped to one budget and one
+           row, the most a count of the hour alone returns. */
         async Task<long> RawOfAsync(long index, int width)
         {
             if (countsComplete)
@@ -1510,7 +1575,15 @@ GROUP BY b", countValues);
                 return sum;
             }
 
-            if (lazyCounts.TryGetValue((width, index), out var known)) return known;
+            if (width == 1 && (BucketGroupedHourCountBudgetsForTests ?? BucketGroupedHourCountBudgets) > 0 && splitDays.Contains(BucketServer.DayOfHour(index))
+                && !lazyCounts.ContainsKey((1, index)) && groupedTried.Add(BucketServer.DayOfHour(index)))
+            {
+                await CountSplitDayHoursAsync(BucketServer.DayOfHour(index));
+                if (abandoned) return 0;
+            }
+
+            if (lazyCounts.TryGetValue((width, index), out var known))
+                return width == 1 && groupedDays.Contains(BucketServer.DayOfHour(index)) ? Math.Min(known, BuildHoldBudgetRows() + 1) : known;
             var budget = BuildHoldBudgetRows();
             long read = 0;
             await HoldAsync(async connection =>

@@ -821,6 +821,123 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         Assert.Equal(keyed, viaBuckets);
     }
 
+    /// <summary>What one build of a store with a split day did: its capped counts, the groups it planned, the buckets it kept and the lines it logged for a grouped count that was not used.</summary>
+    private sealed class SplitDayRun
+    {
+        public List<(long Read, long Limit)> Counts { get; } = [];
+        public List<(int Width, long[] Buckets, long Rows, long Budget)> Planned { get; } = [];
+        public List<string> Fallbacks { get; } = [];
+        public List<string> Kept { get; set; } = [];
+        public IEnumerable<string> PlannedText => Planned.Select(p => $"{p.Width}:{string.Join(',', p.Buckets)}:{p.Rows}:{p.Budget}");
+    }
+
+    /// <summary>The build budget the split-day tests set: 130,000 microseconds a raw row under the compare's hold target.</summary>
+    private static long SplitDayBudget =>
+        (long)((DuckDbFactCollector.PlanRegressionComparePairHoldTarget.TotalMicroseconds - 1.0) / 130_000);
+
+    /// <summary>Mar 5 holds 16 raw rows, past the budget of nine and within two budgets, so a build splits it into its hours.</summary>
+    private async Task<Compare> SeedASplitDayAsync()
+    {
+        SeedAll();
+        foreach (var hour in new[] { 1, 5, 9, 13, 17 }) _statements.AddRange(Interval("Db1", 1, 11, "0xCHEAP11", At(3, 5, hour), 25_000));
+        Flush();
+        return await CompareOfAsync(TimeSpan.Zero);
+    }
+
+    /// <summary>Builds the store's buckets from nothing at the split-day budget, with the grouped hour count's budgets set to <paramref name="groupedBudgets"/> (null is the default).</summary>
+    private async Task<SplitDayRun> BuildSplitDayStoreAsync(Compare c, int? groupedBudgets)
+    {
+        DuckDbFactCollector.ClearBucketsForTests(_duckDb);
+        var run = new SplitDayRun();
+        _collector.BucketBuildMicrosPerRowForTests = 130_000;
+        _collector.BucketGroupedHourCountBudgetsForTests = groupedBudgets;
+        _collector.BucketCappedCountForTests = (read, limit) => run.Counts.Add((read, limit));
+        _collector.BucketBuildHoldPlannedForTests = (width, buckets, rows, budget) => run.Planned.Add((width, [.. buckets], rows, budget));
+        _collector.BucketGroupedCountFellBackForTests = line => run.Fallbacks.Add(line);
+        try
+        {
+            await BuildAsync(c);
+        }
+        finally
+        {
+            _collector.BucketBuildMicrosPerRowForTests = null;
+            _collector.BucketGroupedHourCountBudgetsForTests = null;
+            _collector.BucketCappedCountForTests = null;
+            _collector.BucketBuildHoldPlannedForTests = null;
+            _collector.BucketGroupedCountFellBackForTests = null;
+        }
+
+        run.Kept =
+        [
+            .. Days().OrderBy(kv => kv.Key).Select(kv => $"day {kv.Key}: {kv.Value.Intervals} intervals, {kv.Value.Rows.Count} rows"),
+            .. Hours().OrderBy(kv => kv.Key).Select(kv => $"hour {kv.Key}: {kv.Value.Intervals} intervals, {kv.Value.Rows.Count} rows"),
+        ];
+        return run;
+    }
+
+    [Fact]
+    public async Task ASplitDaysHours_AreCountedInOneGroupedHold_SoTheDayTakesTwoCountHolds_AndTheBuildKeepsWhatTheHourByHourCountsKeep()
+    {
+        var c = await SeedASplitDayAsync();
+        var budget = SplitDayBudget;
+        var day = DayOf(At(3, 5, 0));
+        Assert.InRange(16L, budget + 1, 2 * budget);
+
+        var hourByHour = await BuildSplitDayStoreAsync(c, groupedBudgets: 0);
+        var grouped = await BuildSplitDayStoreAsync(c, groupedBudgets: null);
+
+        /* A grouped count reads at the grouped bound, two budgets and one row; none stops at it, and none is made when grouping is off. */
+        var groupedLimit = 2 * budget + 1;
+        Assert.DoesNotContain(hourByHour.Counts, x => x.Limit == groupedLimit);
+        var groupedCounts = grouped.Counts.Where(x => x.Limit == groupedLimit).ToList();
+        Assert.Contains(groupedCounts, x => x.Read == 16);
+        Assert.DoesNotContain(grouped.Fallbacks, l => l.Contains($"day {day} ", StringComparison.Ordinal));
+
+        /* Each split day whose grouped count is used costs its day count and that count, where it cost its day count and a count for each
+           of its 24 hours. A split day past the grouped bound costs the grouped count more. */
+        var used = groupedCounts.Count(x => x.Read < x.Limit);
+        Assert.Equal(groupedCounts.Count - used, grouped.Fallbacks.Count);
+        Assert.Equal(hourByHour.Counts.Count - 23 * used + grouped.Fallbacks.Count, grouped.Counts.Count);
+
+        /* The hours of the day carry the rows seeded for them, so the hours are packed into the same holds and kept the same way. */
+        var plannedHoursOfTheDay = grouped.Planned.Where(p => p.Width == 1).SelectMany(p => p.Buckets).Where(h => h >= day * 24 && h < (day + 1) * 24).OrderBy(h => h);
+        Assert.Equal(Enumerable.Range(0, 24).Select(h => day * 24 + h), plannedHoursOfTheDay);
+        Assert.Equal(hourByHour.PlannedText, grouped.PlannedText);
+        Assert.Equal(hourByHour.Kept, grouped.Kept);
+        Assert.Contains(grouped.Kept, k => k == $"day {day}: 8 intervals, 3 rows");
+
+        var viaBuckets = await ThroughBucketsAsync(c);
+        var keyed = await KeyedAsync(c);
+
+        AssertAnswerIsNotVacuous(keyed);
+        Assert.Equal(keyed, viaBuckets);
+    }
+
+    [Fact]
+    public async Task AGroupedHourCountThatStopsAtItsBound_IsNotUsed_LogsWhy_AndTheDaysHoursAreCountedOneAtATime()
+    {
+        var c = await SeedASplitDayAsync();
+        var budget = SplitDayBudget;
+        var day = DayOf(At(3, 5, 0));
+
+        var hourByHour = await BuildSplitDayStoreAsync(c, groupedBudgets: 0);
+        /* One budget as the bound: a split day holds more than one budget, so every grouped count stops at its limit of budget + 1 rows. */
+        var tripped = await BuildSplitDayStoreAsync(c, groupedBudgets: 1);
+
+        var line = Assert.Single(tripped.Fallbacks, l => l.Contains($"day {day} stopped after {budget + 1} raw rows", StringComparison.Ordinal));
+        Assert.Contains($"its limit of {budget + 1}", line, StringComparison.Ordinal);
+        /* The grouped count is made once for each split day and then each of its hours is counted alone, as when grouping is off. */
+        Assert.Equal(hourByHour.Counts.Count + tripped.Fallbacks.Count, tripped.Counts.Count);
+        Assert.Equal(hourByHour.PlannedText, tripped.PlannedText);
+        Assert.Equal(hourByHour.Kept, tripped.Kept);
+
+        var viaBuckets = await ThroughBucketsAsync(c);
+        var keyed = await KeyedAsync(c);
+
+        AssertAnswerIsNotVacuous(keyed);
+        Assert.Equal(keyed, viaBuckets);
+    }
+
     [Fact]
     public async Task AReadThatFindsMoreMissingRowsThanTheBudget_StopsItsCountAtTheBudget_AnswersThroughTheKeyedRead_AndStartsABuild()
     {
