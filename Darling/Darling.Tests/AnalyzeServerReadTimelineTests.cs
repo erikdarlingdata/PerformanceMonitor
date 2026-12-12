@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -64,7 +63,7 @@ public sealed class AnalyzeServerReadTimelineTests
     public async Task AtWidthTwo_AFamilyQueuedBehindTwoRunningOnes_ReportsStartedFalse_AndTheRunningOnesReportTrue()
     {
         using var deadline = new CancellationTokenSource();
-        var timeline = new ReadTimeline(Stopwatch.GetTimestamp());
+        var timeline = new ReadTimeline(AnalysisPassClock.Start().StartTimestamp);
         var context = new AnalysisContext { FamilyParallelism = 2, FamilyDeadline = deadline.Token, FamilyBudget = Budget, ReadTimeline = timeline };
 
         var pass = PgFactCollector.RunFamiliesAsync(
@@ -100,7 +99,7 @@ public sealed class AnalyzeServerReadTimelineTests
         var logger = new CapturingTestLogger();
         var service = new DarlingAnalysisService(postgres, logger: logger);
         using var deadline = new CancellationTokenSource();
-        var timeline = new ReadTimeline(Stopwatch.GetTimestamp());
+        var timeline = new ReadTimeline(AnalysisPassClock.Start().StartTimestamp);
         var context = new AnalysisContext
         {
             ServerName = "test", FamilyParallelism = 2, FamilyDeadline = deadline.Token, FamilyBudget = Budget, ReadTimeline = timeline
@@ -125,7 +124,7 @@ public sealed class AnalyzeServerReadTimelineTests
         var logger = new CapturingTestLogger();
         var service = new DarlingAnalysisService(postgres, logger: logger);
         using var deadline = new CancellationTokenSource();
-        var timeline = new ReadTimeline(Stopwatch.GetTimestamp());
+        var timeline = new ReadTimeline(AnalysisPassClock.Start().StartTimestamp);
         var context = new AnalysisContext
         {
             ServerName = "test", FamilyParallelism = 2, FamilyDeadline = deadline.Token, FamilyBudget = Budget, ReadTimeline = timeline
@@ -170,7 +169,7 @@ public sealed class AnalyzeServerReadTimelineTests
         await using var postgres = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=nobody;Database=nothing");
         var detector = new PgAnomalyDetector(postgres, new PgBaselineProvider(postgres));
         using var deadline = new CancellationTokenSource();
-        var timeline = new ReadTimeline(Stopwatch.GetTimestamp());
+        var timeline = new ReadTimeline(AnalysisPassClock.Start().StartTimestamp);
         var context = new AnalysisContext { DetectorDeadline = deadline.Token, DetectorBudget = Budget, ReadTimeline = timeline };
         var planted = new Planted();
 
