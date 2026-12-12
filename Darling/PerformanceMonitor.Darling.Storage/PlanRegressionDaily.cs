@@ -55,8 +55,9 @@ public static class PlanRegressionDaily
     /// the analysis reads use (<see cref="PlanRegressionSkewMarginDays"/>), widened to <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>,
     /// which is that margin plus the collector's catch-up, replica look-back and cadence slack. The wider term is the one that holds for a
     /// server whose Query Store interval is a full day, where one skew day alone is a few hours short (see
-    /// <see cref="QueryStoreRegressionBaseline.ChooseRecentAsOf"/>, which gives the argument). The get_query_store_regressions as_of read, the
-    /// PLAN_REGRESSION fact and its drill-down all take a built day from its totals by this one margin.
+    /// <see cref="QueryStoreRegressionBaseline.ChooseRecentAsOf"/>, which gives the argument). The PLAN_REGRESSION fact and its drill-down
+    /// take a built day from its totals by this margin. The get_query_store_regressions as_of read cuts by
+    /// <see cref="QueryStoreRegressionBaseline.WholeMarginFor"/>: the read's own measured edge margin, never more than this one.
     /// </summary>
     public static readonly TimeSpan AsOfWholeMargin =
         TimeSpan.FromDays(PlanRegressionSkewMarginDays) > QueryStoreIntervalWide.PurgeEdgeMargin

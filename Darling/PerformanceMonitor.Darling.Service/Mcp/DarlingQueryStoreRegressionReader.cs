@@ -372,6 +372,17 @@ internal static class DarlingQueryStoreRegressionReader
         DatabaseFilter databases, int limit, DateTime baselineStartUtc, DateTime? dataStartUtc, CancellationToken cancellationToken)
         => (await TryReadFromTableAsync(postgres, serverId, startUtc, endUtc, databases, limit, baselineStartUtc, dataStartUtc, cancellationToken))?.Rows;
 
+    /// <summary>
+    /// #11358: where the read's edge-margin lookup starts: the lowest start the plan can choose for any arm, the lower of the two arm starts and
+    /// <see cref="QueryStoreRegressionBaseline.ArmSpans.BaselineDay"/> (the Regular start moves down to it when the built first day serves the
+    /// baseline). The lookup's trust test is relative to its start, so a later one could trust a measured margin that the plan's own start would not.
+    /// </summary>
+    internal static DateTime EdgeMarginLookupStart(QueryStoreRegressionBaseline.ArmSpans spans)
+    {
+        var start = spans.RegularStart < spans.FailureStart ? spans.RegularStart : spans.FailureStart;
+        return spans.BaselineDay is DateTime baselineDay && baselineDay < start ? baselineDay : start;
+    }
+
     private static async Task<RegressionRead?> TryReadFromTableAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,
         DatabaseFilter databases, int limit, DateTime baselineStartUtc, DateTime? dataStartUtc, CancellationToken cancellationToken)
@@ -416,10 +427,12 @@ internal static class DarlingQueryStoreRegressionReader
                (three hours at 60-minute intervals), so the day before the baseline start and the day before the window are not
                read whole (#5882, the same lookup as get_query_store_top and the aborts read). A server with no trustworthy
                measurement keeps the 26 hours. The lookup is one extra round trip, 5 to 9 ms warm.
-               #11358: resolved before the plan, because an as-of read takes its whole days by the same margin it writes into asof_late (the
-               plan's start can move down by under a day, which the lookup's two-day lookback absorbs). */
+               #11358: resolved before the plan, because an as-of read takes its whole days by the same margin it writes into asof_late. The
+               lookup's trust test is relative to its start, and the plan can move the Regular start down to spans.BaselineDay (the midnight
+               before it), so the lookup starts at the lowest start the plan can choose. A later start would trust a measured margin on a
+               young store where the lookup after the plan fell back to the full margin. */
             var (edgeMargin, longestSpan) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(
-                connection, serverId, spans.RegularStart < spans.FailureStart ? spans.RegularStart : spans.FailureStart, endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                connection, serverId, EdgeMarginLookupStart(spans), endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
             var plan = await QueryStoreRegressionBaseline.ResolveAsync(
                 connection, transaction, serverId, spans.RegularStart, startUtc, McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, cancellationToken,
                 windowEnd: endUtc, spans: spans, anchored: wide.SplitAtEnd, asOfWholeMargin: edgeMargin);
