@@ -219,13 +219,13 @@ VALUES ($1, $2, $3, 'grouped-read', $4, 'dbo', $5, '0xH', $6, $7, $8, $9, 60)",
         /* Two rows with no name: they add to the sums and are not a procedure in the count. */
         await SeedProcedureAsync(c, 1, "dbA", null, t.AddMinutes(7), 3, 30, 40, 5, ct);
         await SeedProcedureAsync(c, 1, "dbA", null, t.AddMinutes(8), 3, 30, 40, 5, ct);
-        /* Left out: no executions, before the window, after it. */
+        /* No completed execution (#11356): counts, as a row with CPU does. Left out: before the window, after it. */
         await SeedProcedureAsync(c, 1, "dbA", "procC", t.AddMinutes(9), 0, 999, 999, 999, ct);
         await SeedProcedureAsync(c, 1, "dbA", "procD", WindowStart.AddMinutes(-5), 100, 1000, 1000, 1000, ct);
         await SeedProcedureAsync(c, 1, "dbA", "procE", WindowEnd.AddMinutes(5), 100, 1000, 1000, 1000, ct);
 
-        /* distinct_procs 2 (procA, procB), executions 40+1+5+6 = 52, cpu 400+1+50+60 = 511, elapsed 800+1+60+80 = 941, reads 4000+1+7+10 = 4018. */
-        Assert.Equal(new object?[] { 2L, 52L, 511L, 941L, 4018L }, await ReadAsync(c, PgFactCollector.ProcedureStatsSql, 1, ct));
+        /* distinct_procs 3 (procA, procB, procC), executions 40+1+5+6+0 = 52, cpu 400+1+50+60+999 = 1510, elapsed 800+1+60+80+999 = 1940, reads 4000+1+7+10+999 = 5017. */
+        Assert.Equal(new object?[] { 3L, 52L, 1510L, 1940L, 5017L }, await ReadAsync(c, PgFactCollector.ProcedureStatsSql, 1, ct));
         Assert.Equal(new object?[] { 0L, null, null, null, null }, await ReadAsync(c, PgFactCollector.ProcedureStatsSql, 2, ct));
     }
 

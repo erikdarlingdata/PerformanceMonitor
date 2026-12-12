@@ -754,9 +754,10 @@ SELECT
 FROM v_procedure_stats
 WHERE server_id = $1
 AND   collection_time >= $2
-AND   collection_time <= $3
-AND   delta_execution_count > 0";
+AND   collection_time <= $3";
 
+            /* #11356: the sums take every row, with or without a completed execution. Those rows hold none of the procedures' CPU on the field
+               store, and BAD_ACTOR counts them, so the total no longer leaves out CPU its own ranking shows. */
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
