@@ -544,7 +544,12 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind == Kind.Regre
     private string ApplyRegressions(DuckDBCommand cmd, string sql)
     {
         var window = _windows[0];
-        var branches = new List<string> { $"SELECT {Columns} FROM query_store_stats WHERE server_id = $1" };
+        /* #11245: the hot table holds every snapshot of an open interval (one per collection), so ranking its raw rows in the statement's
+           window costs several times a derived row's. The newest row of each interval key and type is taken here, by the aggregate that
+           builds the derived files, over the rows the statement's own filter keeps (baseline start to window end, both literal bounds the
+           scan prunes on), so the window ranks one hot row per key as it ranks the derived rows. */
+        var hotRows = $"SELECT * FROM query_store_stats WHERE server_id = $1 AND collection_time >= {Literal(window.Start)} AND collection_time <= {Literal(window.End)}";
+        var branches = new List<string> { $"SELECT {Columns} FROM ({QueryStoreIntervalNewestSql.AggregateSql("(" + hotRows + ")", allTypes: true)})" };
         if (!_hotOnly)
         {
             if (_derived.Count > 0)
