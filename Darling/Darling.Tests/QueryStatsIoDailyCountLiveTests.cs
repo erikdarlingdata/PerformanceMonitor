@@ -222,6 +222,33 @@ public sealed class QueryStatsIoDailyCountLiveTests
             Assert.Equal(new[] { kept }, (await ReadStoredAsync(connection, ct)).Select(r => r.Day).ToArray());
         });
 
+    /// <summary>
+    /// A policy set to refresh from the beginning (<c>start_offset</c> NULL) can rewrite any day: one pass deletes every stored count, stores none, and says why.
+    /// </summary>
+    [Fact]
+    public Task WhenThePolicyRefreshesFromTheBeginning_OnePassDeletesEveryStoredCount_AndStoresNone() =>
+        WithStoreAsync(async (scratch, connection, today, ct) =>
+        {
+            await SeedIoDailyAsync(connection, ServerA, today.AddDays(-20), "0xH1", "Sales", ct);
+            await SeedIoDailyAsync(connection, ServerA, today.AddDays(-40), "0xH1", "Sales", ct);
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await QueryStatsIoDailyCount.RunPassAsync(source, null, ct);
+            Assert.Equal(2, (await ReadStoredAsync(connection, ct)).Count);
+
+            await QueryStatsIoDailyCountBoundaryLiveTests.SetPolicyStartOffsetNullAsync(connection, ct);
+            var pass = await QueryStatsIoDailyCount.RunPassAsync(source, null, ct);
+
+            Assert.False(pass.Skipped, pass.Detail);
+            Assert.Equal(2L, pass.Removed);
+            Assert.Equal(0, pass.Counted);
+            Assert.Contains("start_offset", pass.Detail, StringComparison.Ordinal);
+            Assert.Empty(await ReadStoredAsync(connection, ct));
+
+            var again = await QueryStatsIoDailyCount.RunPassAsync(source, null, ct);
+            Assert.Equal(0L, again.Removed);
+            Assert.Empty(await ReadStoredAsync(connection, ct));
+        });
+
     /// <summary>With the io daily dropped, the retention step deletes every count row.</summary>
     [Fact]
     public Task WhenTheIoDailyIsDropped_TheRetentionStepEmptiesTheCountTable() =>
