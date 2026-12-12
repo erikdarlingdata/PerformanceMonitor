@@ -2137,7 +2137,9 @@ FROM (
             ELSE 6
         END AS bucket_index,
         COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
-        MAX({{'c': delta_execution_count, 'n': query_hash IS NULL, 'h': query_hash, 't': query_text}}) AS pick
+        ARG_MAX(
+            {{'h': query_hash, 't': query_text}},
+            {{'c': delta_execution_count, 'n': query_hash IS NULL, 'h': query_hash}}) AS pick
     FROM per_query
     GROUP BY time_bin, bucket_index
 ) AS cells
