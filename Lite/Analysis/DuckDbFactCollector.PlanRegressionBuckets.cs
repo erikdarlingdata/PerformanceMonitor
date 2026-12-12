@@ -74,11 +74,11 @@ public partial class DuckDbFactCollector
     /// padding), stored inline in its list's array, and a list that grew by doubling holds more slots than rows; a kept scan of
     /// 1.3 million rows measures about 200 bytes a row of managed memory (the strings are pooled and shared). A server's scan of 16 days
     /// keeps one row a query plan and day for each day built as a day, and one row a query plan and hour for each day kept per hour (the
-    /// start days and the lookahead day), about 1.29 million rows for a busy server. The cap of 1,310,720 rows (1.25 Mi) holds one busy
-    /// server's scan at about 250 MiB, and a second busy server evicts days by least recent use across the store's servers. A day whose
-    /// rows alone pass the cap is not kept.
+    /// start days and the lookahead day), about 1.29 million rows for a busy server. The cap of 2,621,440 rows (2.5 Mi) holds two busy
+    /// servers' scans of 16 days at about 480 to 510 MB at that row width, so each keeps its scan, and a third busy server evicts days
+    /// by least recent use across the store's servers. A day whose rows alone pass the cap is not kept.
     /// </summary>
-    internal const int BucketMaxRows = 1_310_720;
+    internal const int BucketMaxRows = 2_621_440;
 
     /// <summary>A server none of whose buckets a compare or a build has used for this long drops them all.</summary>
     internal static readonly TimeSpan BucketIdleAfter = TimeSpan.FromHours(24);
