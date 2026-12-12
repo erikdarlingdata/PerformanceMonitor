@@ -1704,6 +1704,67 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         AssertAnswerIsNotVacuous(await KeyedAsync(c));
     }
 
+    [Fact]
+    public async Task TheFiguresOfTheProcessMemoryLine_EqualTheKeptRowsAndTheCap_AfterABuildAnEvictionAndAClear_AndTheReadNeverWaitsOnALock()
+    {
+        const int other = ServerId + 1;
+        Assert.Equal((0L, DuckDbFactCollector.BucketMaxRows), DuckDbFactCollector.BucketCacheFigures(_duckDb));
+        SeedBoth(other);
+        var a = await CompareOfAsync(TimeSpan.Zero);
+        _active = other;
+        var b = await CompareOfAsync(TimeSpan.Zero);
+        _active = ServerId;
+        await BuildAsync(a);
+        var rowsOfOne = DuckDbFactCollector.KeptRowsForTests(_duckDb);
+        Assert.True(rowsOfOne > 20, "a server's buckets hold rows");
+        Assert.Equal((rowsOfOne, DuckDbFactCollector.BucketMaxRows), DuckDbFactCollector.BucketCacheFigures(_duckDb));
+
+        var cap = (int)(rowsOfOne * 3 / 2);
+        DuckDbFactCollector.SetBucketMaxRowsForTests(_duckDb, cap);
+        await BuildAsync(b);
+        var keptAfterEviction = DuckDbFactCollector.KeptRowsForTests(_duckDb);
+        Assert.True(keptAfterEviction <= cap && keptAfterEviction < rowsOfOne * 2, "the second server's build evicted days of the first");
+        Assert.Equal((keptAfterEviction, cap), DuckDbFactCollector.BucketCacheFigures(_duckDb));
+
+        var server = DuckDbFactCollector.BucketCache.Server(_duckDb, ServerId, "");
+        var state = DuckDbFactCollector.BucketCache.State(_duckDb);
+        Assert.Null(await FiguresWhileAnotherThreadHoldsAsync(server, "the read does not wait on a server's lock"));
+        Assert.Null(await FiguresWhileAnotherThreadHoldsAsync(state, "the read does not wait on the store's lock"));
+        Assert.Equal((keptAfterEviction, cap), await Task.Run(() => DuckDbFactCollector.BucketCacheFigures(_duckDb)));
+
+        DuckDbFactCollector.ClearBucketsForTests(_duckDb);
+        Assert.Equal((0L, cap), DuckDbFactCollector.BucketCacheFigures(_duckDb));
+    }
+
+    /// <summary>The figures of the process memory line, read on a thread of the pool while a thread of its own holds <paramref name="gate"/>: a read that waited on the lock would not finish before the guard.</summary>
+    private async Task<(long Rows, int MaxRows)?> FiguresWhileAnotherThreadHoldsAsync(object gate, string hangMessage)
+    {
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var holder = new Thread(() =>
+        {
+            lock (gate)
+            {
+                held.Set();
+                release.Wait();
+            }
+        }) { IsBackground = true };
+        holder.Start();
+        held.Wait();
+        try
+        {
+            var read = Task.Run(() => DuckDbFactCollector.BucketCacheFigures(_duckDb));
+            var finished = await Task.WhenAny(read, Task.Delay(HangGuard));
+            Assert.True(ReferenceEquals(finished, read), hangMessage);
+            return await read;
+        }
+        finally
+        {
+            release.Set();
+            holder.Join(HangGuard);
+        }
+    }
+
     private DateTime _now = new(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
 
     [Fact]

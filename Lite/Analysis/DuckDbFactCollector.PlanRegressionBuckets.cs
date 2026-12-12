@@ -76,9 +76,16 @@ public partial class DuckDbFactCollector
     /// keeps one row a query plan and day for each day built as a day, and one row a query plan and hour for each day kept per hour (the
     /// start days and the lookahead day), about 1.29 million rows for a busy server. The cap of 2,621,440 rows (2.5 Mi) holds two busy
     /// servers' scans of 16 days at about 480 to 510 MB at that row width, so each keeps its scan, and a third busy server evicts days
-    /// by least recent use across the store's servers. A day whose rows alone pass the cap is not kept.
+    /// by least recent use across the store's servers. A day whose rows alone pass the cap is not kept. Lite's process memory line prices
+    /// the kept rows at <see cref="BucketBytesPerKeptRowEstimate"/> a row.
     /// </summary>
     internal const int BucketMaxRows = 2_621_440;
+
+    /// <summary>
+    /// The managed bytes one kept partial row costs, as measured at field scale (about 194 to 200, the strings pooled and shared). It prices
+    /// the bucket cache in Lite's process memory line and decides nothing else.
+    /// </summary>
+    internal const int BucketBytesPerKeptRowEstimate = 200;
 
     /// <summary>A server none of whose buckets a compare or a build has used for this long drops them all.</summary>
     internal static readonly TimeSpan BucketIdleAfter = TimeSpan.FromHours(24);
@@ -112,6 +119,12 @@ public partial class DuckDbFactCollector
 
     /// <summary>The partial rows the store keeps now, over all its servers.</summary>
     internal static long KeptRowsForTests(DuckDbInitializer store) => BucketCache.KeptRows(BucketCache.State(store));
+
+    /// <summary>
+    /// The partial rows the store keeps now and its cap, for Lite's process memory line; null when a build or a read holds the store's
+    /// lock or a server's, so the line leaves the figures off and the collection loop never waits on a build.
+    /// </summary>
+    internal static (long Rows, int MaxRows)? BucketCacheFigures(DuckDbInitializer store) => BucketCache.KeptRowsWithoutWaiting(store);
 
     /// <summary>Completes when the builds of the store's buckets that a pass or an answered compare started have ended: a test's wait on the builds' own end.</summary>
     internal static Task BucketBuildsEndedForTests(DuckDbInitializer store) => BucketCache.BuildsEnded(store);
@@ -400,6 +413,40 @@ public partial class DuckDbFactCollector
             }
 
             return rows;
+        }
+
+        /// <summary>
+        /// The partial rows the store keeps now, over all its servers, and its cap, read with a zero-timeout try on the state's lock and on
+        /// each server's. Null when any is held by another thread: a build or a read takes them in short in-memory spans, and the caller
+        /// leaves its figures off instead of waiting. A store that has built nothing keeps 0 rows under the default cap.
+        /// </summary>
+        internal static (long Rows, int MaxRows)? KeptRowsWithoutWaiting(DuckDbInitializer store)
+        {
+            if (!s_byStore.TryGetValue(store, out var state)) return (0, BucketMaxRows);
+            if (!Monitor.TryEnter(state)) return null;
+            try
+            {
+                long rows = 0;
+                foreach (var server in state.Servers.Values)
+                {
+                    if (!Monitor.TryEnter(server)) return null;
+                    try
+                    {
+                        foreach (var entry in server.Buckets.Values) rows += entry.Rows.Count;
+                        foreach (var entry in server.HourBuckets.Values) rows += entry.Rows.Count;
+                    }
+                    finally
+                    {
+                        Monitor.Exit(server);
+                    }
+                }
+
+                return (rows, state.MaxRows);
+            }
+            finally
+            {
+                Monitor.Exit(state);
+            }
         }
 
         /// <summary>
