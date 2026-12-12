@@ -157,6 +157,71 @@ public sealed class DrillDownBesideEachOtherTests : IClassFixture<SharedDuckDbFi
     }
 
     /// <summary>
+    /// Two findings of one pass that both need the server metadata, held beside each other: the first one's read is held in its statement
+    /// until the second has asked, so a pass that checks the cache with two plain fields starts the read twice.
+    /// </summary>
+    [Fact]
+    public async Task TwoFindingsBesideEachOther_ReadTheServerMetadataOnce()
+    {
+        var asked = 0;
+        var reads = 0;
+        var bothAsked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondRead = new ManualResetEventSlim();
+        DrillDownCollector? collector = null;
+        collector = new DrillDownCollector(_duckDb)
+        {
+            StatementObserver = (key, _) =>
+            {
+                if (key != "server_metadata") return;
+                if (Interlocked.Increment(ref reads) == 2)
+                {
+                    secondRead.Set();
+                    return;
+                }
+
+                /* Hold the first read until the second finding has asked, then give a second read a bounded moment to start. A pass that
+                   reads once never starts it, so that bound is the cost of a passing run and decides nothing: the test fails on the count. */
+                bothAsked.Task.Wait(Stuck);
+                secondRead.Wait(TimeSpan.FromMilliseconds(500));
+            },
+            FindingEnrichmentForTests = async (_, context) =>
+            {
+                if (Interlocked.Increment(ref asked) == 2) bothAsked.TrySetResult();
+                await collector!.ServerMetadataOncePerPassAsync(context);
+            }
+        };
+
+        await collector.EnrichFindingsAsync([Finding("A"), Finding("B")], Window(2));
+
+        Assert.Equal(2, asked);
+        Assert.Equal(1, Volatile.Read(ref reads));
+    }
+
+    [Fact]
+    public async Task AFailedMetadataRead_IsTriedAgainByTheNextFinding_AndASuccessfulOneIsKept()
+    {
+        var reads = 0;
+        var collector = new DrillDownCollector(_duckDb)
+        {
+            StatementObserver = (key, _) =>
+            {
+                if (key == "server_metadata" && Interlocked.Increment(ref reads) == 1)
+                    throw new InvalidOperationException("the first read fails");
+            }
+        };
+        var context = Window(1);
+
+        await collector.ServerMetadataOncePerPassAsync(context);
+        Assert.Equal(1, reads);
+
+        await collector.ServerMetadataOncePerPassAsync(context);
+        Assert.Equal(2, reads);
+
+        await collector.ServerMetadataOncePerPassAsync(context);
+        Assert.Equal(2, reads);
+    }
+
+    /// <summary>
     /// The real enrichers over the seeded store: the pass at the on-demand width returns each finding's drill-down as the serial pass does
     /// (same keys in the same order, same rows), and the findings stay in the list's order.
     /// </summary>
