@@ -2348,8 +2348,33 @@ public sealed partial class DarlingWorker
     /// in the order the worker builds its own. Without the path a login that does not own the database, on a database
     /// with no default path, fails every unqualified read with 42P01.
     /// </summary>
-    internal static NpgsqlDataSource CreateHostStoreDataSource(string storeConnectionString, string applicationName) =>
-        PostgresTlsChainPolicy.CreateDataSource(
-            DarlingStoreConnection.PinSessionTimeZoneUtc(
-                DarlingStoreConnection.WithApplicationName(DarlingStoreConnection.EnsureStoreSearchPath(storeConnectionString), applicationName)));
+    internal static NpgsqlDataSource CreateHostStoreDataSource(string storeConnectionString, string applicationName, int minPoolSize = 0)
+    {
+        var connectionString = DarlingStoreConnection.PinSessionTimeZoneUtc(
+            DarlingStoreConnection.WithApplicationName(DarlingStoreConnection.EnsureStoreSearchPath(storeConnectionString), applicationName));
+        return PostgresTlsChainPolicy.CreateDataSource(minPoolSize > 0 ? WithPoolFloor(connectionString, minPoolSize) : connectionString);
+    }
+
+    /// <summary>
+    /// #11356: the connections the MCP host's pool keeps open. Npgsql closes a pooled connection that has idled 300 s down to the
+    /// pool's Minimum Pool Size, which defaults to 0, so a call that follows a quiet spell opened fresh connections for the
+    /// scope reads and the gates before the first family (about 0.3 s more than a warm call, measured on a busy store). 8 is the
+    /// 6 family slots, the anomaly read's detector slot and the opening reads. It sits under the pool's maximum of 24 and the
+    /// store's max_connections of 200 (the managed v4 block). Only the MCP host asks for it.
+    /// </summary>
+    internal const int McpPoolFloor = 8;
+
+    /// <summary>
+    /// #11356: <paramref name="connectionString"/> with a Minimum Pool Size of <paramref name="floor"/>, cut to the string's Maximum Pool
+    /// Size so Npgsql does not refuse it. A Minimum Pool Size the operator's string already sets (above 0) stays.
+    /// </summary>
+    internal static string WithPoolFloor(string connectionString, int floor)
+    {
+        var builder = new NpgsqlConnectionStringBuilder(connectionString);
+        if (builder.MinPoolSize > 0)
+            return connectionString;
+
+        builder.MinPoolSize = Math.Min(floor, builder.MaxPoolSize);
+        return builder.ConnectionString;
+    }
 }

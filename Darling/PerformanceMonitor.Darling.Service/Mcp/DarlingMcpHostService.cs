@@ -917,7 +917,7 @@ public sealed class DarlingMcpHostService : BackgroundService
                    and a pooler set to ignore it would drop the marker without a word. */
                 /* #6630: a store the operator brings gets the worker's collect/config search path the same way (set-if-absent), because the
                    bare names the reads use (servers, config_service, ...) only resolve through it, and the database default is best effort. */
-                postgres = DarlingWorker.CreateHostStoreDataSource(storeConnectionString, DarlingManagedPostgres.McpApplicationName);
+                postgres = DarlingWorker.CreateHostStoreDataSource(storeConnectionString, DarlingManagedPostgres.McpApplicationName, DarlingWorker.McpPoolFloor);
                 _appDataSource = postgres;
 
                 /* #6263: investigations served, but no route opens a request. A hint, never a refusal: the operator may add the
