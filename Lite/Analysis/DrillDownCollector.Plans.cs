@@ -180,60 +180,28 @@ LIMIT 1";
             : new PlanHandleRow(reader.GetString(0), null, null);
     }
 
-    /// <summary>What a pass has read for its findings so far, so findings that need the same figure read it once (#11246).</summary>
     private sealed class PassReads
     {
-        /// <summary>The pass's one metadata read, started by the first finding that needs it. Guarded by a lock on this object.</summary>
-        internal TaskCompletionSource<(PerformanceMonitor.PlanAnalysis.ServerMetadata? Metadata, bool Succeeded)>? MetadataRead;
+        internal bool MetadataRead;
+        internal PerformanceMonitor.PlanAnalysis.ServerMetadata? Metadata;
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<AnalysisContext, PassReads> s_passReads = new();
 
-    /// <summary>
-    /// The server metadata of <see cref="ReadServerMetadataForPlanAnalysisAsync"/> for this pass, read once. It depends on the server and the
-    /// window end alone, which a pass fixes, yet every bad actor's plan analysis and the plan advisory read it again, each over every archived
-    /// file of the properties and configuration tables (#11246). Findings run beside each other, so the first one to ask starts the read and
-    /// every other finding of the pass awaits that same read instead of starting its own. A read that failed is dropped from the cache before
-    /// it completes, so the next finding to ask tries again as before.
-    /// </summary>
     internal async Task<PerformanceMonitor.PlanAnalysis.ServerMetadata?> ServerMetadataOncePerPassAsync(AnalysisContext context)
     {
         var reads = s_passReads.GetOrCreateValue(context);
-        TaskCompletionSource<(PerformanceMonitor.PlanAnalysis.ServerMetadata? Metadata, bool Succeeded)> read;
-        bool owner;
-        lock (reads)
+        if (reads.MetadataRead)
+            return reads.Metadata;
+
+        var (metadata, succeeded) = await ReadServerMetadataCoreAsync(context.ServerId, context.TimeRangeEnd, context.CancellationToken);
+        if (succeeded)
         {
-            owner = reads.MetadataRead is null;
-            if (owner)
-                reads.MetadataRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            read = reads.MetadataRead!;
+            reads.Metadata = metadata;
+            reads.MetadataRead = true;
         }
 
-        if (owner)
-        {
-            try
-            {
-                var result = await ReadServerMetadataCoreAsync(context.ServerId, context.TimeRangeEnd, context.CancellationToken);
-                if (!result.Succeeded)
-                {
-                    lock (reads)
-                    {
-                        if (ReferenceEquals(reads.MetadataRead, read))
-                            reads.MetadataRead = null;
-                    }
-                }
-
-                read.SetResult(result);
-            }
-            catch (Exception ex)
-            {
-                /* Only the pass's own abandonment gets here: the same token ends every finding's read the same way. */
-                read.SetException(ex);
-                throw;
-            }
-        }
-
-        return (await read.Task).Metadata;
+        return metadata;
     }
 
     /// <summary>
