@@ -8,8 +8,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Analysis;
@@ -541,6 +543,8 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         await BuildAsync(c);
         Execute(Interval("Db1", 1, 11, "0xCHEAP11", At(3, 5, 14), 80_000));
         PinBuildPrice(DuckDbFactCollector.PlanRegressionOneHoldCeiling.TotalMicroseconds);
+        /* No floor under the measured budget of one row, so the compare decides on the budget alone. */
+        _collector.BucketCompareBudgetFloorRowsForTests = 0;
         return (c, DayOf(At(3, 5, 0)));
     }
 
@@ -1023,6 +1027,8 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         const double microsPerRow = 288_000;
         var budget = (long)((DuckDbFactCollector.PlanRegressionComparePairHoldTarget.TotalMicroseconds - 1.0) / microsPerRow);
         _collector.BucketBuildMicrosPerRowForTests = microsPerRow;
+        /* No floor under the measured budget, so the compare decides on the budget alone. */
+        _collector.BucketCompareBudgetFloorRowsForTests = 0;
         var counts = new List<(long Read, long Limit)>();
         _collector.BucketCappedCountForTests = (read, limit) => counts.Add((read, limit));
         _holds = 0;
@@ -1048,6 +1054,130 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         _collector.BucketBuildMicrosPerRowForTests = null;
         var viaBuckets = await ThroughBucketsAsync(c);
         Assert.Equal(keyed, viaBuckets);
+    }
+
+    /// <summary>The buckets of the two windows kept, then Mar 5 gone stale (it holds eight raw rows: six at 10:00 and two at <paramref name="staleHour"/>), at a build price of <paramref name="microsPerRow"/> microseconds a raw row.</summary>
+    private async Task<Compare> AStaleDayAtABuildPriceAsync(double microsPerRow, int staleHour = 14)
+    {
+        SeedAll();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        await BuildAsync(c);
+        Execute(Interval("Db1", 1, 11, "0xCHEAP11", At(3, 5, staleHour), 80_000));
+        _collector.BucketBuildMicrosPerRowForTests = microsPerRow;
+        return c;
+    }
+
+    [Fact]
+    public async Task ACompareWhoseMissingRowsPassTheMeasuredBudgetButNotTheFloor_BuildsThemInSeveralHoldsOfItsOwn_AndReadsTheKeyedReadsRows()
+    {
+        /* A measured budget of one raw row (a slow hold) against eight missing raw rows: the compare decides on the pre-fit hold budget,
+           and the holds it builds are still packed to the measured budget. The two stale rows are at 11:00, beside the six at 10:00, so
+           the day's hours pack into four holds at that budget (the zero hours before 10:00, 10:00, 11:00, the zero hours after), the
+           most a compare builds. */
+        const double microsPerRow = 1_000_000;
+        var c = await AStaleDayAtABuildPriceAsync(microsPerRow, staleHour: 11);
+        var budget = BudgetAt(microsPerRow);
+        Assert.InRange(budget, 1, 2);
+        var keyed = await KeyedAsync(c);
+        var counts = new List<(long Read, long Limit)>();
+        var planned = new List<(int Width, long[] Buckets, long Rows, long Budget)>();
+        _collector.BucketCappedCountForTests = (read, limit) => counts.Add((read, limit));
+        _collector.BucketBuildHoldPlannedForTests = (width, buckets, rawRows, holdBudget) => planned.Add((width, [.. buckets], rawRows, holdBudget));
+
+        var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
+
+        /* The count of the missing buckets stops at the floor's limit (the final read's edge count, made after it, has a cap of its own). */
+        var count = Assert.Single(counts, x => x.Limit == DuckDbFactCollector.BucketPreFitHoldBudgetRows + 1);
+        Assert.True(count.Read > budget && count.Read < count.Limit, $"the missing buckets hold {count.Read} raw rows, past the measured budget of {budget} and under the floor");
+        Assert.False(time.BuildTooLarge, $"the compare builds what is missing under the floor, not through the keyed read: {time.BucketLeftReason}");
+        Assert.InRange(planned.Count, 2, DuckDbFactCollector.BucketCompareMaxHolds);
+        Assert.All(planned, p => Assert.Equal(budget, p.Budget));
+        Assert.All(planned, p => Assert.True(p.Buckets.Length == 1 || p.Rows <= p.Budget, $"a hold of {p.Buckets.Length} buckets reads {p.Rows} raw rows, past its budget of {p.Budget}"));
+        Assert.Equal(keyed, InOrder(rows));
+    }
+
+    [Fact]
+    public async Task ACompareWhoseMissingBucketsPackIntoMoreHoldsThanTheCap_AnswersThroughTheKeyedRead_BuildsNoHoldUnderTheGate_AndTheBuildItStartsGivesTheKeyedReadsRows()
+    {
+        /* A measured budget of one raw row against rows in five hours of a stale day: the rows pass the pre-fit floor's rows, but the
+           day's hours pack into more build holds than a compare builds under its gate. */
+        const double microsPerRow = 1_000_000;
+        var c = await AStaleDayAtABuildPriceAsync(microsPerRow);
+        foreach (var hour in new[] { 1, 5, 17 }) _statements.AddRange(Interval("Db1", 1, 11, "0xCHEAP11", At(3, 5, hour), 25_000));
+        Flush();
+        Assert.Equal(1, BudgetAt(microsPerRow));
+        var keyed = await KeyedAsync(c);
+        var planned = new List<(int Width, long[] Buckets, long Rows, long Budget)>();
+        _collector.BucketBuildHoldPlannedForTests = (width, buckets, rawRows, holdBudget) => planned.Add((width, [.. buckets], rawRows, holdBudget));
+        _holds = 0;
+
+        var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
+
+        Assert.True(time.BuildTooLarge, "the compare answers through the keyed read");
+        Assert.Empty(rows);
+        Assert.StartsWith("hold count: the missing buckets pack into ", time.BucketLeftReason, StringComparison.Ordinal);
+        var packed = int.Parse(Regex.Match(time.BucketLeftReason ?? string.Empty, @"pack into (\d+) build holds").Groups[1].Value, CultureInfo.InvariantCulture);
+        Assert.True(packed > DuckDbFactCollector.BucketCompareMaxHolds, $"the missing buckets pack into {packed} holds");
+        Assert.EndsWith($"build holds at one build hold's budget of 1 raw rows, past a compare's {DuckDbFactCollector.BucketCompareMaxHolds}", time.BucketLeftReason, StringComparison.Ordinal);
+        Assert.Equal(1, _holds);
+        Assert.Empty(planned);
+        _collector.BucketBuildHoldPlannedForTests = null;
+
+        /* The compare itself: the keyed read answers it, and the build it starts (a build is not capped) keeps the buckets. */
+        DuckDbFactCollector.SetBucketBuildsStartForTests(_duckDb, true);
+        Assert.Equal(0, _collector.KeyPassReadsForTests);
+        var answered = await _collector.ReadPlanRegressionCostForBothAsync(c.First, c.Second);
+
+        Assert.True(answered);
+        Assert.True(_collector.KeyPassReadsForTests > 0, "the keyed read answered the compare");
+        await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
+        Assert.True(Days().ContainsKey(DayOf(At(3, 5, 0))), "the build the compare started kept the stale day, as one day bucket");
+        _collector.BucketBuildMicrosPerRowForTests = null;
+        Assert.Equal(keyed, await ThroughBucketsAsync(c));
+    }
+
+    [Theory]
+    [InlineData(6)]
+    [InlineData(2)]
+    public async Task ACompareWhoseMissingRowsPassTheFloor_AnswersThroughTheKeyedRead_AndSaysItsCountStoppedAtItsLimit(long floorRows)
+    {
+        /* A floor of six raw rows against eight missing, and a measured budget of four: the count stops at the larger of the two, a
+           floor and not the true count. With a floor of two, under the measured budget, the compare decides on the budget and the
+           reason still prints the floor itself. */
+        const double microsPerRow = 288_000;
+        var c = await AStaleDayAtABuildPriceAsync(microsPerRow);
+        var budget = BudgetAt(microsPerRow);
+        var decideRows = Math.Max(budget, floorRows);
+        Assert.NotEqual(budget, floorRows);
+        Assert.True(decideRows < 8, "the missing rows pass the larger of the budget and the floor");
+        _collector.BucketCompareBudgetFloorRowsForTests = floorRows;
+        var keyed = await KeyedAsync(c);
+        var counts = new List<(long Read, long Limit)>();
+        _collector.BucketCappedCountForTests = (read, limit) => counts.Add((read, limit));
+
+        var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
+        _collector.BucketCappedCountForTests = null;
+
+        Assert.True(time.BuildTooLarge);
+        Assert.Empty(rows);
+        var count = Assert.Single(counts);
+        Assert.Equal(decideRows + 1, count.Limit);
+        Assert.Equal(count.Limit, count.Read);
+        Assert.StartsWith(
+            $"hold budget: the missing buckets hold more than {decideRows} raw rows (the count stops at its limit), past one build hold's budget of {budget} (floor {floorRows})",
+            time.BucketLeftReason, StringComparison.Ordinal);
+
+        /* The compare itself: the keyed read answers it, and the buckets it builds afterwards give the keyed read's rows. */
+        DuckDbFactCollector.SetBucketBuildsStartForTests(_duckDb, true);
+        Assert.Equal(0, _collector.KeyPassReadsForTests);
+        var answered = await _collector.ReadPlanRegressionCostForBothAsync(c.First, c.Second);
+
+        Assert.True(answered);
+        Assert.True(_collector.KeyPassReadsForTests > 0, "the keyed read answered the compare");
+        await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
+        _collector.BucketBuildMicrosPerRowForTests = null;
+        _collector.BucketCompareBudgetFloorRowsForTests = null;
+        Assert.Equal(keyed, await ThroughBucketsAsync(c));
     }
 
     [Fact]
@@ -1621,6 +1751,67 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         Assert.Contains("oversizeInScan", timeAgain.BucketLeftReason);
         Assert.Empty(again);
         AssertAnswerIsNotVacuous(await KeyedAsync(c));
+    }
+
+    [Fact]
+    public async Task TheFiguresOfTheProcessMemoryLine_EqualTheKeptRowsAndTheCap_AfterABuildAnEvictionAndAClear_AndTheReadNeverWaitsOnALock()
+    {
+        const int other = ServerId + 1;
+        Assert.Equal((0L, DuckDbFactCollector.BucketMaxRows), DuckDbFactCollector.BucketCacheFigures(_duckDb));
+        SeedBoth(other);
+        var a = await CompareOfAsync(TimeSpan.Zero);
+        _active = other;
+        var b = await CompareOfAsync(TimeSpan.Zero);
+        _active = ServerId;
+        await BuildAsync(a);
+        var rowsOfOne = DuckDbFactCollector.KeptRowsForTests(_duckDb);
+        Assert.True(rowsOfOne > 20, "a server's buckets hold rows");
+        Assert.Equal((rowsOfOne, DuckDbFactCollector.BucketMaxRows), DuckDbFactCollector.BucketCacheFigures(_duckDb));
+
+        var cap = (int)(rowsOfOne * 3 / 2);
+        DuckDbFactCollector.SetBucketMaxRowsForTests(_duckDb, cap);
+        await BuildAsync(b);
+        var keptAfterEviction = DuckDbFactCollector.KeptRowsForTests(_duckDb);
+        Assert.True(keptAfterEviction <= cap && keptAfterEviction < rowsOfOne * 2, "the second server's build evicted days of the first");
+        Assert.Equal((keptAfterEviction, cap), DuckDbFactCollector.BucketCacheFigures(_duckDb));
+
+        var server = DuckDbFactCollector.BucketCache.Server(_duckDb, ServerId, "");
+        var state = DuckDbFactCollector.BucketCache.State(_duckDb);
+        Assert.Null(await FiguresWhileAnotherThreadHoldsAsync(server, "the read does not wait on a server's lock"));
+        Assert.Null(await FiguresWhileAnotherThreadHoldsAsync(state, "the read does not wait on the store's lock"));
+        Assert.Equal((keptAfterEviction, cap), await Task.Run(() => DuckDbFactCollector.BucketCacheFigures(_duckDb)));
+
+        DuckDbFactCollector.ClearBucketsForTests(_duckDb);
+        Assert.Equal((0L, cap), DuckDbFactCollector.BucketCacheFigures(_duckDb));
+    }
+
+    /// <summary>The figures of the process memory line, read on a thread of the pool while a thread of its own holds <paramref name="gate"/>: a read that waited on the lock would not finish before the guard.</summary>
+    private async Task<(long Rows, int MaxRows)?> FiguresWhileAnotherThreadHoldsAsync(object gate, string hangMessage)
+    {
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var holder = new Thread(() =>
+        {
+            lock (gate)
+            {
+                held.Set();
+                release.Wait();
+            }
+        }) { IsBackground = true };
+        holder.Start();
+        held.Wait();
+        try
+        {
+            var read = Task.Run(() => DuckDbFactCollector.BucketCacheFigures(_duckDb));
+            var finished = await Task.WhenAny(read, Task.Delay(HangGuard));
+            Assert.True(ReferenceEquals(finished, read), hangMessage);
+            return await read;
+        }
+        finally
+        {
+            release.Set();
+            holder.Join(HangGuard);
+        }
     }
 
     private DateTime _now = new(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);

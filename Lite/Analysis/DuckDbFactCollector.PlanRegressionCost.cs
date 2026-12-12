@@ -2301,15 +2301,15 @@ HAVING bool_or(two_plans)";
             Interlocked.Increment(ref _planRegressionCostStatementRuns);
             ComparePairReadInFlightForTests?.Invoke();
             /* A server with buckets kept answers from them (PlanRegressionBuckets). A compare that finds none, or finds more missing than
-               one build hold reads, answers through the keyed read below and starts the build of its buckets once it has answered, so the
-               next compare finds them (#9994). */
+               it builds under its gate (the larger of one build hold's rows and the pre-fit hold budget), answers through the keyed read
+               below and starts the build of its buckets once it has answered, so the next compare finds them (#9994). */
             var answeredFromBuckets = false;
             List<WindowedPlanRegression> rows = [];
             PlanRegressionStatementTime time = default;
             if (PlanRegressionBucketsKept(first))
             {
                 (rows, time) = await ReadPlanRegressionPairByBucketsAsync(first, plan, both, firstScan, secondScan);
-                /* More missing than one build hold reads: the read returned no rows, and this compare answers through the keyed read. */
+                /* More missing than a compare builds under its gate: the read returned no rows, and this compare answers through the keyed read. */
                 answeredFromBuckets = !time.BuildTooLarge;
             }
             else

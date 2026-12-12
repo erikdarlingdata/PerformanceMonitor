@@ -451,7 +451,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         /// <summary>#9888: true when the rows came from the kept result of an earlier read, so no statement ran.</summary>
         public bool FromKeep;
 
-        /// <summary>#9994: true when a read through the kept buckets found more to build than one build hold reads and returned no rows: the compare answers through the keyed read.</summary>
+        /// <summary>#9994: true when a read through the kept buckets found more to build than a compare builds under its gate (the larger of one build hold's rows and the pre-fit hold budget) and returned no rows: the compare answers through the keyed read.</summary>
         public bool BuildTooLarge;
 
         /// <summary>#9994: why a read through the kept buckets returned no rows (a day past the row cap, the hold budget, an abandoned read, an edge cap), set with <see cref="BuildTooLarge"/> and logged.</summary>

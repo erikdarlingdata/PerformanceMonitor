@@ -1613,14 +1613,35 @@ public class CollectionBackgroundService : BackgroundService
             var wsMiB = process.WorkingSet64 / 1024 / 1024;
             var privMiB = process.PrivateMemorySize64 / 1024 / 1024;
             var gcMiB = GC.GetTotalMemory(forceFullCollection: false) / 1024 / 1024;
-            _logger?.LogInformation(
-                "Process memory: WS={WorkingSetMiB} MiB, Private={PrivateMiB} MiB, GC heap={GcMiB} MiB",
-                wsMiB, privMiB, gcMiB);
+            WriteProcessMemoryLine(_logger, wsMiB, privMiB, gcMiB, _duckDb == null ? null : DuckDbFactCollector.BucketCacheFigures(_duckDb));
         }
         catch (Exception ex)
         {
             _logger?.LogDebug(ex, "Failed to read process memory stats");
         }
+    }
+
+    /// <summary>The process memory line's text without the plan regression bucket cache.</summary>
+    internal const string ProcessMemoryTemplate = "Process memory: WS={WorkingSetMiB} MiB, Private={PrivateMiB} MiB, GC heap={GcMiB} MiB";
+
+    /// <summary>The bucket cache's part of the line, appended when the store's figures were read.</summary>
+    internal const string BucketCacheMemoryTemplate = ", plan regression bucket cache {BucketKeptRows} of {BucketMaxRows} rows (about {BucketMiB} MiB)";
+
+    /// <summary>
+    /// Writes the once-a-minute process memory line (#9994). The bucket cache is managed memory no Lite memory guard counts, so the line
+    /// names its kept partial rows, its cap and the rows priced at <see cref="DuckDbFactCollector.BucketBytesPerKeptRowEstimate"/>. A null
+    /// <paramref name="bucketFigures"/> (no store, or the cache's locks were busy) leaves the bucket part off.
+    /// </summary>
+    internal static void WriteProcessMemoryLine(ILogger? logger, long wsMiB, long privMiB, long gcMiB, (long Rows, int MaxRows)? bucketFigures)
+    {
+        if (bucketFigures is not { } figures)
+        {
+            logger?.LogInformation(ProcessMemoryTemplate, wsMiB, privMiB, gcMiB);
+            return;
+        }
+
+        var bucketMiB = figures.Rows * DuckDbFactCollector.BucketBytesPerKeptRowEstimate / 1024 / 1024;
+        logger?.LogInformation(ProcessMemoryTemplate + BucketCacheMemoryTemplate, wsMiB, privMiB, gcMiB, figures.Rows, figures.MaxRows, bucketMiB);
     }
 
 }
