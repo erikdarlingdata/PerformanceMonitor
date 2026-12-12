@@ -75,6 +75,8 @@ public static class RawDataClips
             if (!context.RawFirstRows.TryGetValue(family, out var first)) continue;
             var late = first - context.TimeRangeStart;
             if (late <= Tolerance) continue;
+            /* A server whose collection began inside the window has its raw first row and the wait series' first sample together. The
+               coverage caveat already reports the short window, so naming retention as the cause would be false (#11406). */
             var covered = Math.Max(0, (context.TimeRangeEnd - first).TotalHours);
             if (new RawDataClip(table, [family], first, covered, windowHours).Fraction >= MinCoveredFraction) continue;
 
@@ -113,7 +115,7 @@ public static class RawDataClips
         var parts = string.Join("; ", clips.Select(c => string.Create(
             CultureInfo.InvariantCulture,
             $"{string.Join(", ", c.Families)} cover {c.HoursCovered:F0} h of the {c.WindowHours:F0} h window (their raw {c.Table} rows start {c.FirstRow:yyyy-MM-dd HH:mm})")));
-        return $"RAW RETENTION: {parts}. The raw query and procedure tables are kept for fewer days than the wait series, so those families read only the hours named, and their per-hour values divide by those hours.";
+        return $"RAW RETENTION: {parts}. The raw query and procedure tables are kept for fewer days than the wait series, so those families read only the hours named, and the QUERY_SPILLS rate divides by those hours.";
     }
 
     /// <summary>The structured form of the clips, for the reply's payload. Null when none.</summary>
