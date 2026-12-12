@@ -437,6 +437,9 @@ internal static class DarlingQueryStoreRegressionReader
 
             /* #5506: on the latest form the high live range starts at the next midnight minus the same floor, not at the last
                run day's midnight, so that day's rows are not read only to be dropped. */
+            /* #11220: the midnight start is kept only where this server's rows show the UTC day grid (one statement, once per read). */
+            onUtcDayGrid = await QueryStoreRegressionBaseline.ShowsUtcDayGridAsync(
+                connection, transaction, serverId, plan, longestSpan, onUtcDayGrid, McpCommandDeadlines.ReadSeconds, cancellationToken);
             plan = QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, liveFloor, onUtcDayGrid);
 
             await using (var workMem = new NpgsqlCommand(TableReadWorkMemSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })

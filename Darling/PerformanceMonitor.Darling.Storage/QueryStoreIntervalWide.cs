@@ -819,11 +819,14 @@ SELECT EXISTS
     /// <summary>
     /// <see cref="ResolveEdgeMarginAndLongestSpanAsync"/>'s answer and, from the same statement, <c>OnUtcDayGrid</c> (#11220): true when every
     /// database's captures over the trust range report ONE length, and that length divides a day (Query Store takes 1, 5, 10, 15, 30 or 60
-    /// minutes below a day). Query Store cuts its intervals on that length counted from UTC midnight, so with one length throughout no
-    /// interval of the range straddles a UTC midnight: a row's <c>last_execution_time</c> at or after a midnight then means its
-    /// <c>first_execution_time</c> is at or after it too. False wherever the span cannot be trusted, a length changed inside the range (the
-    /// interval the change cut need not sit on the grid), or a length is a day or more (<see cref="IntervalSpanMargin"/>). The plan-regression
-    /// read uses it to start its high live range at the midnight (<see cref="QueryStoreRegressionBaseline.WithMeasuredHighStart"/>).
+    /// minutes below a day). That is the length test only. Query Store's interval start times have been observed on that length counted from
+    /// UTC midnight, for stores turned on mid-hour too, but that is an observation: a server whose time zone is off the whole hour might cut on
+    /// local time, and an interval then straddles a UTC midnight. So the plan-regression read does not start its high live range at a midnight on
+    /// this flag alone. It passes it to <see cref="QueryStoreRegressionBaseline.ShowsUtcDayGridAsync"/>, which checks the grid from the
+    /// <c>interval_start_time_utc</c> of the rows the raised range reads, and only then to <see cref="QueryStoreRegressionBaseline.WithMeasuredHighStart"/>.
+    /// With the grid shown and one length throughout, a row's <c>last_execution_time</c> at or after a midnight means its <c>first_execution_time</c>
+    /// is at or after it too. False wherever the span cannot be trusted, a length changed inside the range (the interval the change cut need not
+    /// sit on the grid), or a length is a day or more (<see cref="IntervalSpanMargin"/>).
     /// </summary>
     public static async Task<(TimeSpan EdgeMargin, TimeSpan LongestSpan, bool OnUtcDayGrid)> ResolveEdgeMarginSpanAndGridAsync(
         NpgsqlConnection connection, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds,
