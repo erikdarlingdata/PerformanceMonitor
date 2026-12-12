@@ -332,7 +332,7 @@ internal static class DarlingQueryStoreRegressionReader
             ? QueryStoreRegressionBaseline.WithSelfKeys(sql)
             : sql;
 
-    private static async Task SetReadOnlyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken)
+    internal static async Task SetReadOnlyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken)
     {
         await using var readOnly = new NpgsqlCommand(DarlingDataReader.SetTransactionReadOnlySql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
         await readOnly.ExecuteNonQueryAsync(cancellationToken);
