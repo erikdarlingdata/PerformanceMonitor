@@ -148,6 +148,16 @@ public sealed class TimescaleSupportTests
                 : schema.TargetTable == TimescaleSupport.FileIoStatsTable ? "server_id, database_name" : "server_id";
             Assert.Contains($"timescaledb.compress_segmentby = '{wantedSegmentBy}'",
                 TimescaleSupport.EnableCompressionSql(schema), StringComparison.Ordinal);
+            /* #11404: query_stats alone also names its orderby; every other table's statement carries none. */
+            if (schema.TargetTable == TimescaleSupport.QueryStatsTable)
+            {
+                Assert.Contains("timescaledb.compress_orderby = 'query_hash, collection_time DESC'", TimescaleSupport.EnableCompressionSql(schema), StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.DoesNotContain("compress_orderby", TimescaleSupport.EnableCompressionSql(schema), StringComparison.Ordinal);
+            }
+
             Assert.Contains("if_not_exists => true",
                 TimescaleSupport.AddCompressionPolicySql(schema), StringComparison.Ordinal);
             Assert.Contains($"schedule_interval => INTERVAL '{TimescaleSupport.CompressScheduleInterval}'",

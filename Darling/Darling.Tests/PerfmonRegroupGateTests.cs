@@ -63,6 +63,41 @@ public sealed class PerfmonRegroupGateTests
         Assert.True(TimescaleSupport.PerChunkCompressionSettingsViewFrom > TimescaleSupport.CompressionSettingsChangeWithCompressedChunksFrom);
     }
 
+    [Fact]
+    public void TheQueryStatsRecompress_DoesNotRun_UntilTheHypertableCarriesTheNewOrder_AndRunsOtherwise()
+    {
+        var version = TimescaleSupport.ParseTimescaleVersion("2.30.1");
+        Assert.Equal("query_hash, collection_time DESC", TimescaleSupport.QueryStatsOrderBy);
+        Assert.Null(TimescaleSupport.QueryStatsRegroupBlockedReason(version, true, "query_hash, collection_time DESC"));
+        Assert.NotNull(TimescaleSupport.QueryStatsRegroupBlockedReason(version, true, "collection_time DESC"));
+        Assert.NotNull(TimescaleSupport.QueryStatsRegroupBlockedReason(version, true, null));
+        Assert.NotNull(TimescaleSupport.QueryStatsRegroupBlockedReason(version, false, "query_hash, collection_time DESC"));
+        Assert.NotNull(TimescaleSupport.QueryStatsRegroupBlockedReason(TimescaleSupport.ParseTimescaleVersion("2.13.1"), true, "query_hash, collection_time DESC"));
+
+        /* An unknown version is not a reason: the view test and the orderby test decide. */
+        Assert.Null(TimescaleSupport.QueryStatsRegroupBlockedReason(null, true, "query_hash, collection_time DESC"));
+        Assert.NotNull(TimescaleSupport.QueryStatsRegroupBlockedReason(null, false, "query_hash, collection_time DESC"));
+    }
+
+    [Fact]
+    public void TheQueryStatsOrderBy_IsSetOnlyForQueryStats_AndTheFreeDiskBarIsTwiceTheChunkPlusAGibibyte()
+    {
+        Assert.Equal("query_hash, collection_time DESC", TimescaleSupport.CompressionOrderByFor("query_stats"));
+        Assert.Equal("query_hash, collection_time DESC", TimescaleSupport.CompressionOrderByFor("collect.query_stats"));
+        Assert.Null(TimescaleSupport.CompressionOrderByFor("query_store_stats"));
+        Assert.Null(TimescaleSupport.CompressionOrderByFor("perfmon_stats"));
+        Assert.Equal(
+            "ALTER TABLE query_stats SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id', timescaledb.compress_orderby = 'query_hash, collection_time DESC')",
+            TimescaleSupport.EnableCompressionSql("query_stats"));
+        Assert.Equal(
+            "ALTER TABLE file_io_stats SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id, database_name')",
+            TimescaleSupport.EnableCompressionSql("file_io_stats"));
+
+        Assert.Equal(3, TimescaleSupport.QueryStatsRegroupReachDays);
+        Assert.Equal(1L << 30, TimescaleSupport.QueryStatsRegroupNeededFreeBytes(0));
+        Assert.Equal((2L * (5L << 30)) + (1L << 30), TimescaleSupport.QueryStatsRegroupNeededFreeBytes(5L << 30));
+    }
+
     /// <summary>The hourly pass must never wait for a rewrite: <c>StartIfIdle</c> returns at once even while the run is
     /// still opening its connection, a second start while one is in flight does nothing, and a run that fails ends
     /// without throwing so the next hourly start can try again.</summary>

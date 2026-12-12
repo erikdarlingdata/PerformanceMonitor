@@ -325,7 +325,9 @@ public static partial class TimescaleSupport
     /// <summary>The raw-name compression-enable overload — the collection_log path (see
     /// <see cref="CreateHypertableSql(string, string)"/>).</summary>
     public static string EnableCompressionSql(string table)
-        => $"ALTER TABLE {table} SET (timescaledb.compress, timescaledb.compress_segmentby = '{CompressionSegmentByFor(table)}')";
+        => CompressionOrderByFor(table) is { } orderBy
+            ? $"ALTER TABLE {table} SET (timescaledb.compress, timescaledb.compress_segmentby = '{CompressionSegmentByFor(table)}', timescaledb.compress_orderby = '{orderBy}')"
+            : $"ALTER TABLE {table} SET (timescaledb.compress, timescaledb.compress_segmentby = '{CompressionSegmentByFor(table)}')";
 
     /// <summary>
     /// The segmentby column every collector hypertable compresses on. Promoted to a constant by #3817 so the
@@ -408,6 +410,36 @@ public static partial class TimescaleSupport
     /// The job does one daily chunk a day once the backlog is gone, so its minute does not need a slot on the compression grid.
     /// </summary>
     public static readonly TimeSpan AttentionEventsCompressionFirstRunDelay = TimeSpan.FromHours(1);
+
+    /// <summary>The collector table the Query Stats collector writes (the bare name, as <c>hypertable_name</c> spells it).</summary>
+    public const string QueryStatsTable = "query_stats";
+
+    /// <summary>
+    /// query_stats's compression orderby (#11404): by statement hash first, then newest first. The plan-risk spills read (and every other
+    /// read that names <c>query_hash</c>) filters a compressed window by hash, and with the default <c>collection_time DESC</c> order each
+    /// batch spans the whole hash range, so the read decompresses every batch of the window. Sorted by hash within each server's rows, a
+    /// batch carries a narrow hash range, and the auto-created min/max sparse index on <c>query_hash</c> lets the read skip the batches
+    /// outside it; measured in a lab, this order cut the cold read's block reads by 82 percent with the same rows. The sparse
+    /// index is left to TimescaleDB: a bloom filter on an orderby column is refused. The segmentby stays <c>server_id</c>.
+    /// Spelled as <see cref="CompressionEnabledStateSql"/> spells the hypertable's orderby (<see cref="CompressionOrderByFor"/>).
+    /// </summary>
+    public const string QueryStatsOrderBy = "query_hash, collection_time DESC";
+
+    /// <summary>
+    /// The orderby the enable statement sets for <paramref name="table"/> and the convergence read compares against, or <c>null</c> for a
+    /// table that wants TimescaleDB's default (the partition column descending), which is every table but query_stats (#11404). A table
+    /// with <c>null</c> keeps the statement and the comparison it always had. The value is spelled the way
+    /// <see cref="CompressionEnabledStateSql"/> reads the hypertable's setting back from
+    /// <c>timescaledb_information.compression_settings</c>: the columns in <c>orderby_column_index</c> order joined with ", ", each followed
+    /// by <c> DESC</c> when <c>orderby_asc</c> is false, and by <c> NULLS FIRST</c> or <c> NULLS LAST</c> only when <c>orderby_nullsfirst</c>
+    /// differs from TimescaleDB's default for that direction (NULLS LAST ascending, NULLS FIRST descending). A bare or schema-qualified name
+    /// matches by its last part, as <see cref="CompressionSegmentByFor"/> does.
+    /// </summary>
+    public static string? CompressionOrderByFor(string table)
+    {
+        var bare = table.AsSpan(table.LastIndexOf('.') + 1);
+        return bare.Equals(QueryStatsTable, StringComparison.Ordinal) ? QueryStatsOrderBy : null;
+    }
 
     /// <summary>
     /// The segmentby the enable statement sets for <paramref name="table"/> and the convergence read compares
@@ -15032,13 +15064,15 @@ LEFT JOIN LATERAL (
                 {
                     enabledAlready++;
                 }
-                else if (!string.Equals(CompressionSegmentByFor(schema.TargetTable), CompressionSegmentByColumn, StringComparison.Ordinal)
+                else if ((!string.Equals(CompressionSegmentByFor(schema.TargetTable), CompressionSegmentByColumn, StringComparison.Ordinal)
+                        || CompressionOrderByFor(schema.TargetTable) is not null)
                     && await SettingsChangeBlockedAsync(connection, schema.TargetTable, logger, cancellationToken))
                 {
                     /* #5574: a table with a grouping of its own (perfmon_stats) on a TimescaleDB that cannot change the
                        settings while compressed chunks exist keeps compressing under the ones it has, exactly as
-                       collection_log does (#4951); the policy call below still runs. The other tables all want plain
-                       server_id, so they skip this read and attempt the ALTER as before. */
+                       collection_log does (#4951); the policy call below still runs. A table with an orderby of its own
+                       (query_stats, #11404) is held back the same way. The other tables all want plain server_id and
+                       the default order, so they skip this read and attempt the ALTER as before. */
                 }
                 else
                 {
@@ -15102,7 +15136,7 @@ LEFT JOIN LATERAL (
     /// gives: a bring-your-own store may carry its own <c>wait_stats</c> hypertable elsewhere, and this
     /// product has no business reading, let alone altering, that one.</para>
     /// </summary>
-    public const string CompressionEnabledStateSql = @"
+    public const string CompressionEnabledStateSql = $@"
 SELECT
     h.hypertable_name,
     h.compression_enabled,
@@ -15112,9 +15146,30 @@ SELECT
         WHERE cs.hypertable_schema = h.hypertable_schema
         AND   cs.hypertable_name = h.hypertable_name
         AND   cs.segmentby_column_index IS NOT NULL
-    ) AS segmentby
+    ) AS segmentby,
+    (
+        SELECT {HypertableOrderBySpellingSql}
+        FROM timescaledb_information.compression_settings AS cs
+        WHERE cs.hypertable_schema = h.hypertable_schema
+        AND   cs.hypertable_name = h.hypertable_name
+        AND   cs.orderby_column_index IS NOT NULL
+    ) AS orderby
 FROM timescaledb_information.hypertables AS h
 WHERE h.hypertable_schema = 'collect'";
+
+    /// <summary>
+    /// The select-list expression that reads a hypertable's orderby back from <c>timescaledb_information.compression_settings</c> (alias <c>cs</c>,
+    /// the rows with an <c>orderby_column_index</c>) in the spelling <see cref="CompressionOrderByFor"/> documents: <c>query_hash, collection_time DESC</c>
+    /// for query_stats's wanted order and <c>collection_time DESC</c> for the default. One text for the convergence read and the re-group gate, so they
+    /// cannot read the same setting two ways (#11404).
+    /// </summary>
+    private const string HypertableOrderBySpellingSql = @"string_agg(
+                   cs.attname
+                   || CASE WHEN cs.orderby_asc THEN '' ELSE ' DESC' END
+                   || CASE WHEN cs.orderby_nullsfirst IS NOT DISTINCT FROM NOT cs.orderby_asc THEN ''
+                           WHEN cs.orderby_nullsfirst THEN ' NULLS FIRST'
+                           ELSE ' NULLS LAST' END,
+                   ', ' ORDER BY cs.orderby_column_index)";
 
     /// <summary>
     /// Every <c>collect</c> hypertable that ALREADY has compression enabled with exactly the segmentby
@@ -15146,11 +15201,15 @@ WHERE h.hypertable_schema = 'collect'";
                 var table = reader.GetString(0);
                 var enabled = !reader.IsDBNull(1) && reader.GetBoolean(1);
                 var segmentBy = reader.IsDBNull(2) ? null : reader.GetString(2);
+                var orderBy = reader.IsDBNull(3) ? null : reader.GetString(3);
 
                 /* Both halves, or the ALTER still has to run: a store whose segmentby was changed out from
                    under this product (or created by an older build with a different one) must converge, which
-                   is the whole reason this is a settings comparison and not a boolean. */
-                if (enabled && string.Equals(segmentBy, CompressionSegmentByFor(table), StringComparison.Ordinal))
+                   is the whole reason this is a settings comparison and not a boolean. A table with an orderby
+                   of its own (query_stats, #11404) also compares it; every other table's comparison is the
+                   segmentby alone, as it was. */
+                if (enabled && string.Equals(segmentBy, CompressionSegmentByFor(table), StringComparison.Ordinal)
+                    && (CompressionOrderByFor(table) is not { } wantedOrderBy || string.Equals(orderBy, wantedOrderBy, StringComparison.Ordinal)))
                 {
                     converged.Add(table);
                 }
@@ -16497,8 +16556,8 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
         }
 
         logger?.LogInformation(
-            "TimescaleDB: {Table} keeps compressing by server_id: TimescaleDB {Version} cannot change compression settings while compressed chunks exist, and {Floor} and later can. Each hourly pass checks again, so the change applies after the extension is upgraded (#4951, #5574)",
-            table, version, CompressionSettingsChangeWithCompressedChunksFrom);
+            "TimescaleDB: {Table} keeps compressing {Keeps}: TimescaleDB {Version} cannot change compression settings while compressed chunks exist, and {Floor} and later can. Each hourly pass checks again, so the change applies after the extension is upgraded (#4951, #5574, #11404)",
+            table, CompressionOrderByFor(table) is null ? "by server_id" : "in its current order", version, CompressionSettingsChangeWithCompressedChunksFrom);
         return true;
     }
 
@@ -16714,6 +16773,172 @@ ORDER BY c.range_start DESC";
     internal static Task<PerfmonRegroupRead> ReadFileIoRegroupCandidatesAsync(
         NpgsqlConnection connection, ILogger? logger, int reachDays, CancellationToken cancellationToken)
         => ReadRegroupCandidatesAsync(connection, logger, reachDays, FileIoStatsTable, FileIoStatsSegmentBy, FileIoStatsChunkSegmentBy, cancellationToken);
+
+    /* ---------------- query_stats chunk recompress (#11404) ---------------- */
+
+    /// <summary>How many days of the raw tier's retention the query_stats recompress leaves unreached (#11404): a chunk whose upper bound is within this many
+    /// days of the raw purge's cutoff is dropped before a rewrite could pay off, and the drain reaches chunks newest first, so a busy lock can hold a chunk
+    /// for several hourly starts.</summary>
+    public const int QueryStatsRegroupRetentionMarginDays = 1;
+
+    /// <summary>How many days back the query_stats recompress reaches (#11404): <see cref="RawRetentionSpan"/> (the raw tier's retention, 4 days, which the
+    /// gated raw purge applies to query_stats) less <see cref="QueryStatsRegroupRetentionMarginDays"/>. Every read of the raw tier is inside the retention, so
+    /// a chunk older than that is never read in the old order for long and ages out untouched.</summary>
+    public static readonly int QueryStatsRegroupReachDays = (int)RawRetentionSpan.TotalDays - QueryStatsRegroupRetentionMarginDays;
+
+    /// <summary>The multiple of a chunk's uncompressed size that must be free before the drain decompresses it (#11404): the decompressed heap, and about the
+    /// same again in WAL and index writes before the compress half frees it.</summary>
+    internal const int QueryStatsRegroupFreeDiskMultiplier = 2;
+
+    /// <summary>Free bytes kept beyond <see cref="QueryStatsRegroupFreeDiskMultiplier"/> times the chunk (#11404): 1 GiB, room for the collectors' own writes and
+    /// the compressed copy while the rewrite runs.</summary>
+    internal const long QueryStatsRegroupFreeDiskHeadroomBytes = 1L << 30;
+
+    /// <summary>The free bytes the query_stats recompress needs before it decompresses a chunk of <paramref name="uncompressedBytes"/> (#11404). Pure, so the
+    /// bar pins.</summary>
+    internal static long QueryStatsRegroupNeededFreeBytes(long uncompressedBytes)
+        => checked((QueryStatsRegroupFreeDiskMultiplier * Math.Max(0, uncompressedBytes)) + QueryStatsRegroupFreeDiskHeadroomBytes);
+
+    /// <summary>The version, whether the per-chunk and per-hypertable settings views exist, and query_stats's own orderby as
+    /// <see cref="CompressionEnabledStateSql"/> spells it, in one round trip.</summary>
+    private static readonly string QueryStatsRegroupStateSql = $@"
+SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaledb'),
+       to_regclass('timescaledb_information.chunk_compression_settings') IS NOT NULL,
+       to_regclass('timescaledb_information.hypertable_compression_settings') IS NOT NULL,
+       (SELECT {HypertableOrderBySpellingSql}
+        FROM timescaledb_information.compression_settings AS cs
+        WHERE cs.hypertable_schema = 'collect'
+        AND   cs.hypertable_name = '{QueryStatsTable}'
+        AND   cs.orderby_column_index IS NOT NULL)";
+
+    /// <summary>
+    /// The compressed query_stats chunks inside the reach ($1 days) whose own settings differ from the hypertable's, newest first (#11404). Both sides come from
+    /// the settings views (the chunk's own row, and <c>hypertable_compression_settings</c> for the hypertable), as the aggregate recompress reads them
+    /// (<see cref="AggregateRecompressCandidatesSql"/>), so the two are spelled alike whatever the TimescaleDB release. Segmentby and orderby are both compared. A
+    /// compressed chunk with no per-chunk settings row has no known settings and counts as old.
+    /// </summary>
+    private const string QueryStatsRegroupCandidatesSql = $@"
+SELECT format('%I.%I', c.chunk_schema, c.chunk_name),
+       CASE WHEN s.chunk IS NULL THEN NULL ELSE 'segmentby ' || coalesce(s.segmentby, '(none)') || ', orderby ' || coalesce(s.orderby, '(none)') END,
+       'segmentby ' || coalesce(hs.segmentby, '(none)') || ', orderby ' || coalesce(hs.orderby, '(none)')
+FROM timescaledb_information.chunks AS c
+JOIN timescaledb_information.hypertable_compression_settings AS hs
+  ON hs.hypertable = to_regclass('collect.{QueryStatsTable}')
+LEFT JOIN timescaledb_information.chunk_compression_settings AS s
+  ON s.chunk = to_regclass(format('%I.%I', c.chunk_schema, c.chunk_name))
+WHERE c.hypertable_schema = 'collect'
+AND   c.hypertable_name = '{QueryStatsTable}'
+AND   c.is_compressed
+AND   c.range_end > now() - make_interval(days => $1)
+AND   (s.segmentby IS DISTINCT FROM hs.segmentby OR s.orderby IS DISTINCT FROM hs.orderby)
+ORDER BY c.range_start DESC";
+
+    /// <summary>
+    /// Why the query_stats recompress cannot run now, or <c>null</c> when it can (#11404). Pure, so the arms pin. In this order: a TimescaleDB below
+    /// <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/> (the settings never changed, so there is nothing to recompress to), no per-chunk or
+    /// per-hypertable settings view (<see cref="PerChunkCompressionSettingsViewFrom"/>), and a hypertable that does not yet carry
+    /// <see cref="QueryStatsOrderBy"/> (the settings change was busy or failed this pass: a chunk compressed now would get the old order again). An unknown
+    /// version is not a reason, for the reason <see cref="CompressionSettingsChangeBlocked"/> gives; the view test covers it.
+    /// </summary>
+    internal static string? QueryStatsRegroupBlockedReason(Version? timescaleVersion, bool hasViews, string? hypertableOrderBy)
+    {
+        if (timescaleVersion is not null && timescaleVersion < CompressionSettingsChangeWithCompressedChunksFrom)
+        {
+            return $"TimescaleDB {timescaleVersion} cannot change compression settings while compressed chunks exist, so {QueryStatsTable} was never recompressed in a new order";
+        }
+
+        if (!hasViews)
+        {
+            return $"this TimescaleDB has no timescaledb_information.chunk_compression_settings or hypertable_compression_settings (added in {PerChunkCompressionSettingsViewFrom}), so a chunk's order cannot be compared with its hypertable's";
+        }
+
+        if (!string.Equals(hypertableOrderBy, QueryStatsOrderBy, StringComparison.Ordinal))
+        {
+            return $"{QueryStatsTable} still has orderby '{hypertableOrderBy ?? "(none)"}', not '{QueryStatsOrderBy}' (the settings change has not applied), and a chunk compressed now would get the old order again";
+        }
+
+        return null;
+    }
+
+    /// <summary><see cref="ReadPerfmonRegroupCandidatesAsync"/> for query_stats (#11404): its compressed chunks whose segmentby or orderby differs from the hypertable's,
+    /// which is <see cref="QueryStatsOrderBy"/> once the gate is open.</summary>
+    internal static async Task<PerfmonRegroupRead> ReadQueryStatsRegroupCandidatesAsync(
+        NpgsqlConnection connection, ILogger? logger, int reachDays, CancellationToken cancellationToken)
+    {
+        if (connection is null)
+        {
+            throw new ArgumentNullException(nameof(connection));
+        }
+
+        var candidates = new List<PerfmonRegroupCandidate>();
+        try
+        {
+            Version? version;
+            bool hasViews;
+            string? current;
+            using (var state = new NpgsqlCommand(QueryStatsRegroupStateSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds })
+            await using (var reader = await state.ExecuteReaderAsync(cancellationToken))
+            {
+                if (!await reader.ReadAsync(cancellationToken))
+                {
+                    return new PerfmonRegroupRead(PerfmonRegroupReadStatus.ReadFailed, candidates, "the state query returned no row");
+                }
+
+                if (reader.IsDBNull(0))
+                {
+                    return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Blocked, candidates, "TimescaleDB is not installed");
+                }
+
+                version = ParseTimescaleVersion(reader.GetString(0));
+                hasViews = !reader.IsDBNull(1) && reader.GetBoolean(1) && !reader.IsDBNull(2) && reader.GetBoolean(2);
+                current = reader.IsDBNull(3) ? null : reader.GetString(3);
+            }
+
+            var blocked = QueryStatsRegroupBlockedReason(version, hasViews, current);
+            if (blocked is not null)
+            {
+                logger?.LogDebug("TimescaleDB: {Table} chunks are not recompressed now: {Reason} (#11404)", QueryStatsTable, blocked);
+                return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Blocked, candidates, blocked);
+            }
+
+            using var find = new NpgsqlCommand(QueryStatsRegroupCandidatesSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
+            find.Parameters.AddWithValue(reachDays);
+            await using var chunks = await find.ExecuteReaderAsync(cancellationToken);
+            while (await chunks.ReadAsync(cancellationToken))
+            {
+                candidates.Add(new PerfmonRegroupCandidate(
+                    chunks.GetString(0), chunks.IsDBNull(1) ? null : chunks.GetString(1), QueryStatsTable, chunks.IsDBNull(2) ? null : chunks.GetString(2)));
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* The drain logs this one (a Warning the first time in the process, then Debug), so it is not logged here. */
+            return new PerfmonRegroupRead(PerfmonRegroupReadStatus.ReadFailed, new List<PerfmonRegroupCandidate>(), ex.Message);
+        }
+
+        return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Candidates, candidates, null);
+    }
+
+    /// <summary>
+    /// A query_stats chunk's uncompressed size in bytes, or <c>null</c> when the catalog cannot say (#11404). Read from <c>chunk_compression_stats</c>
+    /// (<c>before_compression_total_bytes</c>: heap, index and TOAST before the chunk was compressed), the figure a decompress puts back on disk.
+    /// </summary>
+    internal static async Task<long?> ReadChunkUncompressedBytesAsync(NpgsqlConnection connection, string chunk, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var command = new NpgsqlCommand(
+                $"SELECT s.before_compression_total_bytes FROM chunk_compression_stats('collect.{QueryStatsTable}') AS s WHERE format('%I.%I', s.chunk_schema, s.chunk_name) = $1",
+                connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
+            command.Parameters.AddWithValue(chunk);
+            var value = await command.ExecuteScalarAsync(cancellationToken);
+            return value is null or DBNull ? null : Convert.ToInt64(value, CultureInfo.InvariantCulture);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
 
     private static async Task<PerfmonRegroupRead> ReadRegroupCandidatesAsync(
         NpgsqlConnection connection, ILogger? logger, int reachDays, string table, string wantedSegmentBy, string wantedChunkSegmentBy,

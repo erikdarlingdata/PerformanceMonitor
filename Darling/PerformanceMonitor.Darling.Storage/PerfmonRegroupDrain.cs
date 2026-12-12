@@ -108,6 +108,8 @@ public sealed class PerfmonRegroupDrain
     private readonly Job _perfmonJob;
     private readonly Job _aggregateJob;
     private readonly Job _fileIoJob;
+    private readonly Job _queryStatsJob;
+    private readonly Func<long?>? _readStoreFreeBytes;
     private readonly TimeSpan _lostWorkThreshold;
     private readonly string? _lockTimeoutOverride;
     private readonly object _gate = new();
@@ -122,8 +124,11 @@ public sealed class PerfmonRegroupDrain
 
     /// <param name="openConnection">Opens a store connection; the drain owns and disposes what it gets, one per run.</param>
     /// <param name="logger">Where the per-chunk and per-run lines go.</param>
-    public PerfmonRegroupDrain(Func<CancellationToken, ValueTask<NpgsqlConnection>> openConnection, ILogger? logger)
-        : this(openConnection, logger, TimescaleSupport.PerfmonRegroupReachDays, TimescaleSupport.PerfmonRegroupMinPause, Task.Delay)
+    /// <param name="readStoreFreeBytes">The free bytes of the volume that holds the store's data (#11404), or <c>null</c> from the delegate when they cannot be read
+    /// (a remote store). Without a delegate, or when it answers <c>null</c>, no query_stats chunk is recompressed.</param>
+    public PerfmonRegroupDrain(
+        Func<CancellationToken, ValueTask<NpgsqlConnection>> openConnection, ILogger? logger, Func<long?>? readStoreFreeBytes = null)
+        : this(openConnection, logger, TimescaleSupport.PerfmonRegroupReachDays, TimescaleSupport.PerfmonRegroupMinPause, Task.Delay, readStoreFreeBytes: readStoreFreeBytes)
     {
     }
 
@@ -144,8 +149,11 @@ public sealed class PerfmonRegroupDrain
         Func<NpgsqlConnection, ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readAggregateCandidates = null,
         Func<string, Task>? afterDecompress = null,
         TimeSpan? compressRetryDelay = null,
-        Func<NpgsqlConnection, ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readFileIoCandidates = null)
+        Func<NpgsqlConnection, ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readFileIoCandidates = null,
+        Func<NpgsqlConnection, ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readQueryStatsCandidates = null,
+        Func<long?>? readStoreFreeBytes = null)
     {
+        _readStoreFreeBytes = readStoreFreeBytes;
         _afterDecompress = afterDecompress;
         _compressRetryDelay = compressRetryDelay;
         _lockTimeoutOverride = lockTimeoutOverride;
@@ -157,6 +165,12 @@ public sealed class PerfmonRegroupDrain
         _fileIoJob = new Job(
             "file_io_stats", TimescaleSupport.FileIoStatsSegmentBy, false,
             (_, _) => Task.FromResult(_reachDays), readFileIoCandidates ?? TimescaleSupport.ReadFileIoRegroupCandidatesAsync);
+        /* #11404: query_stats's chunks compressed in the default order are rewritten in query_hash order. Its reach is the raw tier's retention less a margin, so a chunk the
+           raw purge is about to drop is not rewritten, and each chunk first passes the free-disk bar. */
+        _queryStatsJob = new Job(
+            "query_stats", TimescaleSupport.QueryStatsOrderBy, false,
+            (_, _) => Task.FromResult(Math.Min(_reachDays, TimescaleSupport.QueryStatsRegroupReachDays)),
+            readQueryStatsCandidates ?? TimescaleSupport.ReadQueryStatsRegroupCandidatesAsync, freeDiskGuard: true);
         _aggregateJob = new Job(
             "aggregate", "the hypertable's compression settings", true,
             (_, _) => Task.FromResult(TimescaleSupport.AggregateRecompressReachDays), readAggregateCandidates ?? TimescaleSupport.ReadAggregateRecompressCandidatesAsync);
@@ -245,6 +259,13 @@ public sealed class PerfmonRegroupDrain
         return (await RunJobAsync(connection, _fileIoJob, TimeSpan.Zero, cancellationToken)).Result;
     }
 
+    /// <summary>The query_stats job alone (#11404), on its own connection.</summary>
+    internal async Task<PerfmonRegroupRunResult> RunQueryStatsDetailedAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = await _openConnection(cancellationToken);
+        return (await RunJobAsync(connection, _queryStatsJob, TimeSpan.Zero, cancellationToken)).Result;
+    }
+
     /// <summary>What the hourly start runs (#10007): the perfmon job, then the aggregate job on the same connection. Three failed
     /// perfmon chunks in a row skip the aggregate job (the condition that failed them, a full disk or a missing privilege, fails its chunks too).</summary>
     internal async Task<int> RunAllAsync(CancellationToken cancellationToken)
@@ -269,9 +290,19 @@ public sealed class PerfmonRegroupDrain
             return perfmon.Result.Done + fileIo.Result.Done;
         }
 
+        /* #11404: the query_stats job runs after file_io_stats, serially on the same connection, with the same carried pause and the same stop on a failed run. */
+        var queryStats = await RunJobAsync(connection, _queryStatsJob, fileIo.OwedPause, cancellationToken);
+        if (queryStats.Result.End == PerfmonRegroupRunEnd.FailureLimit)
+        {
+            _logger?.LogInformation(
+                "TimescaleDB: the {Label} re-group stopped on {Limit} failed chunks in a row, so the {Aggregate} recompress does not run this time; the next hourly check tries both again (#11404)",
+                _queryStatsJob.Label, TimescaleSupport.PerfmonRegroupFailureLimit, _aggregateJob.Label);
+            return perfmon.Result.Done + fileIo.Result.Done + queryStats.Result.Done;
+        }
+
         /* The pause the last chunk owes is carried to the first aggregate chunk: the store was just as busy as after any other chunk. */
-        var aggregates = await RunJobAsync(connection, _aggregateJob, fileIo.OwedPause, cancellationToken);
-        return perfmon.Result.Done + fileIo.Result.Done + aggregates.Result.Done;
+        var aggregates = await RunJobAsync(connection, _aggregateJob, queryStats.OwedPause, cancellationToken);
+        return perfmon.Result.Done + fileIo.Result.Done + queryStats.Result.Done + aggregates.Result.Done;
     }
 
     private async Task<(PerfmonRegroupRunResult Result, TimeSpan OwedPause)> RunJobAsync(
@@ -335,6 +366,26 @@ public sealed class PerfmonRegroupDrain
                 if (next is null)
                 {
                     break;
+                }
+            }
+
+            if (job.FreeDiskGuard)
+            {
+                var verdict = await CheckFreeDiskAsync(connection, job, next.Value.Chunk, cancellationToken);
+                if (verdict == FreeDiskVerdict.Unreadable)
+                {
+                    /* Nothing is rewritten for a store whose free space cannot be read. */
+                    end = PerfmonRegroupRunEnd.Blocked;
+                    left = -1;
+                    break;
+                }
+
+                if (verdict == FreeDiskVerdict.TooLittle)
+                {
+                    /* Not a failure and not a lost rewrite: nothing was touched, so nothing is owed a pause and the next chunk is read at once. The chunk is
+                       tried again at the next hourly check. */
+                    skipped.Add(next.Value.Chunk);
+                    continue;
                 }
             }
 
@@ -512,6 +563,60 @@ public sealed class PerfmonRegroupDrain
         return (owedPause, compressed);
     }
 
+    private enum FreeDiskVerdict
+    {
+        Enough,
+        TooLittle,
+        Unreadable,
+    }
+
+    /// <summary>
+    /// The free-disk bar of a job that decompresses a whole chunk (#11404): the store volume's free bytes must be at least
+    /// <see cref="TimescaleSupport.QueryStatsRegroupFreeDiskMultiplier"/> times the chunk's uncompressed size
+    /// (<c>chunk_compression_stats</c>) plus <see cref="TimescaleSupport.QueryStatsRegroupFreeDiskHeadroomBytes"/>, because the decompressed heap and about as much WAL sit on
+    /// the disk until the compress half frees them. A free figure that cannot be read is <see cref="FreeDiskVerdict.Unreadable"/> (one Information line per pass: the
+    /// old-order chunks age out of the raw tier instead); a chunk whose size the catalog cannot give is skipped for this pass. A chunk under the bar gets one Warning.
+    /// </summary>
+    private async Task<FreeDiskVerdict> CheckFreeDiskAsync(NpgsqlConnection connection, Job job, string chunk, CancellationToken cancellationToken)
+    {
+        long? free = null;
+        try
+        {
+            free = _readStoreFreeBytes?.Invoke();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger?.LogDebug("TimescaleDB: could not read the store volume's free space for the {Label} re-group: {Message}", job.Label, ex.Message);
+        }
+
+        if (free is null)
+        {
+            _logger?.LogInformation(
+                "TimescaleDB: the {Label} re-group does not run: the store volume's free space cannot be read here (a remote store, or an unreadable drive), and a decompressed chunk needs room on that disk, so the chunks in the old order age out of the raw tier's retention instead (#11404)",
+                job.Label);
+            return FreeDiskVerdict.Unreadable;
+        }
+
+        var size = await TimescaleSupport.ReadChunkUncompressedBytesAsync(connection, chunk, cancellationToken);
+        if (size is null)
+        {
+            _logger?.LogInformation(
+                "TimescaleDB: {Label} chunk {Chunk} is not re-grouped this time: its uncompressed size is not in the catalog, so the free-disk bar cannot be checked (#11404)", job.Label, chunk);
+            return FreeDiskVerdict.TooLittle;
+        }
+
+        var needed = TimescaleSupport.QueryStatsRegroupNeededFreeBytes(size.Value);
+        if (free.Value < needed)
+        {
+            _logger?.LogWarning(
+                "TimescaleDB: {Label} chunk {Chunk} is not re-grouped: the store volume has {FreeBytes} bytes free and the rewrite needs {NeededBytes} ({Multiplier} x the chunk's {ChunkBytes} uncompressed bytes + {HeadroomBytes}); the next hourly check tries again (#11404)",
+                job.Label, chunk, free.Value, needed, TimescaleSupport.QueryStatsRegroupFreeDiskMultiplier, size.Value, TimescaleSupport.QueryStatsRegroupFreeDiskHeadroomBytes);
+            return FreeDiskVerdict.TooLittle;
+        }
+
+        return FreeDiskVerdict.Enough;
+    }
+
     /// <summary>An aggregate left out of the drain because it has no compression policy job gets one Information line per process (#10007).</summary>
     private void LogLeftOutAggregates(Job job, TimescaleSupport.PerfmonRegroupRead read)
     {
@@ -612,8 +717,10 @@ public sealed class PerfmonRegroupDrain
         public Job(
             string label, string wanted, bool aggregates,
             Func<NpgsqlConnection, CancellationToken, Task<int>> resolveReach,
-            Func<NpgsqlConnection, ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>> readCandidates)
+            Func<NpgsqlConnection, ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>> readCandidates,
+            bool freeDiskGuard = false)
         {
+            FreeDiskGuard = freeDiskGuard;
             Label = label;
             Wanted = wanted;
             Aggregates = aggregates;
@@ -622,6 +729,9 @@ public sealed class PerfmonRegroupDrain
         }
 
         public string Label { get; }
+
+        /// <summary>Whether a chunk of this job passes the free-disk bar before it is decompressed (#11404): query_stats only.</summary>
+        public bool FreeDiskGuard { get; }
 
         public string Wanted { get; }
 

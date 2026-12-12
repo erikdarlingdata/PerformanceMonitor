@@ -302,6 +302,7 @@ public sealed partial class DarlingWorker
            live list: a reload during the step changes nothing the step is walking, and a server that is still monitored is
            never read as gone. */
         var fleet = SnapshotFleet(servers);
+        _storeVolumeConfig = config;
 
         /* Stage 4 fleet-level self-alert: the store disk-pressure backstop. The daily purge is the ONLY
            other maintenance cadence and it is purely time-based (no disk-free check), so on its own the
