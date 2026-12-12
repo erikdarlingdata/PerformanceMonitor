@@ -238,7 +238,7 @@ public sealed class DarlingMcpPgBlockingTools
     {
         return cycles.Select(object (c) => new
         {
-            captured_at = c.CapturedAt,
+            captured_at = McpHelpers.FormatUtcInstant(c.CapturedAt),
             participant_count = c.ParticipantCount,
             pids = c.Pids,
             database = c.DatabaseName,
@@ -278,7 +278,7 @@ public sealed class DarlingMcpPgBlockingTools
         var notice = windowNotice ?? McpWindowNotice.Unavailable;
         var entries = chains.Select(c => new
         {
-            captured_at = c.CapturedAt,
+            captured_at = McpHelpers.FormatUtcInstant(c.CapturedAt),
             root_pid = c.RootPid,
             /* Surfaced because it is what samples_as_root counts, and a reader comparing pids across
                captures without it can be fooled by pid reuse.

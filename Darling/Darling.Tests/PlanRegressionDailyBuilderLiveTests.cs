@@ -697,29 +697,4 @@ AND   query ~ '^DELETE FROM collect\.plan_regression_daily(\s|$)';", connection)
         Assert.Contains("RETURNING server_id, day", PlanRegressionDaily.GcBuiltSql, StringComparison.Ordinal);
         Assert.Contains("DELETE FROM collect.plan_regression_daily\nWHERE server_id = $1::integer\nAND   day = $2::date;", PlanRegressionDaily.GcTotalsSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
     }
-
-    private static string Body(string source, string signature)
-    {
-        var start = source.IndexOf(signature, StringComparison.Ordinal);
-        if (start < 0)
-        {
-            return string.Empty;
-        }
-
-        var open = source.IndexOf('{', start);
-        var depth = 0;
-        for (var i = open; i < source.Length; i++)
-        {
-            if (source[i] == '{')
-            {
-                depth++;
-            }
-            else if (source[i] == '}' && --depth == 0)
-            {
-                return source[(open + 1)..i];
-            }
-        }
-
-        return string.Empty;
-    }
 }

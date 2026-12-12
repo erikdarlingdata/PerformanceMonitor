@@ -84,6 +84,103 @@ internal static class DarlingSystemHealthReader
     }
 
     /// <summary>
+    /// #11244: the broker events of a window as <c>get_health_parser_memory_broker</c> needs them, from one statement, so the XML of every event does
+    /// not leave the store to be parsed for a reply that shows the newest few. The notification of an event in the one shape SQL Server writes
+    /// (<see cref="SystemHealthSignificance.PlainBrokerEventPattern"/>) is read in the store. The statement returns the count of those events by
+    /// notification value (SHRINK too, grouped), and the XML, newest first, of every event that is not in that shape or has no notification node
+    /// (only a full parse can say whether it is a SHRINK), of the newest $7 plain SHRINK events, and of the oldest plain SHRINK event, which
+    /// gives the earliest event time of the window, flagged as plain SHRINK. Windowed and floored as <see cref="SystemHealthEventsByTypeSql"/> is.
+    /// The first CTE keeps the XML only for the events the second select can return (no notification node or not plain, and plain SHRINK), so the
+    /// other plain events carry no XML through the materialised rows. The notification is computed once in an inner subquery (OFFSET 0 keeps the
+    /// planner from flattening it, which would run the regex twice per event), as Lite's twin does.
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 event_type, $5 the plain-event pattern, $6 the notification pattern, $7 the number of
+    /// newest plain SHRINK events to return, $8 the <see cref="EventWindowFloor"/>.</para>
+    /// </summary>
+    public const string BrokerEventsForCountingSql = """
+        WITH c AS MATERIALIZED
+        (
+            SELECT
+                x.event_time,
+                x.n,
+                CASE WHEN x.n IS NULL OR x.n = 'SHRINK' THEN x.event_xml END AS event_xml
+            FROM
+            (
+                SELECT
+                    event_time,
+                    CASE WHEN position('<data name="notification">' IN event_xml) > 0 AND event_xml ~ $5
+                         THEN substring(event_xml FROM $6) END AS n,
+                    event_xml
+                FROM v_system_health_events
+                WHERE server_id = $1
+                AND   event_time > $2
+                AND   event_time <= $3
+                AND   event_type = $4
+                AND   event_xml IS NOT NULL
+                AND   collection_time >= $8
+                OFFSET 0
+            ) AS x
+        ),
+        s AS
+        (
+            SELECT
+                n,
+                event_time,
+                event_xml,
+                CASE WHEN n = 'SHRINK' THEN row_number() OVER (PARTITION BY n ORDER BY event_time DESC) END AS newest,
+                CASE WHEN n = 'SHRINK' THEN row_number() OVER (PARTITION BY n ORDER BY event_time ASC) END AS oldest
+            FROM c
+            WHERE n IS NULL
+            OR    n = 'SHRINK'
+        )
+        SELECT n, COUNT(*) AS events, NULL::text AS event_xml, NULL::timestamp AS event_time, NULL::boolean AS is_plain_shrink
+        FROM c
+        WHERE n IS NOT NULL
+        GROUP BY n
+        UNION ALL
+        SELECT NULL, NULL, event_xml, event_time, n IS NOT NULL
+        FROM s
+        WHERE n IS NULL
+        OR    newest <= $7
+        OR    oldest = 1
+        ORDER BY event_time DESC NULLS LAST
+        """;
+
+    /// <summary>
+    /// The pattern <see cref="SystemHealthSignificance.PlainBrokerEventPattern"/> as the store's regular expressions spell it: its end-of-text
+    /// escape is <c>\Z</c>, not the <c>\z</c> the shared constant (an RE2 and .NET spelling) uses.
+    /// </summary>
+    public static readonly string PlainBrokerEventPatternForPostgres = SystemHealthSignificance.PlainBrokerEventPattern.Replace("\\z", "\\Z", StringComparison.Ordinal);
+
+    /// <summary>Runs <see cref="BrokerEventsForCountingSql"/>: the count of the plain broker events by notification value and the XML to shred.</summary>
+    public static async Task<(List<(string Notification, int Events)> Counted, List<(string Xml, bool IsPlainShrink)> Xmls)> ReadBrokerEventsForCountingAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default)
+    {
+        await using var command = postgres.CreateCommand(BrokerEventsForCountingSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddInt(command, serverId);
+        DarlingMcpReadParameters.AddTimestamp(command, startUtc);
+        DarlingMcpReadParameters.AddTimestamp(command, endUtc);
+        DarlingMcpReadParameters.AddText(command, SystemHealthParser.MemoryBrokerEvent);
+        DarlingMcpReadParameters.AddText(command, PlainBrokerEventPatternForPostgres);
+        DarlingMcpReadParameters.AddText(command, SystemHealthSignificance.PlainBrokerNotificationPattern);
+        command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = limit });
+        DarlingMcpReadParameters.AddTimestamp(command, EventWindowFloor.For(startUtc));
+
+        var counted = new List<(string Notification, int Events)>();
+        var xmls = new List<(string Xml, bool IsPlainShrink)>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (reader.IsDBNull(2))
+                counted.Add((reader.GetString(0), (int)reader.GetInt64(1)));
+            else
+                xmls.Add((reader.GetString(2), reader.GetBoolean(4)));
+        }
+
+        return (counted, xmls);
+    }
+
+    /// <summary>
     /// The newest <c>collection_time</c> at which the system_health collector stored ANY event for this
     /// server — the source witness every one of the nine parse-on-read tools publishes (#3541 A12, contract
     /// rule 5: zero is a measurement).

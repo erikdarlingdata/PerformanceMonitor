@@ -4,12 +4,12 @@
     "net10.0": {
       "Microsoft.NET.Test.Sdk": {
         "type": "Direct",
-        "requested": "[18.12.0, )",
-        "resolved": "18.12.0",
-        "contentHash": "MdVkskM2ZCKSlNts5DIbz9MZidX7SwcXKBoBqY4XT91b30hAwC8PkjWbdGKRak6BKAD1BQqaZnh/SD0AJGoDCQ==",
+        "requested": "[18.13.0, )",
+        "resolved": "18.13.0",
+        "contentHash": "YuUKyZeUpli+YIYAHEEp4G4LzAAL5YtiQtIk6ZugaGIq0T1VHC/kMlu/gCsP3+bIPR9nGy9tRCyLrcx3BhR/hQ==",
         "dependencies": {
-          "Microsoft.CodeCoverage": "18.12.0",
-          "Microsoft.TestPlatform.TestHost": "18.12.0"
+          "Microsoft.CodeCoverage": "18.13.0",
+          "Microsoft.TestPlatform.TestHost": "18.13.0"
         }
       },
       "xunit.runner.visualstudio": {
@@ -44,8 +44,8 @@
       },
       "AWSSDK.Core": {
         "type": "Transitive",
-        "resolved": "4.1.1.3",
-        "contentHash": "3RoXkLV9Fa9We4ZgafbWoBGhYGEeB9XJUWN7Nr0jTgQoJMhI6aIdv1QPZJ849/kl+udW/yiuRjSiA5VrU+S7bw==",
+        "resolved": "4.1.3",
+        "contentHash": "c5x9VvkpLmEFmJlySQslWzPujYqpxqZfGlogl2B7kzqwD3BAbE+62eymYDK1wPvXSWll02FmAAlz6nj07DJvsg==",
         "dependencies": {
           "AWSSDK.Extensions.Numerics": "[4.1.0, 5.0.0)",
           "System.IO.Hashing": "11.0.0"
@@ -97,15 +97,10 @@
         "resolved": "10.0.9",
         "contentHash": "Aq7M8lG6BrHeatqKqncVm9m55ec34k6nnfPRLe/PvGg+b/pAsRM2ejofeKmCLjTXMa+5NGXm382f8CG/D5WDow=="
       },
-      "Microsoft.Bcl.Cryptography": {
-        "type": "Transitive",
-        "resolved": "10.0.15",
-        "contentHash": "hJw6ERV3MBPjI/nhGPAUQMLBhc0xu2UPxcUuKPgrhsGiV0uKEcZknXICvo14PL+v37U9SdZFCUYo19qbkvLg3A=="
-      },
       "Microsoft.CodeCoverage": {
         "type": "Transitive",
-        "resolved": "18.12.0",
-        "contentHash": "OhOPSaCAQhBJgXF1OrX0uK3eTkwZ1XnM44iGLZplYgKrmgKzQUdv9xtGGaE568RuQ738TlrTJ3pm9aWL5FH7iw=="
+        "resolved": "18.13.0",
+        "contentHash": "O8AU4DCcO3P0PTkdW5lmXLwvYhF0Kv9EyDZTmNRxhlZuRUEcZxVlvOIlASW9zSMiQT6UPgsqdKFqo+pcKIMRfg=="
       },
       "Microsoft.Data.SqlClient.Extensions.Abstractions": {
         "type": "Transitive",
@@ -236,15 +231,15 @@
       },
       "Microsoft.TestPlatform.ObjectModel": {
         "type": "Transitive",
-        "resolved": "18.12.0",
-        "contentHash": "ilT2o4v/c1joLgsfzS4dYQ71bWAy/RsA6fBY7f5OEUpUsUhwIzoliGeXdS3yctWuy4NZyuSVlO7dPX4ed7R06A=="
+        "resolved": "18.13.0",
+        "contentHash": "frrT68FSqHP+wHDF6AoOflZwmfCstO2psxu6qhvY3K4F5ewvf02OrQ+Yy25kBQGy4SPQ/d24kVOZxy9i/9/NtQ=="
       },
       "Microsoft.TestPlatform.TestHost": {
         "type": "Transitive",
-        "resolved": "18.12.0",
-        "contentHash": "WTT912JUqmFa2BkCeXPkMCUpbYOqsbeRfRJdhaIQROx49iokgnGPAlKvXmHWKC9nJwWrHwSQfR+k+Qn7NCxfzw==",
+        "resolved": "18.13.0",
+        "contentHash": "XvZpGSw5K8plUz7/FtT9VBb3BKuIr7bvJDLch7ADaG1wuQD4B309zC1sFulSbfYyYXKG9MLqM9ZgL1ForYorAw==",
         "dependencies": {
-          "Microsoft.TestPlatform.ObjectModel": "18.12.0"
+          "Microsoft.TestPlatform.ObjectModel": "18.13.0"
         }
       },
       "Microsoft.Win32.Registry": {
@@ -368,13 +363,13 @@
       "darling-export": {
         "type": "Project",
         "dependencies": {
-          "AWSSDK.S3": "[4.1.4, )",
+          "AWSSDK.S3": "[4.1.4.2, )",
           "Azure.Identity": "[1.21.0, )",
           "Azure.Storage.Blobs": "[12.30.2, )",
           "DuckDB.NET.Bindings.Full": "[1.5.6.1, )",
           "DuckDB.NET.Data": "[1.5.6.1, )",
           "Npgsql": "[11.0.0, )",
-          "System.Security.Cryptography.ProtectedData": "[10.0.15, )"
+          "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "performancemonitor.alerting": {
@@ -420,8 +415,8 @@
           "PerformanceMonitor.Common": "[3.15.0, )",
           "PerformanceMonitor.Notifications": "[3.15.0, )",
           "PerformanceMonitor.PlanAnalysis": "[3.15.0, )",
-          "System.Security.Cryptography.Pkcs": "[10.0.15, )",
-          "System.Security.Cryptography.ProtectedData": "[10.0.15, )"
+          "System.Security.Cryptography.Pkcs": "[10.0.16, )",
+          "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "performancemonitor.notifications": {
@@ -434,19 +429,20 @@
       "performancemonitor.plananalysis": {
         "type": "Project",
         "dependencies": {
+          "Microsoft.Bcl.Cryptography": "[10.0.16, )",
           "Microsoft.Data.SqlClient": "[8.0.0, )",
           "PerformanceMonitor.Common": "[3.15.0, )",
-          "System.Security.Cryptography.Pkcs": "[10.0.15, )",
-          "System.Security.Cryptography.ProtectedData": "[10.0.15, )"
+          "System.Security.Cryptography.Pkcs": "[10.0.16, )",
+          "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "AWSSDK.S3": {
         "type": "CentralTransitive",
-        "requested": "[4.1.4, )",
-        "resolved": "4.1.4",
-        "contentHash": "oV8t57o+Mi2qDdrPIwSjIxQO8xH4V4ltq2bNnwexka/xgi3o+JSxoSjb3uUIANoX2vQo7cE6kzUW0r/E3i00cA==",
+        "requested": "[4.1.4.2, )",
+        "resolved": "4.1.4.2",
+        "contentHash": "9HbRs+bC9H0VHAdBMLzu9p7NZrpkvOJt2dlrEEmkgj1ecjGXxaCglihLPG2lgbC8RuJ/5qOn62kdNOadt0Bf1g==",
         "dependencies": {
-          "AWSSDK.Core": "[4.1.1.3, 5.0.0)"
+          "AWSSDK.Core": "[4.1.3, 5.0.0)"
         }
       },
       "Azure.Storage.Blobs": {
@@ -481,6 +477,12 @@
           "Apache.Arrow": "23.0.0",
           "DuckDB.NET.Bindings": "1.5.6.1"
         }
+      },
+      "Microsoft.Bcl.Cryptography": {
+        "type": "CentralTransitive",
+        "requested": "[10.0.16, )",
+        "resolved": "10.0.16",
+        "contentHash": "RwBTKBhOWE9vu8iX9RQPoEooRSaBwGdQMK+fRRjzan21cmjstnitC5d31xmxzdtXnpxXSFVhw1GZFOIo7NTHkA=="
       },
       "Microsoft.Data.SqlClient": {
         "type": "CentralTransitive",
@@ -556,15 +558,15 @@
       },
       "System.Security.Cryptography.Pkcs": {
         "type": "CentralTransitive",
-        "requested": "[10.0.15, )",
-        "resolved": "10.0.15",
-        "contentHash": "4jEv/lXDuQkh60lPU3hlwASErXdv1ZMKmsxVuBfZWiVKT5Q2QGo58kTa6rN519+PU+m4Hsj1m3yT8fN+Xw0XZw=="
+        "requested": "[10.0.16, )",
+        "resolved": "10.0.16",
+        "contentHash": "gRnExUQuTqqhqKjmluyrH+oALicoAA+2wXWgT4zEIwOdLkNdcZwnUh4nEjyNh1HjhFEQLDwA2fCibQaNbMPKag=="
       },
       "System.Security.Cryptography.ProtectedData": {
         "type": "CentralTransitive",
-        "requested": "[10.0.15, )",
-        "resolved": "10.0.15",
-        "contentHash": "AG49oTxB0R4YQJzeIIHRgqyaI3SOT8Q8vEfGUcju2WxOvsBkDJU4FKTQ8gYQAYCxmHOHqyJL0UDGcCf8nzRoiw=="
+        "requested": "[11.0.1, )",
+        "resolved": "11.0.1",
+        "contentHash": "+gV7Rrx2fQXRfCxeXqMTOaaWOpvRy6E/6iy2tnNiY3bjoptXHEZMP+PP/+xVdBi8uERH31u4nJk0lhKOh75yyA=="
       }
     }
   }

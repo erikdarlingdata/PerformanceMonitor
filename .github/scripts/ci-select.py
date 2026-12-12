@@ -523,8 +523,9 @@ def _walk_classes(root: str):
             yield suite, relfile, name, set(traits)
 
 
-def scan_classes(root: str = ROOT) -> dict[str, dict[str, set[str]]]:
-    """{suite: {simple class name: {"Key=Value", ...}}} read from the test sources."""
+def scan_classes(root: str = ROOT, reads: bool = True) -> dict[str, dict[str, set[str]]]:
+    """{suite: {simple class name: {"Key=Value", ...}}} read from the test sources. reads=False leaves out the Reads=Lite and
+    Reads=Darling traits (#11284): finding them blanks the strings and comments of every source file, which is most of the cost."""
     out: dict[str, dict[str, set[str]]] = {suite: {} for suite in SUITE_DIRS}
     for suite, _file, name, traits in _walk_classes(root):
         out[suite].setdefault(name, set()).update(traits)
@@ -544,7 +545,8 @@ def scan_classes(root: str = ROOT) -> dict[str, dict[str, set[str]]]:
             if c not in holds:
                 t.add(NO_TESTS_TRAIT)
     # #5961: Reads=Lite / Reads=Darling are derived from the source, not read off a [Trait] attribute.
-    with_reads_traits(out, root)
+    if reads:
+        with_reads_traits(out, root)
     return out
 
 
@@ -819,21 +821,26 @@ def _rc_brace_end(code: str, open_at: int) -> int:
     return len(code)
 
 
-def _rc_call_args(code: str, start: int) -> "list[str]":
-    args, depth, frm = [], 0, start
+def _rc_call_arg_spans(code: str, start: int) -> "list[tuple[int, int]]":
+    """(from, to) of each argument of the call whose "(" ends just before `start`; [] when the call never closes."""
+    spans, depth, frm = [], 0, start
     for i in range(start, len(code)):
         c = code[i]
         if c in "([{":
             depth += 1
         elif c in ")]}":
             if depth == 0:
-                args.append(code[frm:i])
-                return args
+                spans.append((frm, i))
+                return spans
             depth -= 1
         elif c == "," and depth == 0:
-            args.append(code[frm:i])
+            spans.append((frm, i))
             frm = i + 1
     return []
+
+
+def _rc_call_args(code: str, start: int) -> "list[str]":
+    return [code[a:b] for a, b in _rc_call_arg_spans(code, start)]
 
 
 def enumerates_repo_root_recursively(code: str, root_re: "re.Pattern[str]") -> bool:
@@ -852,6 +859,82 @@ def enumerates_repo_root_recursively(code: str, root_re: "re.Pattern[str]") -> b
         if from_root and recursive:
             return True
     return False
+
+
+_RC_COMBINE = re.compile(r"^Path\.Combine\s*\(")
+_RC_DEPTH = 4
+
+
+_RC_PATH_HELPER = re.compile(r"^(?:\w+\.)*(?:RepoPath|PathTo)\s*\(")
+
+
+def _rc_literal(code: str, literals: "dict[int, str]", a: int, b: int, depth: int) -> "str | None":
+    """The text of the expression code[a:b] when it is one string literal, or a name the file sets to one (a const)."""
+    inside = [body for start, body in literals.items() if a <= start < b]
+    if len(inside) == 1 and not code[a:b].strip():
+        return inside[0]
+    name = code[a:b].strip()
+    if depth > _RC_DEPTH or not re.fullmatch(r"\w+", name):
+        return None
+    sets = [m for m in _RC_ASSIGN.finditer(code) if m.group(1) == name]
+    got = {_rc_literal(code, literals, m.start(2), m.end(2), depth + 1) for m in sets}
+    return got.pop() if len(got) == 1 else None
+
+
+def _rc_folders(code: str, literals: "dict[int, str]", a: int, b: int, root_re: "re.Pattern[str]", depth: int = 0) -> "tuple[str, ...] | None":
+    """The repo folder (segments; () is the repo root itself) the expression code[a:b] names, or None when it is not a repo root
+    followed by string literals: Path.Combine(<root or a variable of one>, "a", "b/c"), or a variable set to one above its use."""
+    if depth > _RC_DEPTH:
+        return None
+    while a < b and code[a].isspace():
+        a += 1
+    while b > a and code[b - 1].isspace():
+        b -= 1
+    expr = code[a:b]
+    if root_re.match(expr):
+        return ()
+    combine = _RC_COMBINE.match(expr) or _RC_PATH_HELPER.match(expr)
+    if combine:
+        spans = _rc_call_arg_spans(code, a + combine.end())
+        helper = combine.re is _RC_PATH_HELPER  # RepoPath("Darling") and PathTo("Darling", "x") start at the repo root themselves
+        if len(spans) < (1 if helper else 2):
+            return None
+        base: "tuple[str, ...] | None" = ()
+        if not helper:
+            base = _rc_folders(code, literals, spans[0][0], spans[0][1], root_re, depth + 1)
+        segs: list[str] = []
+        for fa, fb in spans[0 if helper else 1:]:
+            got = _rc_literal(code, literals, fa, fb, depth + 1)
+            if base is None or got is None:
+                return None
+            segs += [x for x in re.split(r"[\\/]+", got.strip()) if x]
+        return base + tuple(segs)
+    if re.fullmatch(r"\w+", expr):
+        # the assignment just above the use: a name such as `dir` is a different folder in another method of the same file
+        before = [m for m in _RC_ASSIGN.finditer(code, 0, a) if m.group(1) == expr]
+        return _rc_folders(code, literals, before[-1].start(2), before[-1].end(2), root_re, depth + 1) if before else None
+    return None
+
+
+def tree_read_folders(text: str, root_re: "re.Pattern[str]" = _RC_ROOT_DARLING) -> "list[str] | None":
+    """The repo folders a test source enumerates (#11389), from the first argument of each Directory.EnumerateFiles / GetFiles call
+    in it: a Path.Combine of the repo root and string literals ("Darling", "PerformanceMonitor.Darling.Storage"), or a variable
+    the file sets to one. None when the file has no such call, or any call's folder is not one of those (a helper, a repo-root
+    walk), so the caller keeps it out as a class that reads the whole tree."""
+    code, bodies = cs_code_and_literals(text)
+    literals = dict(bodies)
+    folders: set[str] = set()
+    calls = 0
+    for call in _RC_ENUM_CALL.finditer(code):
+        spans = _rc_call_arg_spans(code, call.end())
+        if not spans:
+            return None
+        calls += 1
+        got = _rc_folders(code, literals, spans[0][0], spans[0][1], root_re)
+        if not got:  # None (not derivable) or () (the repo root)
+            return None
+        folders.add("/".join(got))
+    return sorted(folders) if calls else None
 
 
 def _rc_bare_literal_is_a_path(text: str, start: int) -> bool:
@@ -3276,6 +3359,179 @@ def local_filter(root: str, base: str, map_path: "str | None" = None, cap: "int 
 
 
 # ---------------------------------------------------------------------------------------------------------
+# The pre-push gate's stop subset (#11389). When the gate's selection is the whole suite (over PRE_PUSH_MAX_CLASSES, or CI's
+# map answers FULL) it used to run only the Stage=Guard trait, so a class that reads or calls the changed files first failed in
+# CI: StorageCommandTimeoutTests and RetentionCollectionYieldLiveTests (#11386), ComparisonWindowUtcTests (#11383). The subset is
+# the most specific classes the gate can still run before it stops, capped per suite.
+# ---------------------------------------------------------------------------------------------------------
+
+STOP_SUBSET_CAP = 25
+STOP_SUBSET_WORD_CLASSES = 60
+STOP_SUBSET_REASONS = ("own file changed", "text pattern", "covers a changed file", "names a changed symbol")
+
+
+def tree_class_folders(test_map: dict, root: str, index: list) -> "dict[tuple[str, str], list[str]]":
+    """{(suite, Class): [folder, ...]} of the map's "tree" classes whose source enumerates only folders it names (#11389):
+    tree_read_folders() of the test file that declares the class. A class with no such folder is left out: it reads the whole
+    tree, or reads it through a helper, and any change could be its change."""
+    patterns, classes = test_map.get("text_patterns"), test_map.get("classes")
+    if not isinstance(patterns, dict) or not isinstance(classes, dict):
+        return {}
+    out: dict[tuple[str, str], list[str]] = {}
+    for suite, rel, names, _rig, _words in index:
+        trees = [c for c in names if patterns.get(c) == "tree" and c in (classes.get(suite) or {})]
+        if not trees:
+            continue
+        try:
+            text = read_source(os.path.join(root, *rel.split("/")), "replace")
+        except OSError:
+            continue
+        # a top-level folder (Darling, Lite) is nearly the repo root: any change under it could be the class's change, as for a root walk
+        folders = [f for f in tree_read_folders(text, _RC_ROOT_LITE if suite == "lite" else _RC_ROOT_DARLING) or () if "/" in f]
+        if folders:
+            out.update({(suite, c): folders for c in trees})
+    return out
+
+
+_NAME_TOKEN = re.compile(r"[A-Z][a-z0-9]+|[A-Z]+(?![a-z])|[a-z0-9]+")
+# words in a lot of file and class names that say nothing about what a class tests
+STOP_SUBSET_GENERIC = frozenset({"darling", "lite", "viewer", "service", "tests", "test", "live", "data", "store", "helper"})
+
+
+def _name_tokens(name: str) -> "list[str]":
+    """The lower-case CamelCase words of a file or class name (DarlingWorker.Passes.cs gives darling, worker, passes, cs)."""
+    return [t.lower() for t in _NAME_TOKEN.findall(os.path.splitext(name)[0])]
+
+
+def _cover_rows(test_map: dict, changed: list[str], doc_patterns: "tuple[str, ...] | list[str]") -> "dict[str, list[tuple[int, str]]]":
+    """{suite: [(files the class covers, Class), ...]} of the map's classes that cover a changed product file (a file outside
+    the test projects and the documentation). Name affinity first: a test class is named for what it tests, so a class whose
+    name carries the distinctive words of a changed file's name (DarlingRetention.cs and RetentionCollectionYieldLiveTests share
+    "retention") leads, the more of that file's words it carries the better. A word is distinctive when it is not a generic one
+    (STOP_SUBSET_GENERIC, under 3 letters) and few classes of the suite carry it (STOP_SUBSET_WORD_CLASSES): a migration file
+    that nearly every store test covers (2,185 of 4,400 classes) gives "fewest covered files" no signal. Among equal affinity
+    the class that covers the fewest files comes first: one that touches a few files is more likely to be about the changed one
+    than a census that touches thousands."""
+    universe, classes = test_map.get("files"), test_map.get("classes")
+    if not isinstance(universe, list) or not isinstance(classes, dict):
+        return {}
+    product = {f for f in changed if not _TEST_PROJECT_FILE.search(f) and not any(matches(p, f) for p in doc_patterns)}
+    file_words = [{w for w in _name_tokens(os.path.basename(f)) if len(w) >= 3 and w not in STOP_SUBSET_GENERIC} for f in sorted(product)]
+    file_words = [w for w in file_words if w]
+    out: dict[str, list[tuple[float, int, str]]] = {}
+    for suite, entries in classes.items():
+        if not isinstance(entries, dict):
+            continue
+        carrying: dict[str, int] = {}
+        for cls in entries:
+            for w in set(_name_tokens(cls)):
+                carrying[w] = carrying.get(w, 0) + 1
+        distinct = [{w for w in ws if carrying.get(w, 0) <= STOP_SUBSET_WORD_CLASSES} for ws in file_words]
+        for cls, e in entries.items():
+            if not isinstance(e, dict):
+                continue
+            covered = _ids(e.get("files"), universe) | _ids(e.get("own"), universe)
+            if covered & product:
+                have = set(_name_tokens(cls))
+                affinity = max((len(ws & have) / len(ws) for ws in distinct if ws), default=0.0)
+                out.setdefault(suite, []).append((-affinity, len(covered), cls))
+    return {s: [(n, c) for _a, n, c in sorted(rows)] for s, rows in out.items()}
+
+
+def stop_subset_rows(own: "list[tuple[str, str]]", pattern: "list[tuple[str, str]]", cover: "list[tuple[str, str]]",
+                     named: "list[tuple[str, str]]", cap: int) -> "list[tuple[str, str, str]]":
+    """(suite, Class, reason) rows: the four lists in that order (a changed test file's own classes, the map's text-pattern
+    classes, the classes that cover a changed product file, the classes that name a changed symbol), a class once, at its first
+    reason, and at most `cap` of each suite. The cap is shared out one class a group at a time (a round of the four groups, then
+    the next round), so a group of hundreds, as the covering classes of a widely covered file are, cannot take every slot from
+    the others; the rows come back in group order."""
+    seen: set[tuple[str, str]] = set()
+    taken: dict[str, int] = {}
+    picked: list[list[tuple[str, str]]] = [[] for _ in STOP_SUBSET_REASONS]
+    cursor = [0] * len(STOP_SUBSET_REASONS)
+    groups = (own, pattern, cover, named)
+    progress = True
+    while progress:
+        progress = False
+        for i, group in enumerate(groups):
+            while cursor[i] < len(group):
+                suite, cls = group[cursor[i]]
+                cursor[i] += 1
+                if (suite, cls) in seen or taken.get(suite, 0) >= cap:
+                    continue
+                seen.add((suite, cls))
+                taken[suite] = taken.get(suite, 0) + 1
+                picked[i].append((suite, cls))
+                progress = True
+                break
+    return [(s, c, reason) for reason, rows in zip(STOP_SUBSET_REASONS, picked) for s, c in rows]
+
+
+def stop_subset(root: str, base: str, map_path: "str | None" = None, cap: int = STOP_SUBSET_CAP) -> "tuple[int, list[tuple[str, str, str]], list[str]]":
+    """The `stop-subset` answer (#11389) as (exit code, rows, notes): the classes the pre-push gate runs when it stops because
+    its selection is the whole suite. In order: a changed test file's own classes, the classes whose text patterns in the map
+    match a changed file (a class that names one exactly first, then a "tree" class that enumerates only a folder holding one),
+    the map's classes that cover a changed product file (fewest covered files first), then the classes that
+    name a changed symbol in local-classes' order. Each class once, at most `cap` per suite, Stage=Guard classes left out (the
+    gate ran them already). Without `map_path` only the first and last groups exist."""
+    diff = symbol_diff(root, base)
+    if diff is None:
+        return 2, [], [f"stop-subset: git could not diff the working tree against the merge base of {base} and HEAD"]
+    mb, text, paths = diff
+    tokens, test_files = changed_symbols(text)
+    index = test_file_index(root)
+    match = symbol_matches(tokens, test_files, index, None)
+    holders = _test_holders(root, index, {rel for _s, rel, _c, _r, _w in index
+                                          if rel in test_files or match["hits"].keys() & {(_s, c) for c in _c}})
+    discovered = scan_classes(root)
+
+    def runnable(suite: str, cls: str) -> bool:
+        return cls in discovered.get(suite, {}) and "Stage=Guard" not in discovered[suite][cls]
+
+    ranked = ordered_hits(match)
+    own = [(s, c) for s, c, h in ranked if h["own"] and c in holders and runnable(s, c)]
+    named = [(s, c) for s, c, h in ranked if not h["own"] and c in holders and runnable(s, c)]
+    named += [(s, c) for s, cs_ in sorted(description_classes(paths, root, discovered).items()) for c in sorted(cs_)
+              if (s, c) not in named and runnable(s, c)]
+    pattern: list[tuple[str, str]] = []
+    cover: list[tuple[str, str]] = []
+    folder_read: set[str] = set()  # the "tree" classes that joined for a folder they read
+    notes = [f"stop-subset: merge base {mb[:10]} of {base}, {len(paths)} changed files, cap {cap} per suite"]
+    if map_path:
+        test_map = load_map(map_path)
+        if isinstance(test_map, dict):
+            doc_patterns = selection_args(Rules())["doc_patterns"]
+            hits = text_pattern_classes(test_map, paths, doc_patterns)
+            # A class that names changed files exactly reads them on purpose; one with a wider glob (Lite/**) reads a folder. The
+            # more changed files a class reads, the more likely the change is its change: a "tree" class that enumerates only
+            # folders it names (#11389) reads the changed files under them, a class with exact patterns the ones it names. One
+            # that reads the same number sorts exact names first, then fewer patterns (the more specific reader), then the name.
+            globs = test_map.get("text_patterns", {})
+            reach = {c: len({p for p in globs.get(c, ()) if "*" not in p and p in paths}) for s in hits for c in hits[s]}
+            live = [f for f in paths if not any(matches(p, f) for p in doc_patterns)]
+            for (s, c), folders in tree_class_folders(test_map, root, index).items():
+                under = {f for d in folders for f in live if f.startswith(d + "/")}
+                if under:
+                    hits.setdefault(s, set()).add(c)
+                    reach[c] = len(under)
+                    folder_read.add(c)
+            pattern = [(s, c) for s in sorted(hits)
+                       for c in sorted(hits[s], key=lambda c: (-reach[c], c in folder_read, len(globs.get(c, ())), c))
+                       if runnable(s, c)]
+            covers = _cover_rows(test_map, paths, doc_patterns)
+            cover = [(s, c) for s in sorted(covers) for _n, c in covers[s] if runnable(s, c)]
+        else:
+            notes.append("stop-subset: the test map could not be read: no text-pattern or covering classes")
+    else:
+        notes.append("stop-subset: no --map: no text-pattern or covering classes")
+    rows = stop_subset_rows(own, pattern, cover, named, cap)
+    for suite in SYMBOL_SUITES:
+        by_reason = {r: sum(1 for s, _c, why in rows if s == suite and why == r) for r in STOP_SUBSET_REASONS}
+        notes.append(f"stop-subset: {suite} {sum(by_reason.values())} classes (" + ", ".join(f"{k} {v}" for k, v in by_reason.items()) + ")")
+    return 0, rows, notes
+
+
+# ---------------------------------------------------------------------------------------------------------
 # The CI quarantine (#5942, #10400): a test with a live line in .github/ci-quarantine.txt (an open issue, under 72 hours) is left
 # out of an unrelated pull request, and a failure of it alone does not fail a dev run.
 # ---------------------------------------------------------------------------------------------------------
@@ -3534,7 +3790,8 @@ def pinned_classes(root: str, files: "list[str]", limit: int = PINNED_CLASS_LIMI
             continue
     if not live:
         return [], [f"{len(changed)} Darling.Tests file(s) changed, none of them a live class (no DARLING_TEST_PG or LiveClock)"]
-    discovered = scan_classes(root)["darling"]
+    # #11284: only NO_TESTS_TRAIT is read below, so skip the Reads=Lite scan, which is most of the cost of a class scan.
+    discovered = scan_classes(root, reads=False)["darling"]
     listed = listed_checker(root)
     names = sorted({name for suite, rel, name, _t in _walk_classes(root)
                     if suite == "darling" and rel in live and NO_TESTS_TRAIT not in discovered.get(name, set())
@@ -3629,6 +3886,12 @@ def main(argv: list[str]) -> int:
     lf.add_argument("--map", help="the nightly test map (JSON, or .gz), for CI's whole answer")
     lf.add_argument("--cap", type=int, help="as local-classes --cap")
     lf.add_argument("--root", default=ROOT, help="the repository (default: this one)")
+
+    ss = sub.add_parser("stop-subset", help="the capped classes the pre-push gate runs when its selection is the whole suite (#11389)")
+    ss.add_argument("--base", default="origin/dev", help="diff the working tree against the merge base of this and HEAD")
+    ss.add_argument("--map", help="the nightly test map (JSON, or .gz): without it only the changed test files' and the changed symbols' classes")
+    ss.add_argument("--cap", type=int, default=STOP_SUBSET_CAP, help="the most classes of one suite (default %(default)s)")
+    ss.add_argument("--root", default=ROOT, help="the repository (default: this one)")
 
     mk = sub.add_parser("map-keep", help="the classes a shard keeps from a selection; FULL when it cannot be trusted (workflow step)")
     mk.add_argument("--selection", required=True, help="the JSON map-select --out wrote; missing or unreadable counts as FULL")
@@ -3740,6 +4003,13 @@ def main(argv: list[str]) -> int:
         print("\n".join(notes), file=sys.stderr)
         if lines:
             print("\n".join(lines))
+        return code
+    if args.cmd == "stop-subset":
+        code, rows, notes = stop_subset(args.root, args.base, args.map, args.cap)
+        print("\n".join(notes), file=sys.stderr)
+        sys.stdout.reconfigure(newline="\n")  # the gate reads these lines in bash: no CR
+        for suite, cls, why in rows:
+            print(f"{suite}\t{cls}\t{why}")
         return code
     if args.cmd == "pinned-classes":
         with open(args.files_from, encoding="utf-8") as fh:

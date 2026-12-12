@@ -145,9 +145,9 @@ public sealed class DailySummaryCreditedPairsLiveTests
 
         /* The per-day counts equal the credited-row ground truth, both ways. */
         await ExecuteAsync(connection, "DROP TABLE IF EXISTS pg_temp.cp_actual; DROP TABLE IF EXISTS pg_temp.cp_expected; DEALLOCATE ALL", ct);
-        await ExecuteAsync(connection, $"PREPARE cp_q(int, timestamp, timestamp, timestamp) AS {sql}", ct);
+        await ExecuteAsync(connection, $"PREPARE cp_q({DailySummaryRunBinder.PrepareTypes}) AS {sql}", ct);
         await ExecuteAsync(connection,
-            $"CREATE TEMP TABLE cp_actual AS EXECUTE cp_q({ServerId}, '{Ts(start)}', '{Ts(end)}', '{Ts(EventWindowFloor.For(start))}')", ct);
+            $"CREATE TEMP TABLE cp_actual AS EXECUTE cp_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
         await ExecuteAsync(connection,
             $"CREATE TEMP TABLE cp_expected AS SELECT date_trunc('day', collection_time) AS d, count(DISTINCT query_hash)::bigint AS c FROM collect.query_stats "
             + $"WHERE server_id = {ServerId} AND collection_time >= '{Ts(start)}' AND collection_time < '{Ts(end)}' AND sample_interval_seconds IS DISTINCT FROM 0 GROUP BY 1", ct);
@@ -185,9 +185,9 @@ public sealed class DailySummaryCreditedPairsLiveTests
     private static async Task<JsonDocument> PlanAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, CancellationToken ct)
     {
         await ExecuteAsync(connection, "DEALLOCATE ALL", ct);
-        await ExecuteAsync(connection, $"PREPARE cp_plan_q(int, timestamp, timestamp, timestamp) AS {sql}", ct);
+        await ExecuteAsync(connection, $"PREPARE cp_plan_q({DailySummaryRunBinder.PrepareTypes}) AS {sql}", ct);
         var plan = await ScalarAsync<object>(connection,
-            $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE cp_plan_q({ServerId}, '{Ts(start)}', '{Ts(end)}', '{Ts(EventWindowFloor.For(start))}')", ct);
+            $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE cp_plan_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
         return JsonDocument.Parse(plan.ToString()!);
     }
 
@@ -195,8 +195,8 @@ public sealed class DailySummaryCreditedPairsLiveTests
     private static async Task<long> DayCountAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, DateTime day, CancellationToken ct)
     {
         await ExecuteAsync(connection, "DROP TABLE IF EXISTS pg_temp.cp_day; DEALLOCATE ALL", ct);
-        await ExecuteAsync(connection, $"PREPARE cp_day_q(int, timestamp, timestamp, timestamp) AS {sql}", ct);
-        await ExecuteAsync(connection, $"CREATE TEMP TABLE cp_day AS EXECUTE cp_day_q({ServerId}, '{Ts(start)}', '{Ts(end)}', '{Ts(EventWindowFloor.For(start))}')", ct);
+        await ExecuteAsync(connection, $"PREPARE cp_day_q({DailySummaryRunBinder.PrepareTypes}) AS {sql}", ct);
+        await ExecuteAsync(connection, $"CREATE TEMP TABLE cp_day AS EXECUTE cp_day_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
         return await ScalarAsync<long>(connection, $"SELECT COALESCE(sum(unique_queries), 0)::bigint FROM cp_day WHERE day = '{Ts(day)}'", ct);
     }
 

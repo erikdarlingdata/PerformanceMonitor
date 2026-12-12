@@ -425,18 +425,15 @@ public sealed class WaitStatsDailyRollupLiveTests
 
     private static string Ts(DateTime value) => value.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
 
-    private static string Args(DateTime start, DateTime end)
-        => $"{ServerId}, '{Ts(start)}', '{Ts(end)}', '{Ts(EventWindowFloor.For(start))}'";
-
     /// <summary>EXCEPT both ways between the raw statement and the rollup statement over [start, end); returns the row count.</summary>
     private static async Task<long> AssertSameRowsAsync(NpgsqlConnection connection, DateTime start, DateTime end, CancellationToken ct, RetentionTier tier = RetentionTier.Daily)
     {
-        const string types = "int, timestamp, timestamp, timestamp";
+        const string types = DailySummaryRunBinder.PrepareTypes;
         await ExecuteAsync(connection, "DROP TABLE IF EXISTS pg_temp.ws_raw; DROP TABLE IF EXISTS pg_temp.ws_roll; DEALLOCATE ALL", ct);
         await ExecuteAsync(connection, $"PREPARE ws_raw_q({types}) AS {RawSql(start, tier)}", ct);
         await ExecuteAsync(connection, $"PREPARE ws_roll_q({types}) AS {RollupSql(start, tier)}", ct);
-        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_raw AS EXECUTE ws_raw_q({Args(start, end)})", ct);
-        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_roll AS EXECUTE ws_roll_q({Args(start, end)})", ct);
+        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_raw AS EXECUTE ws_raw_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
+        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_roll AS EXECUTE ws_roll_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
 
         var rows = await ScalarAsync<long>(connection, "SELECT count(*) FROM ws_raw", ct);
         Assert.Equal(rows, await ScalarAsync<long>(connection, "SELECT count(*) FROM ws_roll", ct));
@@ -445,29 +442,21 @@ public sealed class WaitStatsDailyRollupLiveTests
         return rows;
     }
 
-    private static async Task<long> DataPagesAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, CancellationToken ct)
-    {
-        await ExecuteAsync(connection, "DEALLOCATE ALL", ct);
-        await ExecuteAsync(connection, $"PREPARE ws_pages_q(int, timestamp, timestamp, timestamp) AS {sql}", ct);
-        var plan = await ScalarAsync<object>(connection, $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE ws_pages_q({Args(start, end)})", ct);
-        return ExplainBuffers.DataPages(plan);
-    }
-
     /// <summary>The raw <c>wait_stats</c> rows the statement's plan read (rows of the scans over the table's chunks).</summary>
     private static async Task<(long AtLeast, long AtMost)> RawWaitRowsAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, ISet<string> waitChunks, CancellationToken ct)
     {
         await ExecuteAsync(connection, "DEALLOCATE ALL", ct);
-        await ExecuteAsync(connection, $"PREPARE ws_rows_q(int, timestamp, timestamp, timestamp) AS {sql}", ct);
-        var plan = await ScalarAsync<object>(connection, $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE ws_rows_q({Args(start, end)})", ct);
+        await ExecuteAsync(connection, $"PREPARE ws_rows_q({DailySummaryRunBinder.PrepareTypes}) AS {sql}", ct);
+        var plan = await ScalarAsync<object>(connection, $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE ws_rows_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
         return (ExplainBuffers.RowsReadAtLeast(plan, waitChunks), ExplainBuffers.RowsReadAtMost(plan, waitChunks));
     }
 
     private static async Task<long> ReadRowCountAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, CancellationToken ct)
     {
         await ExecuteAsync(connection, "DEALLOCATE ALL", ct);
-        await ExecuteAsync(connection, $"PREPARE ws_count_q(int, timestamp, timestamp, timestamp) AS {sql}", ct);
+        await ExecuteAsync(connection, $"PREPARE ws_count_q({DailySummaryRunBinder.PrepareTypes}) AS {sql}", ct);
         await ExecuteAsync(connection, "DROP TABLE IF EXISTS pg_temp.ws_count", ct);
-        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_count AS EXECUTE ws_count_q({Args(start, end)})", ct);
+        await ExecuteAsync(connection, $"CREATE TEMP TABLE ws_count AS EXECUTE ws_count_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
         return await ScalarAsync<long>(connection, "SELECT count(*) FROM ws_count", ct);
     }
 

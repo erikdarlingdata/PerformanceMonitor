@@ -612,6 +612,14 @@ public sealed class MigrationDataMovingRungCensusPins
             + "TimescaleDB the table is one plain heap, the largest raw table of a store that collects query stats, and the build reads all of it "
             + "in one statement, so it sets the floor as V293's build does, and the lock-wait budget gains one default bound (2,700 s). It runs under "
             + "V348CommandTimeoutSeconds, equal to V293's, so the longest declared bound does not move."),
+        new(
+            355,
+            SetsTheFloor: false,
+            "#11275: CREATE UNIQUE INDEX (the existing key plus an INCLUDE list) over the per-collection summary collect.query_stats_collection (created V286), "
+            + "then a DROP INDEX of the old key and a RENAME, in the rung's one transaction. The summary holds one row per database per collection, "
+            + "one narrow row (four measures and the key) against the hundreds of bytes of a raw query_stats row, so the build is one pass over a table far "
+            + "smaller than the raw tables the floor-setting rungs read, and one sort of its key. It does not set the floor and does not move the "
+            + "MigrationLockWaitTimeoutSeconds multiple. It runs under the default bound with V348's lock timeout."),
     ];
 
     /// <summary>

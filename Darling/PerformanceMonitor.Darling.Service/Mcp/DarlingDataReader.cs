@@ -25,6 +25,9 @@ using PerformanceMonitor.Darling.Service;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
+/// <summary>#11334: the Query Store plan fetch's pending set from a collection_log row. Each figure is null when the row recorded none (every row written before V356), never zero.</summary>
+internal sealed record PlanFetchPendingFigures(int? Pending, int? OldestSeconds, int? LeftOut);
+
 /// <summary>
 /// Service-side reads for the core data-read MCP tools (<see cref="DarlingMcpDataTools"/>) — the
 /// SAME collected data the viewer's <c>ViewerDataService.*</c> partials read, adapted here so the
@@ -382,13 +385,14 @@ internal static partial class DarlingDataReader
     /// CPU beside the averages and the sample count. A NULL SQL reading counts as 0, as the per-sample reader always read
     /// it. A NULL other-process reading (#7682: SQL Server on Linux before 2025 CU1 cannot report host CPU) is NOT 0: the other, total, idle and
     /// peak-total figures average or take the maximum over the rows that have one, so a bucket with none returns NULL for all four and a bucket
-    /// that mixes both keeps what it can measure. Each point is stamped at its bucket's start and NOT clamped to the window's: the window is on
-    /// collection_time, and a collection can carry samples from before it, which the per-minute points always showed
-    /// at their own minute. $1 server_id, $2/$3 window (naive UTC), $4 the bucket width in minutes.
+    /// that mixes both keeps what it can measure. Each point is stamped at its bucket's start, the first clamped to the window's start (#11218): a
+    /// window that opens inside a bucket stamps that bucket at the window's start, the rule every other bucketed trend read uses
+    /// (<c>GREATEST(date_bin(...), $2)</c>). The window is on collection_time and a collection can carry samples from before it, which
+    /// join that first point. $1 server_id, $2/$3 window (naive UTC), $4 the bucket width in minutes.
     /// </summary>
     public const string CpuUtilizationBucketedSql = $"""
         SELECT
-            date_bin(CAST($4 AS integer) * INTERVAL '1 minute', sample_time, {TrendBucketSql.OriginSql}) AS bucket_start,
+            GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', sample_time, {TrendBucketSql.OriginSql}), $2) AS bucket_start,
             AVG(COALESCE(sqlserver_cpu_utilization, 0)) AS sql_server_cpu,
             AVG(other_process_cpu_utilization) AS other_process_cpu,
             AVG(COALESCE(sqlserver_cpu_utilization, 0) + other_process_cpu_utilization) AS total_cpu,
@@ -4168,7 +4172,7 @@ internal static partial class DarlingDataReader
                interval's newest snapshot, the row the table holds. */
             var plan = await QueryStoreIntervalWide.ResolveReadAsync(
                 connection, serverId, startUtc, endUtc, literalWindowEnd: null, QueryStoreTopTableMinWindow(databases),
-                McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken);
+                McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, inTransaction: true);
             if (!plan.UseTable)
             {
                 if (plan.DecisionFailed)
@@ -4655,7 +4659,7 @@ internal static partial class DarlingDataReader
                interval's newest snapshot, the row the table holds. */
             var plan = await QueryStoreIntervalWide.ResolveReadAsync(
                 connection, serverId, startUtc, endUtc, literalWindowEnd: null, QueryStoreTopTableMinWindow(databases),
-                McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken);
+                McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, inTransaction: true);
             if (!plan.UseTable)
             {
                 if (plan.DecisionFailed)
@@ -5203,6 +5207,85 @@ AND   collector_name = $3
 AND   collection_time >= $2
 ORDER BY collection_time DESC, log_id DESC
 LIMIT 1";
+
+    /// <summary>
+    /// #11334: the newest Query Store run's plan fetch pending figures in the window. The same keyed walk as
+    /// <see cref="CollectionHealthReadSourceSql"/>, which stops at the first row.
+    /// </summary>
+    internal const string CollectionHealthPlanFetchPendingSql = @"
+SELECT plan_fetch_pending, plan_fetch_pending_oldest_s, plan_fetch_left_out
+FROM v_collection_log
+WHERE server_id = $1
+AND   collector_name = $3
+AND   collection_time >= $2
+ORDER BY collection_time DESC, log_id DESC
+LIMIT 1";
+
+    /// <summary>
+    /// #11334: the newest Query Store run's plan fetch pending set on this server in the window, which collection health shows on that collector's row. Null when the
+    /// window holds no run of the collector, or the read failed (a warning, and the health read answers without the fields). A run that recorded nothing, which is every
+    /// run written before the pending columns existed, comes back with null figures, never zeros. A cancellation is not swallowed.
+    /// </summary>
+    internal static async Task<PlanFetchPendingFigures?> ReadCollectionHealthPlanFetchPendingAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime windowStartUtc, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var command = postgres.CreateCommand(CollectionHealthPlanFetchPendingSql);
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            AddInt(command, serverId);
+            AddTimestamp(command, windowStartUtc);
+            command.Parameters.Add(new NpgsqlParameter { Value = QueryStoreWideReadGuard.QueryStoreRawCollector });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return null;
+            }
+
+            return new PlanFetchPendingFigures(
+                reader.IsDBNull(0) ? null : reader.GetInt32(0),
+                reader.IsDBNull(1) ? null : reader.GetInt32(1),
+                reader.IsDBNull(2) ? null : reader.GetInt32(2));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ReadScope.Warn($"Collection health could not read the Query Store plan fetch pending set for server {serverId}, so it is shown without it. The cause is logged with this entry.", ex);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// #11334: adds the plan fetch's pending set to the <c>query_store</c> row of a <c>get_collection_health</c> reply. A null <paramref name="figures"/> (no run in the window, or a failed
+    /// read) leaves the reply as it is. Figures that are themselves null (a newest run written before the columns existed) are written as JSON null, never as 0.
+    /// </summary>
+    internal static string WithPlanFetchPending(string json, PlanFetchPendingFigures? figures)
+    {
+        if (figures is null)
+        {
+            return json;
+        }
+
+        var root = System.Text.Json.Nodes.JsonNode.Parse(json)!;
+        if (root["collectors"] is not System.Text.Json.Nodes.JsonArray collectors)
+        {
+            return json;
+        }
+
+        foreach (var node in collectors)
+        {
+            if (node is System.Text.Json.Nodes.JsonObject row
+                && row["collector"] is System.Text.Json.Nodes.JsonValue name
+                && name.TryGetValue<string>(out var collector)
+                && string.Equals(collector, QueryStoreWideReadGuard.QueryStoreRawCollector, StringComparison.Ordinal))
+            {
+                row["plan_fetch_pending"] = figures.Pending;
+                row["plan_fetch_pending_oldest_s"] = figures.OldestSeconds;
+                row["plan_fetch_left_out"] = figures.LeftOut;
+            }
+        }
+
+        return root.ToJsonString(McpHelpers.JsonOptions);
+    }
 
     /// <summary>
     /// #6254: collector name to <c>read_source</c> for the collectors whose newest run has one. Empty when none does (every server with the

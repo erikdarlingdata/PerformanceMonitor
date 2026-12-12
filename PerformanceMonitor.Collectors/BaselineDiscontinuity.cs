@@ -445,10 +445,4 @@ public static class BaselineDiscontinuities
 
         return new BaselineDiscontinuity(members[0].At, lead.Reason, detail);
     }
-
-    private static string Describe(DateTime? value)
-        => value.HasValue ? value.Value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) : "unknown";
-
-    private static string Describe(string? value)
-        => string.IsNullOrEmpty(value) ? "unknown" : value;
 }

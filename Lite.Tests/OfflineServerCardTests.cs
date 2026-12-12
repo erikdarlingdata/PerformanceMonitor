@@ -111,11 +111,6 @@ public sealed class OfflineServerCardTests
         return (value, dot);
     }
 
-    private static double NaturalWidth(TextBlock block) => new FormattedText(
-        block.Text, CultureInfo.CurrentUICulture, block.FlowDirection,
-        new Typeface(block.FontFamily, block.FontStyle, block.FontWeight, block.FontStretch),
-        block.FontSize, block.Foreground, VisualTreeHelper.GetDpi(block).PixelsPerDip).WidthIncludingTrailingWhitespace;
-
     /// <summary>The height <paramref name="block"/>'s whole text needs at the width it was given, wrapping as the block does.</summary>
     private static double HeightNeeded(TextBlock block)
     {

@@ -1666,7 +1666,12 @@ internal sealed class DarlingSelfAlertEvaluator
             {
                 var read = await ReadAgentAlertSetupAsync(postgres, serverId, cancellationToken);
                 agentAlertReadClock.Restart();
-                await ApplyAgentAlertSetupAsync(serverId, serverName, read, cancellationToken, sweepGeneration: generation);
+                /* #11361: the Severe Error alert covers severities 20 and up and errors 823 and 824 while it would page for this server. The
+                   one resolver the other surfaces use, so the alert and the card agree. A capture-less pass judges nothing, so it asks nothing. */
+                var severeCoverage = read is not null
+                    && await SevereErrorCoverage.IsCoveredAsync(postgres, serverId, _utcNow(), DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, cancellationToken);
+                agentAlertReadClock.Restart();
+                await ApplyAgentAlertSetupAsync(serverId, serverName, read, cancellationToken, sweepGeneration: generation, severeErrorCoverage: severeCoverage);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -5298,7 +5303,8 @@ internal sealed class DarlingSelfAlertEvaluator
     /// <c>agent_alert_gaps_enabled</c> setting is on, and gated on the master alerts switch.
     /// </summary>
     internal async Task ApplyAgentAlertSetupAsync(
-        int serverId, string serverName, AgentAlertRead? read, CancellationToken cancellationToken, int? sweepGeneration = null)
+        int serverId, string serverName, AgentAlertRead? read, CancellationToken cancellationToken, int? sweepGeneration = null,
+        bool severeErrorCoverage = false)
     {
         if (IsStaleSweep(serverId, sweepGeneration) || !_settings.AlertsEnabled || !_agentAlertSetupEnabled() || read is null)
         {
@@ -5307,7 +5313,7 @@ internal sealed class DarlingSelfAlertEvaluator
 
         var key = Key(serverId);
         var now = _utcNow();
-        var status = AgentAlertStatus.Evaluate(read.Alerts);
+        var status = AgentAlertStatus.Evaluate(read.Alerts, severeErrorCoverage);
         if (status.Gaps.Count > 0)
         {
             _activeAgentAlertGaps[key] = true;

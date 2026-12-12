@@ -114,7 +114,7 @@ public sealed class DarlingMcpJobTools
                 server = resolved.DisplayName,
                 /* #3653: captured_at, the #3637 census's one spelling for a latest read's stamp - see
                    DarlingMcpDataTools.GetServerProperties for why it is a cut-over and not an alias. */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 running_job_count = rows.Count,
                 long_running_count = rows.Count(r => r.IsRunningLong),
                 jobs

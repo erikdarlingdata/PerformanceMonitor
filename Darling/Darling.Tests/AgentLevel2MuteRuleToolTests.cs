@@ -276,7 +276,6 @@ public sealed class AgentMuteStartRefusalTests
 /// </summary>
 public sealed class AgentLevel2ToolLiveTests
 {
-    private static readonly DateTime T0 = new(2026, 10, 16, 12, 0, 0, DateTimeKind.Utc);
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static readonly DarlingAgentActionSeat AgentSeat = new(new DarlingMcpWritePolicy.Effective(false, false, Investigations: true));

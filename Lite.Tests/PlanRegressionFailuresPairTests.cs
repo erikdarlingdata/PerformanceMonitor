@@ -32,7 +32,7 @@ namespace Lite.Tests;
 /// two acquisitions would keep the second hold from ever opening.</para>
 /// </summary>
 [Collection(StoreLockRendezvousCollection.Name)]
-public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDbFixture>, IDisposable
+public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDbFixture>, IAsyncLifetime, IDisposable
 {
     private const int ServerId = 99942;
     private const string ServerName = "FailPairSrv";
@@ -54,6 +54,33 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     }
 
     public void Dispose() => _seedConn?.Dispose();
+
+    /// <summary>
+    /// A test starts on a store that keeps no bucket, so its first compare answers through the keyed read, and no pass or answered
+    /// compare of the test starts a bucket build: a build takes the store's lock and the compare's gate in holds of its own, and these
+    /// tests count the holds and the gate of the compare's own reads. The class runs alone, so the switch is the class's.
+    /// </summary>
+    public async ValueTask InitializeAsync()
+    {
+        await NoBucketsAsync();
+        DuckDbFactCollector.SetBucketBuildsStartForTests(_duckDb, false);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
+    }
+
+    /// <summary>
+    /// A pass and a compare that answers through the keyed read leave a build of the server's buckets behind, and a compare that finds
+    /// buckets kept reads through them, in holds of its own. The builds end on their own signal and the kept buckets are dropped, so
+    /// the next compare answers through the keyed read as the test's premise has it.
+    /// </summary>
+    private async Task NoBucketsAsync()
+    {
+        await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
+        DuckDbFactCollector.ClearBucketsForTests(_duckDb);
+    }
 
     /// <summary>
     /// The runner's own record of this test's collection says it runs alone (no attribute is read), so a class that leaves

@@ -1166,7 +1166,46 @@ CREATE OR REPLACE VIEW collect.v_query_snapshots AS SELECT * FROM collect.query_
         // V352 (#10165): the alert settings' long_running_job_max_minutes column, the probe's sentinel. The rewind drops it, so a re-run of V352 adds it
         // again, 0 (off) on the settings row.
         new(352, "hasLongRunningJobMaxMinutes", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS long_running_job_max_minutes;"),
+        // V353 (#11206): the io hourly's and io daily's plan_risk covering indexes, the probe's sentinel. The rewind drops both by name, found by catalog (they live
+        // in the materialization's schema), and is a no-op without them, so a re-run of V353 builds them again. The hourly's V331 index stays.
+        new(353, "hasIoHashBucketCoveringIndexes",
+            @"DO $$ DECLARE v regclass; BEGIN FOR v IN SELECT c.oid::regclass FROM pg_class c WHERE c.relkind = 'i' AND c.relname IN ('ix_query_stats_io_hourly_hash_bucket_cov', 'ix_query_stats_io_daily_hash_bucket_cov') LOOP EXECUTE format('DROP INDEX %s', v); END LOOP; END $$;"),
+        // V354 (#11213): the grant-only hourly rollup, a continuous aggregate, the probe's sentinel. The rewind drops it when it is one (a no-op without it), so a re-run of V354 builds it again.
+        new(354, "hasGrantHourlyRollup",
+            DropContinuousAggregateIfPresent("query_stats_grant_hourly")),
+        // V355 (#11275): the per-collection summary's key index with INCLUDE columns, the probe's sentinel. The rewind puts back V286's index without them (a no-op on a store that
+        // has no summary or whose index has none), so a re-run of V355 builds the covering one again.
+        new(355, "hasQueryStatsCollectionCoveringIndex",
+            @"DO $$ BEGIN IF to_regclass('collect.query_stats_collection') IS NOT NULL AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid = to_regclass('collect.ux_query_stats_collection') AND i.indnatts > i.indnkeyatts) THEN DROP INDEX collect.ux_query_stats_collection; CREATE UNIQUE INDEX ux_query_stats_collection ON collect.query_stats_collection (server_id, collection_time, database_name) NULLS NOT DISTINCT; END IF; END $$;"),
+        // V356 (#11334): the plan fetch's pending columns on collection_log, the probe's sentinel. The rewind drops them and refreshes the view, so a re-run of V356 adds them again, NULL on every row.
+        new(356, "hasPlanFetchPending", @"DROP VIEW IF EXISTS collect.v_collection_log;
+ALTER TABLE IF EXISTS collect.collection_log DROP COLUMN IF EXISTS plan_fetch_pending, DROP COLUMN IF EXISTS plan_fetch_pending_oldest_s, DROP COLUMN IF EXISTS plan_fetch_left_out;
+DO $$ BEGIN IF to_regclass('collect.collection_log') IS NOT NULL THEN CREATE OR REPLACE VIEW collect.v_collection_log AS SELECT * FROM collect.collection_log; END IF; END $$;"),
+        // V357 (#11213): the pick hourly rollup, a continuous aggregate, the probe's sentinel. The rewind drops it when it is one (a no-op without it), so a re-run of V357 builds it again.
+        new(357, "hasPickHourlyRollup",
+            DropContinuousAggregateIfPresent("query_stats_pick_hourly")),
+        // V358 (#11247): the stored per-day count table, the probe's sentinel. The rewind drops it, so a re-run of V358 creates it empty again.
+        new(358, "hasQueryStatsIoDailyCount", "DROP TABLE IF EXISTS collect.query_stats_io_daily_cnt;"),
+        // V359 (#11247): the stored per-day collection log counts table, the probe's sentinel. The rewind drops it, so a re-run of V359 creates it empty again.
+        new(359, "hasCollectionLogDaily", "DROP TABLE IF EXISTS collect.collection_log_daily;"),
     ];
+
+    /// <summary>
+    /// A DO block that drops the named continuous aggregate when it is one, and does nothing on a store without TimescaleDB. The check runs through EXECUTE, as the
+    /// rungs' own do (IntervalHourlySampleCounts), because PL/pgSQL plans an IF expression whole: a direct reference to the information view fails the block with 42P01
+    /// on a store without the extension, however the guard before it reads (#11213).
+    /// </summary>
+    private static string DropContinuousAggregateIfPresent(string view) => $@"DO $$
+DECLARE
+    v_cagg boolean := false;
+BEGIN
+    IF to_regclass('timescaledb_information.continuous_aggregates') IS NOT NULL THEN
+        EXECUTE 'SELECT EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_schema = ''collect'' AND view_name = ''{view}'')' INTO v_cagg;
+    END IF;
+    IF v_cagg THEN
+        DROP MATERIALIZED VIEW collect.{view};
+    END IF;
+END $$;";
 
     /// <summary>
     /// Removes every probe sentinel above <paramref name="rungVersion"/>, newest first, so a store rewound to that rung reads as

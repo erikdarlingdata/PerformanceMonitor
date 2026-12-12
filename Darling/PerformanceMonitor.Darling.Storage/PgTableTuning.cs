@@ -949,6 +949,17 @@ public static class PgTableTuning
         "ALTER TABLE collect.collector_state SET (fillfactor = 80)",
         "ALTER TABLE collect.query_text_dim SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         "ALTER TABLE collect.pg_statement_text SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
+        /* #11275: query_stats_collection is a plain table that takes mostly inserts. It also takes some updates (the ON CONFLICT ... DO UPDATE
+           arm of QueryStatsCollectionSummary.UpsertSql rewrites a row when a repeated batch changes a collection) and a daily slice of
+           retention deletes. Inserts dominate, so the insert trigger is what sets the vacuum cadence, and a vacuum it starts also clears the
+           dead rows those updates and deletes leave. The stock 0.2 scale factor waits for a fifth of the rows (about four
+           days of inserts on a busy store). The duration trend's week and day reads are Index Only Scans on ux_query_stats_collection,
+           and every page written since the last vacuum is not all-visible, so those scans fetch the heap for the rows on it: about half
+           of a week's rows on a field store. 0.01 + 1000 starts a vacuum after about 1% of the rows are inserted, which keeps the
+           visibility map current to within a few hours. The vacuum skips all-visible pages, so each pass reads only the newest pages.
+           The table is not a hypertable, so the ALTER tunes the table itself and InsertTuningOptions (0.02 + 10000, the hypertable
+           chunks' setting) does not apply to it. */
+        "ALTER TABLE collect.query_stats_collection SET (autovacuum_vacuum_insert_scale_factor = 0.01, autovacuum_vacuum_insert_threshold = 1000)",
         /* #8966: twelve more plain tables with steady DELETE churn. None is a hypertable, and every one is created by a
            migration, so it exists before the first tuning pass. The stock trigger (50 rows + 20% of the table) lets a
            fifth of the rows sit dead before a vacuum starts, and their space is reusable only after that vacuum, so
@@ -1003,6 +1014,14 @@ public static class PgTableTuning
         "ALTER TABLE collect.fleet_sweep_server_verdicts SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         "ALTER TABLE collect.procedure_stats_totals SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         "ALTER TABLE collect.collection_log_hourly SET (fillfactor = 80, autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
+        /* #11220: query_store_self_keys is read once per regressions call by an index-only NOT EXISTS over its primary key. Its churn is
+           delete and insert only (the self-key refresh replaces keys, retention removes them), and at the stock scale factors an
+           autovacuum fires days apart on a table this small. In between, the visibility map is mostly unset, so the index-only scan
+           fetches the heap page for most keys, and on a busy store those fetches are a large share of the statement's first run (the
+           figures are in #11220). 0.01 on both scale factors plus a 1000
+           row floor starts a vacuum (dead rows) and an insert vacuum (new rows, which is what sets the map) after about 1% of the table
+           moves, and the table is small enough that the extra passes cost little. */
+        "ALTER TABLE collect.query_store_self_keys SET (autovacuum_vacuum_scale_factor = 0.01, autovacuum_vacuum_insert_scale_factor = 0.01, autovacuum_vacuum_threshold = 1000)",
         /* #3934: the store-metrics latest read (DarlingStoreMetricsReader.StoreMetricsLatestSql) took each
            object's newest row with DISTINCT ON (object_kind, object_name) ... ORDER BY object_kind,
            object_name, metric_time DESC over the WHOLE table — the only index was idx_store_metrics_time

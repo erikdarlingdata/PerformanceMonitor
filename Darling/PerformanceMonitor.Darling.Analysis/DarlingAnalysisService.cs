@@ -205,6 +205,12 @@ public sealed class DarlingAnalysisService
     public WindowCoverage? LastWindowCoverage { get; private set; }
 
     /// <summary>
+    /// The raw tables whose rows start after the last pass's window (#11406), with the hours they cover. Empty when none does. The reply names the
+    /// query families behind each beside the coverage text, because the wait coverage cannot say it.
+    /// </summary>
+    public IReadOnlyList<RawDataClip> LastRawDataClips { get; private set; } = [];
+
+    /// <summary>
     /// The fact families whose read FAILED in the last pass (#3691), carried out the way
     /// <see cref="LastWindowCoverage"/> is and for the same reason: the findings list cannot say it. A pass
     /// in which every family failed returns the same empty list as a quiet server, and until now the tools
@@ -251,6 +257,13 @@ public sealed class DarlingAnalysisService
 
     /// <summary>The budget the last pass gave its family reads (#9879), null when it had none.</summary>
     public TimeSpan? LastFamilyBudget { get; private set; }
+
+    /// <summary>
+    /// #11356: when each family and each anomaly detector of the last on-demand pass started and how long it took, counted from
+    /// the start of the call. Null after a scheduled pass, which keeps none. The reply reads it for the <c>started</c> of each
+    /// left-out entry.
+    /// </summary>
+    public ReadTimeline? LastReadTimeline { get; private set; }
 
     /// <summary>
     /// The time an on-demand pass gives its family reads (#9879), from the start of the pass. Null runs them
@@ -452,7 +465,7 @@ public sealed class DarlingAnalysisService
     public async Task<List<AnalysisFinding>> AnalyzeAsync(
         int serverId, string serverName, int hoursBack = 4, CancellationToken cancellationToken = default,
         CancellationToken shutdownToken = default, DateTime? asOfUtc = null, bool persistCollectionCaveats = false,
-        AnalysisPassClock? passClock = null)
+        AnalysisPassClock? passClock = null, AnalysisPhaseSplit? phases = null)
     {
         /* #10446: the stage instants count from this clock. The MCP tool starts it when its method is entered, so the work
            before the pass (server resolution, the store route) and after it (ranking, the response fit) comes out of the
@@ -514,6 +527,8 @@ public sealed class DarlingAnalysisService
             ConfigCompareBudget = configCompareBudget,
             PassEndDeadline = passEndBudget is null ? CancellationToken.None : passEndDeadline.Token,
             PassEndBudget = passEndBudget,
+            /* #11356: an on-demand pass records when each family and detector started, from the start of the call. */
+            ReadTimeline = persistCollectionCaveats ? null : new ReadTimeline(passClock.StartTimestamp),
             /* #5812: an on-demand current pass may reuse PLAN_REGRESSION candidates younger than the reuse window; the
                scheduled pass (the one caller that persists caveats, #5633) always reads and refills them; a past as_of reads
                live. */
@@ -536,7 +551,7 @@ public sealed class DarlingAnalysisService
             ShutdownToken = shutdownToken
         };
 
-        return await AnalyzeAsync(context, persistCollectionCaveats);
+        return await AnalyzeAsync(context, persistCollectionCaveats, phases);
     }
 
     /// <summary>
@@ -556,16 +571,18 @@ public sealed class DarlingAnalysisService
     /// <summary>
     /// Runs the full analysis pipeline with a specific context.
     /// </summary>
-    public async Task<List<AnalysisFinding>> AnalyzeAsync(AnalysisContext context, bool persistCollectionCaveats = false)
+    public async Task<List<AnalysisFinding>> AnalyzeAsync(AnalysisContext context, bool persistCollectionCaveats = false, AnalysisPhaseSplit? phases = null)
     {
         if (IsAnalyzing)
             return [];
 
         IsAnalyzing = true;
+        phases ??= new AnalysisPhaseSplit();
         InsufficientDataMessage = null;
         WindowEmptyMessage = null;
         WindowEmptyRemovedByRetention = false;
         LastWindowCoverage = null;
+        LastRawDataClips = [];
         LastCollectionFailures = [];
         LastCollectionFamilyCount = 0;
         LastPlanRegressionReadMs = null;
@@ -575,6 +592,7 @@ public sealed class DarlingAnalysisService
         LastSecondaryReplicaNote = AgReplicaScope.SkippedNote(context.SecondaryReplicaDatabases); /* #5558 */
         LastFamiliesLeftOutForTime = context.FamiliesLeftOutForTime; /* #9879: the pass's own list, filled by the family stage */
         LastFamilyBudget = context.FamilyBudget;
+        LastReadTimeline = context.ReadTimeline;
         /* #9879: the pass's own lists, filled by the detector dispatch, the configuration change compare, the drill-down
            stage and the reads no stage owns. */
         LastStageCuts = new StageTimeCuts(
@@ -583,7 +601,8 @@ public sealed class DarlingAnalysisService
             Compares = context.ComparesLeftOutForTime,
             CompareBudget = context.ConfigCompareBudget,
             Reads = context.ReadsLeftOutForTime,
-            ReadBudget = context.PassEndBudget
+            ReadBudget = context.PassEndBudget,
+            Timeline = context.ReadTimeline
         };
         LastPassLeftOutForTime = false;
 
@@ -679,9 +698,13 @@ public sealed class DarlingAnalysisService
                 ? null
                 : new AnomalyReadBesideFamilies(engine.Detector.DetectAnomaliesAsync);
 
+            phases.Mark("scope and gates");
+
             // 1. Collect facts from the Postgres store
             var facts = await engine.Collector.CollectFactsAsync(context);
+            phases.Mark("fact pass");
             LastWindowCoverage = context.Coverage;
+            LastRawDataClips = RawDataClips.For(context); /* #11406 */
             LastCollectionFailures = context.CollectionFailures;
             LastCollectionFamilyCount = context.CollectionFamilyCount;
 
@@ -701,9 +724,11 @@ public sealed class DarlingAnalysisService
                log line below. Recorded on EVERY pass, clean ones included: a clean pass is the only evidence
                that a family recovered. Failure-free by construction (a bounded in-memory ring), so it needs
                no isolation wrap of its own. */
+            /* #11347: only the reads that did not complete. A caveat on what an answered read counted is not a family the pass lacks. */
+            var unreadReads = context.CollectionFailures.Where(f => f.IsUnread).ToList();
             CollectionCaveatLedger.Shared.Record(
                 context.ServerId, context.ServerName, DateTime.UtcNow,
-                context.CollectionFailures, context.CollectionFamilyCount);
+                unreadReads, context.CollectionFamilyCount);
 
             /* #3691 part a1: the store side, so a separate Viewer process reading only the store learns what
                only the in-process ledger above knew. Best-effort by construction (ApplyPassAsync never
@@ -711,7 +736,7 @@ public sealed class DarlingAnalysisService
                pass, but the pass still finishes writing it before moving on, matching the ledger call above.
                Only the failed families are named; "every other family this server had a row for" is read as
                "read successfully" and cleared — see ApplyPassAsync for why there is no separate read list. */
-            var unreadFamilies = context.CollectionFailures
+            var unreadFamilies = unreadReads
                 .GroupBy(f => f.Family, StringComparer.Ordinal)
                 .Select(g => new CollectionCaveatStore.UnreadFamily(g.Key, CollectionFailure.Label(g.Last().Outcome)))
                 .ToArray();
@@ -853,6 +878,9 @@ public sealed class DarlingAnalysisService
             }
 
             facts.AddRange(anomalies);
+            /* #11246: on an on-demand pass the detector ran beside the family reads, so this is only the time the pass waited for
+               it after them. */
+            phases.Mark("anomaly detector (after the fact pass)");
 
             // 2. Score facts (base severity + amplifiers)
             _scorer.ScoreAll(facts);
@@ -871,6 +899,7 @@ public sealed class DarlingAnalysisService
             // one card, never the pass.
             context.CancellationToken.ThrowIfCancellationRequested();
             await AttributeConfigChangesAsync(engine, context, facts);
+            phases.Mark("scoring");
 
             // 3. Build stories via graph traversal
             var stories = engine.Engine.BuildStories(facts);
@@ -896,6 +925,7 @@ public sealed class DarlingAnalysisService
             // maintenance-family anomaly folded onto a fired RUNNING_JOBS' incident can name the job
             // in its frozen StoryText — the name is on the fact (#3693), not on any story.
             AnomalyIncidentReconciler.Reconcile(stories, facts);
+            phases.Mark("graph");
 
             // 3.8. Label the chains that keep a weekly schedule (#3653 item 3, ruling Q3: LABEL, not discount).
             // One store read of the prior three weeks — every chain that fired in this pass's hour×weekday
@@ -925,6 +955,7 @@ public sealed class DarlingAnalysisService
             //    absolution findings are dropped here and never enriched.
             //    #9879: on an on-demand pass the read of the mute rules stops at the pass's last instant. A pass that
             //    could not finish it cannot tell which findings are muted, so it shows none and names the read.
+            phases.Mark("prior occurrences");
             List<AnalysisFinding> findings = [];
             if (!await StageDeadline.RunUnownedAsync(context, StageTimeBudget.MuteFilter, async () =>
                 {
@@ -940,7 +971,9 @@ public sealed class DarlingAnalysisService
 
             // 5. Enrich the survivors with drill-down data (ephemeral except through the built
             //    action; the cheap config drill-downs run below the 0.5 gate inside the collector).
+            phases.Mark("mute filter");
             await engine.DrillDown.EnrichFindingsAsync(findings, context);
+            phases.Mark("drill-down");
 
             // 6. Build + attach each finding's RemediationAction from the now drill-down-
             //    populated finding (D2). The builders REQUIRE finding.DrillDown, which the
@@ -978,6 +1011,8 @@ public sealed class DarlingAnalysisService
                 await _findingStore.InsertFindingsAsync(findings, context);
             }
 
+            phases.Mark("remediation build and store");
+            phases.ReachedFindings = true;
             LastAnalysisTime = DateTime.UtcNow;
 
             // 8. Notify listeners — the returned/enriched findings (now action-bearing) also
@@ -1058,8 +1093,27 @@ public sealed class DarlingAnalysisService
             LastPlanRegressionReadMs = context.PlanRegressionReadMs;
             /* #9879: read here so every way out of the pass reports it, the early returns over an unobserved window included. */
             LastPassLeftOutForTime = context.LeftOutForTime;
+
+            LogReadTimelineWhenOverBudget(context);
             IsAnalyzing = false;
         }
+    }
+
+    /// <summary>
+    /// #11356: one Information line when the family or the detector stage of an on-demand pass ran past its budget, naming each
+    /// family and detector with when it started and how long it took, so a slow family can be told from one that never had a
+    /// slot. A pass that fit, and a scheduled pass, which keeps no timeline, log nothing.
+    /// </summary>
+    internal void LogReadTimelineWhenOverBudget(AnalysisContext context)
+    {
+        if (context.ReadTimeline?.DescribeOverBudget(
+                context.FamilyBudget, context.DetectorBudget, Math.Clamp(context.FamilyParallelism, 1, PgFactCollector.MaxFamilyParallelism),
+                context.FamilyDeadline.IsCancellationRequested, context.DetectorDeadline.IsCancellationRequested) is not { } overBudget)
+            return;
+
+        _logger?.LogInformation(
+            "[DarlingAnalysisService] On-demand pass for {Server} (server {ServerId}) ran past its budget: {Timeline}",
+            context.ServerName, context.ServerId, overBudget);
     }
 
     /// <summary>

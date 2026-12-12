@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -30,9 +31,9 @@ namespace Darling.Tests;
 /// <item><b>Wait</b> is time-weighted (summed wait over summed seconds, never an average of per-collection rates),
 /// keeps the busiest collection as the peak, and a bucket with no RATED collection is left out entirely rather
 /// than answered as a false zero.</item>
-/// <item><b>CPU</b> buckets on the de-skewed sample's own clock, unclamped to the window's start — a sample whose
-/// true time sits before the window (the collector's own de-skew can place it there) still lands in its own,
-/// earlier bucket rather than being pulled forward.</item>
+/// <item><b>CPU</b> buckets on the de-skewed sample's own clock, and its first point is stamped at the window's start
+/// when the window opens inside a bucket (#11218), the rule the other trend reads use — a sample whose true time sits
+/// before the window (the collector's own de-skew can place it there) joins that first point.</item>
 /// <item><b>tempdb</b> averages every space figure, but <c>sessions_using_tempdb</c> and the top consumer are the
 /// bucket's busiest COLLECTION, never an average of two different sessions.</item>
 /// <item><b>perfmon</b> shapes by the counter's kind: a rate sums its deltas per interval-completeness class (rated,
@@ -86,12 +87,12 @@ public sealed class TrendFamilyBucketingLiveTests
     /// A sample at 09:22 and one at 09:26 — both inside the 09:20 ten-minute bucket — with a window that starts at
     /// 09:30 (the collector's de-skew can genuinely place a sample's own clock before the window collection_time
     /// falls in: the read's WHERE is on collection_time, the GROUP BY on the de-skewed sample_time). The bucket
-    /// answers at 09:20, ten minutes before the window it was asked for — proof the read does not clamp a CPU
-    /// bucket forward to the window's start the way the other bucketed reads do. sql_server_cpu averages 40 and 60
+    /// answers at 09:30, the window's start (#11218), not at 09:20 ten minutes before the window it was asked for,
+    /// the way the other bucketed reads stamp their first point. sql_server_cpu averages 40 and 60
     /// to 50; peak_sql_server_cpu keeps 60.
     /// </summary>
     [Fact]
-    public async Task CpuUtilization_BucketsOnItsOwnClock_Unclamped_AndAveragesWithThePeak()
+    public async Task CpuUtilization_FirstBucketIsStampedAtTheWindowStart_AndAveragesWithThePeak()
     {
         await RunAsync(async (connection, postgres, ct) =>
         {
@@ -104,11 +105,111 @@ public sealed class TrendFamilyBucketingLiveTests
             Assert.Equal(1, samples.GetArrayLength());
 
             var bucket = samples[0];
-            Assert.Equal(Stamp(new DateTime(2026, 4, 6, 9, 20, 0)), bucket.GetProperty("sample_time").GetString());
+            Assert.Equal(Stamp(new DateTime(2026, 4, 6, 9, 30, 0)), bucket.GetProperty("sample_time").GetString());
             Assert.Equal(50, bucket.GetProperty("sql_server_cpu").GetInt32());
             Assert.Equal(60, bucket.GetProperty("peak_sql_server_cpu").GetInt32());
             Assert.Equal(2, bucket.GetProperty("samples_in_bucket").GetInt64());
         });
+    }
+
+    /// <summary>
+    /// #11218: a 168-hour window that opens at 06:00 with 1-day buckets. The first get_cpu_utilization point is stamped
+    /// 06:00 (the window's start), not the midnight six hours before it, and holds only the samples from 06:00 on:
+    /// the 05:30 sample was collected before the window and stays out. Later days stamp at their own midnight.
+    /// </summary>
+    [Fact]
+    public async Task CpuUtilization_AWindowOpeningInsideADayBucket_StampsItsFirstPointAtTheWindowStart()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            await SeedCpuWeekAsync(connection, ct);
+
+            var root = Root(await DarlingMcpDataTools.GetCpuUtilization(postgres, ServerName, 168, WeekAsOf, bucket_minutes: 1440));
+            var samples = root.GetProperty("samples");
+
+            Assert.Equal(Stamp(WeekStart), samples[0].GetProperty("sample_time").GetString());
+            Assert.Equal(2, samples[0].GetProperty("samples_in_bucket").GetInt64());
+            Assert.Equal(Stamp(new DateTime(2026, 4, 6, 0, 0, 0)), samples[1].GetProperty("sample_time").GetString());
+            Assert.Contains("(a point in the window's first bucket at the window's start)", root.GetProperty("aggregate_note").GetString()!, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>
+    /// #11218: get_cpu_utilization and get_wait_trend, over the same window and bucket width and with a collection at
+    /// the same instants, answer the same list of point times.
+    /// </summary>
+    [Fact]
+    public async Task CpuUtilization_AndWaitTrend_OverTheSameWindowAndWidth_ReturnTheSamePointTimes()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            await SeedCpuWeekAsync(connection, ct);
+            foreach (var at in WeekCollections)
+            {
+                await SeedWaitAsync(connection, ct, at, "PAGEIOLATCH_SH", deltaWaitMs: 600, deltaSignalMs: 60, interval: 60);
+            }
+
+            var cpu = Root(await DarlingMcpDataTools.GetCpuUtilization(postgres, ServerName, 168, WeekAsOf, bucket_minutes: 1440))
+                .GetProperty("samples").EnumerateArray().Select(p => p.GetProperty("sample_time").GetString()).ToList();
+            var waits = Root(await DarlingMcpDataTools.GetWaitTrend(postgres, "PAGEIOLATCH_SH", ServerName, 168, WeekAsOf, bucket_minutes: 1440))
+                .GetProperty("trend").EnumerateArray().Select(p => p.GetProperty("time").GetString()).ToList();
+
+            /* The first day, then the six that follow it: the 05:30 collection is before the window. */
+            Assert.Equal(7, cpu.Count);
+            Assert.Equal(waits, cpu);
+        });
+    }
+
+    /// <summary>
+    /// #11218: get_pg_cpu_utilization reads the same way. Its reader, over the same window opening inside a day, stamps
+    /// the first point at the window's start and keeps the sample collected before the window out.
+    /// </summary>
+    [Fact]
+    public async Task PgCpuUtilization_AWindowOpeningInsideADayBucket_StampsItsFirstPointAtTheWindowStart()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            foreach (var at in WeekCollections)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_cpu_utilization (collection_id, collection_time, server_id, server_name, sample_time, cpu_percent)
+VALUES ($1, $2, $3, $4, $2, $5)",
+                    CollectionIdGenerator.Next(), at, ServerId, ServerName, 40.0);
+            }
+
+            var points = await DarlingPgCpuUtilizationReader.GetBucketedHistoryAsync(postgres, ServerId, WeekStart, WeekStart.AddHours(168), 1440, ct);
+
+            Assert.Equal(WeekStart, points[0].BucketStartUtc);
+            Assert.Equal(2L, points[0].Samples);
+            Assert.Equal(new DateTime(2026, 4, 6, 0, 0, 0), points[1].BucketStartUtc);
+        });
+    }
+
+    /// <summary>The window of the #11218 tests: 168 hours ending 2026-04-12 06:00, so it opens at 06:00 on 2026-04-05.</summary>
+    private const string WeekAsOf = "2026-04-12T06:00:00Z";
+
+    private static readonly DateTime WeekStart = new(2026, 4, 5, 6, 0, 0);
+
+    /// <summary>One collection before the window (05:30 on the first day), then two on its first day, then one a day through the sixth.</summary>
+    private static readonly DateTime[] WeekCollections =
+    [
+        new(2026, 4, 5, 5, 30, 0),
+        new(2026, 4, 5, 6, 30, 0),
+        new(2026, 4, 5, 18, 0, 0),
+        new(2026, 4, 6, 12, 0, 0),
+        new(2026, 4, 7, 12, 0, 0),
+        new(2026, 4, 8, 12, 0, 0),
+        new(2026, 4, 9, 12, 0, 0),
+        new(2026, 4, 10, 12, 0, 0),
+        new(2026, 4, 11, 12, 0, 0),
+    ];
+
+    private static async Task SeedCpuWeekAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        foreach (var at in WeekCollections)
+        {
+            await SeedCpuAsync(connection, ct, at, sampleTime: at, sqlCpu: 40, otherCpu: 5);
+        }
     }
 
     /// <summary>
@@ -325,7 +426,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        foreach (var table in new[] { "wait_stats", "cpu_utilization_stats", "tempdb_stats", "perfmon_stats", "pg_statement_stats", "servers" })
+        foreach (var table in new[] { "wait_stats", "cpu_utilization_stats", "tempdb_stats", "perfmon_stats", "pg_statement_stats", "pg_cpu_utilization", "servers" })
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM {table} WHERE server_id = $1", ServerId);
         }

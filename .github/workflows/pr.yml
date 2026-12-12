@@ -86,7 +86,8 @@ jobs:
     name: CI plan
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # #11284: on a pull request into main (about 3000 changed files) ci-plan.py runs 8 to 10 minutes, and 10 minutes cancelled the release pull request's plan twice.
+    timeout-minutes: 20
     outputs:
       run: ${{ steps.plan.outputs.run }}
       outcome: ${{ steps.plan.outputs.outcome }}
@@ -312,7 +313,27 @@ jobs:
               -f description='The full suite is running' -f target_url="${TARGET_URL}" > /dev/null
           fi
 
-      # As build.yml's workflow-lint job does: on every dev run, and on a pull request when a workflow file changed.
+      # On every dev run, and on a pull request when a workflow file changed.
+      # #11380: the image is pulled in its own step, with three tries, so a registry error is retried and, if it lasts, reported as
+      # a registry error. The lint step then runs with --pull never, so its failure is always a lint finding.
+      - name: Pull the actionlint image
+        if: steps.plan.outputs.run == 'true' && (steps.plan.outputs.actionlint == 'true' || github.event_name != 'pull_request')
+        shell: bash
+        env:
+          ACTIONLINT_IMAGE: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+        run: |
+          set -uo pipefail
+          for attempt in 1 2 3; do
+            if docker pull --quiet "${ACTIONLINT_IMAGE}"; then
+              exit 0
+            fi
+            if [ "${attempt}" -lt 3 ]; then
+              sleep $((attempt * 15))
+            fi
+          done
+          echo "::error title=actionlint image could not be pulled::The registry refused the pull three times. This is a registry error, not a lint finding. Re-run the job."
+          exit 1
+
       - name: Lint the workflow files with actionlint and shellcheck
         if: steps.plan.outputs.run == 'true' && (steps.plan.outputs.actionlint == 'true' || github.event_name != 'pull_request')
         shell: bash
@@ -321,7 +342,7 @@ jobs:
         run: |
           set -uo pipefail
           # No -ignore and no shellcheck-off flag: a finding is fixed in the workflow, not silenced here.
-          if ! docker run --rm -v "${GITHUB_WORKSPACE}:/repo" -w /repo "${ACTIONLINT_IMAGE}" -no-color; then
+          if ! docker run --rm --pull never -v "${GITHUB_WORKSPACE}:/repo" -w /repo "${ACTIONLINT_IMAGE}" -no-color; then
             echo "::error title=actionlint found problems::Fix them in the workflow file. The findings, shellcheck's among them, are listed above."
             exit 1
           fi

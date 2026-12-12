@@ -134,7 +134,13 @@ public class AnomalyDetector
            in the 30 days before now" while the baseline reads the 30 days before an anchored window was
            the one place the two could disagree. Identical for an unanchored pass, whose TimeRangeEnd IS
            now. */
-        if (!await HasBaselineDataAsync(context.ServerId, context.TimeRangeEnd, context.CancellationToken))
+        /* #11246: each part's own time is logged (Debug), and a slow pass names its three slowest (Info), the way the fact pass does. */
+        var timer = new CollectorPassTimer(context.ServerName, context.ServerId,
+            passName: "Anomaly detection", partWord: "detectors", logSource: "AnomalyDetector");
+        var hasBaselineData = false;
+        await timer.RunAsync("baseline gate", async () =>
+            hasBaselineData = await HasBaselineDataAsync(context.ServerId, context.TimeRangeEnd, context.CancellationToken), isPart: false);
+        if (!hasBaselineData)
             return anomalies;
 
         /* #9195: every window read below starts at TimeRangeStart, and a v_ view is the hot table UNION ALL every archive
@@ -143,23 +149,155 @@ public class AnomalyDetector
            its hot table alone (#7256), judged once here for all the statements. The span is cached per archive view
            generation, so only the first call after a start or an archive move reads the files. A table whose view removes
            copies on a natural key, or whose archive may hold the window, keeps its view. */
-        var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken,
-            [.. WindowReadTables.Select(t => new ArchiveWindow(t, "collection_time", context.TimeRangeStart))]);
+        ArchiveReadPlan plan = null!;
+        await timer.RunAsync("archive read plan", async () =>
+            plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken,
+                [.. WindowReadTables.Select(t => new ArchiveWindow(t, "collection_time", context.TimeRangeStart))]), isPart: false);
 
-        // Existing detection methods (upgraded to time-bucketed baselines)
-        await DetectCpuAnomalies(context, anomalies, plan);
-        await DetectWaitAnomalies(context, anomalies, plan);
-        await DetectBlockingAnomalies(context, anomalies, plan);
-        await DetectIoAnomalies(context, anomalies, plan);
+        (string Name, Func<List<Fact>, Task> Detect)[] detectors =
+        [
+            // Existing detection methods (upgraded to time-bucketed baselines)
+            (nameof(DetectCpuAnomalies), found => DetectCpuAnomalies(context, found, plan)),
+            (nameof(DetectWaitAnomalies), found => DetectWaitAnomalies(context, found, plan)),
+            (nameof(DetectBlockingAnomalies), found => DetectBlockingAnomalies(context, found, plan)),
+            (nameof(DetectIoAnomalies), found => DetectIoAnomalies(context, found, plan)),
 
-        // New detection methods
-        await DetectBatchRequestAnomalies(context, anomalies, plan);
-        await DetectSessionAnomalies(context, anomalies, plan);
-        await DetectQueryDurationAnomalies(context, anomalies, plan);
-        await DetectMemoryAnomalies(context, anomalies, plan);
-        await DetectObjectStatsAnomalies(context, anomalies);
+            // New detection methods
+            (nameof(DetectBatchRequestAnomalies), found => DetectBatchRequestAnomalies(context, found, plan)),
+            (nameof(DetectSessionAnomalies), found => DetectSessionAnomalies(context, found, plan)),
+            (nameof(DetectQueryDurationAnomalies), found => DetectQueryDurationAnomalies(context, found, plan)),
+            (nameof(DetectMemoryAnomalies), found => DetectMemoryAnomalies(context, found, plan)),
+            (nameof(DetectObjectStatsAnomalies), found => DetectObjectStatsAnomalies(context, found))
+        ];
 
+        if (context.DetectorParallelism > 1)
+        {
+            /* #11246: an on-demand pass runs the detectors beside each other, each into a list of its own that is put in place in the
+               serial order. Every detector reads its own baseline (a cold one is a 30-day scan) and its own window, and writes only its
+               own facts, so the answer is the serial pass's. */
+            await RunDetectorsBesideEachOtherAsync(context, timer, detectors, anomalies, context.AnomalyReadBesideFamilies?.FamilyGate);
+        }
+        else
+        {
+            foreach (var (name, detect) in detectors)
+                await timer.RunAsync(name, () => detect(anomalies));
+        }
+
+        timer.Finish();
         return anomalies;
+    }
+
+    /// <summary>The most detectors an on-demand pass runs at once (#11246). Their reads share DuckDB's thread pool.</summary>
+    internal const int MaxDetectorParallelism = 4;
+
+    /// <summary>A test seam: runs as each detector of a pass starts, with its name. Null in production.</summary>
+    internal Action<string>? DetectorStartedForTests { get; set; }
+
+    /// <summary>A test seam: runs as each detector of a pass ends, with its name. Null in production.</summary>
+    internal Action<string>? DetectorFinishedForTests { get; set; }
+
+    /// <summary>
+    /// #11246: runs the detectors up to <see cref="MaxDetectorParallelism"/> at a time, each into a list of its own, and puts the lists
+    /// in the detectors' order once every worker has settled. A worker takes the next detector in the list until none is left.
+    ///
+    /// <para>With a <paramref name="familyGate"/> the caller is the anomaly read a collector runs beside its fact collectors
+    /// (<see cref="AnomalyReadBesideFamilies"/>), and it holds one slot of that gate. The first worker runs on that slot. Every other
+    /// worker first waits for a slot of the same gate, behind the collectors already waiting for one, and keeps it until no detector is
+    /// left, so the collectors and the detectors together never hold more slots than the gate has. A worker still waiting when the last
+    /// detector is taken stops waiting, so the read ends when its detectors do and gives its own slot back. Without a gate (the
+    /// detectors after collection) no worker waits for a slot.</para>
+    ///
+    /// <para>When a detector throws (only the pass's own cancellation gets out of one) no worker starts another, the detectors already
+    /// running finish, the detectors before the failed one keep their facts, and the failure of the first detector in the list is thrown,
+    /// as the serial pass would throw it.</para>
+    /// </summary>
+    private async Task RunDetectorsBesideEachOtherAsync(
+        AnalysisContext context, CollectorPassTimer timer,
+        (string Name, Func<List<Fact>, Task> Detect)[] detectors, List<Fact> anomalies, SemaphoreSlim? familyGate)
+    {
+        var lists = new List<Fact>?[detectors.Length];
+        var runs = new Task?[detectors.Length];
+        var workers = new Task[Math.Min(Math.Min(context.DetectorParallelism, MaxDetectorParallelism), detectors.Length)];
+        var stopStarting = 0;
+        var taken = 0;
+        using var noneLeft = new CancellationTokenSource();
+
+        /* Each worker starts on a pool thread of its own: DuckDB's async reads complete on the calling thread, and the store's read lock
+           belongs to the thread that took it. */
+        for (var w = 0; w < workers.Length; w++)
+        {
+            var takesFamilySlot = familyGate is not null && w > 0;
+            workers[w] = Task.Run(() => Work(takesFamilySlot));
+        }
+
+        /* Waits for every worker, and so every detector it started, to settle, failed or not. The WhenAll task's own exception is looked
+           at here: left alone it would reach the unobserved task handler at the next collection and log the same fault twice. */
+        await Task.WhenAll(workers).ContinueWith(static settled => { _ = settled.Exception; }, TaskScheduler.Default);
+
+        var firstFailed = Array.FindIndex(runs, r => r is { IsCompletedSuccessfully: false });
+        var merged = firstFailed < 0 ? detectors.Length : firstFailed;
+        for (var i = 0; i < merged; i++)
+        {
+            if (lists[i] is { } own) anomalies.AddRange(own);
+        }
+
+        if (firstFailed >= 0)
+            await runs[firstFailed]!;
+
+        async Task Work(bool takesFamilySlot)
+        {
+            if (takesFamilySlot && !await SlotFromTheCollectors())
+                return;
+            try
+            {
+                for (var index = Next(); index >= 0; index = Next())
+                {
+                    var run = runs[index] = RunOne(index);
+                    await run.ContinueWith(static settled => { _ = settled.Exception; }, TaskScheduler.Default);
+                    if (!run.IsCompletedSuccessfully)
+                        StopStarting();
+                }
+            }
+            finally
+            {
+                if (takesFamilySlot)
+                    familyGate!.Release();
+            }
+        }
+
+        /* The next detector in the list, or -1 when every one is taken or one has stopped the pass. Taking the last one ends the wait of
+           every worker that has no slot yet: it has nothing left to run. */
+        int Next()
+        {
+            if (Volatile.Read(ref stopStarting) != 0)
+                return -1;
+            var index = Interlocked.Increment(ref taken) - 1;
+            if (index >= detectors.Length - 1)
+                noneLeft.Cancel();
+            return index < detectors.Length ? index : -1;
+        }
+
+        void StopStarting()
+        {
+            Volatile.Write(ref stopStarting, 1);
+            noneLeft.Cancel();
+        }
+
+        /* True with a slot of the collectors' gate held, false with none once no detector is left to start. The wait either takes the
+           slot or is cancelled, never both. */
+        Task<bool> SlotFromTheCollectors() =>
+            familyGate!.WaitAsync(Timeout.Infinite, noneLeft.Token)
+                .ContinueWith(static wait => wait.IsCompletedSuccessfully, TaskScheduler.Default);
+
+        async Task RunOne(int index)
+        {
+            context.CancellationToken.ThrowIfCancellationRequested();
+            var (name, detect) = detectors[index];
+            lists[index] = [];
+            DetectorStartedForTests?.Invoke(name);
+            await timer.RunAsync(name, () => detect(lists[index]!));
+            DetectorFinishedForTests?.Invoke(name);
+        }
     }
 
     /// <summary>The newest two distinct <c>index_object_stats</c> collection times before the window's end for the server.</summary>

@@ -220,9 +220,9 @@ public sealed class DarlingMcpKnownPatternWriteTools
     private static string Answer(string status, long id, KnownPattern? before, KnownPattern? after, object? undo, McpDataDetailSetting? maskSetting, bool undoHasNote = true)
     {
         var masker = McpDataDetailMasker.ForAnswer(maskSetting?.Mode ?? McpDataDetail.Full);
-        /* An undo call carries the real note, so it is offered only when the note reads the same at this detail level. */
-        var noteMasked = undoHasNote && ((before is not null && masker.FreeText(before.Note) != before.Note)
-            || (after is not null && masker.FreeText(after.Note) != after.Note));
+        /* An undo call carries the real note, so it is offered only when the note reads the same at this detail level. The note is masked as prose (#11269), as the read tools return it. */
+        var noteMasked = undoHasNote && ((before is not null && masker.FreeProse(before.Note) != before.Note)
+            || (after is not null && masker.FreeProse(after.Note) != after.Note));
         return JsonSerializer.Serialize(new
         {
             status,
@@ -245,7 +245,7 @@ public sealed class DarlingMcpKnownPatternWriteTools
         time_of_day = e.TimeOfDay is { } t ? TimeText(t) : null,
         time_zone = e.TimeOfDay is null ? null : e.TimeZone ?? "UTC",
         window_minutes = e.TimeOfDay is null ? (int?)null : e.WindowMinutes,
-        note = masker.FreeText(e.Note),
+        note = masker.FreeProse(e.Note),
         created_by = e.CreatedBy,
         updated_by = e.UpdatedBy,
         expires_at_utc = ExpiryText(e.ExpiresAtUtc),

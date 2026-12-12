@@ -98,6 +98,16 @@ public sealed class LiteRecommendationCardViewModel
     /// <summary>#6159: false when the section's header already carries this card's title, so the title is read once.</summary>
     public bool ShowTitle { get; internal set; } = true;
 
+    /// <summary>#11229: what UI Automation reads for the card: the text a sighted user sees on it, the severity badge, the database,
+    /// the title when the card shows it, and the advice. Without it the card is read as its type name.</summary>
+    public string AccessibleName => string.Join(". ", new[]
+    {
+        SeverityLabel,
+        HasDatabase ? DatabaseBracketed : null,
+        ShowTitle ? Title : null,
+        HasAdvice ? AdviceText : null,
+    }.Where(part => !string.IsNullOrWhiteSpace(part)));
+
     /// <summary>
     /// The affected database wrapped in brackets for display, or empty for a server-scoped
     /// finding (so the database line collapses).

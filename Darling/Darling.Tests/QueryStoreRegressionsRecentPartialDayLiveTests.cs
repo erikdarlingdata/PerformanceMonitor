@@ -100,7 +100,7 @@ public sealed class QueryStoreRegressionsRecentPartialDayLiveTests
     /// from the watermark on. 9005 runs all of the partial day, and its second plan only from the watermark on. 9006 runs
     /// only after the partial day.</para>
     /// </summary>
-    internal static async Task<Store> SeedAsync(int minutesIntoDay0, int intervalMinutes, CancellationToken ct, int queries = DefaultQueries)
+    internal static async Task<Store> SeedAsync(int minutesIntoDay0, int intervalMinutes, CancellationToken ct, int queries = DefaultQueries, int? slotOffsetMinutes = null)
     {
         var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
@@ -112,7 +112,9 @@ public sealed class QueryStoreRegressionsRecentPartialDayLiveTests
         var now = day0.AddMinutes(minutesIntoDay0);
         var start = now.AddHours(-168);
         var baselineStart = start.AddDays(-DarlingQueryStoreRegressionReader.BaselineLookbackDays).Date;
-        var seedFrom = day0.AddDays(-16).AddHours(intervalMinutes == 60 ? 0 : 2);
+        /* #11220: slotOffsetMinutes sets where the first slot starts, in place of the hour or the two hours past it: a server whose
+           interval boundaries are not on the hour (an offset that is not a whole number of hours). */
+        var seedFrom = day0.AddDays(-16).AddMinutes(slotOffsetMinutes ?? (intervalMinutes == 60 ? 0 : 120));
         /* The builder's watermark: the hour of now, less the lag. The partial day is the day it lies strictly inside. */
         var through = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerHour)).AddHours(-PlanRegressionDaily.PartialWatermarkLagHours);
         var partialDay = through.Date;
@@ -295,6 +297,9 @@ ON CONFLICT (server_id) DO UPDATE SET filled_since = EXCLUDED.filled_since, appl
         {
             sql = QueryStoreIntervalWide.WithEdgeMargin(sql, QueryStoreIntervalWide.EdgeMarginSqlFor(margin));
         }
+
+        /* #11220: the live arms' floor is the longest interval, as the reads write it. */
+        sql = QueryStoreRegressionBaseline.WithLiveFloor(sql, QueryStoreRegressionBaseline.LiveFloorFor(TimeSpan.FromMinutes(s.IntervalMinutes)));
 
         var command = new NpgsqlCommand(prefix + sql, connection) { CommandTimeout = 300 };
         DarlingQueryStoreRegressionReader.AddParameters(command, ServerId, s.Start, s.Now, DatabaseFilter.All, 5000, s.BaselineStart, raised);

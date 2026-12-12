@@ -1301,6 +1301,10 @@ public sealed partial class DarlingWorker
                builder fault or an expired budget cannot skip any tenant above it. */
             await ConvergeStoreObjectsAsync(stoppingToken);
             await BuildQueryStoreTopDailyAsync(stoppingToken);
+
+            /* #11247: the stored per-day unique-query count of the io daily's closed days, its own method and catch-all, after the tenants above. It needs the
+               io daily, so it sits inside the TimescaleDB gate. */
+            await BuildQueryStatsIoDailyCountAsync(stoppingToken);
         }
         else
         {
@@ -1572,6 +1576,27 @@ public sealed partial class DarlingWorker
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning("PerfCast applied changes could not be measured; the next hourly pass retries: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// The hourly store-maintenance tick's tenant for the io daily's stored per-day unique-query count (#11247): the boundary delete, the catch-up and the
+    /// verify sweep of <see cref="QueryStatsIoDailyCount.RunPassAsync"/>. A pass that cannot run (no io daily, an unreadable refresh window, a manual refresh
+    /// holding the lock) records itself as skipped with the reason. Its own catch-all: nothing here can fail the tick.
+    /// </summary>
+    private async Task BuildQueryStatsIoDailyCountAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "query_stats_io_daily_count", async () =>
+            {
+                var pass = await QueryStatsIoDailyCount.RunPassAsync(_postgres!, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(Built: pass.Counted, Removed: pass.Removed, Failed: pass.Failed, Detail: pass.Detail, Skipped: pass.Skipped);
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Query stats io daily counts could not run; the next hourly tick retries: {Message}", ex.Message);
         }
     }
 

@@ -284,7 +284,7 @@ public sealed class DarlingMcpPvsTools
                 database_name = g.Key,
                 points = g.Select(p => new
                 {
-                    collection_time = p.CollectionTime.ToString("o"),
+                    collection_time = McpHelpers.FormatUtcInstant(p.CollectionTime),
                     /* #3653: an unmeasured point is null, with the same pvs_measured flag the latest
                        snapshot carries — never a fabricated 0 MB in the series. Lite's twin
                        (McpPvsTools.cs, #3666) spells these two keys identically. */

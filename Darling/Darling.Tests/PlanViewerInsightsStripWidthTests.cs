@@ -34,8 +34,6 @@ public sealed class PlanViewerInsightsStripWidthTests
     /// <summary>The Wait Stats column's minimum width, which the grid keeps when the strip is narrower than the cards' minimums.</summary>
     private const double WaitStatsMinimum = 280;
 
-    private const double CardCap = 360;
-
     /// <summary>Tall enough for the insights panel to start expanded (it starts collapsed under 640 px).</summary>
     private const double HostHeight = 720;
 

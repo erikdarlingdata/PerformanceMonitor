@@ -107,6 +107,7 @@ public sealed class PerfmonRegroupDrain
     private readonly int _statementTimeoutSeconds;
     private readonly Job _perfmonJob;
     private readonly Job _aggregateJob;
+    private readonly Job _fileIoJob;
     private readonly TimeSpan _lostWorkThreshold;
     private readonly string? _lockTimeoutOverride;
     private readonly object _gate = new();
@@ -142,7 +143,8 @@ public sealed class PerfmonRegroupDrain
         string? lockTimeoutOverride = null,
         Func<NpgsqlConnection, ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readAggregateCandidates = null,
         Func<string, Task>? afterDecompress = null,
-        TimeSpan? compressRetryDelay = null)
+        TimeSpan? compressRetryDelay = null,
+        Func<NpgsqlConnection, ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readFileIoCandidates = null)
     {
         _afterDecompress = afterDecompress;
         _compressRetryDelay = compressRetryDelay;
@@ -151,6 +153,10 @@ public sealed class PerfmonRegroupDrain
         _perfmonJob = new Job(
             "perfmon_stats", TimescaleSupport.PerfmonStatsSegmentBy, false,
             EffectiveReachDaysAsync, readCandidates ?? TimescaleSupport.ReadPerfmonRegroupCandidatesAsync);
+        /* #11222: file_io_stats's chunks compressed by server_id alone are rewritten by database too, in the same reach as perfmon_stats. */
+        _fileIoJob = new Job(
+            "file_io_stats", TimescaleSupport.FileIoStatsSegmentBy, false,
+            (_, _) => Task.FromResult(_reachDays), readFileIoCandidates ?? TimescaleSupport.ReadFileIoRegroupCandidatesAsync);
         _aggregateJob = new Job(
             "aggregate", "the hypertable's compression settings", true,
             (_, _) => Task.FromResult(TimescaleSupport.AggregateRecompressReachDays), readAggregateCandidates ?? TimescaleSupport.ReadAggregateRecompressCandidatesAsync);
@@ -232,6 +238,13 @@ public sealed class PerfmonRegroupDrain
         return (await RunJobAsync(connection, _aggregateJob, TimeSpan.Zero, cancellationToken)).Result;
     }
 
+    /// <summary>The file_io_stats job alone (#11222), on its own connection.</summary>
+    internal async Task<PerfmonRegroupRunResult> RunFileIoDetailedAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = await _openConnection(cancellationToken);
+        return (await RunJobAsync(connection, _fileIoJob, TimeSpan.Zero, cancellationToken)).Result;
+    }
+
     /// <summary>What the hourly start runs (#10007): the perfmon job, then the aggregate job on the same connection. Three failed
     /// perfmon chunks in a row skip the aggregate job (the condition that failed them, a full disk or a missing privilege, fails its chunks too).</summary>
     internal async Task<int> RunAllAsync(CancellationToken cancellationToken)
@@ -246,9 +259,19 @@ public sealed class PerfmonRegroupDrain
             return perfmon.Result.Done;
         }
 
-        /* The pause the last perfmon chunk owes is carried to the first aggregate chunk: the store was just as busy as after any other chunk. */
-        var aggregates = await RunJobAsync(connection, _aggregateJob, perfmon.OwedPause, cancellationToken);
-        return perfmon.Result.Done + aggregates.Result.Done;
+        /* #11222: the file_io_stats job runs after perfmon_stats, with the same carried pause and the same stop on a failed run (the same condition fails its chunks too). */
+        var fileIo = await RunJobAsync(connection, _fileIoJob, perfmon.OwedPause, cancellationToken);
+        if (fileIo.Result.End == PerfmonRegroupRunEnd.FailureLimit)
+        {
+            _logger?.LogInformation(
+                "TimescaleDB: the {Label} re-group stopped on {Limit} failed chunks in a row, so the {Aggregate} recompress does not run this time; the next hourly check tries both again (#11222)",
+                _fileIoJob.Label, TimescaleSupport.PerfmonRegroupFailureLimit, _aggregateJob.Label);
+            return perfmon.Result.Done + fileIo.Result.Done;
+        }
+
+        /* The pause the last chunk owes is carried to the first aggregate chunk: the store was just as busy as after any other chunk. */
+        var aggregates = await RunJobAsync(connection, _aggregateJob, fileIo.OwedPause, cancellationToken);
+        return perfmon.Result.Done + fileIo.Result.Done + aggregates.Result.Done;
     }
 
     private async Task<(PerfmonRegroupRunResult Result, TimeSpan OwedPause)> RunJobAsync(

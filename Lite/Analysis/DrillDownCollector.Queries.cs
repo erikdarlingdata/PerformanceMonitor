@@ -504,7 +504,19 @@ QUALIFY ROW_NUMBER() OVER
     /// </summary>
     private async Task CollectRegressedQueries(AnalysisFinding finding, AnalysisContext context)
     {
-        var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("query_stats", "collection_time", context.TimeRangeStart), new ArchiveWindow("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-14)));
+        /* #11246: the fact pass hands over the window it scored and the rows it kept, so the reply shows the rows the fact scored and the
+           Query Store is not read a second time. A pass with none to hand over (the family was left out at its deadline, the read faulted,
+           or the fact kept nothing) reads below, over the fact's window when it resolved one, else the context's own as before. */
+        var handover = PlanRegressionHandover.For(context);
+        if (handover?.Kept is { Count: > 0 } kept)
+        {
+            var handed = await RegressedQueriesFromFactAsync(kept, context);
+            if (handed.Count > 0) finding.DrillDown!["regressed_queries"] = handed;
+            return;
+        }
+
+        var window = handover?.Window;
+        var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("query_stats", "collection_time", context.TimeRangeStart), new ArchiveWindow("query_store_stats", "last_execution_time", (window ?? DuckDbFactCollector.PlanRegressionCostWindow.Exact(context)).ScanStart));
 
         /* #9353: read the databases in batches, each under its own hold of the read lock, as the PLAN_REGRESSION fact's cost read is (the same
            helper). Each batch's top five include its rows of the whole read's top five, so the five best of them in the statement's order
@@ -512,7 +524,7 @@ QUALIFY ROW_NUMBER() OVER
         var offenders = context.PlanRegressionOffenders is { Count: > 0 } reported ? reported : null;
         var (rows, _) = await DuckDbFactCollector.ReadPlanRegressionByDatabaseAsync(
             _duckDb, context, plan,
-            (connection, databases) => ReadRegressedQueriesAsync(connection, context, plan, databases),
+            (connection, databases) => ReadRegressedQueriesAsync(connection, context, plan, databases, window, StatementObserver),
             AfterRegressedQueriesDatabaseReadForTests,
             offenders?.Select(o => o.DatabaseName).ToHashSet(StringComparer.Ordinal),
             RegressedQueriesHoldTargetForTests);
@@ -556,14 +568,11 @@ QUALIFY ROW_NUMBER() OVER
   AND pk.query_plan_hash = t.best_plan_hash";
 
     /// <summary>
-    /// Runs the regressed-queries statement on the caller's open connection, which holds the store's read lock: for one
-    /// <paramref name="database"/>, or for all of them when it is null (#9353).
+    /// #11246: the regressed-queries statement's first two steps, shared with the narrow parameter-sensitivity read: the server's clock
+    /// (<c>svr</c>) and the (database, query_hash) set that carries the PARAMETER_SENSITIVITY detector's firing signature (<c>psp_signature</c>).
+    /// $1 is the server, $3 and $4 the standard window, $7 the rough compiled-before bound, and <c>/*DB*/</c> the read's database scope.
     /// </summary>
-    internal static async Task<List<RegressedQueryRow>> ReadRegressedQueriesAsync(
-        DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, IReadOnlyList<string>? databases)
-    {
-        using var cmd = connection.CreateCommand();
-        cmd.CommandText = @"
+    internal static readonly string PspSignatureCtesSql = @"
 WITH svr AS
 (
     -- Detector A's creation_time de-skew, same shape and same reason: creation_time is the monitored
@@ -643,6 +652,18 @@ psp_signature AS
 " + ParameterSensitivitySignature.PredicateSql("creation_time_utc <= $7", "    ") + @"
     GROUP BY database_name, query_hash
 ),
+";
+
+    /// <summary>
+    /// Runs the regressed-queries statement on the caller's open connection, which holds the store's read lock: for one
+    /// <paramref name="database"/>, or for all of them when it is null (#9353).
+    /// </summary>
+    internal static async Task<List<RegressedQueryRow>> ReadRegressedQueriesAsync(
+        DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, IReadOnlyList<string>? databases,
+        DuckDbFactCollector.PlanRegressionCostWindow? window = null, Action<string, string>? observer = null)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = PspSignatureCtesSql + @"
 deduped AS
 (
     -- #1850: replica_role is part of the interval's identity, not a passenger.
@@ -676,8 +697,8 @@ deduped AS
     WHERE server_id = $1
     AND   execution_type_desc = 'Regular'
     AND   last_execution_time >= $2
-    -- $4 is the window's end: the rows collected by then, the same slice the PLAN_REGRESSION fact reads.
-    AND   collection_time <= $4
+    -- $10 is the cost window's end: the rows collected by then, the same slice the PLAN_REGRESSION fact reads (#11246: the window the fact resolved, not the standard window's end $4).
+    AND   collection_time <= $10
     -- #3902: the PLAN_REGRESSION fact's offenders when the fact ran this pass ($5/$6, from
     -- AnalysisContext.PlanRegressionOffenders), otherwise every query ($5 NULL). The top five this read
     -- returns are the head of the ranking the fact has already computed -- the same detection over the same
@@ -909,7 +930,7 @@ FROM top_rows AS t
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", t.database_name, t.query_id, t.query_hash NULLS LAST, t.replica_role";
 
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
-        cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart.AddDays(-14) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = (window ?? DuckDbFactCollector.PlanRegressionCostWindow.Exact(context)).ScanStart });
         /* $3/$4: the STANDARD analysis window for the psp_signature CTE — deliberately not the 14-day
            comparison window above, so the flag matches what the PARAMETER_SENSITIVITY detector itself
            would report for this run. */
@@ -937,49 +958,39 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         if (offenders is not null) (statementQueries, statements) = PlanRegressionOffender.StatementFilter(offenders);
         cmd.Parameters.Add(new DuckDBParameter { Value = statementQueries is null ? DBNull.Value : statementQueries.ToList() });
         cmd.Parameters.Add(new DuckDBParameter { Value = statements is null ? DBNull.Value : statements.ToList() });
-        /* $10 and up (#5558): the same databases the PLAN_REGRESSION fact skipped, for the pass where the fact did not
+        /* $10 (#11246): the end of the cost window, the one the fact's cost read scanned to. */
+        cmd.Parameters.Add(new DuckDBParameter { Value = (window ?? DuckDbFactCollector.PlanRegressionCostWindow.Exact(context)).ScanEnd });
+        /* $11 and up (#5558): the same databases the PLAN_REGRESSION fact skipped, for the pass where the fact did not
            run and the offender list above is NULL. */
-        cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 10);
+        cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 11);
 
         var items = new List<RegressedQueryRow>();
         cmd.CommandText = plan.Apply(cmd.CommandText).Replace("/*DB*/", DuckDbFactCollector.DatabaseFilter(databases), StringComparison.Ordinal);
+        observer?.Invoke("regressed_queries", cmd.CommandText);
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
         while (await reader.ReadAsync(context.CancellationToken))
         {
-            items.Add(new RegressedQueryRow(new
-            {
-                database = reader.IsDBNull(0) ? "" : reader.GetString(0),
-                query_id = reader.IsDBNull(1) ? 0L : Convert.ToInt64(reader.GetValue(1)),
-                latest_plan_hash = reader.IsDBNull(2) ? "" : reader.GetString(2),
-                latest_cpu_per_exec_us = reader.IsDBNull(3) ? 0.0 : Convert.ToDouble(reader.GetValue(3)),
-                latest_duration_per_exec_us = reader.IsDBNull(4) ? 0.0 : Convert.ToDouble(reader.GetValue(4)),
-                best_plan_hash = reader.IsDBNull(5) ? "" : reader.GetString(5),
-                best_plan_id = reader.IsDBNull(6) ? 0L : Convert.ToInt64(reader.GetValue(6)),
-                best_cpu_per_exec_us = reader.IsDBNull(7) ? 0.0 : Convert.ToDouble(reader.GetValue(7)),
-                best_duration_per_exec_us = reader.IsDBNull(8) ? 0.0 : Convert.ToDouble(reader.GetValue(8)),
-                regression_factor = reader.IsDBNull(9) ? 0.0 : Convert.ToDouble(reader.GetValue(9)),
-                query_text = reader.IsDBNull(10) ? "" : McpHelpers.StatementPreview(reader.GetString(10), 500),
-                /* #1850: which replica this regression was measured on. NULL — rendered as "" — on every
-                   standalone/non-AG/pre-2022 server, which is the overwhelming majority; it is only
-                   populated on an AG primary with Query Store for secondary replicas enabled, where two
-                   rows for the same query are now legitimately distinct rather than one silently dropped.
-                   Appended after the older columns so the existing reader ordinals are untouched. */
-                replica_role = reader.IsDBNull(11) ? "" : reader.GetString(11),
-                /* #2138 gap 3: the plan-cache PSP signature co-fired for this query's hash. Steers the
-                   force-plan caution text; the future bot never auto-forces a flagged target. */
-                parameter_sensitivity_cofired = !reader.IsDBNull(12)
-                    && PlanCreationClock.CompiledBeforeWindow(
-                        PlanCreationClock.ClockFrom(reader, 14, 15), Convert.ToDateTime(reader.GetValue(12)), context.TimeRangeStart),
-                /* #3953 parity with Darling: when the best plan last ran, appended so the ordinals above are
-                   untouched. */
-                best_plan_last_seen = reader.IsDBNull(13) ? (DateTime?)null : Convert.ToDateTime(reader.GetValue(13)),
-                /* #10260, as Darling's drill-down: whether the best plan has a force target, and when it has none why, appended so the ordinals
-                   above are untouched. best_plan_id is 0 when there is none. best_plan_id_shared is true when another plan_id of the best hash
-                   is also the id of a different plan, so the card can say the id it names was picked from among them. A NULL is not a force target. */
-                best_plan_forceable = !reader.IsDBNull(17) && reader.GetBoolean(17),
-                best_plan_withheld_reason = reader.IsDBNull(18) ? "" : reader.GetString(18),
-                best_plan_id_shared = !reader.IsDBNull(19) && reader.GetBoolean(19)
-            },
+            items.Add(new RegressedQueryRow(
+                BuildRegressedQueryItem(
+                    database: reader.IsDBNull(0) ? "" : reader.GetString(0),
+                    queryId: reader.IsDBNull(1) ? 0L : Convert.ToInt64(reader.GetValue(1)),
+                    latestPlanHash: reader.IsDBNull(2) ? "" : reader.GetString(2),
+                    latestCpu: reader.IsDBNull(3) ? 0.0 : Convert.ToDouble(reader.GetValue(3)),
+                    latestDuration: reader.IsDBNull(4) ? 0.0 : Convert.ToDouble(reader.GetValue(4)),
+                    bestPlanHash: reader.IsDBNull(5) ? "" : reader.GetString(5),
+                    bestPlanId: reader.IsDBNull(6) ? 0L : Convert.ToInt64(reader.GetValue(6)),
+                    bestCpu: reader.IsDBNull(7) ? 0.0 : Convert.ToDouble(reader.GetValue(7)),
+                    bestDuration: reader.IsDBNull(8) ? 0.0 : Convert.ToDouble(reader.GetValue(8)),
+                    factor: reader.IsDBNull(9) ? 0.0 : Convert.ToDouble(reader.GetValue(9)),
+                    queryText: reader.IsDBNull(10) ? "" : reader.GetString(10),
+                    replicaRole: reader.IsDBNull(11) ? "" : reader.GetString(11),
+                    parameterSensitivityCofired: !reader.IsDBNull(12)
+                        && PlanCreationClock.CompiledBeforeWindow(
+                            PlanCreationClock.ClockFrom(reader, 14, 15), Convert.ToDateTime(reader.GetValue(12)), context.TimeRangeStart),
+                    bestPlanLastSeen: reader.IsDBNull(13) ? (DateTime?)null : Convert.ToDateTime(reader.GetValue(13)),
+                    bestPlanForceable: !reader.IsDBNull(17) && reader.GetBoolean(17),
+                    bestPlanWithheldReason: reader.IsDBNull(18) ? "" : reader.GetString(18),
+                    bestPlanIdShared: !reader.IsDBNull(19) && reader.GetBoolean(19)),
             new DuckDbFactCollector.PlanRegressionRankKey(
                 LostCpu: reader.IsDBNull(16) ? double.NegativeInfinity : Convert.ToDouble(reader.GetValue(16)),
                 Factor: reader.IsDBNull(9) ? 0.0 : Convert.ToDouble(reader.GetValue(9)),
@@ -990,6 +1001,116 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         }
 
         return items;
+    }
+
+    /// <summary>
+    /// One regressed-queries row of the reply, built the same way from a statement row and from the fact pass's kept candidate (#11246), so
+    /// the two reads give one shape and one key order.
+    /// </summary>
+    private static object BuildRegressedQueryItem(
+        string database, long queryId, string latestPlanHash, double latestCpu, double latestDuration, string bestPlanHash, long bestPlanId,
+        double bestCpu, double bestDuration, double factor, string queryText, string replicaRole, bool parameterSensitivityCofired,
+        DateTime? bestPlanLastSeen, bool bestPlanForceable, string bestPlanWithheldReason, bool bestPlanIdShared) => new
+    {
+        database,
+        query_id = queryId,
+        latest_plan_hash = latestPlanHash,
+        latest_cpu_per_exec_us = latestCpu,
+        latest_duration_per_exec_us = latestDuration,
+        best_plan_hash = bestPlanHash,
+        best_plan_id = bestPlanId,
+        best_cpu_per_exec_us = bestCpu,
+        best_duration_per_exec_us = bestDuration,
+        regression_factor = factor,
+        query_text = queryText.Length == 0 ? "" : McpHelpers.StatementPreview(queryText, 500),
+        /* #1850: which replica this regression was measured on. NULL, rendered as "", on every standalone, non-AG or pre-2022 server. */
+        replica_role = replicaRole,
+        /* #2138 gap 3: the plan-cache PSP signature co-fired for this query's hash. Steers the force-plan caution text; the future bot never
+           auto-forces a flagged target. */
+        parameter_sensitivity_cofired = parameterSensitivityCofired,
+        /* #3953 parity with Darling: when the best plan last ran. */
+        best_plan_last_seen = bestPlanLastSeen,
+        /* #10260, as Darling's drill-down: whether the best plan has a force target, and when it has none why. best_plan_id is 0 when there is
+           none. best_plan_id_shared is true when another plan_id of the best hash is also the id of a different plan. */
+        best_plan_forceable = bestPlanForceable,
+        best_plan_withheld_reason = bestPlanWithheldReason,
+        best_plan_id_shared = bestPlanIdShared
+    };
+
+    /// <summary>
+    /// #11246: the top <see cref="RegressedQueriesLimit"/> rows of the fact pass's kept candidates, as the regressed-queries reply. The kept
+    /// candidates are in the cost statement's order, the order the statement here ranks by, over the window the fact scored. The parameter
+    /// sensitivity flag is one narrow read for the five (database, query_hash) pairs: the kept rows carry no standard-window context.
+    /// </summary>
+    private async Task<List<object>> RegressedQueriesFromFactAsync(IReadOnlyList<DuckDbFactCollector.PlanRegressionCandidate> kept, AnalysisContext context)
+    {
+        var top = kept.Take(RegressedQueriesLimit).ToList();
+        var psp = await ReadParameterSensitivityCofiredAsync(top, context);
+        return top.ConvertAll(c =>
+        {
+            var forceable = c.BestForcePlanId is not null;
+            return BuildRegressedQueryItem(
+                database: c.DatabaseName,
+                queryId: c.QueryId,
+                latestPlanHash: c.LatestHash ?? "",
+                latestCpu: c.LatestCpu,
+                latestDuration: c.LatestDuration ?? 0.0,
+                bestPlanHash: c.BestHash ?? "",
+                bestPlanId: c.BestForcePlanId ?? 0L,
+                bestCpu: c.BestCpu,
+                bestDuration: c.BestDuration ?? 0.0,
+                factor: c.RegressionFactor,
+                queryText: c.QueryText ?? "",
+                replicaRole: c.ReplicaRole ?? "",
+                parameterSensitivityCofired: c.QueryHash is not null && psp.Contains((c.DatabaseName, c.QueryHash)),
+                bestPlanLastSeen: c.BestLastExec,
+                bestPlanForceable: forceable,
+                bestPlanWithheldReason: forceable ? "" : "plan_id_reused",
+                bestPlanIdShared: c.BestPlanShared);
+        });
+    }
+
+    /// <summary>
+    /// #11246: the (database, query_hash) pairs among <paramref name="top"/> that carry the PARAMETER_SENSITIVITY detector's firing signature
+    /// and were compiled before the window, by the statement's own CTEs (<see cref="PspSignatureCtesSql"/>) over the standard window, read for
+    /// those hashes alone.
+    /// </summary>
+    private async Task<HashSet<(string Database, string QueryHash)>> ReadParameterSensitivityCofiredAsync(
+        List<DuckDbFactCollector.PlanRegressionCandidate> top, AnalysisContext context)
+    {
+        var cofired = new HashSet<(string, string)>();
+        var hashed = top.Where(c => c.QueryHash is not null).ToList();
+        if (hashed.Count == 0) return cofired;
+
+        var plan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+        using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(context.CancellationToken);
+
+        using var cmd = connection.CreateCommand();
+        /* The shared CTEs number their parameters $1, $3, $4 and $7: the narrow read binds them as $1 to $4, in order, so no number is left unbound. */
+        var ctes = PspSignatureCtesSql.TrimEnd().TrimEnd(',')
+            .Replace("$3", "$2", StringComparison.Ordinal).Replace("$4", "$3", StringComparison.Ordinal).Replace("$7", "$4", StringComparison.Ordinal);
+        cmd.CommandText = ctes + @"
+SELECT p.database_name, p.query_hash, p.creation_time, svr.offset_minutes, svr.time_zone_id
+FROM psp_signature AS p
+CROSS JOIN svr";
+        cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
+        cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
+        cmd.Parameters.Add(new DuckDBParameter { Value = PlanCreationClock.RoughBound(context.TimeRangeStart) });
+        var scope = DuckDbFactCollector.DatabaseFilter(hashed.Select(c => c.DatabaseName).Distinct(StringComparer.Ordinal).ToList())
+            + " AND query_hash IN (" + string.Join(", ", hashed.Select(c => DuckDbFactCollector.SqlStringConstant(c.QueryHash!)).Distinct()) + ")";
+        cmd.CommandText = plan.Apply(cmd.CommandText).Replace("/*DB*/", scope, StringComparison.Ordinal);
+        using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+        while (await reader.ReadAsync(context.CancellationToken))
+        {
+            if (reader.IsDBNull(0) || reader.IsDBNull(1) || reader.IsDBNull(2)) continue;
+            if (PlanCreationClock.CompiledBeforeWindow(PlanCreationClock.ClockFrom(reader, 3, 4), Convert.ToDateTime(reader.GetValue(2)), context.TimeRangeStart))
+                cofired.Add((reader.GetString(0), reader.GetString(1)));
+        }
+
+        return cofired;
     }
 
     private async Task CollectBadActorDetail(AnalysisFinding finding, AnalysisContext context)

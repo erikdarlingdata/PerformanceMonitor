@@ -153,7 +153,8 @@ internal static class DarlingMcpAppliedChangesSection
     {
         ArgumentNullException.ThrowIfNull(candidate);
         var change = candidate.Change;
-        string at = change.ChangeTimeUtc.ToString("o", CultureInfo.InvariantCulture);
+        /* #11216: the instant is the UTC time with a Z, and record_args.applied_at feeds the record tool, which reads ISO-8601 UTC. */
+        string at = McpHelpers.FormatUtcInstant(change.ChangeTimeUtc);
         return new JsonObject
         {
             ["change_key"] = change.Key,
@@ -360,7 +361,7 @@ internal static class DarlingMcpAppliedChangesSection
             ["change_class"] = row.ChangeClass,
             ["consumer_kind"] = row.ConsumerKind,
             ["consumer_key"] = row.ConsumerKey,
-            ["applied_at"] = row.AppliedAt.ToString("o", CultureInfo.InvariantCulture),
+            ["applied_at"] = McpHelpers.FormatUtcInstant(row.AppliedAt),
             ["recorded_by"] = row.RecordedBy,
             ["state"] = row.State,
             ["not_measured_reason"] = row.State == AppliedChangeRules.StateUnmeasured ? reason : null,
@@ -451,8 +452,8 @@ internal static class DarlingMcpAppliedChangesSection
 
     private static JsonObject Span(DateTime start, DateTime end) => new()
     {
-        ["start"] = start.ToString("o", CultureInfo.InvariantCulture),
-        ["end"] = end.ToString("o", CultureInfo.InvariantCulture),
+        ["start"] = McpHelpers.FormatUtcInstant(start),
+        ["end"] = McpHelpers.FormatUtcInstant(end),
     };
 
     private static double? Round(double? value, int digits) =>

@@ -101,7 +101,7 @@ public sealed class DarlingMcpConfigHistoryTools
             var notice = await ReadNoticeAsync(postgres, "server_config", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: false, logger, cancellationToken);
             var result = changes.Select(c => new
             {
-                change_time = c.ChangeTime.ToString("o"),
+                change_time = McpHelpers.FormatUtcInstant(c.ChangeTime),
                 configuration_name = c.ConfigurationName,
                 old_value_configured = c.OldValueConfigured,
                 new_value_configured = c.NewValueConfigured,
@@ -110,7 +110,7 @@ public sealed class DarlingMcpConfigHistoryTools
                 is_dynamic = c.IsDynamic,
                 is_advanced = c.IsAdvanced,
                 /* #7662: change_time is the first capture that held the new value; the change happened after this one. */
-                previous_capture_time = c.PreviousCaptureTime?.ToString("o")
+                previous_capture_time = McpHelpers.FormatUtcInstant(c.PreviousCaptureTime)
             });
 
             var json = JsonSerializer.Serialize(new
@@ -210,12 +210,12 @@ public sealed class DarlingMcpConfigHistoryTools
             var notice = await ReadNoticeAsync(postgres, "database_config", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: false, logger, cancellationToken);
             var result = changes.Select(c => new
             {
-                change_time = c.ChangeTime.ToString("o"),
+                change_time = McpHelpers.FormatUtcInstant(c.ChangeTime),
                 database_name = c.DatabaseName,
                 setting_name = c.SettingName,
                 old_value = c.OldValue,
                 new_value = c.NewValue,
-                previous_capture_time = c.PreviousCaptureTime?.ToString("o")
+                previous_capture_time = McpHelpers.FormatUtcInstant(c.PreviousCaptureTime)
             });
 
             var json = JsonSerializer.Serialize(new
@@ -232,12 +232,12 @@ public sealed class DarlingMcpConfigHistoryTools
                 status_change_count = statusChanges.Count,
                 status_changes = statusChanges.Select(c => new
                 {
-                    change_time = c.ChangeTime.ToString("o"),
+                    change_time = McpHelpers.FormatUtcInstant(c.ChangeTime),
                     database_name = c.DatabaseName,
                     setting_name = c.SettingName,
                     old_value = c.OldValue,
                     new_value = c.NewValue,
-                    previous_capture_time = c.PreviousCaptureTime?.ToString("o")
+                    previous_capture_time = McpHelpers.FormatUtcInstant(c.PreviousCaptureTime)
                 })
             }, McpHelpers.JsonOptions);
 
@@ -298,9 +298,9 @@ public sealed class DarlingMcpConfigHistoryTools
             var notice = await ReadNoticeAsync(postgres, "trace_flags", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: false, logger, cancellationToken);
             var result = changes.Select(c => new
             {
-                change_time = c.ChangeTime.ToString("o"),
+                change_time = McpHelpers.FormatUtcInstant(c.ChangeTime),
                 /* #11187: change_time is the first capture that showed the new state; the change happened after this earlier capture. Lite's twin. */
-                previous_capture_time = c.PreviousCaptureTime?.ToString("o"),
+                previous_capture_time = McpHelpers.FormatUtcInstant(c.PreviousCaptureTime),
                 trace_flag = c.TraceFlag,
                 change_type = c.ChangeType,
                 previous_status = c.PreviousStatus,
@@ -333,13 +333,13 @@ public sealed class DarlingMcpConfigHistoryTools
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_database_scoped_config"), Description("Gets database-scoped configuration settings (sys.database_scoped_configurations). Shows MAXDOP, legacy CE, parameter sniffing, and other per-database settings. LATEST IS A TIME: captured when the collector connects, not on a schedule - captured_at is the instant these settings are as of.")]
+    [McpServerTool(Name = "get_database_scoped_config"), Description("Gets database-scoped configuration settings (sys.database_scoped_configurations). Shows MAXDOP, legacy CE, parameter sniffing, and other per-database settings. LATEST IS A TIME: captured when the collector connects, not on a schedule - captured_at is the instant these settings are as of. A reply over the 32,768-byte response budget keeps whole databases in name order and leaves the last ones off: budget_truncated is true with a budget_note saying how many of how many databases fit and the first one left off (pass database_name to read it).")]
     public static Task<string> GetDatabaseScopedConfig(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Filter to a specific database. Omit for all databases.")] string? database_name = null,
         CancellationToken cancellationToken = default)
-        => GetDatabaseScopedConfig(postgres, server_name, DatabaseFilter.One(database_name), cancellationToken);
+        => GetDatabaseScopedConfig(postgres, server_name, DatabaseFilter.One(database_name), McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
     /// #5245: the GetDatabaseScopedConfig read over a LIST of databases. The MCP tool passes <see cref="DatabaseFilter.One"/> of its one
@@ -348,10 +348,22 @@ public sealed class DarlingMcpConfigHistoryTools
     /// unavailable / not_collected for the server, never "no such database"), and the in-memory match is list-aware
     /// (<see cref="MatchesDatabases"/>, case-insensitive as it always was). The payload names no database beyond each row's own.
     /// </summary>
+    internal static Task<string> GetDatabaseScopedConfig(
+        NpgsqlDataSource postgres,
+        string? server_name,
+        DatabaseFilter databases,
+        CancellationToken cancellationToken)
+        => GetDatabaseScopedConfig(postgres, server_name, databases, null, cancellationToken);
+
+    /// <summary>
+    /// #11243: the read above under an explicit <paramref name="responseByteBudget"/>. The MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>
+    /// and keeps the whole databases that fit it. The web route passes none, and keeps every database its page lists.
+    /// </summary>
     internal static async Task<string> GetDatabaseScopedConfig(
         NpgsqlDataSource postgres,
         string? server_name,
         DatabaseFilter databases,
+        int? responseByteBudget,
         CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
@@ -384,20 +396,39 @@ public sealed class DarlingMcpConfigHistoryTools
                     })
                 }).ToList();
 
-            return JsonSerializer.Serialize(new
+            var scopedReply = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 /* #3541 A10: the connect-time capture these settings are as of. */
-                captured_at = snapshot.CapturedAt!.Value.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value),
                 database_count = grouped.Count,
                 databases = grouped
             }, McpHelpers.JsonOptions);
+
+            /* #11243: a server with many databases ran past the 32,768-byte response budget with no word of it. The MCP tool keeps whole
+               databases in name order, leaves the last ones off, and says so (budget_truncated, budget_note with how many of how many fit and
+               the first database left off, which database_name reads). database_count is the databases returned. The web route passes no budget
+               and keeps every database. Lite's twin. */
+            return responseByteBudget is int byteBudget
+                ? McpResponseBudget.CapArrayInReply(
+                    scopedReply, "databases", "databases in name order, the last ones left off", "databases",
+                    kept => ScopedConfigBudgetCutRemedy(grouped[kept].database_name),
+                    "budget_truncated", "budget_note", byteBudget, onKept: (node, kept) => node["database_count"] = kept)
+                : scopedReply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return McpHelpers.FormatError("get_database_scoped_config", ex);
         }
     }
+
+    /// <summary>
+    /// #11243: the way to the databases a budget cut left off the end of <c>get_database_scoped_config</c>, a whole sentence for
+    /// <see cref="McpResponseBudget.CapArrayInReply"/>: the first database left off, and <c>database_name</c> to read one database's settings.
+    /// Whole databases are kept in name order, so the databases after the last one returned are the ones left off.
+    /// </summary>
+    internal static string ScopedConfigBudgetCutRemedy(string firstLeftOff) =>
+        $"The last databases were left off and the first one left off is {firstLeftOff}. Pass database_name to read one database's settings.";
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
     [DarlingToolAccess(ToolAccess.Read)]
@@ -483,7 +514,7 @@ public sealed class DarlingMcpConfigHistoryTools
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = snapshot.CapturedAt!.Value.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value),
                 note = QueryStoreSnapshotStaleness.Join(secondaryNote, staleNote),
                 database_count = result.Count,
                 databases = result

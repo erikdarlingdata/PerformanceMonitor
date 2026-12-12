@@ -6,6 +6,9 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Darling.Tests;
+using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.Server;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Investigations;
@@ -363,6 +366,46 @@ public sealed class McpInvestigationToolsTests : IDisposable
         Assert.Equal("lease_lost", late.GetProperty("status").GetString());
     }
 
+    /// <summary>Test-only tool: <c>get_investigation_reports</c> answers what the real reads built at maskLiterals.</summary>
+    [McpServerToolType]
+    public sealed class ReportsProbeTools
+    {
+        internal static Func<Task<string>> Read { get; set; } = () => Task.FromResult("{}");
+
+        [McpServerTool(Name = "get_investigation_reports"), System.ComponentModel.Description("Test-only: the reports read, masked by the tool.")]
+        public static Task<string> Reports() => Read();
+    }
+
+    /* #11269: the host filter masks every answer by key and text is a statement key, so a correction's text, which the tool already
+       masked as a sentence, was masked a second time as SQL and session's came back as session'?'. The reports are read from the
+       real store by the real read and served through the real MCP pipeline with the real host filter. */
+    [Fact]
+    public async Task ReportsThroughTheHostFilter_KeepAPossessiveInACorrection_AndStillMaskAQuotedValue()
+    {
+        var openedId = (await _store.OpenOrJoinAsync(Alert(), Ct)).RequestId!.Value;
+        var id = openedId.ToString();
+        var claim = Root(await McpInvestigationTools.ClaimAsync(_store, Composer(), id, "agent-a", null, null, Ct));
+        var claimId = claim.GetProperty("claim_id").GetString()!;
+        Root(await McpInvestigationTools.SubmitAsync(_store, id, claimId, 1, "real", "a blocking chain", Evidence, "summary", null, null, Ct));
+        var corrected = Root(await McpInvestigationTools.CorrectReportAsync(_store, id, claimId, "the session's lock held by 'abc'", Ct));
+        Assert.Equal("corrected", corrected.GetProperty("status").GetString());
+        ReportsProbeTools.Read = () => McpInvestigationTools.ReportsAsync(_servers, _store, McpDataDetail.MaskLiterals, null, id, 24, Ct);
+
+        await using var host = await McpInProcessHost.StartAsync(
+            [typeof(ReportsProbeTools)], _ => false, _ => null, installGuard: false, Ct,
+            builder =>
+            {
+                builder.Services.AddSingleton(new McpDataDetailSetting(McpDataDetail.MaskLiterals));
+                builder.WithRequestFilters(filters => filters.AddCallToolFilter(McpDataDetailFilter.Instance));
+            });
+
+        var result = await host.Client.CallToolAsync("get_investigation_reports", cancellationToken: Ct);
+        var served = Root(McpInProcessHost.TextOf(result));
+        Assert.Equal(
+            "the session's lock held by '?'",
+            served.GetProperty("reports")[0].GetProperty("corrections")[0].GetProperty("text").GetString());
+    }
+
     [Fact]
     public async Task List_WritesNothing_AndAnswersTheComputedState()
     {
@@ -510,6 +553,40 @@ FROM generate_series(1, {InvestigationToolCore.MaxLimit + 1}) AS t(i)");
         var message = document.RootElement.GetProperty("message").GetString()!;
         foreach (var field in new[] { "request_id:", "claim_id:", "root_cause:", "summary:" })
             Assert.Contains(field, message, StringComparison.Ordinal);
+    }
+
+    /* #11338: JsonNode builds an object's properties and decodes a string on the first read, so these pass the parse and throw
+       later, as an ArgumentException or an InvalidOperationException. The shared validation answers each as invalid. A lone
+       surrogate escape is written in two pieces so no tool folds it into the character. */
+    private static readonly string LoneSurrogateEscape = "\\" + "ud800";
+
+    public static IEnumerable<object?[]> UnreadableArguments()
+    {
+        const string Url = "https://jira.example.invalid/browse/OPS-1";
+        yield return new object?[] { "[{\"kind\":\"jira\",\"kind\":\"commit\",\"url\":\"" + Url + "\"}]", null, Evidence,
+            "links: item 0 is not valid JSON: an object repeats a key." };
+        yield return new object?[] { "[{\"kind\":\"jira\",\"url\":\"" + Url + "\",\"key\":\"" + LoneSurrogateEscape + "\"}]", null, Evidence,
+            "links: item 0 is not valid JSON: a string holds a lone surrogate escape." };
+        yield return new object?[] { null, "[\"select 1\",\"" + LoneSurrogateEscape + "\"]", Evidence, "queries_run: item 1 is not valid text." };
+        yield return new object?[] { null, null,
+            "[{\"tool\":\"get_blocking\",\"arguments\":{\"a\":1,\"a\":2},\"key_numbers\":\"1\",\"basis\":\"verified\"}]",
+            "evidence: item 0 is not valid JSON: an object repeats a key" };
+        yield return new object?[] { null, null,
+            "[{\"tool\":\"get_blocking\",\"arguments\":{},\"key_numbers\":\"" + LoneSurrogateEscape + "\",\"basis\":\"verified\"}]",
+            "evidence: item 0 is not valid JSON: a string holds a lone surrogate escape" };
+    }
+
+    [Theory]
+    [MemberData(nameof(UnreadableArguments))]
+    public async Task Submit_ARepeatedKeyOrALoneSurrogateEscape_IsInvalid_NotAToolError(
+        string? links, string? queriesRun, string evidence, string expected)
+    {
+        var answer = await McpInvestigationTools.SubmitAsync(null!, "not-a-guid", "", 1, "real", "cause", evidence, "s", null, null, Ct,
+            links: links, queries_run: queriesRun);
+
+        using var document = JsonDocument.Parse(answer);
+        Assert.Equal("invalid", document.RootElement.GetProperty("status").GetString());
+        Assert.Contains(expected, document.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]

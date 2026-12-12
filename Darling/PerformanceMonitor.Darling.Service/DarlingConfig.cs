@@ -117,8 +117,8 @@ public sealed class DarlingConfig
     /// <summary>
     /// #6211: how many plans per database-hour, on each of seven metrics (CPU, duration, physical reads, writes, memory grant, tempdb,
     /// executions), the Query Store collector fetches the statement text and plan XML of. Forced plans, the other plans of a query with a
-    /// forced plan, and plans named by plan correction are fetched whatever their rank. The rest keep their runtime statistics and are fetched
-    /// by a later run if they rank then. Seeds <c>config_service.query_store_fetch_top_n</c> (V209) on a fresh store; the store wins after
+    /// forced plan, and plans named by plan correction are fetched whatever their rank, and so is a plan seen in at least 6 different Query Store
+    /// intervals within 24 hours (#11334, a few per run). The rest keep their runtime statistics and are fetched by a later run if they rank then. Seeds <c>config_service.query_store_fetch_top_n</c> (V209) on a fresh store; the store wins after
     /// that, and a change there reaches the next cycle with no restart. Default 100. 0 or less fetches every new plan (the behaviour before this).
     /// </summary>
     [JsonPropertyName("queryStoreFetchTopN")]

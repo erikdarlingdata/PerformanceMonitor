@@ -96,6 +96,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
             read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(day) });
             if (scoped)
                 read.Parameters.Add(new NpgsqlParameter { Value = new[] { "GP" }, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text });
+            await DailySummaryRunBinder.BindAsync(connection, read, ServerId, day, day.AddDays(1), scoped, ct);
             using var reader = await read.ExecuteReaderAsync(ct);
             Assert.True(await reader.ReadAsync(ct));
             var counts = (Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture),
@@ -155,11 +156,12 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
     {
         /* rangeStart reads a longer range that ends with `day`, and picks `day`'s row out of it. */
         var start = rangeStart ?? day;
-        using var read = new NpgsqlCommand("SELECT blocking_events, peak_block_wait_ms, peak_snapshot_wait_ms FROM (" + DailySummarySql.RangeSql + ") AS calendar WHERE day = $5", connection);
+        using var read = new NpgsqlCommand("SELECT blocking_events, peak_block_wait_ms, peak_snapshot_wait_ms FROM (" + DailySummarySql.RangeSql + ") AS calendar WHERE day = $9", connection);
         read.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = start });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = day.AddDays(1) });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(start) });
+        await DailySummaryRunBinder.BindAsync(connection, read, ServerId, start, day.AddDays(1), cancellationToken: ct);
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = day });
         using var reader = await read.ExecuteReaderAsync(ct);
         Assert.True(await reader.ReadAsync(ct));
@@ -381,11 +383,12 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
 
     private static async Task<long> SourcesPresentAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct)
     {
-        using var read = new NpgsqlCommand("SELECT signal_sources_present FROM (" + DailySummarySql.RangeSql + ") AS calendar WHERE day = $5", connection);
+        using var read = new NpgsqlCommand("SELECT signal_sources_present FROM (" + DailySummarySql.RangeSql + ") AS calendar WHERE day = $9", connection);
         read.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = day });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = day.AddDays(1) });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(day) });
+        await DailySummaryRunBinder.BindAsync(connection, read, ServerId, day, day.AddDays(1), cancellationToken: ct);
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = day });
         return Convert.ToInt64(await read.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
     }

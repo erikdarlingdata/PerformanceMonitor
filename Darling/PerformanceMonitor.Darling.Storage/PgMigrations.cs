@@ -4279,6 +4279,29 @@ END $$;";
         /* V352 (#10165): config.config_alert_settings.long_running_job_max_minutes, the Long-Running Job alert's absolute limit, NOT NULL DEFAULT 0 (off).
            An older build never names the column, so rolling back past it changes nothing it reads and needs no rollback line. */
         new Migration(LongRunningJobMaxMinutesSetting.Version, "long-running-job-max-minutes", LongRunningJobMaxMinutesSetting.MigrationSql),
+        /* V353 (#11206): the covering index (server_id, query_hash, bucket DESC) INCLUDE (database_name, worker_time_sum) on the io hourly's and io daily's
+           materializations, for the plan_risk rank. V284's block and lock timeout. Additive: an older build reads nothing through it, so no rollback line. */
+        new Migration(IoHashBucketCoveringIndexes.Version, "io-hash-bucket-covering-indexes", IoHashBucketCoveringIndexes.MigrationSql),
+        /* V354 (#11213): collect.query_stats_grant_hourly, a grant-only hourly continuous aggregate over query_stats (the newest row's grant pick per server, hash and hour), created
+           WITH NO DATA where query_stats is a hypertable and nothing elsewhere. The ensure sweep adds its refresh policy and retention. An older build never reads it, so no rollback line. */
+        new Migration(GrantHourlyRollup.Version, "grant-hourly-rollup", GrantHourlyRollup.MigrationSql),
+        /* V355 (#11275): ux_query_stats_collection on the per-collection summary gains INCLUDE (n, sum_elapsed, sum_exec, max_interval), so the duration trend's week and day reads are
+           index-only. The new index is built under another name, the old one dropped and the new one renamed, in this rung's transaction, so a unique index with the same key exists at every
+           moment and the collector's ON CONFLICT on the key columns keeps working. V348's lock timeout. Same rows through the same key: no rollback line. */
+        new Migration(QueryStatsCollectionCoveringIndex.Version, "query-stats-collection-covering-index", QueryStatsCollectionCoveringIndex.MigrationSql),
+        /* V356 (#11334): the Query Store plan fetch's pending set on collect.collection_log (pending, the oldest one's age, the plans the fetch rule leaves out), nullable integers with no
+           default and no backfill, then the passthrough view refresh. An older build never names the columns, so no rollback line. */
+        new Migration(PlanFetchPending.Version, "plan-fetch-pending", PlanFetchPending.MigrationSql),
+        /* V357 (#11213): collect.query_stats_pick_hourly, a continuous aggregate over query_stats (each hash's best text pick and best plan pick per server and hour, as sortable strings), created
+           WITH NO DATA where query_stats is a hypertable and nothing elsewhere. The ensure sweep adds its refresh policy and retention. An older build never reads it, so no rollback line. */
+        new Migration(PickHourlyRollup.Version, "pick-hourly-rollup", PickHourlyRollup.MigrationSql),
+        /* V358 (#11247): collect.query_stats_io_daily_cnt, a plain table of the stored count of distinct query hashes of each closed io daily day, created empty on every store. The hourly
+           store-maintenance pass fills it. An older build never reads it, so a rollback reads nothing differently. A manual refresh run on the older build can leave a stale count the newer build's
+           verify sweep corrects: docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
+        new Migration(QueryStatsIoDailyCount.Version, "query-stats-io-daily-count", QueryStatsIoDailyCount.MigrationSql),
+        /* V359 (#11247): collect.collection_log_daily, a plain table of the stored run and error counts of each closed day of collect.collection_log, created empty on every store. The housekeeping
+           pass fills it after the hourly rollup. An older build never reads it, so a rollback reads nothing differently. */
+        new Migration(CollectionLogDaily.Version, "collection-log-daily", CollectionLogDaily.MigrationSql),
     };
 
     /// <summary>

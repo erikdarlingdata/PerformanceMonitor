@@ -246,8 +246,12 @@ public sealed class AnalysisPassTokenThreadingTests
            other fault without marking the family unread, so each window's own read still runs.
            36 since #9994: the compare's one read of both windows' failures, which runs beside the cost read, is one more; it
            lets the abandonment through and reports any other fault without marking the family unread, so each window's own
-           read still runs. The cost read awaits that read with no catch of its own, so the abandonment it ends with reaches the pass. */
-        Assert.Equal(36, AnalysisSources()
+           read still runs. The cost read awaits that read with no catch of its own, so the abandonment it ends with reaches the pass.
+           37 since #9994: the background plan-regression bucket build is one more; it lets the abandonment through and
+           logs any other fault, so the buckets built so far stay kept and no fault reaches the pass.
+           38 since #11406: the first-row stamp the query and procedure families take at the start of their own reads is one
+           more (one helper); it lets the abandonment through and reports any other fault without marking a family unread, since it only withholds a claim. */
+        Assert.Equal(38, AnalysisSources()
             .Where(s => Path.GetFileName(s.File).StartsWith("DuckDbFactCollector.", StringComparison.Ordinal))
             .SelectMany(s => s.Code)
             .Count(line => classified.IsMatch(line)));

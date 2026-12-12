@@ -132,9 +132,91 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                first_execution_time, last_execution_time, is_forced_plan
         """ + "\n" + HistoryTableFromWhere + " " + HistoryOrder;
 
+    /// <summary>
+    /// #11340: <see cref="HistoryTableSql"/> for an <c>as_of</c> end before the interval table's applied point. The table keeps the newest
+    /// snapshot of an interval, so a row collected after the end must not answer an as-of read: the first half keeps the rows collected at or
+    /// before the end (each already the interval's as-of value), and <c>asof_late</c> takes every interval whose table row was collected after the
+    /// end at its newest raw snapshot in the window ($4 to $5), the row the raw read of that end shows. Where raw holds none and raw does not
+    /// reach the end (no snapshot of the server in the margin before the end: raw drops whole chunks), the table row stands and
+    /// <c>from_after_end</c> marks it, which the read's note counts. Where raw reaches the end and holds none, the interval had not been
+    /// collected in the window by the end and is left out, as the raw read leaves it out. The same rules as
+    /// <see cref="QueryStoreRegressionBaseline.AsOfLateSelectSql"/>, on this read's columns and its one query, including the probe's two
+    /// lower bounds: the literal floor <c>$5 - margin - AsOfProbeClockSlack</c> and the per-row floor <c>w.first_execution_time - AsOfProbeClockSlack</c>
+    /// (a snapshot is not collected before its interval's first execution by more than the slack, since the cycle stamps <c>collection_time</c> by
+    /// the service's clock and <c>first_execution_time</c> is the monitored server's. Both are stored as UTC, so the slack is one hour, not the
+    /// wide gate's twelve, which made a cold first call read two older raw chunks per probed row). The per-row floor is an outer-row parameter, so raw chunks are
+    /// excluded at run time. Columns 9 to 11 are the
+    /// interval id, the outcome and the flag; the first eight are <see cref="HistoryTableSql"/>'s.
+    /// </summary>
+    internal static readonly string HistoryTableAsOfSql = $$"""
+        WITH asof_late AS MATERIALIZED (
+            SELECT w.plan_id,
+                   CASE WHEN r.found THEN r.collection_time ELSE w.collection_time END AS collection_time,
+                   CASE WHEN r.found THEN r.execution_count ELSE w.execution_count END AS execution_count,
+                   CASE WHEN r.found THEN r.avg_duration_us ELSE w.avg_duration_us END AS avg_duration_us,
+                   CASE WHEN r.found THEN r.avg_cpu_time_us ELSE w.avg_cpu_time_us END AS avg_cpu_time_us,
+                   w.first_execution_time,
+                   CASE WHEN r.found THEN r.last_execution_time ELSE w.last_execution_time END AS last_execution_time,
+                   CASE WHEN r.found THEN r.is_forced_plan ELSE w.is_forced_plan END AS is_forced_plan,
+                   w.runtime_stats_interval_id, w.execution_type_desc, w.replica_role,
+                   NOT COALESCE(r.found, FALSE) AS from_after_end
+            FROM query_store_interval_wide AS w
+            CROSS JOIN (
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM query_store_stats AS h
+                    WHERE h.server_id = $1
+                    AND   h.collection_time <= $5
+                    AND   h.collection_time > $5 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+                ) AS covers
+            ) AS c
+            LEFT JOIN LATERAL (
+                SELECT TRUE AS found, s.collection_time, s.execution_count, s.avg_duration_us, s.avg_cpu_time_us, s.last_execution_time, s.is_forced_plan
+                FROM query_store_stats AS s
+                WHERE s.server_id = w.server_id
+                AND   s.database_name = w.database_name
+                AND   s.query_id = w.query_id
+                AND   s.plan_id = w.plan_id
+                AND   s.runtime_stats_interval_id IS NOT DISTINCT FROM w.runtime_stats_interval_id
+                AND   s.first_execution_time IS NOT DISTINCT FROM w.first_execution_time
+                AND   s.execution_type_desc IS NOT DISTINCT FROM w.execution_type_desc
+                AND   s.replica_role IS NOT DISTINCT FROM w.replica_role
+                AND   s.collection_time > $4
+                AND   s.collection_time >= $5 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}} - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
+                AND   s.collection_time >= w.first_execution_time - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
+                AND   s.collection_time <= $5
+                ORDER BY s.collection_time DESC, s.execution_count DESC
+                LIMIT 1
+            ) AS r ON TRUE
+            WHERE w.server_id = $1 AND w.database_name = $2 AND w.query_id = $3
+            AND   w.collection_time > $5
+            AND   w.first_execution_time >= $5 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+            AND   w.first_execution_time <= $5 + {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
+            AND   (r.found OR (NOT c.covers AND w.first_execution_time <= $5))
+        )
+        SELECT plan_id, collection_time, execution_count,
+               CAST(avg_duration_us AS double precision) / 1000.0,
+               CAST(avg_cpu_time_us AS double precision) / 1000.0,
+               first_execution_time, last_execution_time, is_forced_plan, runtime_stats_interval_id, from_after_end
+        FROM (
+            SELECT plan_id, collection_time, execution_count, avg_duration_us, avg_cpu_time_us, first_execution_time, last_execution_time,
+                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role, FALSE AS from_after_end
+        """ + "\n" + HistoryTableFromWhere + $$"""
+
+            UNION ALL
+            SELECT plan_id, collection_time, execution_count, avg_duration_us, avg_cpu_time_us, first_execution_time, last_execution_time,
+                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role, from_after_end
+            FROM asof_late
+        ) AS served
+        """ + " " + HistoryOrder;
+
     internal readonly record struct HistoryRow(
         long PlanId, DateTime CollectionTime, long ExecutionCount, double? AvgDurationMs, double? AvgCpuMs,
-        DateTime? FirstExecutionTime, DateTime? LastExecutionTime, bool IsForcedPlan);
+        DateTime? FirstExecutionTime, DateTime? LastExecutionTime, bool IsForcedPlan, long? IntervalId = null, bool FromAfterEnd = false);
+
+    /// <summary>The intervals of <paramref name="rows"/> that stand on a table row collected after the as-of end.</summary>
+    internal static int CountAsOfAfterEnd(IEnumerable<HistoryRow> rows) =>
+        rows.Where(r => r.FromAfterEnd).Select(r => r.IntervalId).Distinct().Count();
 
     internal sealed record PlanTotals(
         long PlanId, long ExecutionCount, double? AvgDurationMs, double TotalDurationMs, double? AvgCpuMs, double TotalCpuMs,
@@ -211,7 +293,9 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 reader.GetInt64(0), reader.GetDateTime(1), reader.IsDBNull(2) ? 0 : reader.GetInt64(2),
                 reader.IsDBNull(3) ? null : reader.GetDouble(3), reader.IsDBNull(4) ? null : reader.GetDouble(4),
                 reader.IsDBNull(5) ? null : reader.GetDateTime(5), reader.IsDBNull(6) ? null : reader.GetDateTime(6),
-                !reader.IsDBNull(7) && reader.GetBoolean(7)));
+                !reader.IsDBNull(7) && reader.GetBoolean(7),
+                reader.FieldCount > 9 && !reader.IsDBNull(8) ? reader.GetInt64(8) : null,
+                reader.FieldCount > 9 && !reader.IsDBNull(9) && reader.GetBoolean(9)));
         }
 
         return rows;
@@ -226,17 +310,21 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     /// <c>applied_through</c> the table's newest snapshot of an interval can sit past the end where raw holds an earlier one. Null (never an empty list) when the gate says raw or anything
     /// before the table read fails; a fault falls back to raw, as the grid's does. Cancellation propagates.
     /// </summary>
-    private static Task<(List<HistoryRow> Rows, QueryStoreIntervalWide.WideReadPlan Plan)?> TryReadFromTableAsync(
+    internal static Task<(List<HistoryRow> Rows, QueryStoreIntervalWide.WideReadPlan Plan)?> TryReadFromTableAsync(
         NpgsqlDataSource postgres, int serverId, string databaseName, long queryId, DateTime start, DateTime end, CancellationToken cancellationToken) =>
-        TryReadFromTableAsync(postgres, serverId, databaseName, queryId, start, end, HistoryTableSql, ReadRowsAsync, cancellationToken);
+        TryReadFromTableAsync(postgres, serverId, databaseName, queryId, start, end, HistoryTableSql, ReadRowsAsync, cancellationToken, HistoryTableAsOfSql);
 
     /// <summary>
     /// The tier choice with the row shape and the select list left to the caller (#5632): <c>get_plan_force_precheck</c> reads
     /// the same table under the same gate with more columns. <paramref name="tableSql"/> takes $1 to $5 as <see cref="HistoryTableSql"/> does.
+    /// #11340: a caller that passes <paramref name="asOfTableSql"/> (the same parameters) handles an end before the applied point itself: the gate then
+    /// serves the table for it and that text answers. Without it such an end reads raw, so a caller that does not know the split never lets a later
+    /// snapshot into an as-of answer.
     /// </summary>
     internal static async Task<(List<T> Rows, QueryStoreIntervalWide.WideReadPlan Plan)?> TryReadFromTableAsync<T>(
         NpgsqlDataSource postgres, int serverId, string databaseName, long queryId, DateTime start, DateTime end,
-        string tableSql, Func<NpgsqlDataReader, CancellationToken, Task<List<T>>> readRows, CancellationToken cancellationToken)
+        string tableSql, Func<NpgsqlDataReader, CancellationToken, Task<List<T>>> readRows, CancellationToken cancellationToken,
+        string? asOfTableSql = null)
     {
         if (!DarlingDataReader.QueryStoreTopMayReadTable(start, end)) return null;
         var gateDecided = false;
@@ -251,7 +339,8 @@ public sealed class DarlingMcpQueryStoreHistoryTools
 
             var plan = await QueryStoreIntervalWide.ResolveReadAsync(
                 connection, serverId, start, end, end, DarlingDataReader.QueryStoreTopMinWindow,
-                McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken);
+                McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken,
+                splitAtLiteralEnd: asOfTableSql is not null, inTransaction: true);
             if (!plan.UseTable)
             {
                 if (plan.DecisionFailed) ReadScope.Note(ReadFallback.GateFailed);
@@ -259,7 +348,8 @@ public sealed class DarlingMcpQueryStoreHistoryTools
             }
 
             gateDecided = true;
-            await using var command = new NpgsqlCommand(tableSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
+            var readSql = plan.SplitAtEnd ? asOfTableSql! : tableSql;
+            await using var command = new NpgsqlCommand(readSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
             command.Parameters.AddWithValue(serverId);
             command.Parameters.AddWithValue(databaseName);
             command.Parameters.AddWithValue(queryId);
@@ -338,6 +428,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         "A force removed in the window is listed too, as forced_state REMOVED, after the standing forces in forced_plans; it does not make is_forced_plan true, which means forced when sampled or standing now. " +
         "A REMOVED entry has runs_read false and null run fields (forced_plan, variant_plans, other_plans, unknown_plans): its runs are not read, so null means not measured, not zero runs. The plans list has the plan's own executions. " +
         "is_forced_plan true with forced_state null: when forced_plans_status is ok, no force is in the capture at all; when it is no_capture_in_window or unavailable, the force state is unknown. " +
+        "With an as_of before the interval table's applied point the table answers for the intervals it collected by then and the raw tier for the rest; truncation_note counts an interval whose snapshot as of that time is no longer kept, which the table answers with its newest snapshot (its figures can include runs after as_of). " +
         "Each forced_plans entry also lists variant_plans (plans SQL Server compiled to run the force, which count as the forced plan running) and plan_guide (a plan guide that covers the query), as get_forced_plans does.")]
     public static async Task<string> GetQueryStoreQueryHistory(
         NpgsqlDataSource postgres,
@@ -361,9 +452,14 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                same bound, so a query the grid lists always has its history; anything else reads the raw tier as before. */
             var table = await TryReadFromTableAsync(postgres, resolved.ServerId, database_name, query_id, start, windowEnd, cancellationToken);
             List<HistoryRow> rows;
+            string? asOfNote = null;
             if (table is { } served)
             {
                 rows = served.Rows;
+                /* #11340: an as-of read that took the table through the end and raw after it counts the intervals standing on a later snapshot. */
+                var afterEnd = CountAsOfAfterEnd(rows);
+                /* The regressions read's own wording (singular and plural), so the two reads say it one way. */
+                asOfNote = afterEnd > 0 ? DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(afterEnd) : null;
             }
             else
             {
@@ -429,6 +525,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 query_id,
                 effective_start = McpHelpers.FormatEffectiveStart(effectiveStart),
                 window_truncated = truncated,
+                truncation_note = asOfNote,
                 plans = plans.Select(p => new
                 {
                     plan_id = p.PlanId,

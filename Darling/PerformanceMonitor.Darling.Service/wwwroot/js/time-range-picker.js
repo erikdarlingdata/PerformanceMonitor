@@ -110,6 +110,9 @@ export function timeRangePicker(opts = {}) {
   let pickedText = null;
   let pickedStartMs = null;
   let pickedEndMs = null;
+  /* Why Apply is off when a cleared date box left the text box empty ("Enter a start time."), or null. It is shown in the preview and on
+     the Apply button's title until the text box is typed in or both boxes hold a value again (#11227). */
+  let boxReason = null;
   let removeDocumentListeners = null;
 
   const button = el("button", { type: "button", class: "trp-button", "aria-haspopup": "dialog", "aria-expanded": "false" });
@@ -194,10 +197,16 @@ export function timeRangePicker(opts = {}) {
   /* Shows what the text box means, or why it does not mean anything, before Apply. */
   function showPreview() {
     pending = null;
+    /* Only a cleared date box gives Apply a title (see boxReason), so every other read of the text starts with an empty one, which shows no
+       tooltip (#11227). */
+    applyButton.setAttribute("title", "");
     const text = textBox.value;
     if (text.trim() === "") {
-      preview.textContent = "Type a range, or pick one on the left.";
-      preview.className = "trp-preview";
+      /* A cleared date box is why Apply is off: say so in the preview, which is announced, and on the button's title, not the generic hint
+         (#11227). Enter on the empty text box reads the preview again, so the reason is kept in boxReason, not only drawn once. */
+      preview.textContent = boxReason || "Type a range, or pick one on the left.";
+      preview.className = boxReason ? "trp-preview trp-error" : "trp-preview";
+      if (boxReason) applyButton.setAttribute("title", boxReason);
       applyButton.disabled = true;
       return;
     }
@@ -256,9 +265,13 @@ export function timeRangePicker(opts = {}) {
       pickedText = null;
       pickedStartMs = null;
       pickedEndMs = null;
+      /* With no text of its own to read, the cleared box is why Apply is off. Text typed or pasted over the boxes' own is still read as
+         typed and keeps its own preview and Apply (#11227). */
+      boxReason = textBox.value.trim() !== "" ? null : !fromBox.value && !toBox.value ? "Enter a start and an end time." : !fromBox.value ? "Enter a start time." : "Enter an end time.";
       showPreview();
       return;
     }
+    boxReason = null;
     /* A live range stays live when only the start moves: the end box still holding the value the popup filled in is "now", not a typed end,
        so the text reads "<start> - now" (a since-range, kept refreshing by the page's poll) instead of freezing at the popup-open minute. */
     const endIsNow = prefilledLiveEnd !== null && !endEdited && toBox.value === prefilledLiveEnd;
@@ -293,10 +306,12 @@ export function timeRangePicker(opts = {}) {
       prefilledEnd = null;
     }
     endEdited = false;
+    boxReason = null;
     pickedText = null;
     pickedStartMs = null;
     pickedEndMs = null;
     textBox.addEventListener("input", () => {
+      boxReason = null;
       pickedText = null;
       pickedStartMs = null;
       pickedEndMs = null;

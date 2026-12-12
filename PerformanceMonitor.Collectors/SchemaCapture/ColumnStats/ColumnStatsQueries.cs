@@ -52,11 +52,36 @@ public static class ColumnStatsQueries
     /// Result set 3: object_id, stats_id of EVERY candidate, only when the database is over the cap (empty otherwise): set 1 is then not
     /// the whole database, and the caller needs every id to tell a dropped statistic from one beyond the cap.
     /// </summary>
-    public static readonly string CandidatesSql = BuildCandidatesSql(ColumnStatsModel.MaxStatisticsPerDatabase);
+    public static string BuildCandidatesSql(bool serverTimeZone) =>
+        BuildCandidatesSql(ColumnStatsModel.MaxStatisticsPerDatabase, serverTimeZone);
 
-    /// <summary><see cref="CandidatesSql"/> with another cap, so a test can put a small database over it.</summary>
-    public static string BuildCandidatesSql(int cap) =>
-        Prologue + CandidatesBody.Replace("{CAP}", cap.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    /// <summary>
+    /// <see cref="BuildCandidatesSql(bool)"/> with another cap, so a test can put a small database over it. <paramref name="serverTimeZone"/>
+    /// is true on SQL Server 2022 and later, Azure SQL Database and Managed Instance: the batch then carries the time zone conversion as
+    /// plain T-SQL. A build that has no <c>CURRENT_TIMEZONE_ID()</c> cannot compile that text, so the caller, which knows the build,
+    /// asks for the text without it. The conversion is not dynamic SQL: a dynamic statement that names <c>#pm_cs_top</c>, which this
+    /// batch creates, is cached with the session id in its key, one single-use plan per database per connection (#11300).
+    /// </summary>
+    public static string BuildCandidatesSql(int cap, bool serverTimeZone) =>
+        Prologue + CandidatesBody
+            .Replace("{TIMEZONE}", serverTimeZone ? TimeZoneBlock : string.Empty, StringComparison.Ordinal)
+            .Replace("{CAP}", cap.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+
+    /* The exact instant where the server names its time zone. A zone sys.time_zone_info does not list, or any failure of the conversion,
+       leaves the current-offset value computed above. */
+    private const string TimeZoneBlock = """
+DECLARE @tz nvarchar(256) = NULL;
+BEGIN TRY
+    SET @tz = CURRENT_TIMEZONE_ID();
+    IF EXISTS (SELECT 1 FROM sys.time_zone_info AS z WHERE z.name = @tz)
+    BEGIN
+        UPDATE #pm_cs_top SET stats_date_utc = CONVERT(datetime, CONVERT(datetime2(3), stats_date) AT TIME ZONE @tz AT TIME ZONE N'UTC');
+    END;
+END TRY
+BEGIN CATCH
+    SET @tz = NULL;
+END CATCH;
+""";
 
     private const string CandidatesBody = """
 IF OBJECT_ID(N'tempdb..#pm_cs_base') IS NOT NULL DROP TABLE #pm_cs_base;
@@ -105,30 +130,7 @@ WHERE b.has_filter = 0
   AND b.stats_date IS NOT NULL
 ORDER BY b.table_rows DESC, b.object_id, b.stats_id;
 
-/* The exact instant where the server names its time zone. CURRENT_TIMEZONE_ID(), sys.time_zone_info and AT TIME ZONE are in dynamic
-   SQL, so an older build that knows none of them still compiles this batch and keeps the current offset above. */
-DECLARE @tz nvarchar(256) = NULL;
-IF CONVERT(int, SERVERPROPERTY('EngineEdition')) IN (5, 8) OR CONVERT(int, SERVERPROPERTY('ProductMajorVersion')) >= 16
-BEGIN
-    BEGIN TRY
-        EXECUTE sys.sp_executesql
-            N'SET @z = CURRENT_TIMEZONE_ID(); IF NOT EXISTS (SELECT 1 FROM sys.time_zone_info AS z WHERE z.name = @z) SET @z = NULL;',
-            N'@z nvarchar(256) OUTPUT',
-            @z = @tz OUTPUT;
-
-        IF @tz IS NOT NULL
-        BEGIN
-            EXECUTE sys.sp_executesql
-                N'UPDATE #pm_cs_top SET stats_date_utc = CONVERT(datetime, CONVERT(datetime2(3), stats_date) AT TIME ZONE @z AT TIME ZONE N''UTC'');',
-                N'@z nvarchar(256)',
-                @z = @tz;
-        END;
-    END TRY
-    BEGIN CATCH
-        SET @tz = NULL;
-    END CATCH;
-END;
-
+{TIMEZONE}
 SELECT
     b.object_id,
     SCHEMA_NAME(o.schema_id) AS schema_name,

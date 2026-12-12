@@ -84,13 +84,18 @@ internal static class QueryStoreIntervalNewestSql
     /// One row per key of <paramref name="source"/>'s Regular rows: the key, <c>execution_type_desc</c> as the constant 'Regular', the
     /// newest row's payload, and the bounds. <paramref name="source"/> is a table, a view or a <c>read_parquet(...)</c> call that has the
     /// key and payload columns. The result's column names are the newest table's, so an INSERT BY NAME takes it as it is.
+    /// <paramref name="allTypes"/> (the derived files, #11245) keeps the newest row of every execution type instead: the type is part of
+    /// the key, <c>execution_type_desc</c> is each row's own, and the bounds are over that type's rows. The Regular rows of the result are
+    /// the Regular-only result's rows, column for column, because a type's rows never enter another type's aggregate. The hot table keeps
+    /// the Regular-only form: the cost read is its only reader.
     /// </summary>
-    internal static string AggregateSql(string source)
+    internal static string AggregateSql(string source, bool allTypes = false)
     {
         var keys = string.Join(", ", KeyColumns);
+        var groupKeys = allTypes ? keys + ", execution_type_desc" : keys;
         return string.Concat(
             "SELECT ", keys, ",\n",
-            "    'Regular' AS execution_type_desc,\n",
+            allTypes ? "    execution_type_desc,\n" : "    'Regular' AS execution_type_desc,\n",
             "    w.collection_time AS collection_time,\n",
             "    w.execution_count AS execution_count,\n",
             "    w.collection_id AS collection_id,\n",
@@ -103,13 +108,13 @@ internal static class QueryStoreIntervalNewestSql
             "    w.force_failure_count AS force_failure_count,\n",
             "    w.query_hash AS query_hash,\n",
             "    first_ct, min_let, max_let\n",
-            "FROM\n(\n    SELECT ", keys, ",\n",
+            "FROM\n(\n    SELECT ", groupKeys, ",\n",
             "        max(", NewestIntervalRowSql, ") AS w,\n",
             "        min(collection_time) AS first_ct,\n",
             "        CASE WHEN count(last_execution_time) < count(*) THEN NULL ELSE min(last_execution_time) END AS min_let,\n",
             "        max(last_execution_time) AS max_let\n",
             "    FROM ", source, "\n",
-            "    WHERE execution_type_desc = 'Regular'\n",
-            "    GROUP BY ", keys, "\n)");
+            allTypes ? "" : "    WHERE execution_type_desc = 'Regular'\n",
+            "    GROUP BY ", groupKeys, "\n)");
     }
 }

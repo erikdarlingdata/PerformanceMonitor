@@ -159,7 +159,8 @@ internal static class ProposalCommands
                 ["target_text"] = ProposalDisplay.TargetLine(row.Tool, target),
                 ["state"] = row.State,
                 ["agent"] = row.Agent,
-                ["reason"] = masker.FreeText(row.Reason),
+                /* #11269: the reason is prose, masked as prose so a possessive does not become a quoted string. */
+                ["reason"] = masker.FreeProse(row.Reason),
                 ["proposed_at"] = DateTime.SpecifyKind(row.ProposedAt, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture),
                 ["expires_at"] = DateTime.SpecifyKind(row.ExpiresAt, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture),
                 ["first_press_by"] = row.FirstPressBy,

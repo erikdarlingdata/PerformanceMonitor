@@ -235,7 +235,8 @@ function Get-ReleaseZip([string]$version) {
     return $zip
 }
 
-if (-not [Security.Principal.WindowsPrincipal]([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Fail-Leg 'the runner is not elevated' }
+# #11304: the cast is parenthesised because a cast binds looser than member access, so the old line called IsInRole on the WindowsIdentity and errored on every leg.
+if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Fail-Leg 'the runner is not elevated' }
 if (Get-Service -Name $svc -ErrorAction SilentlyContinue) { Fail-Leg "the runner already has a '$svc' service, so the leg would not start from a clean machine" }
 foreach ($p in $Payload, $Msi) { if (-not (Test-Path -LiteralPath $p)) { Fail-Leg "missing input: $p" } }
 if (-not (Test-Path -LiteralPath (Join-Path $Payload 'pg-runtime.zip'))) { Fail-Leg "the payload has no pg-runtime.zip, so the store could not come up" }

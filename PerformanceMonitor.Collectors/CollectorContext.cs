@@ -1194,6 +1194,18 @@ public sealed class CollectorContext
     public int PerItemPlanIdsAttempted { get; set; }
 
     /// <summary>
+    /// #11334: the plans that qualify for a Query Store plan fetch (carried ranked debt plus queued persistent plans) and were not fetched this pass.
+    /// Null until a fetch pass reports it, so a pass that never got that far (a throw, a store that is down) reads as unknown and not as zero.
+    /// </summary>
+    public int? PerItemPlanFetchPending { get; set; }
+
+    /// <summary>#11334: the age in seconds of the oldest pending plan, from first seen. Zero when nothing is pending. Null when <see cref="PerItemPlanFetchPending"/> is.</summary>
+    public int? PerItemPlanFetchOldestSeconds { get; set; }
+
+    /// <summary>#11334: the unranked, unmapped plans tracked this pass that do not yet qualify for a fetch. Null when <see cref="PerItemPlanFetchPending"/> is.</summary>
+    public int? PerItemPlanFetchLeftOut { get; set; }
+
+    /// <summary>
     /// Plan references handed to the touch/probe round trip this pass — the probe's INPUT size, which is
     /// what <see cref="PerItemPlanProbeMs"/> actually scales with (measured ~0.61ms per reference, dead
     /// linear across 78/272/847-reference passes). Deliberately separate from

@@ -20,8 +20,7 @@ namespace PerformanceMonitorLite.Tests;
 /// <para>Each test runs the real detector. The counts are asserted exactly (five blocking events or three
 /// deadlocks inside the window, one more on the boundary), so each test also proves the in-window samples are
 /// counted. The I/O tile is the one tiled family covered here: the same rows one minute before the
-/// end fire, the same rows on the end do not. The source pin over both products' detector files, which holds
-/// every window read to the open end, is <c>AnomalyTileWindowEndTests</c> in Darling.Tests.</para>
+/// end fire, the same rows on the end do not.</para>
 /// </summary>
 public class AnomalyTileWindowEndTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
