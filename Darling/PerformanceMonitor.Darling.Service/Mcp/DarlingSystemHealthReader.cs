@@ -90,6 +90,9 @@ internal static class DarlingSystemHealthReader
     /// notification value (SHRINK too, grouped), and the XML, newest first, of every event that is not in that shape or has no notification node
     /// (only a full parse can say whether it is a SHRINK), of the newest $7 plain SHRINK events, and of the oldest plain SHRINK event, which
     /// gives the earliest event time of the window, flagged as plain SHRINK. Windowed and floored as <see cref="SystemHealthEventsByTypeSql"/> is.
+    /// The first CTE keeps the XML only for the events the second select can return (no notification node or not plain, and plain SHRINK), so the
+    /// other plain events carry no XML through the materialised rows. The notification is computed once in a lateral subquery (OFFSET 0 keeps the
+    /// planner from inlining it into both uses), as Lite's twin does.
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 event_type, $5 the plain-event pattern, $6 the notification pattern, $7 the number of
     /// newest plain SHRINK events to return, $8 the <see cref="EventWindowFloor"/>.</para>
     /// </summary>
@@ -97,17 +100,23 @@ internal static class DarlingSystemHealthReader
         WITH c AS MATERIALIZED
         (
             SELECT
-                event_time,
-                CASE WHEN position('<data name="notification">' IN event_xml) > 0 AND event_xml ~ $5
-                     THEN substring(event_xml FROM $6) END AS n,
-                event_xml
-            FROM v_system_health_events
-            WHERE server_id = $1
-            AND   event_time > $2
-            AND   event_time <= $3
-            AND   event_type = $4
-            AND   event_xml IS NOT NULL
-            AND   collection_time >= $8
+                e.event_time,
+                k.n,
+                CASE WHEN k.n IS NULL OR k.n = 'SHRINK' THEN e.event_xml END AS event_xml
+            FROM v_system_health_events AS e
+            CROSS JOIN LATERAL
+            (
+                SELECT
+                    CASE WHEN position('<data name="notification">' IN e.event_xml) > 0 AND e.event_xml ~ $5
+                         THEN substring(e.event_xml FROM $6) END AS n
+                OFFSET 0
+            ) AS k
+            WHERE e.server_id = $1
+            AND   e.event_time > $2
+            AND   e.event_time <= $3
+            AND   e.event_type = $4
+            AND   e.event_xml IS NOT NULL
+            AND   e.collection_time >= $8
         ),
         s AS
         (
