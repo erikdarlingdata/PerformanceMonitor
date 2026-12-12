@@ -110,7 +110,7 @@ LIMIT " + FactRanked.MaxObjects + ";";
     /// #11406: the first row of raw <c>query_stats</c> inside the window. Raw query and procedure stats keep days, wait stats weeks, so a long window
     /// reads only the retained days and the wait coverage cannot say so. One minimum per table, bounded to the window: chunk exclusion drops every chunk
     /// outside it, and the planner reads the first matching row off the time index instead of scanning the window. Bound to <c>$1</c> server,
-    /// <c>$2</c> window start and <c>$3</c> window end, the binds the fact reads use.
+    /// <c>$2</c> window start and <c>$3</c> window end, the binds the fact reads use. Not in <c>AllSql</c>, which is one query per family method; it reads the same base tables.
     /// </summary>
     public const string QueryStatsFirstRowSql = @"
 SELECT MIN(collection_time)
@@ -132,7 +132,7 @@ AND   collection_time <= $3";
     /// fails or the table has no row in the window: a table that cannot be read says nothing about where its rows start, and the families' own
     /// reads report their own failures.
     /// </summary>
-    private async Task CollectRawFirstRowsAsync(AnalysisContext context)
+    private async Task StampRawFirstRowsAsync(AnalysisContext context)
     {
         if (context.PeriodDurationMs <= 0) return;
 

@@ -236,7 +236,7 @@ public sealed partial class PgFactCollector : IFactCollector
         if (!await StageDeadline.RunUnownedAsync(context, StageTimeBudget.OpeningReads, async () =>
             {
                 await CollectObservedCoverageAsync(context, facts);
-                await CollectRawFirstRowsAsync(context); /* #11406 */
+                await StampRawFirstRowsAsync(context); /* #11406 */
                 await PgLatestValueBounds.EnsureAsync(_postgres, context, _logger);
             }))
         {
@@ -376,8 +376,6 @@ public sealed partial class PgFactCollector : IFactCollector
         ServerPropertiesSql,
         DiskSpaceSql,
         PlanAdvisorySql,
-        QueryStatsFirstRowSql,
-        ProcedureStatsFirstRowSql,
         PgTempDbFileSetupReader.FilesSql,
         PgTempDbFileSetupReader.SchedulerCountSql
     };

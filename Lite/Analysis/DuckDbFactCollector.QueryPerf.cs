@@ -45,7 +45,7 @@ LIMIT " + FactRanked.MaxObjects + ";";
     /// archived months too, and a table an archive covers reports where the archive starts. One minimum per table, bounded to the window. A read that
     /// fails claims nothing: the families' own reads report their own failures.
     /// </summary>
-    private async Task CollectRawFirstRowsAsync(AnalysisContext context)
+    private async Task StampRawFirstRowsAsync(AnalysisContext context)
     {
         if (context.PeriodDurationMs <= 0) return;
 

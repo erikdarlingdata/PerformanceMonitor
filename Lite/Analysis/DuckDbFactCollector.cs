@@ -196,7 +196,7 @@ public partial class DuckDbFactCollector : IFactCollector
            denominator, and the only "safe" fallback (the nominal window) is the defect being fixed. */
         await RunCollectorAsync(CollectObservedCoverageAsync);
         context.CancellationToken.ThrowIfCancellationRequested();
-        await CollectRawFirstRowsAsync(context); /* #11406 */
+        await StampRawFirstRowsAsync(context); /* #11406 */
 
         /* #3896: every latest-value read below binds its collector's lower bound, resolved once from the
            cadence that collector actually runs at. Emits no fact, so it cannot disturb the stamp above. */
