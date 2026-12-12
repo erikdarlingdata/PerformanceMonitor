@@ -63,6 +63,26 @@ public sealed class PerfmonRegroupGateTests
         Assert.True(TimescaleSupport.PerChunkCompressionSettingsViewFrom > TimescaleSupport.CompressionSettingsChangeWithCompressedChunksFrom);
     }
 
+    [Fact]
+    public void TheQueryStatsRecompress_DoesNotRun_UntilTheHypertableCarriesTheNewOrder_AndRunsOtherwise()
+    {
+        var version = TimescaleSupport.ParseTimescaleVersion("2.30.1");
+        var wanted = TimescaleSupport.QueryStatsOrderBy;
+        Assert.Null(TimescaleSupport.QueryStatsRegroupBlockedReason(version, true, wanted));
+        Assert.NotNull(TimescaleSupport.QueryStatsRegroupBlockedReason(version, true, "collection_time DESC"));
+        Assert.NotNull(TimescaleSupport.QueryStatsRegroupBlockedReason(version, true, null));
+        Assert.NotNull(TimescaleSupport.QueryStatsRegroupBlockedReason(version, false, wanted));
+        Assert.NotNull(TimescaleSupport.QueryStatsRegroupBlockedReason(TimescaleSupport.ParseTimescaleVersion("2.13.1"), true, wanted));
+
+        /* An unknown version is not a reason: the view test and the orderby test decide. */
+        Assert.Null(TimescaleSupport.QueryStatsRegroupBlockedReason(null, true, wanted));
+        Assert.NotNull(TimescaleSupport.QueryStatsRegroupBlockedReason(null, false, wanted));
+
+        /* The free-disk bar is twice the chunk's uncompressed size plus a gibibyte. */
+        Assert.Equal(1L << 30, TimescaleSupport.QueryStatsRegroupNeededFreeBytes(0));
+        Assert.Equal((2L * (5L << 30)) + (1L << 30), TimescaleSupport.QueryStatsRegroupNeededFreeBytes(5L << 30));
+    }
+
     /// <summary>The hourly pass must never wait for a rewrite: <c>StartIfIdle</c> returns at once even while the run is
     /// still opening its connection, a second start while one is in flight does nothing, and a run that fails ends
     /// without throwing so the next hourly start can try again.</summary>
