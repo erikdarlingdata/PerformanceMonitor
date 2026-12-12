@@ -180,6 +180,33 @@ public sealed class QueryStoreRegressionsTableReadTests
         Assert.Empty(QueryStoreRegressionBaseline.ChooseRecent([Whole(24)], baselineStart, start, end));
     }
 
+    /// <summary>#11358: an as-of read takes a day only when its next midnight is at or before the end minus the margin, so the days the
+    /// plain rule takes up to the end are cut back by the margin, and a day one tick inside it is read from the table.</summary>
+    [Fact]
+    public void ChooseRecentAsOf_TakesTheDaysThatClosedByTheEndMinusTheMargin()
+    {
+        var baselineStart = new DateTime(2026, 10, 17, 6, 0, 0);
+        var start = new DateTime(2026, 10, 24, 6, 0, 0);
+        var end = new DateTime(2026, 10, 28, 6, 0, 0);
+        DateOnly[] Days(params int[] days) => days.Select(d => new DateOnly(2026, 10, d)).ToArray();
+        PlanRegressionDaily.BuiltDay[] built = [Whole(25), Whole(26), Whole(27)];
+
+        /* Days 25 to 27 are inside the window, but day 27 closes at 28 Oct 00:00, and the margin (more than a day) before the end puts the
+           cut before it: day 26 closes at 27 Oct 00:00, which is the first midnight at or before the cut. */
+        Assert.Equal(Days(25, 26), QueryStoreRegressionBaseline.ChooseRecentAsOf(built, baselineStart, start, end));
+
+        /* The cut is inclusive: a day that closes exactly at the end minus the margin is taken, one tick later it is not. */
+        var exact = new DateTime(2026, 10, 27) + QueryStoreRegressionBaseline.AsOfWholeMargin;
+        Assert.Equal(Days(25, 26), QueryStoreRegressionBaseline.ChooseRecentAsOf(built, baselineStart, start, exact));
+        Assert.Equal(Days(25), QueryStoreRegressionBaseline.ChooseRecentAsOf(built, baselineStart, start, exact.AddTicks(-1)));
+
+        /* The margin is never below the skew day the analysis reads use, and no partial build is taken. */
+        Assert.True(QueryStoreRegressionBaseline.AsOfWholeMargin >= TimeSpan.FromDays(PlanRegressionDaily.PlanRegressionSkewMarginDays));
+        Assert.Equal(Days(26), QueryStoreRegressionBaseline.ChooseRecentAsOf(
+            [new PlanRegressionDaily.BuiltDay(new DateOnly(2026, 10, 25), new DateTime(2026, 10, 25, 20, 0, 0)), Whole(26)], baselineStart, start, exact));
+        Assert.Empty(QueryStoreRegressionBaseline.ChooseRecentAsOf([], baselineStart, start, end));
+    }
+
     /// <summary>#5506: the recent high range is raised by the measured margin on the latest form, like the baseline's, and the
     /// recent low end is the first recent day's midnight.</summary>
     [Fact]
