@@ -2119,8 +2119,8 @@ SELECT
     time_bin,
     bucket_index,
     query_count,
-    pick.h AS top_query_hash,
-    LEFT(pick.t, 120) AS top_query_text
+    pick.query_hash AS top_query_hash,
+    LEFT(pick.query_text, 120) AS top_query_text
 FROM (
     SELECT
         time_bin,
@@ -2134,7 +2134,7 @@ FROM (
             ELSE 6
         END AS bucket_index,
         COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
-        ARG_MAX({{'h': query_hash, 't': query_text}}, delta_execution_count) AS pick
+        ARG_MAX({{'query_hash': query_hash, 'query_text': query_text}}, delta_execution_count) AS pick
     FROM per_query
     GROUP BY time_bin, bucket_index
 ) AS cells
