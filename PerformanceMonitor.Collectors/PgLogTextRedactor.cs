@@ -64,7 +64,38 @@ public static class PgLogTextRedactor
     /// field's length (the longest field they read is <see cref="MaxSqlFieldLength"/>), so this is a backstop, not
     /// a budget: a pattern that outruns it throws, and the field it was reading is withheld
     /// (<see cref="WithheldValues"/>), never kept as written and never left half masked.</summary>
-    private static readonly TimeSpan s_matchTimeout = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan s_matchTimeout = ResolveMatchTimeout(AppContext.GetData(MatchTimeoutConfigKey));
+
+    /// <summary>The bound a host that declares none gets, which is every shipped host: one second.</summary>
+    internal const int DefaultMatchTimeoutMs = 1000;
+
+    /// <summary>The runtime configuration property, in milliseconds, a host sets to state its own bound (#11458).
+    /// Declared as a <c>RuntimeHostConfigurationOption</c> in the host's project file, which lands it in that
+    /// host's <c>runtimeconfig.json</c> before the first pattern here is built. The bound is baked into each
+    /// compiled pattern when this type initializes, so a setting made later in the process reaches none of them.
+    /// <c>Darling.Tests</c> declares a long one: on a runner starved of CPU a correct match can pass one second of
+    /// wall clock, and the withheld fallback that follows is right in production and wrong as a test answer.</summary>
+    internal const string MatchTimeoutConfigKey = "PerformanceMonitor.PgLogRedactor.MatchTimeoutMs";
+
+    /// <summary>The longest bound a host can state, one hour. A value past what <see cref="Regex"/> accepts would
+    /// throw out of this type's initializer and leave the redactor unusable, which is worse than the default it
+    /// replaces.</summary>
+    internal const int MaxMatchTimeoutMs = 60 * 60 * 1000;
+
+    /// <summary>The bound every pattern here runs under in THIS process.</summary>
+    internal static TimeSpan MatchTimeout => s_matchTimeout;
+
+    /// <summary>The declared bound in milliseconds, or <see cref="DefaultMatchTimeoutMs"/> when the host declared
+    /// nothing or something that is not a whole number of milliseconds between 1 and
+    /// <see cref="MaxMatchTimeoutMs"/>.</summary>
+    internal static TimeSpan ResolveMatchTimeout(object? declared) =>
+        TimeSpan.FromMilliseconds(
+            declared is string text
+                && int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var milliseconds)
+                && milliseconds >= 1
+                && milliseconds <= MaxMatchTimeoutMs
+                ? milliseconds
+                : DefaultMatchTimeoutMs);
 
     /* The DETAIL shapes that carry SQL (#3920). A deadlock report opens with its wait-for lines, "Process N
        waits for <lock> on <object>; blocked by process M.", then writes each process's query as "Process N:

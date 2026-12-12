@@ -215,10 +215,54 @@ public sealed class PgLogTextRedactorBoundTests
 
         // The eleven frame and head patterns, the nineteen of the setting rules, and every compiled form.
         Assert.True(regexes.Count > 60, $"found {regexes.Count} patterns");
+        // The test host states a longer bound for the log redactor than the shipped one (#11458), so the ceiling
+        // is that bound when it is the larger.
+        var ceiling = PgLogTextRedactor.MatchTimeout > TimeSpan.FromSeconds(5) ? PgLogTextRedactor.MatchTimeout : TimeSpan.FromSeconds(5);
         foreach (var regex in regexes)
         {
             Assert.NotEqual(Regex.InfiniteMatchTimeout, regex.MatchTimeout);
-            Assert.True(regex.MatchTimeout <= TimeSpan.FromSeconds(5), $"{regex.MatchTimeout}: {regex}");
+            Assert.True(regex.MatchTimeout <= ceiling, $"{regex.MatchTimeout}: {regex}");
+        }
+    }
+
+    /// <summary>The bound is the host's to state (#11458): nothing, or anything that is not a whole number of
+    /// milliseconds within range, leaves the shipped one second, so a bad value cannot turn the bound off or make the
+    /// type initializer throw.</summary>
+    [Fact]
+    public void TheHostsDeclaredBound_IsReadOnlyWhenItIsAWholeNumberOfMillisecondsInRange()
+    {
+        var shipped = TimeSpan.FromSeconds(1);
+        Assert.Equal(shipped, PgLogTextRedactor.ResolveMatchTimeout(null));
+        foreach (var bad in new[] { "", " ", "abc", "0", "-5", "1.5", "1e3", "30000 ", "+30", "99999999999", "3600001", "Infinity" })
+        {
+            Assert.Equal(shipped, PgLogTextRedactor.ResolveMatchTimeout(bad));
+        }
+
+        Assert.Equal(shipped, PgLogTextRedactor.ResolveMatchTimeout(30000));
+        Assert.Equal(TimeSpan.FromMilliseconds(30000), PgLogTextRedactor.ResolveMatchTimeout("30000"));
+        Assert.Equal(TimeSpan.FromMilliseconds(1), PgLogTextRedactor.ResolveMatchTimeout("1"));
+        Assert.Equal(TimeSpan.FromHours(1), PgLogTextRedactor.ResolveMatchTimeout("3600000"));
+    }
+
+    /// <summary>This project's host declares thirty seconds, and the patterns were built under it: a shape test's
+    /// redacted answer cannot be replaced by the withheld fallback because the runner was slow (#11458). The
+    /// timeout-to-withheld path is the one <see cref="AFieldThatOutrunsItsBound_IsWithheldWhole_NotKeptAndNotHalfMasked"/>
+    /// forces with a one-tick bound.</summary>
+    [Fact]
+    public void TheTestHostsDeclaredBound_ReachesEveryLogRedactorPattern()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(30), PgLogTextRedactor.MatchTimeout);
+        Assert.Equal(
+            "Key (c)=(?) already exists.",
+            PgLogTextRedactor.RedactDetail("Key (c)=(Kept-11458) already exists."));
+
+        var logPatterns = typeof(PgLogTextRedactor)
+            .GetFields(BindingFlags.Static | BindingFlags.NonPublic)
+            .Where(f => f.FieldType == typeof(PgSettingRedactor.TimeBoundPattern));
+        Assert.NotEmpty(logPatterns);
+        foreach (var regex in logPatterns.SelectMany(f => RegexesIn(f.GetValue(null))))
+        {
+            Assert.Equal(PgLogTextRedactor.MatchTimeout, regex.MatchTimeout);
         }
     }
 
