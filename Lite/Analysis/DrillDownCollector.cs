@@ -57,9 +57,83 @@ public partial class DrillDownCollector
            spent the time on (Debug per call, one Information line naming the three slowest when the phase passes 2 s). */
         var timer = new DrillDownPassTimer(context.ServerName, context.ServerId);
 
-        foreach (var finding in findings)
+        /* #11246: an on-demand read enriches its findings up to MaxEnricherParallelism at a time, the width the fact pass reads at. A
+           finding's enrichers stay in their order inside one finding (the plan analysis reads what the ones before it put in the
+           finding's own dictionary, and the dictionary's key order is the reply's), and each finding writes only its own, so the
+           reply's findings and each finding's drill-down are the serial pass's. The scheduled pass and the Recommendations tab keep
+           the serial pass (FamilyParallelism 1). */
+        var width = Math.Min(context.FamilyParallelism, MaxEnricherParallelism);
+        if (width <= 1 || findings.Count < 2)
+        {
+            foreach (var finding in findings)
+                await EnrichFindingAsync(finding, context, timer);
+        }
+        else
+        {
+            await EnrichFindingsBesideEachOtherAsync(findings, context, timer, width);
+        }
+
+        timer.Finish();
+    }
+
+    /// <summary>The most findings an on-demand drill-down enriches at once (#11246): the fact pass's width (<see cref="DuckDbFactCollector.MaxFamilyParallelism"/>), since the enrichers' reads share the same DuckDB thread pool.</summary>
+    internal const int MaxEnricherParallelism = DuckDbFactCollector.MaxFamilyParallelism;
+
+    /// <summary>A test seam: stands in for one finding's enrichers, so a test can hold findings beside each other without a store. Null in production.</summary>
+    internal Func<AnalysisFinding, AnalysisContext, Task>? FindingEnrichmentForTests { get; set; }
+
+    /// <summary>
+    /// Runs <see cref="EnrichFindingAsync"/> for each finding, <paramref name="width"/> at a time. Every finding runs to its end
+    /// before this returns, so no read is still running when the pass ends on one finding's abandonment. When findings end in an
+    /// exception (the pass's own cancellation), the first in the findings' order is thrown, as the serial pass would throw it.
+    /// </summary>
+    private async Task EnrichFindingsBesideEachOtherAsync(List<AnalysisFinding> findings, AnalysisContext context, DrillDownPassTimer timer, int width)
+    {
+        var stopStarting = 0;
+        using var gate = new System.Threading.SemaphoreSlim(width);
+        var tasks = new Task[findings.Count];
+        for (var i = 0; i < findings.Count; i++)
+        {
+            var finding = findings[i];
+            tasks[i] = Task.Run(async () =>
+            {
+                await gate.WaitAsync(System.Threading.CancellationToken.None);
+                try
+                {
+                    if (System.Threading.Volatile.Read(ref stopStarting) != 0) return;
+                    await EnrichFindingAsync(finding, context, timer);
+                }
+                catch
+                {
+                    System.Threading.Interlocked.Exchange(ref stopStarting, 1);
+                    throw;
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            });
+        }
+
+        /* The WhenAll task's own exception is looked at here: left alone it reaches the unobserved task handler and logs the fault a second time. */
+        await Task.WhenAll(tasks).ContinueWith(static settled => { _ = settled.Exception; }, TaskScheduler.Default);
+
+        var firstFailed = Array.FindIndex(tasks, t => t.IsFaulted || t.IsCanceled);
+        if (firstFailed >= 0)
+            await tasks[firstFailed];
+    }
+
+    private async Task EnrichFindingAsync(AnalysisFinding finding, AnalysisContext context, DrillDownPassTimer timer)
+    {
         {
             Task Time(string enricher, Func<Task> enrich) => timer.RunAsync($"{enricher} [{finding.RootFactKey}]", enrich);
+
+            if (FindingEnrichmentForTests is { } stand)
+            {
+                context.CancellationToken.ThrowIfCancellationRequested();
+                await Time("FindingEnrichmentForTests", () => stand(finding, context));
+                return;
+            }
 
             /* #2443: between findings is the natural abandon point — the per-finding catch below
                deliberately does NOT swallow an abandonment, so this throw (and any residue from a
@@ -109,7 +183,7 @@ public partial class DrillDownCollector
                 {
                     if (finding.DrillDown.Count == 0)
                         finding.DrillDown = null;
-                    continue;
+                    return;
                 }
 
                 if (pathKeys.Contains("DEADLOCKS"))
@@ -171,8 +245,6 @@ public partial class DrillDownCollector
                 // Don't null out — keep whatever was collected before the error
             }
         }
-
-        timer.Finish();
     }
 
     private static void CollectPlanNodes(PlanNode node, List<PlanNode> nodes)
