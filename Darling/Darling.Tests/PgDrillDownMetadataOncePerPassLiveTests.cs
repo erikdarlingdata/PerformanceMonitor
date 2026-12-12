@@ -212,7 +212,7 @@ VALUES ($1, $2, $3, $4, 'Standard Edition (64-bit)')", connection))
             var context = Context();
             context.FamilyParallelism = width;
             var findings = Enumerable.Range(0, 6).Select(BadActor)
-                .Concat(["PLAN_WARNING", "CPU_SPIKE", "QUERY_SPILLS", "DB_CONFIG"].Select(key => new AnalysisFinding
+                .Concat(new[] { "PLAN_WARNING", "CPU_SPIKE", "QUERY_SPILLS", "DB_CONFIG" }.Select(key => new AnalysisFinding
                 {
                     RootFactKey = key, StoryPath = key, PathKeys = [key], Severity = 1.0,
                 }))
