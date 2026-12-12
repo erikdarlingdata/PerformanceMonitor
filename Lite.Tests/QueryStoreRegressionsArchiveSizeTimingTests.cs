@@ -385,6 +385,62 @@ FROM ({source}) s";
             Keep(string.Create(CultureInfo.InvariantCulture, $"  {op.Name} | {op.Rows} rows | {op.Seconds:F3} s"));
     }
 
+    /// <summary>
+    /// #11245: where the regressions read's time goes on the seeded store: the whole read, the statement alone through the source, and the
+    /// rest (the query text of the returned rows), <c>PM_RUNS</c> times (default 7), and the text statements' own count of runs.
+    /// </summary>
+    [Fact]
+    public async Task ArchivedQueryStore_RegressionsReadSplit()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
+        var token = TestContext.Current.CancellationToken;
+        var report = new StringBuilder();
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(new ServerConnection { Id = "x", ServerName = ServerName }));
+        await SeedArchiveAsync(serverId, EnvInt("PM_QS_DAYS", 10), EnvInt("PM_QS_ROWS", 3000), report);
+        await QueryStoreDerivedFiles.ReconcileAsync(_duckDb!.ArchivePath, logger: null, token);
+        Keep(string.Create(CultureInfo.InvariantCulture, $"store: rows per collection {EnvInt("PM_QS_ROWS", 3000)}, days {EnvInt("PM_QS_DAYS", 10)}, hot hours {EnvInt("PM_QS_HOT_HOURS", 0)}, {report.ToString().Trim()}"));
+
+        var service = new LocalDataService(_duckDb!);
+        var fullMs = new List<long>();
+        var statementMs = new List<long>();
+        var rowCounts = new List<int>();
+        for (var rep = 0; rep < EnvInt("PM_RUNS", 7); rep++)
+        {
+            var end = DateTime.UtcNow;
+            var start = end.AddHours(-168);
+            var baselineStart = start.AddDays(-LocalDataService.BaselineLookbackDays);
+            fullMs.Add(await TimeAsync(async () => rowCounts.Add((await service.GetQueryStoreRegressionsWithCoverageAsync(serverId, 168, 31, null, asOfUtc: end, dataStartUtc: baselineStart)).Rows.Count)));
+
+            var sql = LocalDataService.RegressionsSql("", 4, "", "168", "168", "FALSE", "CAST($5 AS INTEGER)");
+            var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "collection_time", baselineStart, token);
+            using var readLock = _duckDb.AcquireReadLock();
+            using var connection = _duckDb.CreateConnection();
+            await connection.OpenAsync(token);
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = start });
+            cmd.Parameters.Add(new DuckDBParameter { Value = end });
+            cmd.Parameters.Add(new DuckDBParameter { Value = baselineStart });
+            cmd.Parameters.Add(new DuckDBParameter { Value = 31 });
+            await QueryStoreReducedSource.RunAsync(
+                connection, _duckDb, plan, serverId, [new QueryStoreReducedSource.Window(baselineStart, end)],
+                async source =>
+                {
+                    cmd.CommandText = source.Apply(cmd, cmd.CommandText);
+                    statementMs.Add(await TimeAsync(async () =>
+                    {
+                        using var reader = await cmd.ExecuteReaderAsync(token);
+                        while (await reader.ReadAsync(token)) { }
+                    }));
+                    return 0;
+                }, token, QueryStoreReducedSource.Kind.Regressions);
+        }
+
+        Keep("whole read: " + Spread(fullMs) + "; runs " + string.Join(",", fullMs) + "; rows " + string.Join(",", rowCounts));
+        Keep("statement alone: " + Spread(statementMs) + "; runs " + string.Join(",", statementMs));
+    }
+
     /// <summary>#11245: ways to rank the newest snapshot per interval over the regressions source, alternating, on the seeded store.</summary>
     [Fact]
     public async Task ArchivedQueryStore_DedupeVariants()
