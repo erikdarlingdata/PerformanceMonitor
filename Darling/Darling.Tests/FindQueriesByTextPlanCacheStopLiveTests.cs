@@ -218,6 +218,43 @@ public sealed class FindQueriesByTextPlanCacheStopLiveTests
         Assert.DoesNotContain("common pieces", message, StringComparison.Ordinal);
     }
 
+    /// <summary>#11371: the match read is held past the head start, so the first span's statement is bound beside it. The match read then answers
+    /// over the cap while that statement is running, and the budget stops that same statement (the statement waits behind a sleep past the budget
+    /// the source armed). No span is bound after the answer, so the stop is the only place that sees it, and it still says the pattern matches more
+    /// texts than the cap, not the general time budget wording.</summary>
+    [Fact]
+    public async Task AMatchReadThatAnswersOverTheCap_WhileASpanStatementRuns_AndTheBudgetStopsThatStatement_SaysSo()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await OpenScratchAsync(ct);
+
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? match = null;
+        var statements = 0;
+        var budget = new DarlingMcpFindQueriesByTextTools.SourceBudget(1500)
+        {
+            DigestCap = 2,
+            MatchHeadStartMilliseconds = 0,
+            MatchHeld = token => hold.Task.WaitAsync(token),
+            MatchReadStarted = task => match = task,
+            StatementBound = (_, _) => statements++,
+            BeforeStatement = async (connection, transaction, token) =>
+            {
+                hold.TrySetResult();
+                await match!.WaitAsync(token);
+                await using var sleep = new NpgsqlCommand("SELECT pg_sleep(5)", connection, transaction);
+                await sleep.ExecuteNonQueryAsync(token);
+            },
+        };
+        var planCache = await PlanCacheAsync(scratch.ConnectionString, "SELECT * FROM dbo.Orders WHERE k = ", budget, ct, "Books");
+
+        Assert.Equal(1, statements);
+        Assert.Equal("stopped", planCache.GetProperty("status").GetString());
+        var message = planCache.GetProperty("message").GetString()!;
+        Assert.Contains("matches more than 2 texts", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("common pieces", message, StringComparison.Ordinal);
+    }
+
     /// <summary>#11371 part 3: a source that ends on its budget marks the read as left out for time, so the slow-read log keeps it whatever its
     /// length, and a source that finishes does not.</summary>
     [Fact]
