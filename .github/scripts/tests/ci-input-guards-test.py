@@ -67,7 +67,8 @@ for cls in INPUTS:
 fake_map = {"classes": {"lite": {cls: {} for cls in INPUTS}}, "text_patterns": patterns}
 doc_patterns = cs.DOC_PATTERNS
 for f in PRODUCT_ONLY:
-    check(f"a product-only change ({f}) selects neither class", cs.text_pattern_classes(fake_map, [f], doc_patterns), {})
+    check(f"a product-only change ({f}) selects neither class",
+          (cs.text_pattern_classes(fake_map, [f], doc_patterns), [(c, p) for c in INPUTS for p in patterns[c] if cs.matches(p, f)]), ({}, []))
 for cls, files in INPUTS.items():
     for f in files:
         check(f"a change to {f} selects {cls}", cls in cs.text_pattern_classes(fake_map, [f], doc_patterns).get("lite", set()), True)

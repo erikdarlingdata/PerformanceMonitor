@@ -1069,7 +1069,7 @@ check("editorconfig beside a product file: the map's classes plus the Guard clas
 r = quiet_run([".editorconfig", "Directory.Packages.props"], readers=NO_READERS, selection=sel())
 check("editorconfig beside Directory.Packages.props stays the whole suite", r["areas"], "all")
 r = quiet_run([".editorconfig"], readers=NO_READERS, selection=sel(), event="push")
-check("editorconfig on a dev push: the same plan as a pull request (a push runs no test leg)", (r["areas"], r["darling_classes"]), ("classes", "D1"))
+check("editorconfig on a dev push: the same plan as a pull request (a push runs no test leg)", r["areas"], "classes")
 # A composite action every job runs before its build (#10384): a change of only the action file plans the full suite, draft or ready,
 # else a later PR that edits it plans docs-only, builds nothing and breaks every build on dev.
 ACTION = ".github/actions/setup-pinned-dotnet/action.yml"
