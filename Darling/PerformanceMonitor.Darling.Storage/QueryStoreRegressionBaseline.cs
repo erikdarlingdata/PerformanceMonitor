@@ -154,6 +154,23 @@ public static class QueryStoreRegressionBaseline
         /// The table readers apply it to their spans with <see cref="WithPlanStart"/>, so the binds, the hours held and
         /// <c>cost_baseline_start</c> follow it.</summary>
         public DateTime? RegularStart { get; init; }
+
+        /// <summary>
+        /// #11220: the starts of the whole 4-day blocks (<see cref="PlanRegressionBlock"/>) the baseline arm reads in place of their days' daily rows.
+        /// Every block's four days are in <see cref="RunDays"/>, which keeps them: the live half still leaves those days out, so each day is in exactly one
+        /// part. Empty (the default and every fallback) reads <see cref="RunDays"/> from <c>plan_regression_daily</c> alone.
+        /// </summary>
+        public DateOnly[] RunBlocks { get; init; } = Array.Empty<DateOnly>();
+
+        /// <summary>#11220: the days of <see cref="RunDays"/> no block in <see cref="RunBlocks"/> covers, the days the baseline arm reads from <c>plan_regression_daily</c>
+        /// when it takes a block. Empty when <see cref="RunBlocks"/> is.</summary>
+        public DateOnly[] RunLooseDays { get; init; } = Array.Empty<DateOnly>();
+
+        /// <summary>#11220: <see cref="RunBlocks"/> for the recent arm, over <see cref="RecentDays"/>. A partial last day is never in a block.</summary>
+        public DateOnly[] RecentBlocks { get; init; } = Array.Empty<DateOnly>();
+
+        /// <summary>#11220: <see cref="RunLooseDays"/> for the recent arm, over <see cref="RecentDays"/>.</summary>
+        public DateOnly[] RecentLooseDays { get; init; } = Array.Empty<DateOnly>();
     }
 
     /// <summary>
@@ -323,6 +340,113 @@ public static class QueryStoreRegressionBaseline
     /// <summary>Whether the plan's statement reads the recent window's days from the daily totals: latest arms and at least one
     /// recent day (#5506). Both readers pick the SQL text and bind the three extra parameters on this one answer.</summary>
     public static bool ReadsRecentDays(Plan plan) => plan.RegularFromLatest && plan.RecentDays.Length > 0;
+
+    /// <summary>#11220: whether the baseline arm's statement reads whole blocks beside its loose days (<see cref="Plan.RunBlocks"/>). Both readers pick the
+    /// SQL text and bind the block parameters (<see cref="AddBlockParameters"/>) on this one answer.</summary>
+    public static bool TakesRunBlocks(Plan plan) => plan.BuiltDayCount > 0 && plan.RunBlocks.Length > 0;
+
+    /// <summary>#11220: whether the recent arm's statement reads whole blocks beside its loose days (<see cref="Plan.RecentBlocks"/>). Only the recent-days form has such an arm.</summary>
+    public static bool TakesRecentBlocks(Plan plan) => ReadsRecentDays(plan) && plan.RecentBlocks.Length > 0;
+
+    /// <summary>
+    /// #11220: the parameter references of the block tokens (<see cref="RunLooseDaysToken"/>, <see cref="RunBlocksToken"/>,
+    /// <see cref="RecentLooseDaysToken"/>, <see cref="RecentBlocksToken"/>), numbered from <paramref name="firstFree"/>, the first number after the twin's last
+    /// fixed parameter. They run in the order <see cref="AddBlockParameters"/> binds them: the baseline arm's two, then the recent arm's two, each pair only
+    /// where its arm takes a block, so the numbers stay dense. A reference is null where its arm takes none.
+    /// </summary>
+    public static (string? RunLoose, string? RunBlocks, string? RecentLoose, string? RecentBlocks) BlockParameterReferences(
+        int firstFree, bool runBlocks, bool recentBlocks)
+    {
+        static string Ref(int number) => "$" + number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var next = firstFree;
+        string? runLoose = null, runBlockRef = null, recentLoose = null, recentBlockRef = null;
+        if (runBlocks)
+        {
+            runLoose = Ref(next);
+            runBlockRef = Ref(next + 1);
+            next += 2;
+        }
+
+        if (recentBlocks)
+        {
+            recentLoose = Ref(next);
+            recentBlockRef = Ref(next + 1);
+        }
+
+        return (runLoose, runBlockRef, recentLoose, recentBlockRef);
+    }
+
+    /// <summary>#11220: binds the block parameters <see cref="BlockParameterReferences"/> numbers, after the twin's fixed ones: the baseline arm's loose days and
+    /// block starts, then the recent arm's, each pair only where <see cref="TakesRunBlocks"/> or <see cref="TakesRecentBlocks"/> holds.</summary>
+    public static void AddBlockParameters(NpgsqlCommand command, Plan plan)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(plan);
+
+        const NpgsqlTypes.NpgsqlDbType dateArray = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Date;
+        if (TakesRunBlocks(plan))
+        {
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = dateArray, Value = plan.RunLooseDays });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = dateArray, Value = plan.RunBlocks });
+        }
+
+        if (TakesRecentBlocks(plan))
+        {
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = dateArray, Value = plan.RecentLooseDays });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = dateArray, Value = plan.RecentBlocks });
+        }
+    }
+
+    /// <summary>
+    /// #11220: <paramref name="plan"/> with the whole 4-day blocks each arm may read in place of its days' daily rows. A block is taken by an arm only when
+    /// all four of its days are in that arm's own day list (<see cref="PlanRegressionBlock.Select"/>), so a block never spans the two arms, and an open
+    /// day (the recent arm's partial last day, <see cref="Plan.RecentPartialThrough"/>) is never in one. The days a taken block covers leave the arm's loose list
+    /// and stay in <see cref="Plan.RunDays"/> and <see cref="Plan.RecentDays"/>, which the live arms use to leave every totals-served day out. A block holds
+    /// the exact sums of its days' rows, so the arm's answer is the sum over the same rows.
+    /// </summary>
+    internal static Plan WithBlocks(Plan plan, IReadOnlyCollection<DateOnly> validBlocks)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        ArgumentNullException.ThrowIfNull(validBlocks);
+
+        if (validBlocks.Count == 0)
+        {
+            return plan;
+        }
+
+        var run = PlanRegressionBlock.Select(plan.RunDays.Select(d => new PlanRegressionDaily.BuiltDay(d, null)).ToList(), validBlocks);
+        var last = plan.RecentDays.Length - 1;
+        var recent = PlanRegressionBlock.Select(
+            plan.RecentDays.Select((d, i) => new PlanRegressionDaily.BuiltDay(d, i == last ? plan.RecentPartialThrough : null)).ToList(), validBlocks);
+        return plan with
+        {
+            RunBlocks = run.Blocks.ToArray(),
+            RunLooseDays = run.Blocks.Count > 0 ? run.Days.ToArray() : Array.Empty<DateOnly>(),
+            RecentBlocks = recent.Blocks.ToArray(),
+            RecentLooseDays = recent.Blocks.Count > 0 ? recent.Days.ToArray() : Array.Empty<DateOnly>(),
+        };
+    }
+
+    /// <summary>
+    /// #11220: reads the valid blocks once, in the transaction of the built-days read (<see cref="PlanRegressionBlock.ReadValidBlocksAsync"/>: the same snapshot
+    /// as the day lists, in a savepoint, so a store without the block tables or a failed read answers none and the plan stays as it is), from the first day
+    /// either arm reads, and splits each arm's days with <see cref="WithBlocks"/>.
+    /// </summary>
+    private static async Task<Plan> TakeBlocksAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, Plan plan, int commandTimeoutSeconds, ILogger? logger,
+        CancellationToken cancellationToken)
+    {
+        var first = plan.RunDays.Concat(plan.RecentDays).Select(d => (DateOnly?)d).Min();
+        if (first is not DateOnly floor)
+        {
+            return plan;
+        }
+
+        var valid = await PlanRegressionBlock.ReadValidBlocksAsync(
+            connection, transaction, serverId, floor.ToDateTime(TimeOnly.MinValue), commandTimeoutSeconds, logger,
+            ex => ex is OperationCanceledException, cancellationToken);
+        return WithBlocks(plan, valid);
+    }
 
     /// <summary>
     /// Whether the table arms may take their three Regular arms from <c>query_store_interval_latest</c> (#5506). That table
@@ -556,11 +680,15 @@ CROSS JOIN LATERAL
     /// <para><b>An anchored read (#11358).</b> With <paramref name="anchored"/> the window end is the as-of instant, below
     /// <c>applied_through</c>, so the gate above is not asked. The recent days are the whole builds that closed by the end minus
     /// <see cref="PlanRegressionDaily.AsOfWholeMargin"/> (<see cref="ChooseRecentAsOf"/>, which gives the argument), and there is no open day.</para>
+    ///
+    /// <para><b>Whole blocks (#11220).</b> With <paramref name="takeBlocks"/> the plan also names the whole 4-day blocks each arm may read in place of its days' daily rows
+    /// (<see cref="TakeBlocksAsync"/>, <see cref="WithBlocks"/>), once both day lists are final. The two table reads ask for it. The raw arm (<paramref name="clampToRawFloor"/>)
+    /// keeps the daily rows: its text is the fallback's own, which a plan that names blocks would change.</para>
     /// </summary>
     public static async Task<Plan> ResolveAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime baselineStart, DateTime windowStart,
         int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken, bool clampToRawFloor = false, DateTime? windowEnd = null,
-        ArmSpans? spans = null, bool anchored = false, TimeSpan? asOfWholeMargin = null)
+        ArmSpans? spans = null, bool anchored = false, TimeSpan? asOfWholeMargin = null, bool takeBlocks = false)
     {
         const string savepoint = "qs_regression_built_days";
         List<PlanRegressionDaily.BuiltDay> built;
@@ -658,20 +786,25 @@ CROSS JOIN LATERAL
             plan = plan with { RegularStart = costStart };
         }
 
-        if (!recentAllowed || windowEnd is not DateTime windowEndValue)
+        if (recentAllowed && windowEnd is DateTime windowEndValue)
         {
-            return plan;
+            if (anchored)
+            {
+                /* #11358: whole days only. A partial (open) day's totals are built from the store as it stands now, and nothing here shows
+                   that they equal what the store held at the end. */
+                plan = WithRecentDays(plan, ChooseRecentAsOf(built, costStart, windowStart, windowEndValue, asOfWholeMargin));
+            }
+            else
+            {
+                var recentDays = ChooseRecent(built, costStart, windowStart, windowEndValue);
+                plan = WithRecentDays(plan, recentDays, ChooseRecentPartial(built, costStart, windowStart, windowEndValue, recentDays));
+            }
         }
 
-        if (anchored)
-        {
-            /* #11358: whole days only. A partial (open) day's totals are built from the store as it stands now, and nothing here shows
-               that they equal what the store held at the end. */
-            return WithRecentDays(plan, ChooseRecentAsOf(built, costStart, windowStart, windowEndValue, asOfWholeMargin));
-        }
-
-        var recentDays = ChooseRecent(built, costStart, windowStart, windowEndValue);
-        return WithRecentDays(plan, recentDays, ChooseRecentPartial(built, costStart, windowStart, windowEndValue, recentDays));
+        /* #11220: the day lists are final. The raw arm (clampToRawFloor) keeps the daily rows: its text is the fallback's own. */
+        return takeBlocks && !clampToRawFloor
+            ? await TakeBlocksAsync(connection, transaction, serverId, plan, commandTimeoutSeconds, logger, cancellationToken)
+            : plan;
     }
 
     /// <summary>
@@ -949,6 +1082,18 @@ CROSS JOIN LATERAL
     public const string RecentThroughToken = "@@RTHRU";
 
     /// <summary>
+    /// #11220: the block tokens. Only a statement that takes a block names them (<see cref="Statement"/> with <c>runBlocks</c> or <c>recentBlocks</c>), and each
+    /// twin numbers them after its last fixed parameter (<see cref="BlockParameterReferences"/>). <see cref="RunLooseDaysToken"/> is the baseline arm's days read
+    /// from <c>plan_regression_daily</c> (date[], <see cref="Plan.RunLooseDays"/>), <see cref="RunBlocksToken"/> its block starts (date[], <see cref="Plan.RunBlocks"/>),
+    /// and the two <c>@@RECENT</c> tokens the recent arm's. <see cref="RunDaysToken"/> and <see cref="RecentDaysToken"/> keep every day the totals serve, blocks included,
+    /// because the live arms leave exactly those days out. None of the four starts with another token's text, so <see cref="Bind"/> replaces them in any order.
+    /// </summary>
+    public const string RunLooseDaysToken = "@@LOOSEDAYS";
+    public const string RunBlocksToken = "@@RUNBLOCKS";
+    public const string RecentLooseDaysToken = "@@RECENTLOOSE";
+    public const string RecentBlocksToken = "@@RECENTBLOCKS";
+
+    /// <summary>
     /// The recent arm's test that a live row is not already in the daily totals (#9606). A row dated on a recent day is in
     /// them, except a row of the partial day whose <c>first_execution_time</c> is at or after the watermark. With a NULL
     /// watermark <c>IS DISTINCT FROM</c> is true for every row, so the test is the whole-day one,
@@ -970,8 +1115,21 @@ CROSS JOIN LATERAL
     public static string Bind(
         string sql, string baselineStart, string runDays, string lowEnd, string highStart, string limit, string exclude,
         string hoursHeldStart, string failureBaselineStart, string failureHoursHeldStart,
-        string? recentDays = null, string? recentLowEnd = null, string? recentHighStart = null, string? recentThrough = null)
+        string? recentDays = null, string? recentLowEnd = null, string? recentHighStart = null, string? recentThrough = null,
+        string? runLooseDays = null, string? runBlocks = null, string? recentLooseDays = null, string? recentBlocks = null)
     {
+        if (runLooseDays is not null && runBlocks is not null)
+        {
+            sql = sql.Replace(RunLooseDaysToken, "(" + runLooseDays + "::date[])", StringComparison.Ordinal)
+                     .Replace(RunBlocksToken, "(" + runBlocks + "::date[])", StringComparison.Ordinal);
+        }
+
+        if (recentLooseDays is not null && recentBlocks is not null)
+        {
+            sql = sql.Replace(RecentLooseDaysToken, "(" + recentLooseDays + "::date[])", StringComparison.Ordinal)
+                     .Replace(RecentBlocksToken, "(" + recentBlocks + "::date[])", StringComparison.Ordinal);
+        }
+
         if (recentDays is not null && recentLowEnd is not null && recentHighStart is not null && recentThrough is not null)
         {
             sql = sql.Replace(RecentDaysToken, "(" + recentDays + "::date[])", StringComparison.Ordinal)
@@ -997,17 +1155,22 @@ CROSS JOIN LATERAL
     /// the recent window's whole days from the daily totals (<see cref="RecentDaysArmsSql"/>); every other form is the text
     /// it was before.
     /// </summary>
-    public static string Statement(bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false, bool splitAtEnd = false)
+    public static string Statement(
+        bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false, bool splitAtEnd = false,
+        bool runBlocks = false, bool recentBlocks = false)
     {
         var recent = wide && regularFromLatest && recentFromDaily;
+        /* #11220: a block is read only by an arm that reads its days from the daily totals. */
+        runBlocks &= useDailyTotals;
+        recentBlocks &= recent;
         var suffix = recent ? RecentDaysSuffixSql : SuffixSql;
         if (wide && splitAtEnd)
         {
             suffix = WithAsOfAfterEndColumn(suffix);
         }
 
-        return (wide ? (splitAtEnd ? TableArms(regularFromLatest, recent, splitAtEnd: true) : TableArmsSql(regularFromLatest, recent)) : RawArmsSql)
-            + "\n" + AggregatesSql(useDailyTotals) + "\n" + suffix;
+        return (wide ? (splitAtEnd || recentBlocks ? TableArms(regularFromLatest, recent, splitAtEnd, recentBlocks) : TableArmsSql(regularFromLatest, recent)) : RawArmsSql)
+            + "\n" + AggregatesSql(useDailyTotals, runBlocks) + "\n" + suffix;
     }
 
     /// <summary>The ordinal of <see cref="AsOfAfterEndColumn"/> in an as-of statement's projection: the column after <c>total_count</c>.</summary>
@@ -1148,7 +1311,9 @@ CROSS JOIN LATERAL
     /// <summary>The recent arm of <see cref="RecentDaysArmsSql"/>: two live ranges and the daily totals of the recent days.</summary>
     /// <param name="lateRecent">#11358: an as-of read's late part (<c>asof_late</c>, the intervals whose table row was stored after the end), empty on
     /// every other form. The days' totals hold no such interval (<see cref="ChooseRecentAsOf"/>), so the late part adds the rows the live ranges cannot carry.</param>
-    private static string RecentFromDailyCteFor(string lateRecent) => $$"""
+    /// <param name="recentBlocks">#11220: the daily part reads the arm's loose days and its whole blocks in ONE GROUP BY (<see cref="RecentDailyAndBlockPartSql"/>), with the same sums and
+    /// the same last execution.</param>
+    private static string RecentFromDailyCteFor(string lateRecent, bool recentBlocks = false) => $$"""
         deduped_recent AS MATERIALIZED (
             SELECT database_name, query_id, plan_id, MAX(query_text) AS query_text_sample, SUM(CAST(execution_count AS numeric)) AS execs,
                    SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
@@ -1182,15 +1347,48 @@ CROSS JOIN LATERAL
 
             UNION ALL
 
-            SELECT d.database_name, d.query_id, d.plan_id, CAST(NULL AS text) AS query_text_sample, SUM(d.execs) AS execs, SUM(d.cpu_us_sum) AS cpu_us, SUM(d.dur_us_sum) AS dur_us,
+            {{(recentBlocks ? RecentDailyAndBlockPartSql : RecentDailyPartSql)}}{{lateRecent}}
+        ),
+        """;
+
+    /// <summary>The recent arm's daily part: the days' per-plan totals, one GROUP BY over their rows.</summary>
+    private const string RecentDailyPartSql = """
+SELECT d.database_name, d.query_id, d.plan_id, CAST(NULL AS text) AS query_text_sample, SUM(d.execs) AS execs, SUM(d.cpu_us_sum) AS cpu_us, SUM(d.dur_us_sum) AS dur_us,
                    MAX(d.last_exec) AS last_execution_time
             FROM plan_regression_daily AS d
             WHERE d.server_id = $1
             AND   d.day = ANY(@@RDAYS)
             AND   ($4::text[] IS NULL OR d.database_name = ANY($4))
-            GROUP BY d.database_name, d.query_id, d.plan_id{{lateRecent}}
-        ),
-        """;
+            GROUP BY d.database_name, d.query_id, d.plan_id
+""";
+
+    /// <summary>
+    /// #11220: the recent arm's daily part when it takes whole blocks: the rows of its loose days (<c>@@RECENTLOOSE</c>) and the rows of its blocks
+    /// (<c>@@RECENTBLOCKS</c>) in ONE GROUP BY over (database, query, plan), not one per part and a second over those. A block row is the exact sum of its four days' rows
+    /// at a finer grain (it adds the replica role and the plan hash), so the one GROUP BY merges them with the days' rows into the same per-plan sums and the same latest
+    /// execution. <c>@@RDAYS</c> stays the full list of days the totals serve (the live ranges leave those days out), so every day is in exactly one part. The database filter
+    /// <c>$4</c> applies to both.
+    /// </summary>
+    private const string RecentDailyAndBlockPartSql = """
+SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_sample, SUM(p.execs) AS execs, SUM(p.cpu_us) AS cpu_us, SUM(p.dur_us) AS dur_us,
+                   MAX(p.last_exec) AS last_execution_time
+            FROM (
+                SELECT d.database_name, d.query_id, d.plan_id, d.execs, d.cpu_us_sum AS cpu_us, d.dur_us_sum AS dur_us, d.last_exec
+                FROM plan_regression_daily AS d
+                WHERE d.server_id = $1
+                AND   d.day = ANY(@@RECENTLOOSE)
+                AND   ($4::text[] IS NULL OR d.database_name = ANY($4))
+
+                UNION ALL
+
+                SELECT b.database_name, b.query_id, b.plan_id, b.execs, b.cpu_us_sum, b.dur_us_sum, b.last_exec
+                FROM plan_regression_block AS b
+                WHERE b.server_id = $1
+                AND   b.block_start = ANY(@@RECENTBLOCKS)
+                AND   ($4::text[] IS NULL OR b.database_name = ANY($4))
+            ) AS p
+            GROUP BY p.database_name, p.query_id, p.plan_id
+""";
 
     /// <summary>
     /// #11340: the intervals whose interval-table row was collected after the window end, each as it stood at the end. The table keeps the
@@ -1264,7 +1462,7 @@ CROSS JOIN LATERAL
     internal static readonly string AsOfAfterEndCountSql =
         "SELECT COUNT(DISTINCT (late.database_name, late.runtime_stats_interval_id)) FROM (" + AsOfLateSelectSql("$1", "$2", "$3") + ") AS late WHERE late.from_after_end";
 
-    private static string TableArms(bool regularFromLatest, bool recentFromDaily = false, bool splitAtEnd = false)
+    private static string TableArms(bool regularFromLatest, bool recentFromDaily = false, bool splitAtEnd = false, bool recentBlocks = false)
     {
         var regular = regularFromLatest ? QueryStoreIntervalLatest.TableName : QueryStoreIntervalWide.TableName;
         /* Latest holds Regular rows only, so its arms carry no outcome filter. */
@@ -1399,7 +1597,7 @@ CROSS JOIN LATERAL
             throw new InvalidOperationException("#5506: the recent arm of the latest text was not found");
         }
 
-        return arms[..from] + RecentFromDailyCteFor(lateRecent) + "\n" + arms[to..];
+        return arms[..from] + RecentFromDailyCteFor(lateRecent, recentBlocks) + "\n" + arms[to..];
     }
 
     /// <summary>The run days' per-plan totals from <c>plan_regression_daily</c> (#5448), as <c>baseline_parts</c>' first part.
@@ -1418,6 +1616,41 @@ CROSS JOIN LATERAL
             AND   d.day = ANY(@@DAYS)
             AND   ($4::text[] IS NULL OR d.database_name = ANY($4))
             GROUP BY d.database_name, d.query_id, d.plan_id
+
+            UNION ALL
+
+""";
+
+    /// <summary>
+    /// #11220: the baseline arm's daily part when it takes whole blocks (<c>plan_regression_block</c>, <see cref="PlanRegressionBlock"/>): the rows of its loose days
+    /// (<c>@@LOOSEDAYS</c>) and the rows of its blocks (<c>@@RUNBLOCKS</c>) in ONE GROUP BY over (database, query, plan), with the same sums as <see cref="DailyPartSql"/>.
+    /// A block row is the exact sum of its four days' rows at a finer grain, so the one GROUP BY merges them. <c>@@DAYS</c> stays the full list of days the totals serve (the live
+    /// half leaves those days out), so every day is in exactly one part. The database filter <c>$4</c> applies to both.
+    /// </summary>
+    private const string DailyAndBlockPartSql = """
+            SELECT
+                p.database_name,
+                p.query_id,
+                p.plan_id,
+                SUM(p.execs) AS execs,
+                SUM(p.cpu_us) AS cpu_us,
+                SUM(p.dur_us) AS dur_us
+            FROM (
+                SELECT d.database_name, d.query_id, d.plan_id, d.execs, d.cpu_us_sum AS cpu_us, d.dur_us_sum AS dur_us
+                FROM plan_regression_daily AS d
+                WHERE d.server_id = $1
+                AND   d.day = ANY(@@LOOSEDAYS)
+                AND   ($4::text[] IS NULL OR d.database_name = ANY($4))
+
+                UNION ALL
+
+                SELECT b.database_name, b.query_id, b.plan_id, b.execs, b.cpu_us_sum, b.dur_us_sum
+                FROM plan_regression_block AS b
+                WHERE b.server_id = $1
+                AND   b.block_start = ANY(@@RUNBLOCKS)
+                AND   ($4::text[] IS NULL OR b.database_name = ANY($4))
+            ) AS p
+            GROUP BY p.database_name, p.query_id, p.plan_id
 
             UNION ALL
 
@@ -1442,8 +1675,8 @@ CROSS JOIN LATERAL
     /// (before this the baseline was an average of interval averages). Cost is CPU and duration only: logical reads are not
     /// read. #11220: each part is already summed per plan (the arms group before they are unioned), so these steps add partial sums.
     /// </summary>
-    public static string AggregatesSql(bool useDailyTotals) =>
-        "        baseline_parts AS (\n" + (useDailyTotals ? DailyPartSql : "") + LivePartSql + "        ),\n"
+    public static string AggregatesSql(bool useDailyTotals, bool runBlocks = false) =>
+        "        baseline_parts AS (\n" + (useDailyTotals ? (runBlocks ? DailyAndBlockPartSql : DailyPartSql) : "") + LivePartSql + "        ),\n"
         + AggregatesTailSql;
 
     private const string AggregatesTailSql = """
