@@ -2750,3 +2750,5 @@
 {"kind":"classes","run_id":49011386914,"attempt":2,"created_at":"2026-12-12T18:40:21Z","classes_ran":["Darling.Tests.DarlingMcpMemoryBrokerSeededWeekTests"],"skipped_artifacts":0}
 {"run_id":49018225706,"attempt":1,"workflow":"PR CI","event":"push","branch":"dev","head_sha":"3a60d05fdf75907075be2373c1ce8d00c15336fa","pr":null,"fork":false,"conclusion":"success","created_at":"2026-12-12T19:47:01Z","finished_at":"2026-12-12T19:53:30Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"kind":"classes","run_id":49018225706,"attempt":1,"created_at":"2026-12-12T19:47:01Z","classes_ran":null,"skipped_artifacts":0}
+{"run_id":49018848110,"attempt":1,"workflow":"PR CI","event":"push","branch":"dev","head_sha":"b8bb99dd82119385dbe30752154ac8af507eec76","pr":null,"fork":false,"conclusion":"success","created_at":"2026-12-12T19:53:10Z","finished_at":"2026-12-12T20:00:40Z","failed_jobs":[],"failed":[],"logs":"none"}
+{"kind":"classes","run_id":49018848110,"attempt":1,"created_at":"2026-12-12T19:53:10Z","classes_ran":null,"skipped_artifacts":0}
