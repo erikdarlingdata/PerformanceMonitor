@@ -135,6 +135,69 @@ CROSS JOIN generate_series(0, $5::BIGINT - 1) AS h(k)";
     }
 
     /// <summary>
+    /// #11264: the same tab read under DuckDB's JSON profiler at the two sizes: each operator's name, its time and the rows it returns, so the
+    /// output says where the read's time goes and whether that grows with the stored rows. A read that runs several statements on one connection
+    /// reports its last one, so the columns-start probe and the aggregate each print on their own connection.
+    /// </summary>
+    [Theory]
+    [InlineData(250)]
+    [InlineData(1000)]
+    public async Task TabRead_AtTwoSizes_PrintsItsOperatorTimes(int hashesPerStep)
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness for #11264: set PM_TIMING_HARNESS=1 to run it.");
+        var from = End.AddHours(-24);
+        await SeedAsync(from, End, hashesPerStep);
+        _seed.Flush();
+        var service = new LocalDataService(_duckDb);
+        await service.GetQueryHeatmapAsync(ServerId, HeatmapMetric.Duration, 24, from, End, null);
+
+        var profileDir = Path.Combine(_tempDir, "profile");
+        Directory.CreateDirectory(profileDir);
+        var opened = 0;
+        service.ConnectionOpened = connection =>
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = $"PRAGMA enable_profiling = 'json'; PRAGMA profiling_output = '{Path.Combine(profileDir, $"p{++opened}.json").Replace('\\', '/')}'";
+            cmd.ExecuteNonQuery();
+        };
+        try
+        {
+            await service.GetQueryHeatmapAsync(ServerId, HeatmapMetric.Duration, 24, from, End, null);
+        }
+        finally
+        {
+            service.ConnectionOpened = null;
+        }
+
+        _output.WriteLine($"hashes per 5-minute step: {hashesPerStep}");
+        foreach (var file in Directory.GetFiles(profileDir, "p*.json").OrderBy(f => f))
+        {
+            using var profile = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken));
+            _output.WriteLine($"  connection {Path.GetFileName(file)}: total {profile.RootElement.GetProperty("latency").GetDouble() * 1000:F0} ms");
+            PrintOperators(profile.RootElement, 2);
+        }
+    }
+
+    private void PrintOperators(System.Text.Json.JsonElement node, int depth)
+    {
+        if (node.TryGetProperty("operator_type", out var type) && type.GetString() is { Length: > 0 } name)
+        {
+            var time = node.TryGetProperty("operator_timing", out var t) ? t.GetDouble() * 1000 : 0;
+            var rows = node.TryGetProperty("operator_cardinality", out var c) ? c.GetInt64() : 0;
+            var scanned = node.TryGetProperty("operator_rows_scanned", out var s) ? s.GetInt64() : 0;
+            _output.WriteLine($"{new string(' ', depth * 2)}{name}: {time:F0} ms, {rows:N0} rows out, {scanned:N0} scanned");
+        }
+
+        if (node.TryGetProperty("children", out var children))
+        {
+            foreach (var child in children.EnumerateArray())
+            {
+                PrintOperators(child, depth + 1);
+            }
+        }
+    }
+
+    /// <summary>
     /// #11264: the post-collection CHECKPOINT used to hold the write lock for the whole statement, so every read that started inside it waited it
     /// out. Times the OLD lock (the write lock around the same statement, written inline here) and the NEW one (the product's
     /// <c>RunPostCollectionCheckpointAsync</c>, which takes the checkpoint lock) in alternating rounds on one store, each after one 5-minute step of
