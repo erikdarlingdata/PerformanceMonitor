@@ -285,6 +285,11 @@ plan_dedup AS
         -- does, so the pick is the same on every pass and in both products.
         arg_max(plan_id, (plan_hashes = 1, COALESCE(last_exec, '-infinity'), plan_id)) AS newest_plan_id,
         arg_max(plan_id, (plan_hashes = 1, execs, plan_id)) AS busiest_plan_id,
+        -- #11246: the group's force target, as the drill-down's plan_pick gives it (one read for the fact and its drill-down): the newest plan_id (a NULL
+        -- last_exec is the oldest, ties on plan_id) that no other hash group of the query and replica holds, NULL when every id of the group is
+        -- shared, and whether any id of the group is. The drill-down names the best group's pair.
+        arg_max(plan_id, (COALESCE(last_exec, '-infinity'), plan_id)) FILTER (WHERE plan_hashes = 1) AS force_plan_id,
+        COALESCE(bool_or(plan_hashes > 1), FALSE) AS plan_id_shared,
         -- #5631: NULL when any plan_id of the group has none.
         CASE WHEN COUNT(rows_per_exec) < COUNT(*) THEN NULL
              ELSE SUM(rows_per_exec * execs) / NULLIF(SUM(execs), 0)
@@ -367,7 +372,10 @@ compared AS
         b.rows_per_exec AS best_rows,
         l.text_collection_id,
         -- #10260: the two groups' hashes, with their plan_ids the key of the compiled-inputs check: one plan_id can stand for two plans.
-        b.query_plan_hash AS best_plan_hash
+        b.query_plan_hash AS best_plan_hash,
+        -- #11246: the best group's force target and whether one of its plan_ids is shared, for the drill-down.
+        b.force_plan_id AS best_force_plan_id,
+        b.plan_id_shared AS best_plan_id_shared
     FROM ranked AS l
     JOIN ranked AS b
       ON  b.database_name = l.database_name
@@ -438,7 +446,10 @@ SELECT
     c.latest_plan_hash,
     c.best_plan_hash,
     -- #10262: appended, the row's statement, which keys the input check's exclusion and the offender.
-    c.query_hash" + Pair(@",
+    c.query_hash,
+    -- #11246: appended, the best plan's force target and whether it is shared, the drill-down's reply (before the pair statement's window).
+    c.best_force_plan_id,
+    c.best_plan_id_shared" + Pair(@",
     -- #9994: appended, the window the row belongs to.
     c.win") + @"
 FROM candidates AS c
@@ -519,7 +530,14 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             LatestHash: reader.FieldCount > 17 && !reader.IsDBNull(17) ? reader.GetString(17) : null,
             BestHash: reader.FieldCount > 18 && !reader.IsDBNull(18) ? reader.GetString(18) : null,
             /* #10262: the row's statement. Column 19 is the statement hash in both statements (the two-window one appends its window after it). */
-            QueryHash: reader.FieldCount > 19 && !reader.IsDBNull(19) ? reader.GetString(19) : null);
+            QueryHash: reader.FieldCount > 19 && !reader.IsDBNull(19) ? reader.GetString(19) : null,
+            /* #11246: what the drill-down's reply needs beyond the fact: the two plans' duration per execution (columns 2 and 6), the replica
+               (column 16), and the best plan's force target (columns 20 and 21, before the two-window statement's window). */
+            LatestDuration: reader.IsDBNull(2) ? null : Convert.ToDouble(reader.GetValue(2)),
+            BestDuration: reader.IsDBNull(6) ? null : Convert.ToDouble(reader.GetValue(6)),
+            ReplicaRole: reader.FieldCount > 16 && !reader.IsDBNull(16) ? reader.GetString(16) : null,
+            BestForcePlanId: reader.FieldCount > 21 && !reader.IsDBNull(20) ? ToInt64(reader.GetValue(20)) : null,
+            BestPlanShared: reader.FieldCount > 21 && !reader.IsDBNull(21) && Convert.ToBoolean(reader.GetValue(21)));
         /* NULL sorts last in the statement's ORDER BY, so a row with no lost CPU ranks below every other. */
         var lostCpu = reader.FieldCount > 15 && !reader.IsDBNull(15) ? Convert.ToDouble(reader.GetValue(15)) : double.NegativeInfinity;
         return new RankedPlanRegression(candidate, lostCpu, reader.FieldCount > 16 && !reader.IsDBNull(16) ? reader.GetString(16) : null);

@@ -166,6 +166,60 @@ public sealed class QueryStoreRecentPlansTableLiveTests
         await held.RollbackAsync(ct);
     }
 
+    /// <summary>
+    /// #11426: the gate's cadence probe, the one probe whose failure the gate swallows, reads <c>config.config_collector_schedules</c>
+    /// when the window starts below raw's chunk floor. A second connection holds that table under ACCESS EXCLUSIVE and the reader's data
+    /// source times a lock out after 200 ms, so the probe fails on the server. The gate still answers (no decision fault), so the
+    /// read's catch for a failed decision never runs, and without a savepoint around the probe the aborted transaction fails the
+    /// statement with 25P02 and every group loses its plan. The answer must equal the raw-only pick.
+    /// </summary>
+    [Fact]
+    public async Task WhenTheCadenceProbeFailsOnTheServer_TheStatementStillRunsAndAnswersTheRawPick()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        Assert.SkipUnless(scratch.TimescaleEnabled, "The cadence probe runs only below a raw chunk floor, which a store without TimescaleDB does not have.");
+        var end = LiveClock.AnchoredEnd();
+        var start = end.AddHours(-168);
+        await using var connection = await OpenAndSeedAsync(scratch, start, end, ct);
+        var storeConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath };
+        await using var dataSource = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(storeConnectionString.ConnectionString) { Options = "-c lock_timeout=200" }.ConnectionString);
+
+        /* The window starts two days below raw's chunk floor, and the table is complete from well below that: coverage and an interval
+           of another group (dbZ 7) both reach back ten days past the floor, so the gate says table and reads below the floor. */
+        await using var floorCommand = new NpgsqlCommand(QueryStoreIntervalWide.RawChunkFloorSql, connection);
+        var rawFloor = (DateTime)(await floorCommand.ExecuteScalarAsync(ct))!;
+        var windowStart = rawFloor.AddDays(-2);
+        await ExecAsync(connection,
+            @"INSERT INTO collect.query_store_interval_wide
+                  (collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, replica_role, runtime_stats_interval_id, interval_start_time_utc)
+              VALUES ($1, $2, 'dbZ', 7, 70, 'Regular', $3, $3, '0xQ7', 10, 1000, 800, NULL, 7001, $3)",
+            [(NpgsqlDbType.Timestamp, U(rawFloor.AddDays(-10).AddHours(1))), (NpgsqlDbType.Integer, ServerId), (NpgsqlDbType.Timestamp, U(rawFloor.AddDays(-10)))], ct);
+        await ExecAsync(connection,
+            "UPDATE collect.query_store_interval_wide_coverage SET filled_since = $1 WHERE server_id = $2",
+            [(NpgsqlDbType.Timestamp, U(rawFloor.AddDays(-12))), (NpgsqlDbType.Integer, ServerId)], ct);
+
+        var expected = await RawOnlyPickAsync(connection, windowStart, end, ct);
+        Assert.Equal(Groups.Length, expected.Count);
+
+        await using var holder = new NpgsqlConnection(storeConnectionString.ConnectionString);
+        await holder.OpenAsync(ct);
+        await using var held = await holder.BeginTransactionAsync(ct);
+        await ExecAsync(holder, "LOCK TABLE config.config_collector_schedules IN ACCESS EXCLUSIVE MODE", [], ct);
+
+        var logger = new CapturingTestLogger();
+        using var scope = ReadScope.Open(logger);
+        var actual = await ProductPickAsync(dataSource, windowStart, end, ct);
+        await held.RollbackAsync(ct);
+
+        Assert.Contains("cadence probe failed", logger.Joined, StringComparison.Ordinal);
+        Assert.NotEqual(ReadFallback.GateFailed, scope.Fallback);
+        Assert.Equal(expected, actual);
+    }
+
     private static DateTime U(DateTime t) => DateTime.SpecifyKind(t, DateTimeKind.Unspecified);
 
     private static async Task<Dictionary<string, long>> ProductPickAsync(NpgsqlDataSource dataSource, DateTime windowStart, DateTime windowEnd, CancellationToken ct)

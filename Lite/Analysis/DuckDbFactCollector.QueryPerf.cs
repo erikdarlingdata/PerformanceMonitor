@@ -525,6 +525,8 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         context.PlanRegressionOffenders = null;
         context.PlanRegressionFailures = null;
         context.PlanRegressionCostNote = null;
+        /* #11246: and what the drill-down takes from this pass, for the same reason. */
+        PlanRegressionHandover.Clear(context);
 
         try
         {
@@ -539,6 +541,8 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             /* #9957: the cost statement's window first, because the archive plan must be taken for its start: a read whose end is the clock
                ends at the newest row the store holds, so its start is earlier than the context's. */
             var costWindow = await ResolvePlanRegressionCostWindowAsync(context);
+            /* #11246: the drill-down of this pass reads the window the fact is scored on, from here on. */
+            PlanRegressionHandover.SetWindow(context, costWindow);
             var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", costWindow.ScanStart, context.CancellationToken);
             var archivePlanTime = Stopwatch.GetElapsedTime(passStarted);
 
@@ -650,6 +654,8 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
 
             context.PlanRegressionOffenders = offenders;
             context.PlanRegressionFailures = failures;
+            /* #11246: the kept rows, the drill-down's reply. A pass that kept none hands over none: its drill-down reads, as it always did. */
+            if (kept.Count > 0) PlanRegressionHandover.SetKept(context, kept);
 
             if (offenderCount == 0 && failures.Count == 0) return;
 
