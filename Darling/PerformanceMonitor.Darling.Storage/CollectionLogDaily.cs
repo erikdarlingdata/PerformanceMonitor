@@ -182,8 +182,11 @@ DELETE FROM collect.collection_log_daily WHERE day < $1::timestamp;";
     /// <summary>
     /// One pass, on the connection the hourly pass used. Trims first (a trimmed day must not be answered), then stores each missing closed day
     /// from <see cref="FirstStorableDay"/> on, newest first, until the token is canceled. One Information line when it stored or trimmed rows.
+    /// Each day is its own autocommit statement, so a cancel keeps the days stored before it and the next pass stores the days it lacks.
+    /// <paramref name="afterDayStored"/> is called with the number of days stored so far after each day that stored rows, for a caller that cancels at a known point.
     /// </summary>
-    public static async Task<RollUpResult> RollUpAsync(NpgsqlConnection connection, DateTime nowUtc, ILogger? logger, CancellationToken cancellationToken)
+    public static async Task<RollUpResult> RollUpAsync(
+        NpgsqlConnection connection, DateTime nowUtc, ILogger? logger, CancellationToken cancellationToken, Action<int>? afterDayStored = null)
     {
         DateTime? oldestRaw = null;
         await using (var oldest = new NpgsqlCommand(OldestRawSql, connection) { CommandTimeout = PassTimeoutSeconds })
@@ -231,6 +234,7 @@ DELETE FROM collect.collection_log_daily WHERE day < $1::timestamp;";
             {
                 days++;
                 rows += inserted;
+                afterDayStored?.Invoke(days);
             }
         }
 

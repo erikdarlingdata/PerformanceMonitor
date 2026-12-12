@@ -8,12 +8,15 @@
 
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -105,6 +108,107 @@ public sealed class CollectionLogDailyLiveTests
         {
             Assert.Equal(raw.TryGetValue(key, out var counted) ? counted : (0L, 0L), value);
         }
+    }
+
+    /// <summary>
+    /// A pass canceled after its first stored day keeps that day (each day is its own autocommit statement), leaves the connection usable, and the next pass stores
+    /// the rest, so the table ends equal to the raw count. The cancel comes from the pass's own hook after the first day, never from a timer.
+    /// </summary>
+    [Fact]
+    public async Task APassCanceledAfterItsFirstDay_KeepsThatDay_AndTheNextPassStoresTheRest()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the collection log daily live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var (now, _) = await SeedAsync(connection, ct);
+
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => CollectionLogDaily.RollUpAsync(connection, now, null, cancel.Token, afterDayStored: days => { if (days == 1) { cancel.Cancel(); } }));
+
+        /* Newest first: the one kept day is the newest closed day, with a row for each of the two servers. */
+        var newest = CollectionLogDaily.ClosedDaysEnd(now).AddDays(-1);
+        var kept = await StoredAsync(connection, ct);
+        Assert.Equal(new[] { (Busy, newest), (Quiet, newest) }, kept.Keys.OrderBy(key => key.Server).ToArray());
+        Assert.Equal(ConnectionState.Open, connection.State);
+
+        var next = await CollectionLogDaily.RollUpAsync(connection, now, null, ct);
+        Assert.True(next.DaysStored > 0);
+        var first = CollectionLogDaily.FirstStorableDay(await OldestRawAsync(connection, ct), now);
+        var end = CollectionLogDaily.ClosedDaysEnd(now);
+        var stored = await StoredAsync(connection, ct);
+        Assert.Equal((int)(end - first).TotalDays * 2, stored.Count);
+        var raw = await RawAsync(connection, null, first, end, ct);
+        foreach (var (key, value) in stored)
+        {
+            Assert.Equal(raw.TryGetValue(key, out var counted) ? counted : (0L, 0L), value);
+        }
+    }
+
+    /// <summary>
+    /// The sweep's daily step (<c>DarlingWorker.RunCollectionLogDailyStepAsync</c>) is a step of its own. A slice that runs out while the pass is held
+    /// on a table lock records the step failed as cut short, logs the daily warning and no hourly one, and neither throws nor cancels the sweep's budget. With
+    /// a whole slice it records the rows stored. The sweep's own budget being canceled is not swallowed.
+    /// </summary>
+    [Fact]
+    public async Task TheDailyStep_RecordsItsOwnRow_AndASliceThatRunsOutNeitherThrowsNorCancelsTheSweep()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the collection log daily live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var (now, _) = await SeedAsync(connection, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var recorder = new StorePassSteps.Recorder(source, NullLogger.Instance, () => now);
+        var logger = new CapturingTestLogger();
+        using var sweep = new CancellationTokenSource();
+
+        /* The slice runs out while the pass waits on the table's lock, held by a second session: the only way out of the wait is the slice. */
+        await using (var holder = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await holder.OpenAsync(ct);
+            await ExecAsync(holder, "BEGIN; LOCK TABLE collect.collection_log_daily IN ACCESS EXCLUSIVE MODE;", ct);
+            try
+            {
+                await DarlingWorker.RunCollectionLogDailyStepAsync(recorder, connection, TimeSpan.FromSeconds(1), now, logger, sweep.Token);
+            }
+            finally
+            {
+                await ExecAsync(holder, "ROLLBACK", ct);
+            }
+        }
+
+        /* A canceled slice can leave the connection closed, and the sweep reopens it before its next step. */
+        if (connection.State != ConnectionState.Open)
+        {
+            await connection.CloseAsync();
+            await connection.OpenAsync(ct);
+        }
+
+        Assert.False(sweep.IsCancellationRequested);
+        var cut = Assert.Single((await StorePassSteps.ReadAsync(source, now.AddDays(-1), now.AddDays(1), null, null, 10, ct)).Rows);
+        Assert.Equal("collection_log_daily", cut.Step);
+        Assert.Equal(StorePassSteps.StoreSelfMetricsPass, cut.Pass);
+        Assert.Equal(StorePassSteps.OutcomeFailed, cut.Outcome);
+        Assert.Equal(StorePassSteps.Recorder.CutShortDetail, cut.Detail);
+        Assert.Single(logger.Lines, line => line.Contains("Collection log daily rollup failed", StringComparison.Ordinal));
+        Assert.DoesNotContain(logger.Lines, line => line.Contains("hourly", StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(await StoredAsync(connection, ct));
+
+        await DarlingWorker.RunCollectionLogDailyStepAsync(recorder, connection, CollectionLogDaily.PassSliceBudget, now, logger, sweep.Token);
+        var stored = await StoredAsync(connection, ct);
+        Assert.NotEmpty(stored);
+        var done = (await StorePassSteps.ReadAsync(source, now.AddDays(-1), now.AddDays(1), null, "collection_log_daily", 10, ct)).Rows.First();
+        Assert.Equal(StorePassSteps.OutcomeOk, done.Outcome);
+        Assert.Equal((long?)stored.Count, done.Built);
+        Assert.Equal((long?)0L, done.Removed);
+
+        sweep.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => DarlingWorker.RunCollectionLogDailyStepAsync(recorder, connection, CollectionLogDaily.PassSliceBudget, now, logger, sweep.Token));
     }
 
     /// <summary>
