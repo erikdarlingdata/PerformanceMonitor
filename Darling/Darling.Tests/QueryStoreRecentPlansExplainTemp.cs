@@ -41,7 +41,7 @@ public sealed class QueryStoreRecentPlansExplainTemp
         await Exec(
             @"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, query_hash, query_plan_hash, query_text, execution_count, avg_duration_us, avg_cpu_time_us, first_execution_time, last_execution_time, execution_type_desc, runtime_stats_interval_id, interval_start_time_utc)
               SELECT 1000000 + row_number() OVER (), ts, 91, 'x', 'db' || d, q, 1000 + q, '0xQ', '0xP', 'SELECT 1', 10, 1000, 800, ts - interval '30 minutes', ts - interval '10 minutes', 'Regular', (extract(epoch FROM ts) / 3600)::bigint, ts - interval '30 minutes'
-              FROM generate_series(0, 9) AS d, generate_series(1, 200) AS q, generate_series(@s::timestamp, @e::timestamp - interval '30 hours', interval '1 hour') AS ts",
+              FROM generate_series(0, 24) AS d, generate_series(1, 250) AS q, generate_series(@s::timestamp, @e::timestamp - interval '30 hours', interval '1 hour') AS ts",
             ("s", U(start)), ("e", U(end)));
         await Exec(
             @"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, query_hash, query_plan_hash, query_text, execution_count, avg_duration_us, avg_cpu_time_us, first_execution_time, last_execution_time, execution_type_desc, runtime_stats_interval_id, interval_start_time_utc)
@@ -59,13 +59,14 @@ public sealed class QueryStoreRecentPlansExplainTemp
             await using var apply = new NpgsqlCommand(QueryStoreIntervalWide.UpsertSql, c) { CommandTimeout = 900 };
             apply.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 91 });
             apply.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = U(b) });
-            apply.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = Enumerable.Range(0, 10).Select(i => "db" + i).Append("dbZ").ToArray() });
+            apply.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = Enumerable.Range(0, 25).Select(i => "db" + i).Append("dbZ").ToArray() });
             await apply.ExecuteNonQueryAsync(ct);
         }
 
         await Exec("INSERT INTO collect.query_store_interval_wide_coverage (server_id, filled_since, applied_through) VALUES (91, @f, @a)", ("f", U(start.AddDays(-5))), ("a", U(end)));
         await Exec(TimescaleSupport.EnableCompressionSql("query_store_stats"));
         await Exec("SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('query_store_stats'::regclass, older_than => @cut) AS c", ("cut", U(end.Date)));
+        await Exec("CREATE INDEX IF NOT EXISTS ix_query_store_interval_wide_db_query_first_exec ON collect.query_store_interval_wide (server_id, database_name, query_id, first_execution_time)");
         await Exec("ANALYZE query_store_stats");
         await Exec("ANALYZE collect.query_store_interval_wide");
 
@@ -100,7 +101,7 @@ public sealed class QueryStoreRecentPlansExplainTemp
             var totalBuffers = (plan.FirstOrDefault(l => l.TrimStart().StartsWith("Buffers:", StringComparison.Ordinal)) ?? "").Trim();
             var exec = plan.FirstOrDefault(l => l.StartsWith("Execution Time", StringComparison.Ordinal)) ?? "";
             lines.Add($"useTable={useTable} | {string.Join(" ; ", batches1)} | top {totalBuffers} | {exec}");
-            if (lines.Count == 5) lines.AddRange(plan.Where(l => l.Contains("CTE") || l.Contains("Scan") && !l.Contains("Index Only")).Select(l => l.Trim()).Take(12));
+            lines.AddRange(plan.Where(l => l.Contains("ColumnarScan") || l.Contains("Decompress") || l.Contains("atches") || l.Contains("Rows Removed") || l.Contains("on query_store_interval_wide") || l.Contains("Index Scan") && l.Contains("interval")).Select(l => "    " + l.Trim()).Take(14));
         }
 
         Assert.Fail("EXPLAINLINES\n" + string.Join("\n", lines.Select(l => "EXPL: " + l)));
