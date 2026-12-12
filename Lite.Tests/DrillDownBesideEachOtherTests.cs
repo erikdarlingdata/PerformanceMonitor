@@ -172,8 +172,12 @@ public sealed class DrillDownBesideEachOtherTests : IClassFixture<SharedDuckDbFi
             Finding("TEMPDB_USAGE"), Finding("IO_READ_LATENCY_MS"), Finding("LCK_M_S")
         ];
 
+        /* The deadlock and blocking reads order by a time the seeded rows tie on, so two serial passes may keep different tied rows: those
+           two are compared by their keys, in order, and the number of rows under each. Every other finding is compared whole. */
         static string Render(List<AnalysisFinding> findings) =>
-            string.Join("\n", findings.Select(f => $"{f.RootFactKey}={JsonSerializer.Serialize(f.DrillDown)}"));
+            string.Join("\n", findings.Select(f => f.RootFactKey is "DEADLOCKS" or "BLOCKING_EVENTS"
+                ? $"{f.RootFactKey}={string.Join(",", (f.DrillDown ?? []).Select(d => $"{d.Key}:{(d.Value is System.Collections.ICollection c ? c.Count : -1)}"))}"
+                : $"{f.RootFactKey}={JsonSerializer.Serialize(f.DrillDown)}"));
 
         var serial = Findings();
         await new DrillDownCollector(_duckDb).EnrichFindingsAsync(serial, Window(1));
