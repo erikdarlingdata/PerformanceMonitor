@@ -196,12 +196,12 @@ public sealed class QueryStoreRegressionsTableReadTests
         Assert.Equal(Days(25, 26), QueryStoreRegressionBaseline.ChooseRecentAsOf(built, baselineStart, start, end));
 
         /* The cut is inclusive: a day that closes exactly at the end minus the margin is taken, one tick later it is not. */
-        var exact = new DateTime(2026, 10, 27) + QueryStoreRegressionBaseline.AsOfWholeMargin;
+        var exact = new DateTime(2026, 10, 27) + PlanRegressionDaily.AsOfWholeMargin;
         Assert.Equal(Days(25, 26), QueryStoreRegressionBaseline.ChooseRecentAsOf(built, baselineStart, start, exact));
         Assert.Equal(Days(25), QueryStoreRegressionBaseline.ChooseRecentAsOf(built, baselineStart, start, exact.AddTicks(-1)));
 
         /* The margin is never below the skew day the analysis reads use, and no partial build is taken. */
-        Assert.True(QueryStoreRegressionBaseline.AsOfWholeMargin >= TimeSpan.FromDays(PlanRegressionDaily.PlanRegressionSkewMarginDays));
+        Assert.True(PlanRegressionDaily.AsOfWholeMargin >= TimeSpan.FromDays(PlanRegressionDaily.PlanRegressionSkewMarginDays));
         Assert.Equal(Days(26), QueryStoreRegressionBaseline.ChooseRecentAsOf(
             [new PlanRegressionDaily.BuiltDay(new DateOnly(2026, 10, 25), new DateTime(2026, 10, 25, 20, 0, 0)), Whole(26)], baselineStart, start, exact));
         Assert.Empty(QueryStoreRegressionBaseline.ChooseRecentAsOf([], baselineStart, start, end));

@@ -1432,10 +1432,12 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                     ex => AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken), context.CancellationToken);
                 if (anchored)
                 {
-                    /* A day's totals are built from the newest snapshot of each of its intervals. One skew margin after the
-                       day's watermark every one of those snapshots is stored, so the totals are what the store held at the
-                       window's end; a later day is read from the interval table, under the bound. */
-                    var wholeBy = AsNaive(context.TimeRangeEnd).AddDays(-PlanRegressionSkewMarginDays);
+                    /* A day's totals are built from the newest snapshot of each of its intervals. A day that closed by the
+                       window's end less PlanRegressionDaily.AsOfWholeMargin has every one of those snapshots stored before the
+                       end, so the totals are what the store held at the end; a later day is read from the interval table, under
+                       the bound. One skew day is too short for a full-day Query Store interval, whose late snapshot can land on
+                       a day that closed a day before the end (#11416, the argument is on QueryStoreRegressionBaseline.ChooseRecentAsOf). */
+                    var wholeBy = AsNaive(context.TimeRangeEnd) - PlanRegressionDaily.AsOfWholeMargin;
                     builtDays = builtDays.Where(b => b.ThroughOrDayEnd <= wholeBy).ToList();
                 }
 
