@@ -33,11 +33,24 @@ public sealed class QueryStorePersistentPlanSeedLiveTests
 
     private sealed class CapturingLogger : ILogger
     {
-        public List<(LogLevel Level, string Message)> Entries { get; } = new();
+        public List<(LogLevel Level, string Message, Dictionary<string, object?> Fields)> Entries { get; } = new();
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-            Entries.Add((logLevel, formatter(state, exception)));
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            /* The structured fields of the message template ({ServerId}, {Plans}, ...) beside the rendered text, so a test reads a value without parsing the sentence. */
+            var fields = new Dictionary<string, object?>();
+            if (state is IEnumerable<KeyValuePair<string, object?>> pairs)
+            {
+                foreach (var pair in pairs) fields[pair.Key] = pair.Value;
+            }
+
+            Entries.Add((logLevel, formatter(state, exception), fields));
+        }
+
+        /// <summary>The entries that are the seed's own lines for <paramref name="serverId"/>, at any level.</summary>
+        public List<(LogLevel Level, string Message, Dictionary<string, object?> Fields)> SeedLinesOf(int serverId) =>
+            Entries.Where(e => e.Message.Contains("persistent-plan seed", StringComparison.Ordinal) && Equals(e.Fields.GetValueOrDefault("ServerId"), serverId)).ToList();
     }
 
     private static async Task ExecAsync(NpgsqlConnection connection, CancellationToken ct, string sql, params object[] values)
@@ -187,6 +200,115 @@ VALUES ($1, $2, $3, $4, $5, 'Regular', $6, $6, 1, $7, $8)",
 
             await using var probe = new NpgsqlCommand("SELECT 1", connection);
             Assert.Equal(1, (int)(await probe.ExecuteScalarAsync(ct))!);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>#11403: the service file log runs at Information, so the restore line is an Information line, once per server per start, never a Debug one.</summary>
+    [Fact]
+    public async Task ACoveredStoresSeed_LogsExactlyOneInformationLine_WithThePlanCountAndTheElapsedMs_AndNoDebugLine()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_PG")), "Set DARLING_TEST_PG to run the restart seed live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG")!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, "seedhost", ct);
+
+            var now = LiveClock.NowNotAfterReal();
+            await ExecAsync(connection, ct, "INSERT INTO collect.query_store_interval_wide_coverage (server_id, filled_since, applied_through) VALUES ($1, $2, $3)",
+                ServerId, DarlingMcpTestData.Naive(now.AddHours(-30)), DarlingMcpTestData.Naive(now));
+
+            /* Two plans seen in six hourly intervals each restore. Plan 106 was seen once, so the seed does not count it. */
+            await PlanAsync(connection, ct, ServerId, Database, 101, now, 8, 6);
+            await PlanAsync(connection, ct, ServerId, Database, 102, now, 9, 6);
+            await PlanAsync(connection, ct, ServerId, Database, 106, now, 8, 1);
+
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var logger = new CapturingLogger();
+            var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator(), logger) { PersistentSeedClockForTests = () => now };
+
+            runner.StartPersistentSeed(ServerId);
+            Assert.True(await runner.PersistentSeedTaskFor(ServerId)!, "the seed restores");
+
+            var lines = logger.SeedLinesOf(ServerId);
+            Assert.True(lines.Count == 1, $"the seed writes one line for the server, found {lines.Count}: {string.Join(" | ", lines.Select(l => $"{l.Level}: {l.Message}"))}");
+            var line = lines[0];
+            Assert.True(line.Level == LogLevel.Information, $"the restore line is written at Information (the file log's level), not {line.Level}: {line.Message}");
+            Assert.Equal(2, line.Fields["Plans"]);
+            Assert.Contains("2 plan(s) restored", line.Message, StringComparison.Ordinal);
+
+            /* The elapsed time is a field of the line. Its value is the wall clock's, so only its presence and its sign are pinned. */
+            Assert.True(line.Fields.TryGetValue("ElapsedMs", out var elapsed), $"the restore line carries the seed's elapsed ms: {line.Message}");
+            Assert.True(elapsed is long ms && ms >= 0, $"the elapsed ms is a non-negative number: {elapsed}");
+            Assert.DoesNotContain(logger.Entries, e => e.Level == LogLevel.Debug);
+
+            /* The seed runs once per server per start: a second start adds no line. */
+            runner.StartPersistentSeed(ServerId);
+            Assert.Single(logger.SeedLinesOf(ServerId));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>#11403: a seed the coverage gate refuses is a skip with its own Information line, so a skipped seed reads differently from one that never ran.</summary>
+    [Fact]
+    public async Task AnUncoveredStoresSeed_LogsOneInformationSkipLine_AndNoRestoreLine()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_PG")), "Set DARLING_TEST_PG to run the restart seed live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG")!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, "seedhost", ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId + 1, "seedhost2", ct);
+
+            /* Server one has no coverage row: its wide table was never filled from the window start. Server two is filled from 30 hours back but has a failed batch pending. */
+            var now = LiveClock.NowNotAfterReal();
+            await PlanAsync(connection, ct, ServerId, Database, 101, now, 8, 6);
+            await ExecAsync(connection, ct, "INSERT INTO collect.query_store_interval_wide_coverage (server_id, filled_since, applied_through) VALUES ($1, $2, $3)",
+                ServerId + 1, DarlingMcpTestData.Naive(now.AddHours(-30)), DarlingMcpTestData.Naive(now));
+            await PlanAsync(connection, ct, ServerId + 1, Database, 101, now, 8, 6);
+            await ExecAsync(connection, ct, "INSERT INTO collect.query_store_interval_wide_pending (server_id, collection_time, database_name, recorded_at, failure) VALUES ($1, $2, $3, $2, 'x')",
+                ServerId + 1, DarlingMcpTestData.Naive(now), Database);
+
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var logger = new CapturingLogger();
+            var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator(), logger) { PersistentSeedClockForTests = () => now };
+
+            foreach (var id in new[] { ServerId, ServerId + 1 })
+            {
+                runner.StartPersistentSeed(id);
+                Assert.False(await runner.PersistentSeedTaskFor(id)!, "a seed the gate refuses restores nothing");
+                Assert.Equal(0, runner.PersistentPlansFor(id, Database).Count);
+
+                var lines = logger.SeedLinesOf(id);
+                Assert.True(lines.Count == 1, $"server {id}: the skipped seed writes one skip line, found {lines.Count}: {string.Join(" | ", lines.Select(l => $"{l.Level}: {l.Message}"))}");
+                var line = lines[0];
+                Assert.True(line.Level == LogLevel.Information, $"the skip line is written at Information (the file log's level), not {line.Level}: {line.Message}");
+                Assert.Contains("skipped", line.Message, StringComparison.Ordinal);
+                Assert.DoesNotContain("restored", line.Message, StringComparison.Ordinal);
+                Assert.Equal(24, line.Fields["Hours"]);
+            }
+
+            Assert.DoesNotContain(logger.Entries, e => e.Level >= LogLevel.Warning || e.Message.Contains("restored", StringComparison.Ordinal));
             bodySucceeded = true;
         }
         finally
