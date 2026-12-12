@@ -127,7 +127,7 @@ KEEP_DARLING_TREE = frozenset({
 MAX_OVERFLOW_FILES = 60  # a class that would be a hole may take the files of a type declared in more files than the cap
 # A repo path written in a comment or doc cref (`Lite/Analysis/AnomalyDetector.cs:120`): the author names the file the
 # class pins, so a change to it selects the class (#5459 slice 4, the Darling/Lite twin pairs).
-COMMENT_PATH = re.compile(r"(?<![\w./\-])((?:[\w.\-]+/)+[\w\-]+\.[A-Za-z]{1,8})\b")
+COMMENT_PATH = re.compile(r"(?<![\w./\-])((?:[\w.\-]+/)+[\w\-]+\.[A-Za-z][A-Za-z0-9]{0,7})\b")
 TEST_DIR = re.compile(r"(^|/)[\w.]*Tests?/")
 SKIP_DIRS = ("bin/", "obj/", "node_modules/")
 

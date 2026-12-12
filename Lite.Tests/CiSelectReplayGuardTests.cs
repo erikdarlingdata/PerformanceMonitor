@@ -31,8 +31,8 @@ namespace Lite.Tests;
 /// files the script reads, so a pull request runs it only when one of them changes, through the test map's text patterns (the
 /// paths named in this comment count, as the map's rules say): .github/scripts/ci-select.py, .github/workflows/build.yml,
 /// .github/darling-paths-filter.yml, .github/lite-paths-filter.yml, .github/darling-tree-paths-filter.yml,
-/// .github/ci-history/failures.jsonl, .github/ci-history/replay-accepted.txt, Lite.Tests/Lite.Tests.csproj and
-/// Darling/Darling.Tests/Darling.Tests.csproj. A product file cannot change its result. The nightly run runs it whatever changed.</para>
+/// .github/ci-history/failures.jsonl, .github/ci-history/replay-accepted.txt. A project file is a build input, which runs
+/// every class. A product file cannot change its result. The nightly run runs it whatever changed.</para>
 /// </summary>
 public sealed class CiSelectReplayGuardTests
 {

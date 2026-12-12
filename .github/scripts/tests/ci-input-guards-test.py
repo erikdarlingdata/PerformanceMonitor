@@ -41,8 +41,7 @@ INPUTS = {
         ".github/scripts/crash-dumps.ps1", "Lite.Tests/ParitySource.cs"],
     "CiSelectReplayGuardTests": [
         ".github/scripts/ci-select.py", ".github/workflows/build.yml", ".github/darling-paths-filter.yml", ".github/lite-paths-filter.yml",
-        ".github/darling-tree-paths-filter.yml", ".github/ci-history/failures.jsonl", ".github/ci-history/replay-accepted.txt",
-        "Lite.Tests/Lite.Tests.csproj", "Darling/Darling.Tests/Darling.Tests.csproj"],
+        ".github/darling-tree-paths-filter.yml", ".github/ci-history/failures.jsonl", ".github/ci-history/replay-accepted.txt"],
 }
 PRODUCT_ONLY = ["Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs", "Lite/Services/ServerManager.cs",
                 "PerformanceMonitor.Common/Models/FilterOperator.cs", "Dashboard/MainWindow.xaml.cs"]
