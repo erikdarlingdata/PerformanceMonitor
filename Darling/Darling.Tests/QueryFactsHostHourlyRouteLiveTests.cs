@@ -114,8 +114,13 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, P(NpgsqlDbType.Int
         await QueryStatsLedgerSeed.SeedAsync(connection, H8, H13.AddHours(1), ct);
         var tick = await QueryStatsHostHourly.RunTickAsync(postgres, TickNow, RetentionDays, NullLogger.Instance, ct);
         Assert.Equal(0, tick.Failed);
-        Assert.Equal(6L, await new NpgsqlCommand($"SELECT count(*) FROM {QueryStatsHostHourly.BuiltTable} WHERE server_id = {ServerId}", connection).ExecuteScalarAsync(ct));
+        await AssertWindowHoursBuiltAsync(connection, ServerId, ct);
     }
+
+    /// <summary>Hours 8 to 13 are built for the server: the tick records every closed hour it plans, so the six hours of the window are among them.</summary>
+    private static async Task AssertWindowHoursBuiltAsync(NpgsqlConnection connection, int serverId, CancellationToken ct) =>
+        Assert.Equal(6L, await new NpgsqlCommand(
+            $"SELECT count(*) FROM {QueryStatsHostHourly.BuiltTable} WHERE server_id = {serverId} AND bucket >= '{H8:yyyy-MM-dd HH:mm:ss}' AND bucket < '{H13.AddHours(1):yyyy-MM-dd HH:mm:ss}'", connection).ExecuteScalarAsync(ct));
 
     /// <summary>Takes the middle hours (9 to 12) out of raw, so only the rollup can still say what they held.</summary>
     private static Task DeleteRawMiddleAsync(NpgsqlConnection connection, DateTime from, DateTime to, CancellationToken ct) =>
@@ -281,7 +286,7 @@ VALUES ($1, $2, $3, 'route-11357', 'max degree of parallelism', 12, 12, true, fa
         await QueryStatsLedgerSeed.SeedAsync(c, H8, H13.AddHours(1), ct);
         var tick = await QueryStatsHostHourly.RunTickAsync(postgres, TickNow, RetentionDays, NullLogger.Instance, ct);
         Assert.Equal(0, tick.Failed);
-        Assert.Equal(6L, await new NpgsqlCommand($"SELECT count(*) FROM {QueryStatsHostHourly.BuiltTable} WHERE server_id = {CappedServerId}", c).ExecuteScalarAsync(ct));
+        await AssertWindowHoursBuiltAsync(c, CappedServerId, ct);
 
         var facts = await new PgFactCollector(postgres).CollectFactsAsync(new AnalysisContext
         {

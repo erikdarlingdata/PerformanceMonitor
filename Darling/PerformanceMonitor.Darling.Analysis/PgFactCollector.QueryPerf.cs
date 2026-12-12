@@ -233,6 +233,9 @@ LIMIT " + FactRanked.MaxObjects + ";";
                         var pages = rankReader.IsDBNull(2) ? 0.0 : Convert.ToDouble(rankReader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture);
                         spillRanked.Add(new RankedObject(FactRanked.QueryName(db, hash), string.IsNullOrEmpty(db) ? null : db, pages));
                     }
+
+                    await rankReader.CloseAsync();
+                    await rankTransaction.CommitAsync(context.CancellationToken);
                 }
                 catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
                 {
