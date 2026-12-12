@@ -83,7 +83,7 @@ jobs:
           DARLING_CONFIG="$WORK/cfg/darling.json" nohup dotnet publish/DarlingService-linux/PerformanceMonitor.Darling.Service.dll > "$WORK/out/service.log" 2>&1 &
           echo $! > "$WORK/service.pid"
           up=0
-          for i in $(seq 1 90); do
+          for _ in $(seq 1 90); do
             code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/ping" || true)
             if [ "$code" = 200 ] || [ "$code" = 401 ]; then up=1; break; fi
             if ! kill -0 "$(cat "$WORK/service.pid")" 2>/dev/null; then echo "service exited early"; tail -n 30 "$WORK/out/service.log"; exit 1; fi
@@ -91,7 +91,7 @@ jobs:
           done
           [ "$up" = 1 ] || { echo "service did not answer /api/ping in 90 s"; tail -n 30 "$WORK/out/service.log"; exit 1; }
           reg=0
-          for i in $(seq 1 120); do
+          for _ in $(seq 1 120); do
             n=$(docker exec darling-store psql -U darling -d darling -X -q -t -A -c "SELECT count(*) FROM config.config_monitored_servers WHERE name = 'ui-sql'" 2>/dev/null || true)
             if [ "$n" = 1 ]; then reg=1; break; fi
             if ! kill -0 "$(cat "$WORK/service.pid")" 2>/dev/null; then echo "service exited early"; tail -n 30 "$WORK/out/service.log"; exit 1; fi
