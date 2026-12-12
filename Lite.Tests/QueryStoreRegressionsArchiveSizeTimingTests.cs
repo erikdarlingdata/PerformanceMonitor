@@ -116,6 +116,15 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
             var hotText = now.AddMinutes(-2).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
             await ExecuteAsync(connection, InsertSql(days, days, serverId,
                 $"SELECT 0 AS c, r, TIMESTAMP '{hotText}' AS ts, (r * 5) % {PlanPool} AS p FROM range(0, 200) AS rr(r)"));
+
+            /* PM_QS_HOT_HOURS: hours of full collections kept in the hot table, as the hours since the store's last archive pass leave there. */
+            var hotHours = EnvInt("PM_QS_HOT_HOURS", 0);
+            if (hotHours > 0)
+            {
+                var hotFrom = now.AddHours(-hotHours).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                await ExecuteAsync(connection, InsertSql(days + 1, days, serverId,
+                    $"SELECT c, r, TIMESTAMP '{hotFrom}' + to_minutes(c * 15) AS ts, (r * 5 + c * 37) % {PlanPool} AS p FROM range(0, {hotHours * 4}) AS cc(c) CROSS JOIN range(0, {rowsPerCollection}) AS rr(r) WHERE TIMESTAMP '{hotFrom}' + to_minutes(c * 15) <= TIMESTAMP '{nowText}'"));
+            }
         }
 
         await _duckDb.CreateArchiveViewsAsync();
@@ -305,6 +314,75 @@ FROM ({source}) s";
         var path = Environment.GetEnvironmentVariable("PM_TIMING_OUT");
         if (!string.IsNullOrEmpty(path)) File.WriteAllText(path, report.ToString());
         TestContext.Current.SendDiagnosticMessage(report.ToString());
+    }
+
+    /// <summary>
+    /// #11245: the regressions statement as the read runs it, over the derived files and the hot table (PM_QS_HOT_HOURS of full
+    /// collections), under EXPLAIN ANALYZE: the slowest operators, and the statement's time on its own, four runs.
+    /// </summary>
+    [Fact]
+    public async Task ArchivedQueryStore_DerivedStatementProfile()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
+        var token = TestContext.Current.CancellationToken;
+        var report = new StringBuilder();
+        var freshConfig = Path.Combine(Path.GetTempPath(), "LiteTestsCfg_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(freshConfig);
+        var serverManager = new ServerManager(freshConfig);
+        var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = ServerName, IsEnabled = true };
+        serverManager.AddServer(server);
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+        await SeedArchiveAsync(serverId, EnvInt("PM_QS_DAYS", 10), EnvInt("PM_QS_ROWS", 3000), report);
+        await QueryStoreDerivedFiles.ReconcileAsync(_duckDb!.ArchivePath, logger: null, token);
+        Keep(string.Create(CultureInfo.InvariantCulture, $"store: rows per collection {EnvInt("PM_QS_ROWS", 3000)}, days {EnvInt("PM_QS_DAYS", 10)}, hot hours {EnvInt("PM_QS_HOT_HOURS", 0)}, {report.ToString().Trim()}"));
+
+        var end = DateTime.UtcNow;
+        var start = end.AddHours(-168);
+        var baselineStart = start.AddDays(-LocalDataService.BaselineLookbackDays);
+        var sql = LocalDataService.RegressionsSql("", 4, "", "168", "168", "FALSE", "CAST($5 AS INTEGER)");
+        var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "collection_time", baselineStart, token);
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(token);
+        var profilePath = Path.Combine(_tempDir, "profile2.json").Replace('\\', '/');
+        var runs = new List<long>();
+        var operators = new List<(string Name, long Rows, double Seconds)>();
+        for (var rep = 0; rep < 5; rep++)
+        {
+            var profiled = rep == 4;
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = start });
+            cmd.Parameters.Add(new DuckDBParameter { Value = end });
+            cmd.Parameters.Add(new DuckDBParameter { Value = baselineStart });
+            cmd.Parameters.Add(new DuckDBParameter { Value = 31 });
+            if (profiled)
+            {
+                await ExecuteAsync(connection, "PRAGMA enable_profiling = 'json'");
+                await ExecuteAsync(connection, $"PRAGMA profiling_output = '{profilePath}'");
+            }
+
+            await QueryStoreReducedSource.RunAsync(
+                connection, _duckDb, plan, serverId, [new QueryStoreReducedSource.Window(baselineStart, end)],
+                async source =>
+                {
+                    cmd.CommandText = source.Apply(cmd, cmd.CommandText);
+                    runs.Add(await TimeAsync(async () =>
+                    {
+                        using var reader = await cmd.ExecuteReaderAsync(token);
+                        while (await reader.ReadAsync(token)) { }
+                    }));
+                    return 0;
+                }, token, QueryStoreReducedSource.Kind.Regressions);
+            if (profiled) await ExecuteAsync(connection, "PRAGMA disable_profiling");
+        }
+
+        Keep("derived statement alone, ms per run: " + string.Join(", ", runs));
+        using (var profile = JsonDocument.Parse(File.ReadAllText(profilePath)))
+            CollectOperators(profile.RootElement, operators);
+        foreach (var op in operators.OrderByDescending(o => o.Seconds).Take(8))
+            Keep(string.Create(CultureInfo.InvariantCulture, $"  {op.Name} | {op.Rows} rows | {op.Seconds:F3} s"));
     }
 
     private static string Median(IReadOnlyList<long> ms) => ms.OrderBy(m => m).ElementAt(ms.Count / 2).ToString(CultureInfo.InvariantCulture);
