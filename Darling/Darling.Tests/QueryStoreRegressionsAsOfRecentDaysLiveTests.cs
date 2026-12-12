@@ -83,7 +83,10 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysLiveTests
     /// <param name="ct">The test's token.</param>
     /// <param name="fullDayInterval">#11358: puts the end at 00:30 of a day two days back (from the one clock read), where a day that closes 24 hours
     /// before it is still inside <see cref="PlanRegressionDaily.AsOfWholeMargin"/>, and seeds a full-day interval collected twice around it.</param>
-    private static async Task<Rig> StartAsync(CancellationToken ct, bool fullDayInterval = false)
+    /// <param name="asOfTimeOfDay">#11358: puts the end at this time of day, two days back, so the day before it closes that long before the end.</param>
+    /// <param name="measuredInterval">#11358: stores the server's own interval length (60 minutes), so the read measures an edge margin of four hours ten minutes
+    /// and not the full 27 hours 10 minutes.</param>
+    private static async Task<Rig> StartAsync(CancellationToken ct, bool fullDayInterval = false, TimeSpan? asOfTimeOfDay = null, bool measuredInterval = false)
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11358 live tests.");
@@ -94,7 +97,8 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysLiveTests
         await PgMigrations.MigrateAsync(connection, ct);
         var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         var now = LiveClock.NowNotAfterReal();
-        var asOf = fullDayInterval ? now.Date.AddDays(-2).AddMinutes(30) : now.AddDays(-2);
+        var asOf = fullDayInterval ? now.Date.AddDays(-2).AddMinutes(30)
+            : asOfTimeOfDay is TimeSpan timeOfDay ? now.Date.AddDays(-2) + timeOfDay : now.AddDays(-2);
         asOf = asOf.AddTicks(-(asOf.Ticks % TimeSpan.TicksPerSecond));
         var rig = new Rig { Scratch = scratch, Connection = connection, Postgres = postgres, Now = now, AsOf = asOf };
 
@@ -194,6 +198,20 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         await QueryStoreIntervalWideBelowFloorLiveTests.ForceFilledSinceAsync(connection, rig.Now.AddDays(-20), ct);
         await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(connection,
             "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @cutoff WHERE server_id = @server_id", rig.Now.AddDays(-20), ct);
+        if (measuredInterval)
+        {
+            await using var health = new NpgsqlCommand(@"
+INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, interval_length_minutes)
+SELECT row_number() OVER (), c.c, @server_id, @server_name, @db, 60
+FROM generate_series(@from::timestamp, @to::timestamp, interval '6 hours') AS c(c)", connection);
+            health.Parameters.AddWithValue("server_id", ServerId);
+            health.Parameters.AddWithValue("server_name", ServerName);
+            health.Parameters.AddWithValue("db", Db);
+            health.Parameters.AddWithValue("from", NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(rig.BaselineStart.AddDays(-3), DateTimeKind.Unspecified));
+            health.Parameters.AddWithValue("to", NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(rig.AsOf.AddHours(1), DateTimeKind.Unspecified));
+            await health.ExecuteNonQueryAsync(ct);
+        }
+
         await PlanRegressionDaily.RunTickAsync(postgres, rig.Now, NullLogger.Instance, ct);
         return rig;
     }
@@ -316,6 +334,53 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         var fullDay = Assert.Single(read.Rows, r => r.QueryId == FullDayQuery);
         Assert.Equal(FullDayCountAtEnd, fullDay.RecentExecCount);
         Assert.Equal("cost", fullDay.RegressionReason);
+        await AssertEqualsRawAtTheEndAsync(rig, read.Rows, ct);
+    }
+
+    /// <summary>
+    /// #11358: the whole-day cut is the read's measured edge margin, the one its <c>asof_late</c> is bounded by, so the day before a noon end is
+    /// taken from the totals. At the full margin (27 hours 10 minutes) that day, closed 12 hours before the end, stayed on the live arm.
+    /// The day's totals are changed after the first read: the answer moves by exactly that change only when the totals are what the read used,
+    /// and the first read, before the change, equals raw at the end.
+    /// </summary>
+    [Fact]
+    public async Task AnAnchoredRead_TakesYesterdayFromTheTotals_OnceTheMeasuredMarginHasPassed()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, asOfTimeOfDay: TimeSpan.FromHours(12), measuredInterval: true);
+        var yesterday = DateOnly.FromDateTime(rig.AsOf.Date.AddDays(-1));
+
+        var before = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
+            rig.Postgres, ServerId, rig.WindowStart, rig.AsOf, DatabaseFilter.All, Limit, rig.BaselineStart, null, ct);
+        Assert.Equal("interval_table", before.Source);
+        Assert.True(before.Spans!.EdgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin, "the stored 60 minute interval length is trusted");
+        await AssertEqualsRawAtTheEndAsync(rig, before.Rows, ct);
+        var regress = Assert.Single(before.Rows, r => r.QueryId == RegressQuery);
+
+        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection,
+            $"UPDATE plan_regression_daily SET execs = execs + 1000 WHERE server_id = @server_id AND query_id = {RegressQuery} AND day = DATE '{yesterday.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'", null, ct);
+        var after = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
+            rig.Postgres, ServerId, rig.WindowStart, rig.AsOf, DatabaseFilter.All, Limit, rig.BaselineStart, null, ct);
+        Assert.Equal(regress.RecentExecCount + 1000, Assert.Single(after.Rows, r => r.QueryId == RegressQuery).RecentExecCount);
+    }
+
+    /// <summary>
+    /// #11358: a day that closed less than the measured margin before the end is still read live. The end is at 03:00, so the day before it closed
+    /// three hours earlier, inside four hours ten minutes: its totals (changed here) must not reach the answer, which stays equal to raw at the end.
+    /// </summary>
+    [Fact]
+    public async Task AnAnchoredRead_LeavesYesterdayLive_WhileItIsInsideTheMeasuredMargin()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, asOfTimeOfDay: TimeSpan.FromHours(3), measuredInterval: true);
+        var yesterday = DateOnly.FromDateTime(rig.AsOf.Date.AddDays(-1));
+
+        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection,
+            $"UPDATE plan_regression_daily SET execs = execs + 1000 WHERE server_id = @server_id AND query_id = {RegressQuery} AND day = DATE '{yesterday.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'", null, ct);
+        var read = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
+            rig.Postgres, ServerId, rig.WindowStart, rig.AsOf, DatabaseFilter.All, Limit, rig.BaselineStart, null, ct);
+        Assert.Equal("interval_table", read.Source);
+        Assert.True(read.Spans!.EdgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin, "the stored 60 minute interval length is trusted");
         await AssertEqualsRawAtTheEndAsync(rig, read.Rows, ct);
     }
 }

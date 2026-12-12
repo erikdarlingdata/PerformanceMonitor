@@ -276,8 +276,10 @@ public static class QueryStoreRegressionBaseline
 
     /// <summary>
     /// <paramref name="spans"/> with the cost start <see cref="ResolveAsync"/> chose (#6750, <see cref="Plan.RegularStart"/>), so the
-    /// Regular binds, <see cref="WithArmStarts"/>, the edge-margin lookup and <c>cost_baseline_start</c> all follow it. Unchanged when
-    /// the plan kept the start it was given.
+    /// Regular binds, <see cref="WithArmStarts"/> and <c>cost_baseline_start</c> follow it. Unchanged when the plan kept the start it was
+    /// given. The Darling as-of read's edge-margin lookup does not follow the plan's start: it runs before the plan, from the lowest
+    /// start the plan can choose (the lower of the two arm starts and <see cref="ArmSpans.BaselineDay"/>), because its trust test is
+    /// relative to its start and a later one would trust a measured margin the plan's own start would not.
     /// </summary>
     public static ArmSpans WithPlanStart(ArmSpans spans, Plan plan) =>
         plan.RegularStart is DateTime start && start != spans.RegularStart ? spans with { RegularStart = start } : spans;
@@ -558,7 +560,7 @@ CROSS JOIN LATERAL
     public static async Task<Plan> ResolveAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime baselineStart, DateTime windowStart,
         int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken, bool clampToRawFloor = false, DateTime? windowEnd = null,
-        ArmSpans? spans = null, bool anchored = false)
+        ArmSpans? spans = null, bool anchored = false, TimeSpan? asOfWholeMargin = null)
     {
         const string savepoint = "qs_regression_built_days";
         List<PlanRegressionDaily.BuiltDay> built;
@@ -665,7 +667,7 @@ CROSS JOIN LATERAL
         {
             /* #11358: whole days only. A partial (open) day's totals are built from the store as it stands now, and nothing here shows
                that they equal what the store held at the end. */
-            return WithRecentDays(plan, ChooseRecentAsOf(built, costStart, windowStart, windowEndValue));
+            return WithRecentDays(plan, ChooseRecentAsOf(built, costStart, windowStart, windowEndValue, asOfWholeMargin));
         }
 
         var recentDays = ChooseRecent(built, costStart, windowStart, windowEndValue);
@@ -674,7 +676,8 @@ CROSS JOIN LATERAL
 
     /// <summary>
     /// #11358: <see cref="ChooseRecent"/> for an anchored (as-of) read, over the whole built days that were whole by <paramref name="windowEnd"/>:
-    /// those whose next midnight is at or before <paramref name="windowEnd"/> minus <see cref="PlanRegressionDaily.AsOfWholeMargin"/>.
+    /// those whose next midnight is at or before <paramref name="windowEnd"/> minus <see cref="WholeMarginFor"/> of
+    /// <paramref name="measuredMargin"/>: the read's measured edge margin, capped at <see cref="PlanRegressionDaily.AsOfWholeMargin"/>.
     ///
     /// <para><b>Why such a day's totals are what the store held at the end.</b> A day's totals sum the newest snapshot of each interval whose
     /// last execution is in the day, as the table holds them when the day was built. The as-of answer takes, for each interval, its newest snapshot
@@ -687,19 +690,32 @@ CROSS JOIN LATERAL
     /// from the table, each with its final value, and the late part of the statement dates only after the day. The days are also valid builds
     /// (<c>built_seq = late_seq</c>), so no later write to the table changed them since they were built.</para>
     ///
-    /// <para><b>The margin.</b> One skew day (<see cref="PlanRegressionDaily.PlanRegressionSkewMarginDays"/>) is exact while the server's
-    /// intervals are at most about 21 hours, which every Query Store interval setting but a full day is. With a full day interval a row
-    /// can be collected after the end and still be dated a day before it, so the margin is the whole <c>PurgeEdgeMargin</c>, which holds for
-    /// any server. The cost is up to about three hours of day coverage, read live.</para>
+    /// <para><b>The margin.</b> The cut is the read's measured edge margin (<see cref="WholeMarginFor"/>), the value its <c>asof_late</c> uses,
+    /// capped at <see cref="PlanRegressionDaily.AsOfWholeMargin"/> (the whole <c>PurgeEdgeMargin</c>). A server whose interval length is not
+    /// trusted, or whose interval is a full day, gets the cap: with a full day interval a row can be collected after the end and still be
+    /// dated a day before it, so only the whole <c>PurgeEdgeMargin</c> holds for any server. The PLAN_REGRESSION fact and its drill-down
+    /// cut by the cap alone. Up to about three hours of day coverage is read live at the cap.</para>
     ///
     /// <para><b>The seams.</b> The live ranges and the day lower bounds are <see cref="ChooseRecent"/>'s. A day later than the last one is read
     /// from the table under <c>collection_time &lt;= end</c>, with the late set added, as it was without days.</para>
     /// </summary>
-    internal static DateOnly[] ChooseRecentAsOf(IEnumerable<PlanRegressionDaily.BuiltDay> built, DateTime baselineStart, DateTime windowStart, DateTime windowEnd)
+    internal static DateOnly[] ChooseRecentAsOf(
+        IEnumerable<PlanRegressionDaily.BuiltDay> built, DateTime baselineStart, DateTime windowStart, DateTime windowEnd, TimeSpan? measuredMargin = null)
     {
-        var wholeBy = DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified) - PlanRegressionDaily.AsOfWholeMargin;
+        var wholeBy = DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified) - WholeMarginFor(measuredMargin);
         return ChooseRecent(built.Where(b => b.ThroughOrDayEnd <= wholeBy), baselineStart, windowStart, windowEnd);
     }
+
+    /// <summary>
+    /// #11358: the margin <see cref="ChooseRecentAsOf"/> cuts the whole days by. <paramref name="measuredMargin"/> is the read's own edge margin
+    /// (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync"/>), the very value written into the statement's <c>asof_late</c>
+    /// (its <c>first_execution_time &gt;= end - margin</c>), so a day that closed by <c>end - margin</c> holds no snapshot of any interval the late
+    /// set holds, by the argument above. At a 60 minute interval that is about four hours, where <see cref="PlanRegressionDaily.AsOfWholeMargin"/>
+    /// (27 hours 10 minutes) left yesterday on the live arm for most of the day. It is never more than <see cref="PlanRegressionDaily.AsOfWholeMargin"/>
+    /// (<see cref="QueryStoreIntervalWide.EdgeMarginFor"/> caps there), and a server whose interval length is not trusted gets exactly that.
+    /// </summary>
+    internal static TimeSpan WholeMarginFor(TimeSpan? measuredMargin) =>
+        measuredMargin is TimeSpan measured && measured < PlanRegressionDaily.AsOfWholeMargin ? measured : PlanRegressionDaily.AsOfWholeMargin;
 
     /// <summary>
     /// The cost baseline's start, moved down to <paramref name="baselineDay"/> (the requested start's midnight) when the built
