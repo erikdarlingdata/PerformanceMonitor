@@ -48,21 +48,9 @@ public sealed class AnalyzeServerReadTimelineTests
         await Task.Delay(Timeout.Infinite, context.CancellationToken);
     }
 
-    private readonly TaskCompletionSource _faultThrown = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    /* Takes its slot, waits until the sibling has its own, then faults. */
-    private async Task CollectFaultingDeltaFactsAsync(AnalysisContext context, List<Fact> facts)
-    {
-        await _heldBStarted.Task;
-        _faultThrown.TrySetResult();
+    /* Faults as soon as it is called, so the family queued behind it is held back by the fault and not by a deadline. */
+    private static Task CollectFaultingDeltaFactsAsync(AnalysisContext context, List<Fact> facts) =>
         throw new InvalidOperationException("planted family fault");
-    }
-
-    private async Task CollectRunsUntilFaultEpsilonFactsAsync(AnalysisContext context, List<Fact> facts)
-    {
-        _heldBStarted.TrySetResult();
-        await _faultThrown.Task;
-    }
 
     private Task CollectQueuedGammaFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -175,7 +163,7 @@ public sealed class AnalyzeServerReadTimelineTests
         };
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => PgFactCollector.RunFamiliesAsync(
-            context, [], [CollectFaultingDeltaFactsAsync, CollectRunsUntilFaultEpsilonFactsAsync, CollectQueuedGammaFactsAsync])
+            context, [], [CollectFaultingDeltaFactsAsync, CollectQueuedGammaFactsAsync])
             .WaitAsync(Limit, TestContext.Current.CancellationToken));
         service.LogReadTimelineWhenOverBudget(context);
 
