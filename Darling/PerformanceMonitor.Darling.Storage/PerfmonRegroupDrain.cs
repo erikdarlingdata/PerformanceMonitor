@@ -31,12 +31,38 @@ internal enum PerfmonRegroupRunEnd
     /// <summary>Three chunks in a row failed.</summary>
     FailureLimit,
 
-    /// <summary>Every chunk left was skipped (busy, failed, gone, timed out, or already re-grouped by this process).</summary>
+    /// <summary>Every chunk left was skipped (busy, failed, gone, timed out, under the free-disk bar, or already re-grouped by this process).</summary>
     AllSkipped,
 }
 
 /// <summary>One run's chunks re-grouped and the reason it ended.</summary>
 internal readonly record struct PerfmonRegroupRunResult(int Done, PerfmonRegroupRunEnd End);
+
+/// <summary>What a read of the store volume's free space answered (#11404).</summary>
+public enum StoreFreeSpaceState
+{
+    /// <summary>The volume's free space cannot be read here (a remote store, an unreadable drive, or no reader at all).</summary>
+    Unreadable,
+
+    /// <summary>The service has not yet run the pass that tells it where the store's volume is, so there is nothing to read yet.</summary>
+    NotYetKnown,
+
+    /// <summary>The free space was read; <see cref="StoreFreeSpace.FreeBytes"/> holds it.</summary>
+    Bytes,
+}
+
+/// <summary>The store volume's free space as the query_stats recompress reads it (#11404): not known yet, unreadable, or a byte count.</summary>
+public readonly record struct StoreFreeSpace(StoreFreeSpaceState State, long FreeBytes)
+{
+    /// <summary>Free space that no reader has been told how to find yet (the service has not run its first fleet pass).</summary>
+    public static StoreFreeSpace NotYetKnown => new(StoreFreeSpaceState.NotYetKnown, 0);
+
+    /// <summary>Free space that cannot be read.</summary>
+    public static StoreFreeSpace Unreadable => new(StoreFreeSpaceState.Unreadable, 0);
+
+    /// <summary>A read of the volume: <paramref name="freeBytes"/> bytes, or <see cref="Unreadable"/> when it is <c>null</c>.</summary>
+    public static StoreFreeSpace FromBytes(long? freeBytes) => freeBytes is { } bytes ? new(StoreFreeSpaceState.Bytes, bytes) : Unreadable;
+}
 
 /// <summary>
 /// (#10007) The same loop also recompresses the chunks of an aggregate whose compression order was changed (V279, V294, V324, an
@@ -109,7 +135,7 @@ public sealed class PerfmonRegroupDrain
     private readonly Job _aggregateJob;
     private readonly Job _fileIoJob;
     private readonly Job _queryStatsJob;
-    private readonly Func<long?>? _readStoreFreeBytes;
+    private readonly Func<StoreFreeSpace>? _readStoreFreeSpace;
     private readonly TimeSpan _lostWorkThreshold;
     private readonly string? _lockTimeoutOverride;
     private readonly object _gate = new();
@@ -124,11 +150,12 @@ public sealed class PerfmonRegroupDrain
 
     /// <param name="openConnection">Opens a store connection; the drain owns and disposes what it gets, one per run.</param>
     /// <param name="logger">Where the per-chunk and per-run lines go.</param>
-    /// <param name="readStoreFreeBytes">The free bytes of the volume that holds the store's data (#11404), or <c>null</c> from the delegate when they cannot be read
-    /// (a remote store). Without a delegate, or when it answers <c>null</c>, no query_stats chunk is recompressed.</param>
+    /// <param name="readStoreFreeSpace">The free space of the volume that holds the store's data (#11404): its bytes, <see cref="StoreFreeSpace.Unreadable"/> for a volume that cannot
+    /// be read (a remote store), or <see cref="StoreFreeSpace.NotYetKnown"/> before the service knows where the volume is. Without a delegate, or when it answers anything but bytes,
+    /// no query_stats chunk is recompressed.</param>
     public PerfmonRegroupDrain(
-        Func<CancellationToken, ValueTask<NpgsqlConnection>> openConnection, ILogger? logger, Func<long?>? readStoreFreeBytes = null)
-        : this(openConnection, logger, TimescaleSupport.PerfmonRegroupReachDays, TimescaleSupport.PerfmonRegroupMinPause, Task.Delay, readStoreFreeBytes: readStoreFreeBytes)
+        Func<CancellationToken, ValueTask<NpgsqlConnection>> openConnection, ILogger? logger, Func<StoreFreeSpace>? readStoreFreeSpace = null)
+        : this(openConnection, logger, TimescaleSupport.PerfmonRegroupReachDays, TimescaleSupport.PerfmonRegroupMinPause, Task.Delay, readStoreFreeSpace: readStoreFreeSpace)
     {
     }
 
@@ -151,9 +178,9 @@ public sealed class PerfmonRegroupDrain
         TimeSpan? compressRetryDelay = null,
         Func<NpgsqlConnection, ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readFileIoCandidates = null,
         Func<NpgsqlConnection, ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readQueryStatsCandidates = null,
-        Func<long?>? readStoreFreeBytes = null)
+        Func<StoreFreeSpace>? readStoreFreeSpace = null)
     {
-        _readStoreFreeBytes = readStoreFreeBytes;
+        _readStoreFreeSpace = readStoreFreeSpace;
         _afterDecompress = afterDecompress;
         _compressRetryDelay = compressRetryDelay;
         _lockTimeoutOverride = lockTimeoutOverride;
@@ -311,6 +338,7 @@ public sealed class PerfmonRegroupDrain
         _activeLabel = job.Label;
         var reach = await job.ResolveReachAsync(connection, cancellationToken);
         var skipped = new HashSet<string>(StringComparer.Ordinal);
+        var freeDiskSkipped = 0;
         var run = Stopwatch.StartNew();
         var done = 0;
         var failuresInARow = 0;
@@ -372,19 +400,24 @@ public sealed class PerfmonRegroupDrain
             if (job.FreeDiskGuard)
             {
                 var verdict = await CheckFreeDiskAsync(connection, job, next.Value.Chunk, cancellationToken);
-                if (verdict == FreeDiskVerdict.Unreadable)
+                if (verdict == FreeDiskVerdict.Blocked)
                 {
-                    /* Nothing is rewritten for a store whose free space cannot be read. */
+                    /* Nothing is rewritten for a store whose free space cannot be read, or is not known yet. */
                     end = PerfmonRegroupRunEnd.Blocked;
                     left = -1;
                     break;
                 }
 
-                if (verdict == FreeDiskVerdict.TooLittle)
+                if (verdict is FreeDiskVerdict.TooLittle or FreeDiskVerdict.SizeUnknown)
                 {
                     /* Not a failure and not a lost rewrite: nothing was touched, so nothing is owed a pause and the next chunk is read at once. The chunk is
-                       tried again at the next hourly check. */
+                       tried again at the next hourly check. A chunk under the bar is counted apart from the busy and failed ones in the run's summary. */
                     skipped.Add(next.Value.Chunk);
+                    if (verdict == FreeDiskVerdict.TooLittle)
+                    {
+                        freeDiskSkipped++;
+                    }
+
                     continue;
                 }
             }
@@ -495,8 +528,8 @@ public sealed class PerfmonRegroupDrain
         if (done > 0 || skipped.Count > 0 || started)
         {
             _logger?.LogInformation(
-                "TimescaleDB: {Label} re-group run over: {Done} chunk(s) re-grouped to '{New}' in {ElapsedMs} ms; {Skipped} skipped for a busy lock or an error (tried again at the next hourly check); {Left} chunk(s) inside the {Days}-day reach still have the old grouping (#5574)",
-                job.Label, done, job.Wanted, run.ElapsedMilliseconds, skipped.Count, left < 0 ? "an unknown number of" : left.ToString(System.Globalization.CultureInfo.InvariantCulture), reach);
+                "TimescaleDB: {Label} re-group run over: {Done} chunk(s) re-grouped to '{New}' in {ElapsedMs} ms; {Skipped} skipped for a busy lock or an error (tried again at the next hourly check); {FreeDiskSkipped} skipped for too little free disk (tried again at the next hourly check); {Left} chunk(s) inside the {Days}-day reach still have the old grouping (#5574)",
+                job.Label, done, job.Wanted, run.ElapsedMilliseconds, skipped.Count - freeDiskSkipped, freeDiskSkipped, left < 0 ? "an unknown number of" : left.ToString(System.Globalization.CultureInfo.InvariantCulture), reach);
         }
         else if (end == PerfmonRegroupRunEnd.NothingLeft)
         {
@@ -565,31 +598,50 @@ public sealed class PerfmonRegroupDrain
 
     private enum FreeDiskVerdict
     {
+        /// <summary>The free space covers the chunk's rewrite.</summary>
         Enough,
+
+        /// <summary>The free space is under the bar for this chunk, which is skipped.</summary>
         TooLittle,
-        Unreadable,
+
+        /// <summary>The chunk's uncompressed size is not in the catalog, so the bar cannot be checked and the chunk is skipped.</summary>
+        SizeUnknown,
+
+        /// <summary>There is no free figure to check against (unreadable, or not known yet): the job ends Blocked and touches no chunk.</summary>
+        Blocked,
     }
 
     /// <summary>
     /// The free-disk bar of a job that decompresses a whole chunk (#11404): the store volume's free bytes must be at least
     /// <see cref="TimescaleSupport.QueryStatsRegroupFreeDiskMultiplier"/> times the chunk's uncompressed size
     /// (<c>chunk_compression_stats</c>) plus <see cref="TimescaleSupport.QueryStatsRegroupFreeDiskHeadroomBytes"/>, because the decompressed heap and about as much WAL sit on
-    /// the disk until the compress half frees them. A free figure that cannot be read is <see cref="FreeDiskVerdict.Unreadable"/> (one Information line per drain instance, the
-    /// service keeps one for the process, and Debug after: the old-order chunks age out of the raw tier instead); a chunk whose size the catalog cannot give is skipped for this pass. A chunk under the bar gets one Warning.
+    /// the disk until the compress half frees them. Free space that cannot be read is <see cref="FreeDiskVerdict.Blocked"/> with one Information line per drain instance (the
+    /// service keeps one for the process) and Debug after: the old-order chunks age out of the raw tier instead. Free space that is not known yet (the service has not run its
+    /// first fleet pass) is also <see cref="FreeDiskVerdict.Blocked"/>, with a Debug line only, and leaves the Information line for a later run that finds the space unreadable.
+    /// A chunk whose size the catalog cannot give is skipped for this pass, with one Information line per chunk per drain instance and Debug after. A chunk under the bar gets one Warning.
     /// </summary>
     private async Task<FreeDiskVerdict> CheckFreeDiskAsync(NpgsqlConnection connection, Job job, string chunk, CancellationToken cancellationToken)
     {
-        long? free = null;
+        var space = StoreFreeSpace.Unreadable;
         try
         {
-            free = _readStoreFreeBytes?.Invoke();
+            if (_readStoreFreeSpace is { } read)
+            {
+                space = read();
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger?.LogDebug("TimescaleDB: could not read the store volume's free space for the {Label} re-group: {Message}", job.Label, ex.Message);
         }
 
-        if (free is null)
+        if (space.State == StoreFreeSpaceState.NotYetKnown)
+        {
+            _logger?.LogDebug("TimescaleDB: the {Label} re-group does not run yet: the service has not found the store volume's free space (its first fleet pass has not run) (#11404)", job.Label);
+            return FreeDiskVerdict.Blocked;
+        }
+
+        if (space.State != StoreFreeSpaceState.Bytes)
         {
             if (!job.LoggedFreeDiskUnreadable)
             {
@@ -603,23 +655,31 @@ public sealed class PerfmonRegroupDrain
                 _logger?.LogDebug("TimescaleDB: the {Label} re-group does not run: the store volume's free space still cannot be read (#11404)", job.Label);
             }
 
-            return FreeDiskVerdict.Unreadable;
+            return FreeDiskVerdict.Blocked;
         }
 
         var size = await TimescaleSupport.ReadChunkUncompressedBytesAsync(connection, chunk, cancellationToken);
         if (size is null)
         {
-            _logger?.LogInformation(
-                "TimescaleDB: {Label} chunk {Chunk} is not re-grouped this time: its uncompressed size is not in the catalog, so the free-disk bar cannot be checked (#11404)", job.Label, chunk);
-            return FreeDiskVerdict.TooLittle;
+            if (job.LoggedNoSize.Add(chunk))
+            {
+                _logger?.LogInformation(
+                    "TimescaleDB: {Label} chunk {Chunk} is not re-grouped this time: its uncompressed size is not in the catalog, so the free-disk bar cannot be checked; this is logged once per chunk per service run and repeated only at Debug (#11404)", job.Label, chunk);
+            }
+            else
+            {
+                _logger?.LogDebug("TimescaleDB: {Label} chunk {Chunk} is not re-grouped this time: its uncompressed size is still not in the catalog (#11404)", job.Label, chunk);
+            }
+
+            return FreeDiskVerdict.SizeUnknown;
         }
 
         var needed = TimescaleSupport.QueryStatsRegroupNeededFreeBytes(size.Value);
-        if (free.Value < needed)
+        if (space.FreeBytes < needed)
         {
             _logger?.LogWarning(
                 "TimescaleDB: {Label} chunk {Chunk} is not re-grouped: the store volume has {FreeBytes} bytes free and the rewrite needs {NeededBytes} ({Multiplier} x the chunk's {ChunkBytes} uncompressed bytes + {HeadroomBytes}); the next hourly check tries again (#11404)",
-                job.Label, chunk, free.Value, needed, TimescaleSupport.QueryStatsRegroupFreeDiskMultiplier, size.Value, TimescaleSupport.QueryStatsRegroupFreeDiskHeadroomBytes);
+                job.Label, chunk, space.FreeBytes, needed, TimescaleSupport.QueryStatsRegroupFreeDiskMultiplier, size.Value, TimescaleSupport.QueryStatsRegroupFreeDiskHeadroomBytes);
             return FreeDiskVerdict.TooLittle;
         }
 
@@ -757,6 +817,9 @@ public sealed class PerfmonRegroupDrain
 
         /// <summary>Whether this process has already logged, at Information, that the store volume's free space cannot be read (#11404).</summary>
         public bool LoggedFreeDiskUnreadable { get; set; }
+
+        /// <summary>The chunks whose missing uncompressed size this process has already logged at Information (#11404); a later pass logs the chunk at Debug.</summary>
+        public HashSet<string> LoggedNoSize { get; } = new(StringComparer.Ordinal);
 
         public HashSet<string> LoggedNoPolicy { get; } = new(StringComparer.Ordinal);
     }

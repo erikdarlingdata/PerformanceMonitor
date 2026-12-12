@@ -8,7 +8,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -92,14 +94,23 @@ CROSS JOIN generate_series(0, 59) AS h (q)", ct, ServerId, end);
         return (scratch, c);
     }
 
-    private static PerfmonRegroupDrain NewDrain(string connectionString, Func<long?>? freeBytes, CapturingTestLogger? logger = null) =>
+    private static PerfmonRegroupDrain NewDrain(
+        string connectionString, Func<StoreFreeSpace>? freeSpace, CapturingTestLogger? logger = null,
+        Func<NpgsqlConnection, Microsoft.Extensions.Logging.ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readCandidates = null) =>
         new(async token =>
             {
                 var connection = new NpgsqlConnection(connectionString);
                 await connection.OpenAsync(token);
                 return connection;
             },
-            logger, 30, TimeSpan.Zero, (_, _) => Task.CompletedTask, readStoreFreeBytes: freeBytes);
+            logger, 30, TimeSpan.Zero, (_, _) => Task.CompletedTask, readQueryStatsCandidates: readCandidates, readStoreFreeSpace: freeSpace);
+
+    /// <summary>A free figure of <paramref name="freeBytes"/>.</summary>
+    private static Func<StoreFreeSpace> Free(long freeBytes) => () => StoreFreeSpace.FromBytes(freeBytes);
+
+    /// <summary>The count written before <paramref name="phrase"/> in a run-over summary line.</summary>
+    private static int CountBefore(string line, string phrase) =>
+        int.Parse(Regex.Match(line, @"(\d+) " + Regex.Escape(phrase)).Groups[1].Value, CultureInfo.InvariantCulture);
 
     /// <summary>The hypertable's orderby as the settings view spells it: the columns in order, <c> DESC</c> after a descending one.</summary>
     private static Task<string> HypertableOrderByAsync(NpgsqlConnection c, CancellationToken ct) =>
@@ -184,7 +195,7 @@ CROSS JOIN generate_series(0, 59) AS h (q)", ct, ServerId, end);
         var rows = await RowHashAsync(c, ct);
 
         /* Before the hypertable carries the order, the gate is closed: a chunk compressed now would get the old order again. */
-        var closed = await NewDrain(scratch.ConnectionString, () => PlentyOfDisk).RunQueryStatsDetailedAsync(ct);
+        var closed = await NewDrain(scratch.ConnectionString, Free(PlentyOfDisk)).RunQueryStatsDetailedAsync(ct);
         Assert.Equal(0, closed.Done);
         Assert.Equal(PerfmonRegroupRunEnd.Blocked, closed.End);
 
@@ -192,7 +203,7 @@ CROSS JOIN generate_series(0, 59) AS h (q)", ct, ServerId, end);
         var wanted = await ScalarAsync<string>(c,
             "SELECT orderby FROM timescaledb_information.hypertable_compression_settings WHERE hypertable = 'collect.query_stats'::regclass", ct);
 
-        var first = await NewDrain(scratch.ConnectionString, () => PlentyOfDisk).RunQueryStatsDetailedAsync(ct);
+        var first = await NewDrain(scratch.ConnectionString, Free(PlentyOfDisk)).RunQueryStatsDetailedAsync(ct);
         Assert.Equal(compressedBefore.Count, first.Done);
         var after = await ChunksAsync(c, ct);
         Assert.Equal(compressedBefore.Count, after.Count(chunk => chunk.Compressed));
@@ -203,14 +214,16 @@ CROSS JOIN generate_series(0, 59) AS h (q)", ct, ServerId, end);
         });
         Assert.Equal(rows, await RowHashAsync(c, ct));
 
-        var second = await NewDrain(scratch.ConnectionString, () => PlentyOfDisk).RunQueryStatsDetailedAsync(ct);
+        var second = await NewDrain(scratch.ConnectionString, Free(PlentyOfDisk)).RunQueryStatsDetailedAsync(ct);
         Assert.Equal(0, second.Done);
         Assert.Equal(PerfmonRegroupRunEnd.NothingLeft, second.End);
     }
 
     /// <summary>
     /// A chunk whose rewrite needs more room than the store volume has free is skipped with one Warning and stays compressed in the old order,
-    /// and the skip is no failure (the run ends with every chunk skipped, not at the failure limit).
+    /// and the skip is no failure (the run ends with every chunk skipped, not at the failure limit). The run's summary counts those skips apart from
+    /// the busy and failed ones. A chunk whose uncompressed size the catalog cannot give is skipped too, and is logged at Information once per drain
+    /// instance.
     /// </summary>
     [Fact]
     public async Task AFreeFigureUnderTheBar_SkipsTheChunk_LeavesItInTheOldOrder_AndLogsOneWarningPerChunk()
@@ -226,7 +239,7 @@ CROSS JOIN generate_series(0, 59) AS h (q)", ct, ServerId, end);
 
         /* Under the bar for any chunk: the headroom alone is a gibibyte. */
         var logger = new CapturingTestLogger();
-        var run = await NewDrain(scratch.ConnectionString, () => TimescaleSupport.QueryStatsRegroupFreeDiskHeadroomBytes - 1, logger).RunQueryStatsDetailedAsync(ct);
+        var run = await NewDrain(scratch.ConnectionString, Free(TimescaleSupport.QueryStatsRegroupFreeDiskHeadroomBytes - 1), logger).RunQueryStatsDetailedAsync(ct);
 
         Assert.Equal(0, run.Done);
         Assert.Equal(PerfmonRegroupRunEnd.AllSkipped, run.End);
@@ -234,11 +247,37 @@ CROSS JOIN generate_series(0, 59) AS h (q)", ct, ServerId, end);
         Assert.All(before, chunk => Assert.Equal("collection_time DESC", chunk.OrderBy));
         Assert.Equal(before.Count, logger.CountAtLevel(Microsoft.Extensions.Logging.LogLevel.Warning));
         Assert.Contains(logger.Lines, line => line.StartsWith("Warning:", StringComparison.Ordinal) && line.Contains(before[0].Chunk, StringComparison.Ordinal));
+
+        /* The run's one Information line is its summary: every skip was for the free-disk bar, none for a busy lock or an error. */
+        var summary = Assert.Single(logger.Lines, line => line.StartsWith("Information:", StringComparison.Ordinal));
+        Assert.Equal(before.Count, CountBefore(summary, "skipped for too little free disk"));
+        Assert.Equal(0, CountBefore(summary, "skipped for a busy lock or an error"));
+
+        /* A chunk the catalog has no size for cannot be checked against the bar: it is skipped, counted with the errors, and its Information line is written once. */
+        const string unsized = "_timescaledb_internal._hyper_99999_1_chunk";
+        var unsizedRead = new TimescaleSupport.PerfmonRegroupRead(
+            TimescaleSupport.PerfmonRegroupReadStatus.Candidates,
+            new[] { new TimescaleSupport.PerfmonRegroupCandidate(unsized, "server_id", TimescaleSupport.QueryStatsTable) }, null);
+        var unsizedLogger = new CapturingTestLogger();
+        var unsizedDrain = NewDrain(scratch.ConnectionString, Free(PlentyOfDisk), unsizedLogger, (_, _, _, _) => Task.FromResult(unsizedRead));
+        for (var pass = 0; pass < 2; pass++)
+        {
+            var unsizedRun = await unsizedDrain.RunQueryStatsDetailedAsync(ct);
+            Assert.Equal(0, unsizedRun.Done);
+            Assert.Equal(PerfmonRegroupRunEnd.AllSkipped, unsizedRun.End);
+            Assert.Single(unsizedLogger.Lines, line => line.StartsWith("Information:", StringComparison.Ordinal) && line.Contains(unsized, StringComparison.Ordinal));
+        }
+
+        var unsizedSummary = unsizedLogger.Lines.Last(line => line.StartsWith("Information:", StringComparison.Ordinal));
+        Assert.Equal(0, CountBefore(unsizedSummary, "skipped for too little free disk"));
+        Assert.Equal(1, CountBefore(unsizedSummary, "skipped for a busy lock or an error"));
     }
 
     /// <summary>
-    /// A store whose free space cannot be read (the delegate answers null, or there is none) has no query_stats chunk touched, with one Information
-    /// line saying why per drain instance: a second run on the same instance (the next hourly pass) logs it at Debug.
+    /// A store whose free space is not known yet (the service has not run its first fleet pass) has no query_stats chunk touched and nothing logged at
+    /// Information, so the once-per-process line stays for a store whose free space really cannot be read. That store (the delegate answers unreadable, or
+    /// there is none) has no chunk touched either, with one Information line saying why per drain instance: a second run on the same instance (the next
+    /// hourly pass) logs it at Debug.
     /// </summary>
     [Fact]
     public async Task AFreeFigureThatCannotBeRead_TouchesNoQueryStatsChunk()
@@ -252,14 +291,23 @@ CROSS JOIN generate_series(0, 59) AS h (q)", ct, ServerId, end);
         var before = await ChunksAsync(c, ct);
 
         var logger = new CapturingTestLogger();
-        var drain = NewDrain(scratch.ConnectionString, () => null, logger);
+        var reading = StoreFreeSpace.NotYetKnown;
+        var drain = NewDrain(scratch.ConnectionString, () => reading, logger);
+        var notYetKnown = await drain.RunQueryStatsDetailedAsync(ct);
+        Assert.Equal(0, notYetKnown.Done);
+        Assert.Equal(PerfmonRegroupRunEnd.Blocked, notYetKnown.End);
+        Assert.Equal(0, logger.CountAtLevel(Microsoft.Extensions.Logging.LogLevel.Information));
+        Assert.Equal(before, await ChunksAsync(c, ct));
+
+        /* The same instance, once the service knows the volume and cannot read it. */
+        reading = StoreFreeSpace.Unreadable;
         var unreadable = await drain.RunQueryStatsDetailedAsync(ct);
         Assert.Equal(0, unreadable.Done);
         Assert.Equal(PerfmonRegroupRunEnd.Blocked, unreadable.End);
         var again = await drain.RunQueryStatsDetailedAsync(ct);
         Assert.Equal(0, again.Done);
         Assert.Equal(PerfmonRegroupRunEnd.Blocked, again.End);
-        Assert.Single(logger.Lines, line => line.StartsWith("Information:", StringComparison.Ordinal) && line.Contains("free space cannot be read", StringComparison.Ordinal));
+        Assert.Equal(1, logger.CountAtLevel(Microsoft.Extensions.Logging.LogLevel.Information));
 
         var noDelegate = await NewDrain(scratch.ConnectionString, null).RunQueryStatsDetailedAsync(ct);
         Assert.Equal(0, noDelegate.Done);

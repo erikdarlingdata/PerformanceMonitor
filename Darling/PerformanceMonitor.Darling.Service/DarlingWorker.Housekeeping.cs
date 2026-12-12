@@ -1468,7 +1468,7 @@ AND   j.hypertable_name = '{relation}'", connection))
     }
 
     /// <summary>The config the last fleet pass ran with (#11404), which the re-group drain reads the store volume's free space through
-    /// (<see cref="TryReadStoreFreeBytes"/>). Null before the first pass, which reads as free space that cannot be read.</summary>
+    /// (<see cref="TryReadStoreFreeBytes"/>). Null before the first pass, which the drain reads as free space that is not known yet.</summary>
     private volatile DarlingConfig? _storeVolumeConfig;
 
     /// <summary>The perfmon_stats chunk re-group loop (#5574); null until the first hourly pass on a store with TimescaleDB.</summary>
@@ -1479,7 +1479,7 @@ AND   j.hypertable_name = '{relation}'", connection))
     {
         _perfmonRegroupDrain ??= new PerfmonRegroupDrain(
             token => _postgres!.OpenConnectionAsync(StoreSessionNames.PerfmonRegroup, token), _logger,
-            () => _storeVolumeConfig is { } config ? TryReadStoreFreeBytes(config) : null);
+            () => _storeVolumeConfig is { } config ? StoreFreeSpace.FromBytes(TryReadStoreFreeBytes(config)) : StoreFreeSpace.NotYetKnown);
         _perfmonRegroupDrain.StartIfIdle(stoppingToken);
     }
 
