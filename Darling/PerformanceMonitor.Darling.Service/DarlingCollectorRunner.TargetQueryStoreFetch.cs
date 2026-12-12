@@ -670,7 +670,8 @@ ORDER BY s.database_name, s.plan_id, s.start_time;";
     /// #11365: the seed itself, one server at a time across the runner (<see cref="_persistentSeedGate"/>), so a service start does not put every server's cold read on the store
     /// at once. It opens its own connection from the runner's data source, never the pass's borrowed one, and disposes it. It runs under <see cref="PersistentSeedDeadlineSeconds"/>
     /// from the moment it holds the gate, and under <see cref="StopToken"/>: a stop cancels a running or queued seed quietly. Only when the wide table covers the whole window
-    /// (the gate <see cref="ReadStoredHourRowsAsync"/> uses). On a timeout or any other error it logs one warning with the server id and the reason and leaves the trackers as they
+    /// (the gate <see cref="ReadStoredHourRowsAsync"/> uses). It logs one Information line per server per start: the plan count and elapsed milliseconds of a restore, or the
+    /// reason of a skip when the gate is false. On a timeout or any other error it logs one warning with the server id and the reason and leaves the trackers as they
     /// are: empty or as the passes built them. Returns true when it read and seeded.
     /// </summary>
     private async Task<bool> SeedPersistentPlansAsync(int serverId)
@@ -694,6 +695,7 @@ ORDER BY s.database_name, s.plan_id, s.start_time;";
             /* #11365: the window is anchored at the instant this read starts, not at the collection time of the pass that queued the seed. A seed queued behind other servers
                would otherwise read a window that ended when it was queued, and seed the trackers with a floor that is already old. */
             var readStart = PersistentSeedClockForTests();
+            var seedStartedAt = Stopwatch.GetTimestamp();
             await using var storeConnection = await _postgres.OpenConnectionAsync(StoreSessionNames.ForCollector(QueryStoreCollector.Instance.Name), deadline.Token);
 
             var windowStart = DateTime.SpecifyKind(readStart - QueryStoreFetchSelection.PersistentWindow, DateTimeKind.Unspecified);
@@ -708,6 +710,11 @@ ORDER BY s.database_name, s.plan_id, s.start_time;";
 
             if (!covered)
             {
+                /* #11403: a skip is one Information line, so the file log tells a skipped seed from one that never ran. The gate is false when the wide table was not filled from the
+                   window start or a failed batch is pending, and the line names both. */
+                _logger?.LogInformation(
+                    "query_store persistent-plan seed on server {ServerId} skipped: the store does not cover the {Hours} h window yet or holds a failed batch pending.",
+                    serverId, (int)QueryStoreFetchSelection.PersistentWindow.TotalHours);
                 return false;
             }
 
@@ -739,7 +746,10 @@ ORDER BY s.database_name, s.plan_id, s.start_time;";
                     readStart);
             }
 
-            _logger?.LogDebug("query_store persistent-plan seed on server {ServerId}: {Plans} plan(s) restored from the store.", serverId, byPlan.Count);
+            /* #11403: Information, once per server per start, so the file log (Information and up) shows the restore. The elapsed time runs from the moment the seed holds the gate. */
+            _logger?.LogInformation(
+                "query_store persistent-plan seed on server {ServerId}: {Plans} plan(s) restored from the store in {ElapsedMs} ms.",
+                serverId, byPlan.Count, (long)Stopwatch.GetElapsedTime(seedStartedAt).TotalMilliseconds);
             return true;
         }
         catch (Exception) when (stop.IsCancellationRequested)
