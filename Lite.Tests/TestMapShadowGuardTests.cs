@@ -28,8 +28,14 @@ namespace Lite.Tests;
 /// what the replay of the failure corpus asked for: a path written only in a comment, a class named by a sibling
 /// test file, a partial type declared in many files, a class that would otherwise be a hole, and a documentation
 /// file a test reads by name.</para>
+///
+/// <para><b>Runs when an input changes (#11437).</b> The class is not in the Guard stage. Every file it reads is a CI script, so a
+/// pull request runs it only when one of them changes, through the test map's text patterns (the paths named in this comment
+/// count, as the map's rules say): .github/scripts/test-map.py, .github/scripts/altcover-probe.py, .github/scripts/ci-select.py,
+/// .github/scripts/run-darling-pg-shard.ps1, .github/scripts/run-lite-shard.ps1, .github/scripts/quarantine-leg.ps1,
+/// .github/scripts/crash-dumps.ps1 and Lite.Tests/ParitySource.cs. A product file cannot change its result. The nightly run
+/// runs it whatever changed.</para>
 /// </summary>
-[Trait("Stage", "Guard")]
 public sealed class TestMapShadowGuardTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "testmap-shadow-" + Guid.NewGuid().ToString("N"));

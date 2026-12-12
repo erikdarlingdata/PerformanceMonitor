@@ -21,14 +21,19 @@ namespace Lite.Tests;
 /// changed files" are kept. .github/ci-history/failures.jsonl holds every run in a month that failed a real test,
 /// with its changed files and failing classes. A change to the rules is safe only while each of those failing
 /// classes would still have been selected for its run's changed files (a class that is gone from the tree is
-/// exempt); the script's <c>--replay</c> checks exactly that and exits non-zero on a miss. This class runs it on
-/// every pull request, in the Guard stage, so a cut that stops selecting a class that has failed before is red
-/// before the shards start.</para>
+/// exempt); the script's <c>--replay</c> checks exactly that and exits non-zero on a miss. A cut that stops selecting a class that has failed
+/// before is red before the shards start.</para>
 ///
 /// <para>The few rows the rules miss for a reason that is not a selection gap are listed with the reason in
 /// .github/ci-history/replay-accepted.txt; a miss that is not listed there fails this test.</para>
+///
+/// <para><b>Runs when an input changes (#11437).</b> The class is not in the Guard stage. Its inputs are the selection script and the
+/// files the script reads, so a pull request runs it only when one of them changes, through the test map's text patterns (the
+/// paths named in this comment count, as the map's rules say): .github/scripts/ci-select.py, .github/workflows/build.yml,
+/// .github/darling-paths-filter.yml, .github/lite-paths-filter.yml, .github/darling-tree-paths-filter.yml,
+/// .github/ci-history/failures.jsonl, .github/ci-history/replay-accepted.txt, Lite.Tests/Lite.Tests.csproj and
+/// Darling/Darling.Tests/Darling.Tests.csproj. A product file cannot change its result. The nightly run runs it whatever changed.</para>
 /// </summary>
-[Trait("Stage", "Guard")]
 public sealed class CiSelectReplayGuardTests
 {
     private static string Script() => Path.Combine(ParitySource.RepoRoot(), ".github", "scripts", "ci-select.py");

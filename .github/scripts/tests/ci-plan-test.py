@@ -1052,10 +1052,24 @@ r = quiet_run([SERVICE, Q], readers=broken)
 check("quiet: a failed scan is every area", (r["areas"], "scan for test classes that read" in r["why"]), ("all", True))
 # What keeps the whole suite.
 for label, f in (("the workflow's unknown/ path", "unknown/forced"), ("a restore input", "Directory.Packages.props"), ("a lock file", "other/packages.lock.json"),
-                 ("a project file outside tools/", "other/X.csproj"), ("a props file", "other/Y.props"), ("the compiler settings", ".editorconfig"),
+                 ("a project file outside tools/", "other/X.csproj"), ("a props file", "other/Y.props"),
                  ("the quarantine list", ".github/ci-quarantine.txt"), ("global.json beside nothing else", "global.json")):
     r = quiet_run([Q, f], readers=NO_READERS, selection=sel())
     check(f"keeps the whole suite: {label}", r["areas"], "all")
+# #11437: the compiler settings are read by the build alone: .editorconfig plans the build and the Guard classes, not every class.
+r = quiet_run([".editorconfig"], readers=NO_READERS, selection=sel())
+check("editorconfig alone: the build and the Guard classes, not every area",
+      (r["areas"], r["build"], r["darling_classes"], r["full_suite"], r["script_tests"]), ("classes", "true", "D1", "false", "false"))
+r = quiet_run([".editorconfig"], readers=NO_READERS)
+check("editorconfig alone, no map: still the Guard classes, not every area", (r["areas"], r["darling_classes"]), ("classes", "D1"))
+r = quiet_run([".editorconfig"], readers=lambda files: {"darling": ["D3"], "lite": []}, selection=sel())
+check("editorconfig alone: a class that reads it as text joins", r["darling_classes"], "D1,D3")
+r = quiet_run([".editorconfig", SERVICE], readers=NO_READERS, selection=sel())
+check("editorconfig beside a product file: the map's classes plus the Guard classes", (r["areas"], r["darling_classes"]), ("classes", "D1,D2"))
+r = quiet_run([".editorconfig", "Directory.Packages.props"], readers=NO_READERS, selection=sel())
+check("editorconfig beside Directory.Packages.props stays the whole suite", r["areas"], "all")
+r = quiet_run([".editorconfig"], readers=NO_READERS, selection=sel(), event="push")
+check("editorconfig on a dev push plans every area as before", r["areas"], "all")
 # A composite action every job runs before its build (#10384): a change of only the action file plans the full suite, draft or ready,
 # else a later PR that edits it plans docs-only, builds nothing and breaks every build on dev.
 ACTION = ".github/actions/setup-pinned-dotnet/action.yml"
