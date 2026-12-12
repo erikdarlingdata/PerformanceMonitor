@@ -141,7 +141,7 @@ public sealed class DrillDownPlanReadStartsFirstTests : IDisposable
         await SeedAsync("0xA", "0xB");
 
         var fetcher = new RecordingFetcher();
-        var findings = new[] { BadActor("0xA", severity: 0.3), BadActor("0xB") };
+        var findings = new List<AnalysisFinding> { BadActor("0xA", severity: 0.3), BadActor("0xB") };
 
         await new DrillDownCollector(_duckDb, fetcher).EnrichFindingsAsync(findings, Context(DuckDbFactCollector.MaxFamilyParallelism));
 
