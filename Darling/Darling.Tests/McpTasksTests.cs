@@ -193,6 +193,7 @@ public sealed class McpTasksTests
         Assert.True(answer.IsTask, "a client that sent the Tasks extension gets a task handle");
         Assert.Equal(McpTaskStatus.Working, answer.TaskCreated!.Status);
         Assert.Equal((TimeSpan?)McpTasks.FinishedResultLifetime, answer.TaskCreated.TimeToLive);
+        Assert.Equal((int)McpTasks.PollInterval.TotalMilliseconds, answer.TaskCreated.PollIntervalMs);
 
         var finished = await UntilFinishedAsync(tasks, answer.TaskCreated.TaskId);
         Assert.Equal(synchronous, TextOf(Assert.IsType<CompletedTaskResult>(finished)));
