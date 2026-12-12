@@ -141,15 +141,14 @@ public partial class DuckDbFactCollector
     /// <summary>Called with the rows a capped count read and the cap it stopped at (one more than the rows the count may pass).</summary>
     internal Action<long, long>? BucketCappedCountForTests { get; set; }
 
-    /// <summary>
-    /// The build hold budgets a split day's grouped hour count may read before it is not used (#11429). A split day holds more than one
-    /// budget by definition, so the day count's own bound (one budget) cannot bound the grouped count. Two budgets keep the grouped
-    /// count's hold at about twice the rows of the count it replaces, and a day past them is counted hour by hour, each hour capped at one budget.
-    /// </summary>
-    internal const int BucketGroupedHourCountBudgets = 2;
+    /// <summary>The raw rows a hold reads (a build's, a split day's grouped hour count) before the holds of the read have measured the time per row (#11429).</summary>
+    internal const long BucketPreFitHoldBudgetRows = 600_000;
 
-    /// <summary>A test's value for <see cref="BucketGroupedHourCountBudgets"/>: 0 counts every split day hour by hour, 1 makes the grouped count stop at the first budget, so it trips for every split day.</summary>
-    internal int? BucketGroupedHourCountBudgetsForTests { get; set; }
+    /// <summary>A test's switch: true counts every split day hour by hour, with no grouped hour count.</summary>
+    internal bool BucketGroupedHourCountOffForTests { get; set; }
+
+    /// <summary>A test's limit of a split day's grouped hour count in raw rows, in place of the limit the count holds' fit gives: a small value makes the grouped count stop for every split day.</summary>
+    internal long? BucketGroupedHourCountLimitRowsForTests { get; set; }
 
     /// <summary>Called with the log line a split day's grouped hour count writes when it stops at its limit and the day's hours are counted one at a time.</summary>
     internal Action<string>? BucketGroupedCountFellBackForTests { get; set; }
@@ -1192,7 +1191,23 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
                 if (server.BuildMicrosPerRow > 0) return RowsOf(new PlanRegressionHoldFit(server.BuildFixedMicros, server.BuildMicrosPerRow));
             }
 
-            return 600_000;
+            return BucketPreFitHoldBudgetRows;
+        }
+
+        /* The raw rows each count hold of this read has read and the time it held (the per-bucket counts and the grouped counts): the fit
+           of a count's own time per row, which is not a build's. */
+        var countHolds = new List<(long Rows, TimeSpan Held)>();
+
+        /* The raw rows a split day's grouped hour count reads before it stops (#11429): what the one-sample ceiling, the limit the edge
+           count sizes to, allows at the time per row the count holds of this read have measured. A day's hours hold more than one build
+           hold budget by definition, and a count's rows cost less than a build's, so the build's budget does not price the count. Before
+           two count holds that read different row counts are known, the pre-fit budget. */
+        long GroupedCountLimitRows()
+        {
+            if (BucketGroupedHourCountLimitRowsForTests is { } injected) return injected;
+            if (PlanRegressionHoldFit.From(countHolds.Where(h => h.Rows > 0).ToList()) is { } fit && fit.MicrosPerRow > 0)
+                return Math.Max(1, (long)Math.Min(int.MaxValue, (LimitMicros() - fit.FixedMicros) / fit.MicrosPerRow));
+            return BucketPreFitHoldBudgetRows;
         }
 
         /* In the hold that holds the kept buckets: the closed pieces are taken, the edge is counted exactly, and the final read is priced
@@ -1516,16 +1531,19 @@ GROUP BY b", countValues);
         var groupedDays = new HashSet<long>();
         var groupedTried = new HashSet<long>();
 
+        /* The most raw rows a grouped hour count of this read read before it stopped at its limit. When counts are dear the count holds'
+           fit sizes the limit under the rows of a split day, and a limit at or under a read that already stopped would stop again, so
+           without this every split day spends one hold on a count it cannot use (#11429): such a day is counted hour by hour. */
+        long groupedStoppedRead = 0;
+
         /* The hour counts of a split day in one hold: one statement over the day's range, grouped by hour, stopping once it has read
-           more than BucketGroupedHourCountBudgets build hold budgets of raw rows, so no count reads without a limit. An hour with no row
-           counts 0. A count that stops at its limit is not used: it returns false and the day's hours are counted one at a time. */
+           more than GroupedCountLimitRows() raw rows, so no count reads without a limit. An hour with no row counts 0. A count that stops
+           at its limit is not used: it returns false and the day's hours are counted one at a time. */
         async Task<bool> CountSplitDayHoursAsync(long day)
         {
-            var budgets = BucketGroupedHourCountBudgetsForTests ?? BucketGroupedHourCountBudgets;
-            var budget = BuildHoldBudgetRows();
-            var limit = budget * budgets + 1;
+            var limit = GroupedCountLimitRows() + 1;
             var perHour = new Dictionary<long, long>();
-            await HoldAsync(async connection =>
+            var held = await HoldAsync(async connection =>
             {
                 var values = new SqlParams();
                 var (cmd, sql) = Prepare(connection, $@"SELECT b, count(*)::BIGINT FROM (
@@ -1547,11 +1565,13 @@ GROUP BY b", values);
             });
             if (abandoned) return false;
             var read = perHour.Values.Sum();
+            countHolds.Add((read, held));
             BucketCappedCountForTests?.Invoke(read, limit);
             if (read >= limit)
             {
+                groupedStoppedRead = Math.Max(groupedStoppedRead, read);
                 var message = string.Create(CultureInfo.InvariantCulture,
-                    $"Plan regression bucket {(buildOnly ? "build" : "read")} for server {context.ServerId}: the grouped hour count of day {day} stopped after {read} raw rows, its limit of {limit} ({budgets} build hold budgets of {budget}), so the day's hours are counted one at a time");
+                    $"Plan regression bucket {(buildOnly ? "build" : "read")} for server {context.ServerId}: the grouped hour count of day {day} stopped after {read} raw rows, its limit of {limit} (what the one-sample ceiling allows at the count holds' measured time per row), so the day's hours are counted one at a time");
                 AppLogger.Info("DuckDbFactCollector", message);
                 BucketGroupedCountFellBackForTests?.Invoke(message);
                 return false;
@@ -1575,8 +1595,8 @@ GROUP BY b", values);
                 return sum;
             }
 
-            if (width == 1 && (BucketGroupedHourCountBudgetsForTests ?? BucketGroupedHourCountBudgets) > 0 && splitDays.Contains(BucketServer.DayOfHour(index))
-                && !lazyCounts.ContainsKey((1, index)) && groupedTried.Add(BucketServer.DayOfHour(index)))
+            if (width == 1 && !BucketGroupedHourCountOffForTests && splitDays.Contains(BucketServer.DayOfHour(index))
+                && !lazyCounts.ContainsKey((1, index)) && groupedTried.Add(BucketServer.DayOfHour(index)) && GroupedCountLimitRows() > groupedStoppedRead)
             {
                 await CountSplitDayHoursAsync(BucketServer.DayOfHour(index));
                 if (abandoned) return 0;
@@ -1586,7 +1606,7 @@ GROUP BY b", values);
                 return width == 1 && groupedDays.Contains(BucketServer.DayOfHour(index)) ? Math.Min(known, BuildHoldBudgetRows() + 1) : known;
             var budget = BuildHoldBudgetRows();
             long read = 0;
-            await HoldAsync(async connection =>
+            var held = await HoldAsync(async connection =>
             {
                 var values = new SqlParams();
                 var (cmd, sql) = Prepare(connection, $@"SELECT count(*)::BIGINT FROM (
@@ -1603,6 +1623,7 @@ LIMIT {budget + 1})", values);
                 /* A count's rows are no build's rows: none goes into the fit of the build's time per row. */
                 return 0L;
             });
+            if (!abandoned) countHolds.Add((read, held));
             BucketCappedCountForTests?.Invoke(read, budget + 1);
             lazyCounts[(width, index)] = read;
             return read;
