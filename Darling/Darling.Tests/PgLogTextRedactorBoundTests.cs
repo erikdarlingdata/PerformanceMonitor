@@ -204,21 +204,23 @@ public sealed class PgLogTextRedactorBoundTests
     [Fact]
     public void EveryPatternInTheRedactorsAndThePlanParser_RunsUnderAMatchTimeout()
     {
-        var regexes = new List<Regex>();
+        // The test host states a longer bound for the log redactor than the shipped one (#11458), so its patterns
+        // are held to that bound when it is the larger. The other two types keep the five second ceiling.
+        var fiveSeconds = TimeSpan.FromSeconds(5);
+        var logCeiling = PgLogTextRedactor.MatchTimeout > fiveSeconds ? PgLogTextRedactor.MatchTimeout : fiveSeconds;
+        var regexes = new List<(Regex Regex, TimeSpan Ceiling)>();
         foreach (var type in new[] { typeof(PgLogTextRedactor), typeof(PgSettingRedactor), typeof(PgPlanLogParser) })
         {
+            var ceiling = type == typeof(PgLogTextRedactor) ? logCeiling : fiveSeconds;
             foreach (var field in type.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
             {
-                regexes.AddRange(RegexesIn(field.GetValue(null)));
+                regexes.AddRange(RegexesIn(field.GetValue(null)).Select(regex => (regex, ceiling)));
             }
         }
 
         // The eleven frame and head patterns, the nineteen of the setting rules, and every compiled form.
         Assert.True(regexes.Count > 60, $"found {regexes.Count} patterns");
-        // The test host states a longer bound for the log redactor than the shipped one (#11458), so the ceiling
-        // is that bound when it is the larger.
-        var ceiling = PgLogTextRedactor.MatchTimeout > TimeSpan.FromSeconds(5) ? PgLogTextRedactor.MatchTimeout : TimeSpan.FromSeconds(5);
-        foreach (var regex in regexes)
+        foreach (var (regex, ceiling) in regexes)
         {
             Assert.NotEqual(Regex.InfiniteMatchTimeout, regex.MatchTimeout);
             Assert.True(regex.MatchTimeout <= ceiling, $"{regex.MatchTimeout}: {regex}");
