@@ -469,7 +469,7 @@ public sealed class McpHealthParserTools
             var validation = McpHelpers.ValidateWindow(hours_back, as_of, out var windowEnd) ?? McpHelpers.ValidateTop(limit);
             if (validation != null) return validation;
 
-            var (rows, notificationCounts, rawEventCount) = await dataService.GetMemoryBrokerWithCountsAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd, phases: phases);
+            var (rows, significantCount, notificationCounts, rawEventCount) = await dataService.GetMemoryBrokerWithCountsAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd, phases: phases, limit: limit);
             var lastCapturedAt = await phases.TimeAsync("last capture", () => dataService.GetLastSystemHealthCaptureAsync(resolved.ServerId));
             if (rows.Count == 0)
                 return await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, await EmptyAsync(dataService, resolved.ServerId, resolved.DisplayName, hours_back, windowEnd, SystemHealthParser.MemoryBrokerEvent,
@@ -488,7 +488,7 @@ public sealed class McpHealthParserTools
                 truncation_note = notice.TruncationNote,
                 source_observed = true,
                 last_captured_at = Stamp(lastCapturedAt),
-                event_count = rows.Count,
+                event_count = significantCount,
                 /* #7466: every broker event the window held (the same raw count the empty reply gives) and its split by notification value, so a reader sees what the SHRINK gate filtered out. */
                 events_in_window = rawEventCount,
                 notification_counts = notificationCounts,

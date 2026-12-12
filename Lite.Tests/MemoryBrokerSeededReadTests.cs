@@ -118,7 +118,7 @@ FROM range(1, $4 + 1) AS t(i)",
 
         var service = new LocalDataService(_duckDb);
         var shredded = 0;
-        var (rows, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 168, shred: xml =>
+        var (rows, _, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 168, shred: xml =>
         {
             shredded++;
             return SystemHealthParser.ParseMemoryBroker(xml);
@@ -194,11 +194,20 @@ VALUES ($1, now()::TIMESTAMP, $2, 'TestSrv', $6::TIMESTAMP - to_minutes($3), $4,
 
         var reference = await ShredEveryEventAsync();
         var service = new LocalDataService(_duckDb);
-        var (rows, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 24);
+        var (rows, significant, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 24);
 
         Assert.Equal(reference.Raw, raw);
         Assert.Equal(reference.Counts.ToDictionary(kv => kv.Key, kv => kv.Value), counts.ToDictionary(kv => kv.Key, kv => kv.Value));
         Assert.Equal(reference.Significant.Select(r => (r.EventTime, r.Notification)), rows.Select(r => (r.EventTime, r.Notification)));
+        Assert.Equal(reference.Significant.Count, significant);
+
+        /* #11244: with a cap the newest rows are the ones shown, from the events the store counts and the ones only a shred can read, and the
+           whole window's SHRINK count is still reported. */
+        var (capped, cappedSignificant, cappedCounts, cappedRaw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 24, limit: 3);
+        Assert.Equal(reference.Raw, cappedRaw);
+        Assert.Equal(reference.Counts.ToDictionary(kv => kv.Key, kv => kv.Value), cappedCounts.ToDictionary(kv => kv.Key, kv => kv.Value));
+        Assert.Equal(reference.Significant.Take(3).Select(r => (r.EventTime, r.Notification)), capped.Select(r => (r.EventTime, r.Notification)));
+        Assert.Equal(reference.Significant.Count, cappedSignificant);
     }
 
     /// <summary>
@@ -246,7 +255,7 @@ VALUES ($1, $6::TIMESTAMP + to_minutes($3), $2, 'TestSrv', $6::TIMESTAMP - to_ho
 
         /* Three stored rows for the first event and two each for the others, one event apiece. */
         var service = new LocalDataService(_duckDb);
-        var (rows, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 24);
+        var (rows, _, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 24);
 
         Assert.Equal(3, raw);
         Assert.Equal(new Dictionary<string, int> { ["GROW"] = 1, ["SHRINK"] = 1, ["STABLE"] = 1 }, counts.ToDictionary(kv => kv.Key, kv => kv.Value));
@@ -295,8 +304,42 @@ VALUES ($1, now()::TIMESTAMP, $2, 'TestSrv', $3::TIMESTAMP - to_minutes($1), $4,
         var now = DateTime.UtcNow;
         var (counted, xmls) = await service.ReadBrokerEventsForCountingAsync(ServerId, now.AddHours(-24), now);
 
-        Assert.Equal(new Dictionary<string, int> { ["GROW"] = 3, ["STABLE"] = 2 }, counted.ToDictionary(c => c.Notification, c => c.Events));
-        var xml = Assert.Single(xmls);
+        Assert.Equal(new Dictionary<string, int> { ["GROW"] = 3, ["SHRINK"] = 1, ["STABLE"] = 2 }, counted.ToDictionary(c => c.Notification, c => c.Events));
+        var (xml, isPlainShrink) = Assert.Single(xmls);
+        Assert.True(isPlainShrink);
         Assert.Contains(">SHRINK<", xml, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #11244: at the SHRINK share a busy server showed (about one broker event in five), the store counts the plain SHRINK events and only the
+    /// newest rows the caller shows leave it as XML. The read returns and parses the XML of the shown events, not of every SHRINK in the window,
+    /// and the counts and the rows are those of shredding every event. Counted through the store read and the shred, not by a timing.
+    /// </summary>
+    [Fact]
+    public async Task ShrinkHeavyWeek_ReturnsAndShredsOnlyTheShownEvents_AnswersWhatShreddingEveryEventAnswers_11244()
+    {
+        await SeedWeekAsync(brokerEvents: 4000, shrinkEvery: 5, otherEvents: 1000, brokerXml: OneLine(LoadFixture("memory_broker.xml")));
+        var reference = await ShredEveryEventAsync();
+        Assert.Equal(800, reference.Significant.Count);
+
+        var service = new LocalDataService(_duckDb);
+        var now = DateTime.UtcNow;
+        var (counted, xmls) = await service.ReadBrokerEventsForCountingAsync(ServerId, now.AddHours(-168), now, limit: 50);
+        Assert.Equal(50, xmls.Count);
+        Assert.All(xmls, x => Assert.True(x.IsPlainShrink));
+        Assert.Equal(800, counted.Single(c => c.Notification == "SHRINK").Events);
+
+        var shredded = 0;
+        var (rows, significant, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 168, limit: 50, shred: xml =>
+        {
+            shredded++;
+            return SystemHealthParser.ParseMemoryBroker(xml);
+        });
+
+        Assert.Equal(50, shredded);
+        Assert.Equal(reference.Raw, raw);
+        Assert.Equal(reference.Counts.ToDictionary(kv => kv.Key, kv => kv.Value), counts.ToDictionary(kv => kv.Key, kv => kv.Value));
+        Assert.Equal(reference.Significant.Count, significant);
+        Assert.Equal(reference.Significant.Take(50).Select(r => (r.EventTime, r.BrokerId, r.Notification)), rows.Select(r => (r.EventTime, r.BrokerId, r.Notification)));
     }
 }

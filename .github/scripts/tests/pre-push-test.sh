@@ -182,6 +182,36 @@ FAKE_CLASS_TOTAL=3 PRE_PUSH_SHOW_CLASSES= run_gate showempty "$sel_small" "$list
 check showunset "unset: no class-counts line and no not-selected line" $(! printf '%s\n' "$unset_green" | grep -q 'class-counts\]'; echo $?)
 check showunset "set but empty: the output equals the unset output" $([ "$(norm "$out")" = "$(norm "$unset_green")" ]; echo $?)
 
+# 2h. #11409: PRE_PUSH_SKIP_CLASSES names simple class names (comments, blank lines and a CRLF line ending allowed) the machine cannot
+# pass. A selected one is dropped before batching (the dry run's batch holds one class, not two) and the gate prints its full name and a
+# count; a listed class that was not selected (UnselectedTests) prints nothing; with the variable unset the batch holds both classes.
+printf '# WPF layout classes, no desktop here\r\n\r\nNestedTests\r\n  UnselectedTests  \r\n' > "$work/skip-classes.txt"
+PRE_PUSH_SKIP_CLASSES="$work/skip-classes.txt" run_gate skipdry "$sel_small" "$list_d" "$list_l" --skip-build --dry-run
+check skipdry "the darling batch holds the one class left" $(printf '%s\n' "$out" | grep -qF '[classes-darling] batch 1 of 1: 1 classes'; echo $?)
+check skipdry "a line names the removed class by its full name" $(printf '%s\n' "$out" | grep -qxF 'not run here (PRE_PUSH_SKIP_CLASSES): Darling.Tests.Outer+NestedTests'; echo $?)
+check skipdry "the unselected listed class prints nothing" $(! printf '%s\n' "$out" | grep -q 'UnselectedTests'; echo $?)
+check skipdry "the count line says 1" $(printf '%s\n' "$out" | grep -qxF 'PRE_PUSH_SKIP_CLASSES: 1 listed class(es) not run here (run them on a desktop or in CI)'; echo $?)
+run_gate skipunset "$sel_small" "$list_d" "$list_l" --skip-build --dry-run
+check skipunset "the variable unset: both classes batch and no line is printed" $(printf '%s\n' "$out" | grep -qF '[classes-darling] batch 1 of 1: 2 classes' && ! printf '%s\n' "$out" | grep -q 'PRE_PUSH_SKIP_CLASSES'; echo $?)
+PRE_PUSH_SKIP_CLASSES="$work/no-such-file.txt" run_gate skipbad "$sel_small" "$list_d" "$list_l" --skip-build --dry-run
+check skipbad "a path that is no file is GATE RED" $([ $rc -eq 1 ] && last | grep -q '^GATE RED: PRE_PUSH_SKIP_CLASSES is not a file'; echo $?)
+# a listed class of the Guard trait is left out of the Guard run with the runner's -class- and named; the real run drops the batch class too
+printf '%s\n' '["Darling.Tests.Wpf.ViewerWpfTests", "Darling.Tests.OtherGuardTests"]' > "$work/skip-guard-list.json"
+printf 'ViewerWpfTests\nNestedTests\n' > "$work/skip-classes2.txt"
+PRE_PUSH_SKIP_CLASSES="$work/skip-classes2.txt" FAKE_GUARD_LIST_DARLING="$work/skip-guard-list.json" FAKE_CLASS_TOTAL=3 run_gate skipguard "$sel_small" "$list_d" "$list_l" --skip-build
+check skipguard "GATE GREEN" $([ $rc -eq 0 ] && last | grep -q '^GATE GREEN: '; echo $?)
+check skipguard "the Guard run excludes the listed Guard class by full name" $(grep -qxF 'darling -trait Stage=Guard -failSkips -class- Darling.Tests.Wpf.ViewerWpfTests' "$calls"; echo $?)
+check skipguard "the Guard run of the suite with none listed is unchanged" $(grep -qxF 'lite -trait Stage=Guard -failSkips' "$calls"; echo $?)
+check skipguard "the batch class runs, the listed one does not" $(grep -qxF 'darling -class Darling.Tests.AlphaTests' "$calls" && ! grep -qF 'NestedTests' "$calls"; echo $?)
+check skipguard "both removed classes are named and counted" $(printf '%s\n' "$out" | grep -qxF 'not run here (PRE_PUSH_SKIP_CLASSES): Darling.Tests.Wpf.ViewerWpfTests' && printf '%s\n' "$out" | grep -qxF 'not run here (PRE_PUSH_SKIP_CLASSES): Darling.Tests.Outer+NestedTests' && printf '%s\n' "$out" | grep -qxF 'PRE_PUSH_SKIP_CLASSES: 2 listed class(es) not run here (run them on a desktop or in CI)'; echo $?)
+# every count the gate prints is the classes that ran: the selection was AlphaTests and NestedTests (darling) plus BetaTests (lite), and
+# NestedTests was removed, so the GREEN line counts 1+1, not 2+1
+check skipguard "the GATE GREEN line counts only the classes that ran" $(last | grep -qF ' and 1+1 selected classes in '; echo $?)
+# a Guard listing that fails (the fake lists no Guard class by default) keeps the stage failing open and says so, naming the suite
+PRE_PUSH_SKIP_CLASSES="$work/skip-classes2.txt" FAKE_CLASS_TOTAL=3 run_gate skipnolist "$sel_small" "$list_d" "$list_l" --skip-build
+check skipnolist "a failed Guard listing prints one line naming the suite" $([ "$(printf '%s\n' "$out" | grep -cF 'PRE_PUSH_SKIP_CLASSES: the Guard listing of darling failed, so listed Guard classes run in this stage')" -eq 1 ]; echo $?)
+check skipnolist "the stage still runs, with no class left out" $(grep -qxF 'darling -trait Stage=Guard -failSkips' "$calls" && ! grep -qF -- '-class- ' "$calls"; echo $?)
+
 # 3. a Guard stage that matches nothing is RED too
 FAKE_GUARD_TOTAL=0 run_gate guard0 "$sel_small" "$list_d" "$list_l" --skip-build
 check guard0 "exit 1 and GATE RED naming Stage=Guard" $([ $rc -eq 1 ] && last | grep -q '^GATE RED: guard-darling Stage=Guard ran 0 tests'; echo $?)
@@ -300,6 +330,11 @@ run_gate substop "$sel_big" "$list_sub" "$list_l" --skip-build
 check substop "exit 3: a green subset still ends in GATE STOP" $([ $rc -eq 3 ] && last | grep -qF "GATE STOP: selection is the whole suite (darling 402, lite 1)"; echo $?)
 check substop "only the subset's class ran, not the 401" $([ "$(grep -c '^darling -class ' "$calls")" -eq 1 ] && grep -qxF 'darling -class Darling.Tests.SubsetTests' "$calls"; echo $?)
 check substop "the line before the stop names the subset size per suite and the cap" $(printf '%s\n' "$out" | grep -qxF 'stop subset: darling 1, lite 0 classes passed (cap 25 per suite, PRE_PUSH_STOP_SUBSET_CAP)'; echo $?)
+# #11409: a listed class in the stop subset is removed, and the subset line counts the classes that ran (0, not 1)
+printf 'SubsetTests\n' > "$work/skip-subset.txt"
+PRE_PUSH_SKIP_CLASSES="$work/skip-subset.txt" run_gate subskip "$sel_big" "$list_sub" "$list_l" --skip-build
+check subskip "the listed subset class does not run" $(! grep -q 'SubsetTests' "$calls"; echo $?)
+check subskip "the subset line counts the classes that ran" $(printf '%s\n' "$out" | grep -qxF 'stop subset: darling 0, lite 0 classes passed (cap 25 per suite, PRE_PUSH_STOP_SUBSET_CAP)'; echo $?)
 FAKE_CLASS_RC=1 run_gate subred "$sel_big" "$list_sub" "$list_l" --skip-build
 check subred "a failed subset class is GATE RED" $([ $rc -eq 1 ] && last | grep -q '^GATE RED: '; echo $?)
 PRE_PUSH_STOP_SUBSET_CAP=0 run_gate suboff "$sel_big" "$list_sub" "$list_l" --skip-build
