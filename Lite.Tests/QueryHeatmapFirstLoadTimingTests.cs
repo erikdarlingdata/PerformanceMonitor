@@ -140,13 +140,20 @@ CROSS JOIN generate_series(0, $5::BIGINT - 1) AS h(k)";
     /// reports its last one, so the columns-start probe and the aggregate each print on their own connection.
     /// </summary>
     [Theory]
-    [InlineData(250)]
-    [InlineData(1000)]
-    public async Task TabRead_AtTwoSizes_PrintsItsOperatorTimes(int hashesPerStep)
+    [InlineData(250, 0)]
+    [InlineData(250, 6)]
+    [InlineData(1000, 0)]
+    public async Task TabRead_AtTwoSizes_PrintsItsOperatorTimes(int hashesPerStep, int olderDays)
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness for #11264: set PM_TIMING_HARNESS=1 to run it.");
         var from = End.AddHours(-24);
         await SeedAsync(from, End, hashesPerStep);
+        if (olderDays > 0)
+        {
+            /* The same 24-hour window, with older days beside it that the read must not scan. */
+            await SeedAsync(from.AddDays(-olderDays), from, hashesPerStep);
+        }
+
         _seed.Flush();
         var service = new LocalDataService(_duckDb);
         await service.GetQueryHeatmapAsync(ServerId, HeatmapMetric.Duration, 24, from, End, null);
@@ -169,7 +176,7 @@ CROSS JOIN generate_series(0, $5::BIGINT - 1) AS h(k)";
             service.ConnectionOpened = null;
         }
 
-        _output.WriteLine($"hashes per 5-minute step: {hashesPerStep}");
+        _output.WriteLine($"hashes per 5-minute step: {hashesPerStep}, older days stored beside the window: {olderDays}");
         foreach (var file in Directory.GetFiles(profileDir, "p*.json").OrderBy(f => f))
         {
             using var profile = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken));
