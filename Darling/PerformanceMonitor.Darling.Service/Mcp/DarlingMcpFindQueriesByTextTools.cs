@@ -1679,14 +1679,20 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
     /// Any other stop of a long pattern only says the search reached its time budget, and names the opt-in index when it is off or where its
     /// state is when it is on, as <see cref="QueryStoreStoppedAdvice"/> does for the Query Store text. A short pattern keeps the advice to
     /// lengthen it. <paramref name="matchedMoreThan"/> is the digest cap when a match read found more texts than it (#11371): the stop then says
-    /// the pattern matches more than that many texts and asks for a more specific one, whatever its length. Pure.</summary>
+    /// the pattern matches more than that many texts and asks for a more specific one, whatever its length. For a long pattern with a database named,
+    /// a stop with the match read still running says the text index reads every text that holds any of the pattern's common pieces even when the whole
+    /// phrase matches nothing (#11371): a rare phrase whose pieces are common still reads their posting lists, so the shared
+    /// <c>StoppedAdvice</c> wording (everyday words match most texts) read as wrong to a user whose phrase is rare. Pure.</summary>
     internal static string PlanCacheStoppedAdvice(
         string? database, string pattern, QueryTextTrigramIndexTracker.Snapshot snapshot, bool matchReadStillRunning, int? matchedMoreThan = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         if (matchReadStillRunning)
         {
-            return StoppedAdvice(database, pattern);
+            return database is not null && pattern.Length >= LongPatternLength
+                ? "The database named is large, and the pattern is already long, so the stop came from its common pieces: the text index reads every text that holds any of its keywords or everyday words, even when the whole phrase matches nothing. "
+                  + "Put a rare name, such as a table, column or procedure name, in the pattern in place of the common words."
+                : StoppedAdvice(database, pattern);
         }
 
         if (matchedMoreThan is { } cap)
