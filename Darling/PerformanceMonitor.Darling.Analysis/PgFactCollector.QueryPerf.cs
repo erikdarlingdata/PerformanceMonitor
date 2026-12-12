@@ -1074,14 +1074,26 @@ WITH statement_split AS
     /// threw away every row of it but the few that cross midnight (no index finds those), which is most of what a read anchored a few
     /// hours back read. The server's interval length is looked up only when the unbuilt day sets the floor: a partial built day's
     /// watermark that is already lower sets it exactly, and a server whose length cannot be trusted keeps the whole day.
+    ///
+    /// <para>#11408: the walk over the built days starts at the later of the window floor's day and the day of the server's oldest
+    /// row in the latest table. The latest table keeps 15 days, so on a long window the window floor is older than every row it holds,
+    /// the days from there to the oldest row are unbuilt and empty, and a walk that started at the window floor would stop on the first of
+    /// them and bind a floor below every row of every latest partition. A row's first execution is at or after its server's oldest first
+    /// execution, so no row sits below the day the walk starts at. The bound floor is at or below the first execution of every latest row whose
+    /// last-execution day is not a built day, which is what keeps the read's rows the same. With no row for the server the walk starts at the
+    /// window floor.</para>
     /// </summary>
     internal static async Task<DateTime> ResolvePlanRegressionLiveFloorAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime windowFloor,
         IReadOnlyCollection<PlanRegressionDaily.BuiltDay> builtDays, DateTime end, DateTime utcNow, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        var wholeDay = PlanRegressionLiveFloorWithWatermarks(windowFloor, builtDays);
+        var oldestRow = await ReadOldestLatestRowTimeAsync(connection, transaction, serverId, commandTimeoutSeconds, cancellationToken);
+        var walkStart = oldestRow is { } oldest && oldest.Date > windowFloor.Date
+            ? DateTime.SpecifyKind(oldest.Date, DateTimeKind.Unspecified)
+            : windowFloor;
+        var wholeDay = PlanRegressionLiveFloorWithWatermarks(walkStart, builtDays);
         var days = builtDays.Select(b => b.Day).ToHashSet();
-        var cursor = DateOnly.FromDateTime(windowFloor);
+        var cursor = DateOnly.FromDateTime(walkStart);
         while (days.Contains(cursor))
         {
             cursor = cursor.AddDays(1);
@@ -1103,7 +1115,21 @@ WITH statement_split AS
 
         var reach = await QueryStoreIntervalWide.ResolveLongestIntervalSpanAsync(
             connection, transaction, serverId, firstUnbuilt, end, commandTimeoutSeconds, cancellationToken);
-        return PlanRegressionLiveFloorWithWatermarks(windowFloor, builtDays, reach);
+        return PlanRegressionLiveFloorWithWatermarks(walkStart, builtDays, reach);
+    }
+
+    /// <summary>#11408: the oldest <c>first_execution_time</c> the server holds in the latest interval table, or null when it holds no row.
+    /// One ordered probe of the <c>(server_id, first_execution_time)</c> index: a limit over the partitions' index scans, not a scan of the table.</summary>
+    internal const string OldestLatestRowSql =
+        "SELECT first_execution_time FROM collect.query_store_interval_latest WHERE server_id = $1 ORDER BY first_execution_time LIMIT 1";
+
+    private static async Task<DateTime?> ReadOldestLatestRowTimeAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(OldestLatestRowSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, Value = serverId });
+        var value = await command.ExecuteScalarAsync(cancellationToken);
+        return value is DateTime time ? time : null;
     }
 
     /// <summary>Test seam (#5448): runs between the PLAN_REGRESSION built-days read and the daily read, so a test can change the
