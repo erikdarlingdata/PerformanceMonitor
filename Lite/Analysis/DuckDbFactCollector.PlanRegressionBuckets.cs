@@ -727,13 +727,20 @@ GROUP BY b";
     /// </summary>
     private static List<BucketPartial> MergePartials(List<BucketPartial> rows)
     {
+        var map = new Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>(Math.Max(16, rows.Count / 8));
+        MergeInto(map, rows);
+        return map.Values.ToList();
+    }
+
+    /// <summary>Folds partial rows into <paramref name="map"/> by the plan_agg key; the aggregates are associative, so any grouping of the rows folds to the same row.</summary>
+    private static void MergeInto(Dictionary<(string, long, string?, long?, string?, string?), BucketPartial> map, List<BucketPartial> rows)
+    {
         static long? SumL(long? a, long? b) => a is null ? b : b is null ? a : a + b;
         static double? SumD(double? a, double? b) => a is null ? b : b is null ? a : a + b;
         static long? MaxL(long? a, long? b) => a is null ? b : b is null ? a : Math.Max(a.Value, b.Value);
         static DateTime? MaxT(DateTime? a, DateTime? b) => a is null ? b : b is null ? a : (a.Value >= b.Value ? a : b);
         static bool? Or(bool? a, bool? b) => a is null ? b : b is null ? a : (a.Value || b.Value);
 
-        var map = new Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>(Math.Max(16, rows.Count / 8));
         foreach (var p in rows)
         {
             var key = (p.Db, p.QueryId, p.QueryHash, p.PlanId, p.Role, p.PlanHash);
@@ -748,8 +755,34 @@ GROUP BY b";
                 SumL(a.Execs, p.Execs), SumD(a.CpuNum, p.CpuNum), SumD(a.DurNum, p.DurNum), MaxT(a.LastExec, p.LastExec), Or(a.Forced, p.Forced),
                 MaxL(a.Fail, p.Fail), MaxL(a.TextId, p.TextId), a.RcCount + p.RcCount, a.N + p.N, SumD(a.RcNum, p.RcNum));
         }
+    }
 
-        return map.Values.ToList();
+    /// <summary>
+    /// The hours of a day that the hold budget split, folded into one partial row per key as each hold lands, so only the day's own keys
+    /// are held until its 24th hour is in and the day is kept as one day bucket (#9994).
+    /// </summary>
+    private sealed class PendingDay
+    {
+        internal readonly Dictionary<(string, long, string?, long?, string?, string?), BucketPartial> Rows = new();
+        internal readonly HashSet<long> Hours = [];
+        internal long Intervals;
+        internal DateTime? MinLet;
+        internal bool HasNullLet;
+        internal DateTime? MaxCt;
+        internal long HotCount;
+        internal long HotMaxId;
+
+        internal void Fold(long hour, BucketEntry e)
+        {
+            if (!Hours.Add(hour)) return;
+            Intervals += e.Intervals;
+            if (e.MinLet is { } m && (MinLet is null || m < MinLet)) MinLet = m;
+            HasNullLet |= e.HasNullLet;
+            if (e.MaxCt is { } c && (MaxCt is null || c > MaxCt)) MaxCt = c;
+            HotCount += e.HotCount;
+            if (e.HotMaxId > HotMaxId) HotMaxId = e.HotMaxId;
+            MergeInto(Rows, e.Rows);
+        }
     }
 
     /// <summary>
@@ -1458,6 +1491,11 @@ GROUP BY b", countValues);
 
         var lazyCounts = new Dictionary<(int Width, long Index), long>();
 
+        /* The days a build split into hours for the hold budget (not the hour-kept and lookahead days, which stay per hour), and the hours of
+           those days that are in so far. A split day is merged into one day bucket when its last hour lands. */
+        var splitDays = new HashSet<long>();
+        var pendingDays = new Dictionary<long, PendingDay>();
+
         /* The raw rows of one missing bucket. Hold 1's counts are exact when they stopped under the budget; past it the bucket is counted
            in a hold of its own, the count stopping once it has read more than one build hold's budget, so no count reads past a hold. */
         async Task<long> RawOfAsync(long index, int width)
@@ -1495,9 +1533,10 @@ LIMIT {budget + 1})", values);
         }
 
         /* A day that holds more raw rows than one build hold's budget is built as its 24 hour buckets, which pack across holds by the same
-           budget; a day kept per hour already has them. */
+           budget, and is kept as one day bucket when its last hour is built; a day kept per hour already has them. */
         void SplitDayIntoHours(long day)
         {
+            splitDays.Add(day);
             lock (server)
             {
                 for (var h = day * hours; h < (day + 1) * hours; h++)
@@ -1614,7 +1653,40 @@ LIMIT {budget + 1})", values);
                                 Rows = byBucket.TryGetValue(b, out var rows) ? rows : [],
                             };
                             server.Touch(entry);
+                            if (width == 1 && splitDays.Contains(BucketServer.DayOfHour(b)))
+                            {
+                                var splitDay = BucketServer.DayOfHour(b);
+                                if (!pendingDays.TryGetValue(splitDay, out var pending)) pendingDays[splitDay] = pending = new PendingDay();
+                                pending.Fold(b, entry);
+                                continue;
+                            }
+
                             target[b] = entry;
+                        }
+
+                        /* A day split only by the hold budget is kept as one day bucket once all 24 of its hours are in (built now or kept
+                           before), so it costs its day keys and not its key-hours. */
+                        foreach (var (splitDay, pending) in pendingDays.ToList())
+                        {
+                            var complete = true;
+                            for (var h = splitDay * hours; h < (splitDay + 1) * hours && complete; h++) complete = pending.Hours.Contains(h) || server.HourBuckets.ContainsKey(h);
+                            if (!complete) continue;
+                            for (var h = splitDay * hours; h < (splitDay + 1) * hours; h++)
+                            {
+                                if (server.HourBuckets.TryGetValue(h, out var kept)) pending.Fold(h, kept);
+                                server.HourBuckets.Remove(h);
+                            }
+
+                            var dayEntry = new BucketEntry
+                            {
+                                Intervals = pending.Intervals, MinLet = pending.MinLet, HasNullLet = pending.HasNullLet, MaxCt = pending.MaxCt,
+                                HotCount = pending.HotCount, HotMaxId = pending.HotMaxId, Rows = pending.Rows.Values.ToList(),
+                            };
+                            server.Touch(dayEntry);
+                            server.Buckets[splitDay] = dayEntry;
+                            pendingDays.Remove(splitDay);
+                            AppLogger.Info("DuckDbFactCollector", string.Create(CultureInfo.InvariantCulture,
+                                $"Plan regression bucket build for server {context.ServerId}: day {splitDay} was built as hours for the hold budget and is kept as one day bucket of {dayEntry.Rows.Count} partial rows"));
                         }
 
                         server.EvictDaysOverCap();

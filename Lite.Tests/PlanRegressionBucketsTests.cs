@@ -785,7 +785,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
     }
 
     [Fact]
-    public async Task ADayOfMoreRawRowsThanTheBudget_IsBuiltAsItsHours_PackedAcrossHolds_AndReadsTheKeyedReadsRows()
+    public async Task ADayOfMoreRawRowsThanTheBudget_IsBuiltAsItsHours_PackedAcrossHolds_ThenKeptAsOneDayBucket_AndReadsTheKeyedReadsRows()
     {
         SeedAll();
         /* Mar 5 gains five intervals of query 1: with the three queries' intervals at 10:00 it holds more raw rows than the budget below. */
@@ -806,9 +806,13 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         Assert.DoesNotContain(planned, p => p.Width == 24 && p.Buckets.Contains(day));
         var ofTheDay = planned.Where(p => p.Width == 1 && p.Buckets.Any(h => h >= day * 24 && h < (day + 1) * 24)).ToList();
         Assert.True(ofTheDay.Count > 1, "the day's hours are packed over more than one hold");
-        Assert.False(Days().ContainsKey(day), "the oversized day is kept per hour");
+        /* The day was split only for the hold budget, so once its 24th hour is built it is kept as one day bucket of its three keys (not
+           the eight partial rows its hours held), and none of its hours stays beside it. */
+        Assert.True(Days().TryGetValue(day, out var kept), "the day split for the hold budget is kept as one day bucket");
+        Assert.Equal(3, kept!.Rows.Count);
+        Assert.Equal(8, kept.Intervals);
         var hours = Hours();
-        for (var hour = 0; hour < 24; hour++) Assert.True(hours.ContainsKey(day * 24 + hour), $"hour {hour} of the oversized day is kept");
+        for (var hour = 0; hour < 24; hour++) Assert.False(hours.ContainsKey(day * 24 + hour), $"hour {hour} of the day is not kept beside its day bucket");
 
         var viaBuckets = await ThroughBucketsAsync(c);
         var keyed = await KeyedAsync(c);
