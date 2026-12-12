@@ -360,8 +360,14 @@ public static class QueryStoreRegressionBaseline
     /// the full 27 hour 10 minute margin leaves it as it is. Not applied to the wide form: measured on a production store, the narrower range flipped the wide table's plan
     /// from a bitmap scan to a slower plain index scan, while on latest it cut the last run day's node from about 116 MB to
     /// 12 MB read cold, the plan unchanged.
+    /// <para><b>#11220, <paramref name="onUtcDayGrid"/>.</b> The margin still reads the day partition before the next midnight: its last
+    /// hour holds rows of intervals that ended before the midnight, which the daily totals already count, and each of them is read from
+    /// the heap and dropped (a cold first call spent half a second there for no row). When no interval can straddle a UTC midnight
+    /// (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginSpanAndGridAsync"/>: one length throughout, dividing a day) a row whose last
+    /// execution is at or after the midnight has its first execution there too, so the range starts at the midnight and the partition
+    /// before it is excluded. A server that cannot show that keeps the margin.</para>
     /// </summary>
-    public static Plan WithMeasuredHighStart(Plan plan, TimeSpan edgeMargin)
+    public static Plan WithMeasuredHighStart(Plan plan, TimeSpan edgeMargin, bool onUtcDayGrid = false)
     {
         if (!plan.RegularFromLatest)
         {
@@ -370,7 +376,7 @@ public static class QueryStoreRegressionBaseline
 
         if (plan.BuiltDayCount > 0)
         {
-            var raised = plan.HighStart.AddDays(1) - edgeMargin;
+            var raised = onUtcDayGrid ? plan.HighStart.AddDays(1) : plan.HighStart.AddDays(1) - edgeMargin;
             if (raised > plan.HighStart)
             {
                 plan = plan with { HighStart = raised };
@@ -381,7 +387,7 @@ public static class QueryStoreRegressionBaseline
            day's next midnight, and its first execution within one interval before that. */
         if (plan.RecentDays.Length > 0)
         {
-            var raised = plan.RecentHighStart.AddDays(1) - edgeMargin;
+            var raised = onUtcDayGrid ? plan.RecentHighStart.AddDays(1) : plan.RecentHighStart.AddDays(1) - edgeMargin;
             /* #9606: a partial last day keeps its rows from the watermark on live, so the range never starts above it. The
                watermark is after that day's midnight, so the range still starts at or after the low range's end. */
             if (plan.RecentPartialThrough is DateTime through && raised > through)

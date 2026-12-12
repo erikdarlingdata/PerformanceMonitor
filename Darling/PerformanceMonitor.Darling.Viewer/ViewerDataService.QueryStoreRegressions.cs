@@ -389,7 +389,7 @@ public sealed partial class ViewerDataService
 
             /* #5506 step 2: the same measured margin as the MCP read (DarlingQueryStoreRegressionReader.TryGetQueryStoreRegressionsFromTableAsync
                explains it): the server's longest interval in place of the 26-hour floor, or the 26 hours where it is not known. */
-            var (edgeMargin, longestSpan) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(
+            var (edgeMargin, longestSpan, onUtcDayGrid) = await QueryStoreIntervalWide.ResolveEdgeMarginSpanAndGridAsync(
                 connection, serverId, spans.RegularStart < spans.FailureStart ? spans.RegularStart : spans.FailureStart, endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
             if (edgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin)
             {
@@ -401,7 +401,7 @@ public sealed partial class ViewerDataService
             wideSql = QueryStoreRegressionBaseline.WithLiveFloor(wideSql, liveFloor);
 
             /* #5506: the latest form's high live range starts at the next midnight minus the same floor, as in the MCP read. */
-            baselinePlan = QueryStoreRegressionBaseline.WithMeasuredHighStart(baselinePlan, liveFloor);
+            baselinePlan = QueryStoreRegressionBaseline.WithMeasuredHighStart(baselinePlan, liveFloor, onUtcDayGrid);
 
             /* #6750: the 97 MB recent-sort spill, the same SET LOCAL as the MCP read (DarlingQueryStoreRegressionReader.TableReadWorkMemSql). */
             await using (var workMem = new NpgsqlCommand(QueryStoreRegressionBaseline.TableReadWorkMemSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
