@@ -85,6 +85,13 @@ public static class McpTasks
     /// </summary>
     public static readonly TimeSpan FinishedResultLifetime = TimeSpan.FromHours(1);
 
+    /// <summary>
+    /// The poll interval every task handle tells a client: 250 ms. A client that honours it asks <c>tasks/get</c> four times a second, so a
+    /// finished result waits at most about a quarter second for the next ask. A poll is a dictionary read plus the owner check, so four a
+    /// second for the life of a task is cheap.
+    /// </summary>
+    public static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
+
     private const string PinnedItemKey = "pm.mcp.tasks.pinned-context";
 
     /// <summary>
@@ -109,7 +116,11 @@ public static class McpTasks
         Func<RequestContext<CallToolRequestParams>, object, IDisposable?>? pinContext = null)
     {
         var owners = new McpTaskOwners(FinishedResultLifetime);
-        var store = new InMemoryMcpTaskStore { DefaultTimeToLive = FinishedResultLifetime };
+        var store = new InMemoryMcpTaskStore
+        {
+            DefaultTimeToLive = FinishedResultLifetime,
+            DefaultPollIntervalMs = (int)PollInterval.TotalMilliseconds,
+        };
 
         /* Registered ahead of WithTasks below: alternate-result filters registered before the Tasks filter run before the task is created
            and wrap it, which is how this one sees the CreateTaskResult and the id in it. */
