@@ -17,8 +17,8 @@ namespace PerformanceMonitorLite.Analysis;
 
 public partial class DuckDbFactCollector
 {
-    /// <summary>#6640: the queries behind QUERY_SPILLS, most spilled pages first. Same window, filter and (database, query_hash)
-    /// identity as the aggregate, so the names are the queries its spilling_query_count counts. Run only when spills exist.</summary>
+    /// <summary>#6640: the queries behind QUERY_SPILLS, most spilled pages first. Same window and (database, query_hash)
+    /// identity as the aggregate (#11356: neither read filters on delta_execution_count, so a row with CPU or spills and no completed execution counts), so the names are the queries its spilling_query_count counts. Run only when spills exist.</summary>
     private static readonly string QuerySpillsRankedSql = @"
 SELECT
     v.database_name,
@@ -28,7 +28,6 @@ FROM v_query_stats AS v
 WHERE v.server_id = $1
 AND   v.collection_time >= $2
 AND   v.collection_time <= $3
-AND   v.delta_execution_count > 0
 AND   v.delta_spills > 0
 GROUP BY v.database_name, v.query_hash
 ORDER BY spills DESC, v.database_name, v.query_hash
@@ -89,8 +88,7 @@ FROM v_query_stats AS v
 LEFT JOIN current_maxdop AS m ON true
 WHERE v.server_id = $1
 AND   v.collection_time >= $2
-AND   v.collection_time <= $3
-AND   v.delta_execution_count > 0";
+AND   v.collection_time <= $3";
 
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
