@@ -86,8 +86,13 @@ FROM generate_series($4::timestamp, $5::timestamp, interval '15 minutes') AS t",
 
         var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await QueryStatsLedgerSeed.SeedAsync(connection, WindowStart.AddHours(-1), H13.AddHours(1), ct);
-        var tick = await QueryStatsHostHourly.RunTickAsync(postgres, TickNow, RetentionDays, NullLogger.Instance, ct);
-        Assert.Equal(0, tick.Failed);
+        /* A tick builds at most MaxHoursPerTick hours, newest first, so the week takes several. */
+        for (var ticks = 0; ticks < 12; ticks++)
+        {
+            var tick = await QueryStatsHostHourly.RunTickAsync(postgres, TickNow, RetentionDays, NullLogger.Instance, ct);
+            Assert.Equal(0, tick.Failed);
+            if (tick.HoursBuilt == 0) break;
+        }
 
         /* The retention purge: raw drops the days the rollup keeps. The ledger and the build rows stay, as they do on a real store. */
         await ExecAsync(connection, "DELETE FROM collect.query_stats WHERE collection_time < $1", ct, P(NpgsqlDbType.Timestamp, rawKeptFrom));
