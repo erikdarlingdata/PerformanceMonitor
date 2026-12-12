@@ -2116,8 +2116,8 @@ WITH per_query AS (
     AND   {metricExpr} IS NOT NULL{dbClause}
 )
 /* #11264: the cell's top query is picked ONCE, as one row, so its hash and its text belong together, and the pick breaks a tie of the
-   execution count the same way every read: the greater hash wins (a NULL hash is the greatest, so it wins a tie as the Viewer's does), then the
-   greater text. The text is cut to the preview width after the group by, once per cell, not per row of the window. */
+   execution count the same way every read: the greater hash wins (a NULL hash is the greatest, so it wins a tie as the Viewer's does). The
+   key holds no text: the text in the key made the read about twice as slow. The text is cut to the preview width after the group by, once per cell, not per row of the window. */
 SELECT
     time_bin,
     bucket_index,

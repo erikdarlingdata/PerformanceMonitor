@@ -139,14 +139,14 @@ binned AS (
 ),
 cells AS (
     /* #11264: the cell's top query is picked once, as one row, so its hash and its text belong together, and the pick breaks a tie of the
-       execution count the same way every read: the greater hash wins (a NULL hash is the greatest), then the greater text. */
+       execution count the same way every read: the greater hash wins (a NULL hash is the greatest). */
     SELECT
         time_bin,
         bucket_index,
         COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
         ARG_MAX(
             {{'h': query_hash, 't': query_preview}},
-            {{'c': delta_execution_count, 'n': query_hash IS NULL, 'h': query_hash, 't': query_preview}}) AS pick
+            {{'c': delta_execution_count, 'n': query_hash IS NULL, 'h': query_hash}}) AS pick
     FROM binned
     GROUP BY time_bin, bucket_index
 )
