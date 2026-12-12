@@ -13,8 +13,6 @@ on:
   schedule:
     - cron: '30 6 * * *'
   workflow_dispatch:
-  push:
-    branches: [fix/11448-dashboard-explore]
 
 permissions:
   contents: read
@@ -34,7 +32,7 @@ jobs:
 
   explore:
     name: Bombadil on the Darling dashboard
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     # One run at a time: two would share the runner's quota for nothing, and a hand dispatch during the nightly queues behind it.
