@@ -1661,14 +1661,15 @@ export async function apiGet(path, signal) {
   const scope = pageReads;
   scope.n++;
   try {
-    let resp;
+    /* #11444: the body is read inside the guard too, so an abort that lands after the headers arrive (resp.text() rejects with
+       AbortError) returns "aborted" rather than rejecting out of apiGet. */
     try {
-      resp = await fetch(path, { headers: storeHeaders({ Accept: "application/json" }), signal });
+      const resp = await fetch(path, { headers: storeHeaders({ Accept: "application/json" }), signal });
+      return await classifyResponse(resp);
     } catch (e) {
       if (e && e.name === "AbortError") return { kind: "aborted" };
       return { kind: "error", message: networkErrorText(e) };
     }
-    return await classifyResponse(resp);
   } finally {
     scope.n--;
   }
