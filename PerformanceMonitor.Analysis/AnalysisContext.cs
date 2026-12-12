@@ -121,6 +121,13 @@ public class AnalysisContext
     public List<string> FamiliesLeftOutForTime { get; } = [];
 
     /// <summary>
+    /// #11356: the record of when each family and each anomaly detector of an on-demand pass started and how long it took,
+    /// counted from the start of the call. Null for a pass that keeps none (the scheduled pass, a comparison), and then the
+    /// stages record nothing.
+    /// </summary>
+    public ReadTimeline? ReadTimeline { get; set; }
+
+    /// <summary>
     /// The facts each family that read under <see cref="FamilyDeadline"/> and finished added, by family name (#10096).
     /// Null, the default, keeps none. A comparison of two windows sets it on both, so a family one window left out for
     /// time can be taken out of the other window too, by the facts that family added there.
@@ -778,9 +785,10 @@ public sealed record CollectionCaveatState(
         {
             FamiliesLeftOutForTime = context.FamiliesLeftOutForTime,
             FamilyBudget = context.FamilyBudget,
+            ReadTimeline = context.ReadTimeline,
             StageCuts = context.DetectorsLeftOutForTime.Count == 0
                 ? StageTimeCuts.None
-                : new StageTimeCuts(context.DetectorsLeftOutForTime, context.DetectorBudget, [], null)
+                : new StageTimeCuts(context.DetectorsLeftOutForTime, context.DetectorBudget, [], null) { Timeline = context.ReadTimeline }
         };
     }
 
@@ -792,6 +800,9 @@ public sealed record CollectionCaveatState(
 
     /// <summary>The budget the read gave its family reads (#10096), null when it had none.</summary>
     public TimeSpan? FamilyBudget { get; init; }
+
+    /// <summary>#11356: the read's record of each family's start, so a <c>families_left_out</c> entry says whether it started. Null when none was kept.</summary>
+    public ReadTimeline? ReadTimeline { get; init; }
 
     /// <summary>The anomaly detectors the read left out because their time budget ended (#10096). No cut for a read with
     /// no budget and for one whose detectors all finished.</summary>
@@ -818,7 +829,7 @@ public sealed record CollectionCaveatState(
     /// <see cref="StageTimeBudget.Attach"/>). A read that left nothing out gets its payload back untouched.
     /// </summary>
     public object AttachTimeBudget(object payload, JsonSerializerOptions options) =>
-        StageTimeBudget.Attach(FamilyTimeBudget.Attach(payload, FamiliesLeftOutForTime, FamilyBudget, options), StageCuts, options);
+        StageTimeBudget.Attach(FamilyTimeBudget.Attach(payload, FamiliesLeftOutForTime, FamilyBudget, options, ReadTimeline), StageCuts, options);
 
     /// <summary>True when at least one family failed — the only case in which anything is emitted.</summary>
     public bool Any => Failures.Count > 0;
