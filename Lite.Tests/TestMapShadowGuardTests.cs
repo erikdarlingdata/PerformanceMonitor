@@ -660,7 +660,7 @@ public sealed class TestMapShadowGuardTests : IDisposable
         // #5961: `-trait Reads=Lite` alone in the scope selects the classes ci-select.py's scan names, whatever the listing
         // holds. Class03 reads a Lite path in the scratch tree; Class01 and Class02 do not.
         string[] all = [.. Enumerable.Range(1, 3).Select(i => $"Darling.Tests.Class{i:00}Tests")];
-        // The folder name is built, not written: a bare "Darling" literal makes the test map read this class as a reader of the whole
+        // The folder name is built, not written: a bare quoted folder name makes the test map read this class as a reader of the whole
         // Darling tree, and then a change to any Darling product file would run it (#11437).
         var tests = Path.Combine(_dir, "shard-darling", string.Concat("Dar", "ling"), "Darling.Tests");
         Directory.CreateDirectory(tests);
