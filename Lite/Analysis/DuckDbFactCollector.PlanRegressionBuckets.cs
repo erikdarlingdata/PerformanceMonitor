@@ -1447,8 +1447,9 @@ GROUP BY b", countValues);
             time.Statement = statement;
             time.Held = longest;
             time.BuildTooLarge = true;
+            time.BucketLeftReason = leftReason.Length > 0 ? leftReason : "a hold ended the read";
             AppLogger.Info("DuckDbFactCollector", string.Create(CultureInfo.InvariantCulture,
-                $"Plan regression bucket read for server {context.ServerId}: answered through the keyed read, not the buckets: {(leftReason.Length > 0 ? leftReason : "a hold ended the read")}"));
+                $"Plan regression bucket read for server {context.ServerId}: answered through the keyed read, not the buckets: {time.BucketLeftReason}"));
             return (result, time);
         }
 

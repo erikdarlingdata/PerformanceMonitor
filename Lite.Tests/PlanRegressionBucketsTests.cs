@@ -1415,6 +1415,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
 
         Assert.True(time.BuildTooLarge, "the day does not fit the cap, so the compare is answered through the keyed read");
+        Assert.Contains("oversize day built", time.BucketLeftReason);
         Assert.Empty(rows);
         Assert.False(Days().ContainsKey(bigDay), "the day is not kept");
         await BuildAsync(c);
@@ -1423,6 +1424,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         Assert.True(DuckDbFactCollector.KeptRowsForTests(_duckDb) <= cap);
         var (again, timeAgain) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
         Assert.True(timeAgain.BuildTooLarge, "a later compare of the same scan is answered through the keyed read too");
+        Assert.Contains("oversizeInScan", timeAgain.BucketLeftReason);
         Assert.Empty(again);
         AssertAnswerIsNotVacuous(await KeyedAsync(c));
     }
