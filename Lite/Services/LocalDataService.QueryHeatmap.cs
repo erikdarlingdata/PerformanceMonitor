@@ -136,15 +136,27 @@ binned AS (
         query_preview,
         delta_execution_count
     FROM per_query
+),
+cells AS (
+    /* #11264: the cell's top query is picked once, as one row, so its hash and its text belong together, and the pick breaks a tie of the
+       execution count the same way every read: the greater hash wins (a NULL hash is the greatest). */
+    SELECT
+        time_bin,
+        bucket_index,
+        COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
+        ARG_MAX(
+            {{'h': query_hash, 't': query_preview}},
+            {{'c': delta_execution_count, 'n': query_hash IS NULL, 'h': query_hash}}) AS pick
+    FROM binned
+    GROUP BY time_bin, bucket_index
 )
 SELECT
     time_bin,
     bucket_index,
-    COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
-    ARG_MAX(query_hash, delta_execution_count) AS top_query_hash,
-    ARG_MAX(query_preview, delta_execution_count) AS top_query_text
-FROM binned
-GROUP BY time_bin, bucket_index
+    query_count,
+    pick.h AS top_query_hash,
+    pick.t AS top_query_text
+FROM cells
 ORDER BY time_bin DESC, bucket_index
 LIMIT ${limitIndex}";
         command.CommandText = command.CommandText.Replace("v_query_stats", relation, StringComparison.Ordinal);
