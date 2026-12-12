@@ -182,6 +182,29 @@ FAKE_CLASS_TOTAL=3 PRE_PUSH_SHOW_CLASSES= run_gate showempty "$sel_small" "$list
 check showunset "unset: no class-counts line and no not-selected line" $(! printf '%s\n' "$unset_green" | grep -q 'class-counts\]'; echo $?)
 check showunset "set but empty: the output equals the unset output" $([ "$(norm "$out")" = "$(norm "$unset_green")" ]; echo $?)
 
+# 2h. #11409: PRE_PUSH_SKIP_CLASSES names simple class names (comments, blank lines and a CRLF line ending allowed) the machine cannot
+# pass. A selected one is dropped before batching (the dry run's batch holds one class, not two) and the gate prints its full name and a
+# count; a listed class that was not selected (UnselectedTests) prints nothing; with the variable unset the batch holds both classes.
+printf '# WPF layout classes, no desktop here\r\n\r\nNestedTests\r\n  UnselectedTests  \r\n' > "$work/skip-classes.txt"
+PRE_PUSH_SKIP_CLASSES="$work/skip-classes.txt" run_gate skipdry "$sel_small" "$list_d" "$list_l" --skip-build --dry-run
+check skipdry "the darling batch holds the one class left" $(printf '%s\n' "$out" | grep -qF '[classes-darling] batch 1 of 1: 1 classes'; echo $?)
+check skipdry "a line names the removed class by its full name" $(printf '%s\n' "$out" | grep -qxF 'not run here (PRE_PUSH_SKIP_CLASSES): Darling.Tests.Outer+NestedTests'; echo $?)
+check skipdry "the unselected listed class prints nothing" $(! printf '%s\n' "$out" | grep -q 'UnselectedTests'; echo $?)
+check skipdry "the count line says 1" $(printf '%s\n' "$out" | grep -qxF 'PRE_PUSH_SKIP_CLASSES: 1 listed class(es) not run here (run them on a desktop or in CI)'; echo $?)
+run_gate skipunset "$sel_small" "$list_d" "$list_l" --skip-build --dry-run
+check skipunset "the variable unset: both classes batch and no line is printed" $(printf '%s\n' "$out" | grep -qF '[classes-darling] batch 1 of 1: 2 classes' && ! printf '%s\n' "$out" | grep -q 'PRE_PUSH_SKIP_CLASSES'; echo $?)
+PRE_PUSH_SKIP_CLASSES="$work/no-such-file.txt" run_gate skipbad "$sel_small" "$list_d" "$list_l" --skip-build --dry-run
+check skipbad "a path that is no file is GATE RED" $([ $rc -eq 1 ] && last | grep -q '^GATE RED: PRE_PUSH_SKIP_CLASSES is not a file'; echo $?)
+# a listed class of the Guard trait is left out of the Guard run with the runner's -class- and named; the real run drops the batch class too
+printf '%s\n' '["Darling.Tests.Wpf.ViewerWpfTests", "Darling.Tests.OtherGuardTests"]' > "$work/skip-guard-list.json"
+printf 'ViewerWpfTests\nNestedTests\n' > "$work/skip-classes2.txt"
+PRE_PUSH_SKIP_CLASSES="$work/skip-classes2.txt" FAKE_GUARD_LIST_DARLING="$work/skip-guard-list.json" FAKE_CLASS_TOTAL=3 run_gate skipguard "$sel_small" "$list_d" "$list_l" --skip-build
+check skipguard "GATE GREEN" $([ $rc -eq 0 ] && last | grep -q '^GATE GREEN: '; echo $?)
+check skipguard "the Guard run excludes the listed Guard class by full name" $(grep -qxF 'darling -trait Stage=Guard -failSkips -class- Darling.Tests.Wpf.ViewerWpfTests' "$calls"; echo $?)
+check skipguard "the Guard run of the suite with none listed is unchanged" $(grep -qxF 'lite -trait Stage=Guard -failSkips' "$calls"; echo $?)
+check skipguard "the batch class runs, the listed one does not" $(grep -qxF 'darling -class Darling.Tests.AlphaTests' "$calls" && ! grep -qF 'NestedTests' "$calls"; echo $?)
+check skipguard "both removed classes are named and counted" $(printf '%s\n' "$out" | grep -qxF 'not run here (PRE_PUSH_SKIP_CLASSES): Darling.Tests.Wpf.ViewerWpfTests' && printf '%s\n' "$out" | grep -qxF 'not run here (PRE_PUSH_SKIP_CLASSES): Darling.Tests.Outer+NestedTests' && printf '%s\n' "$out" | grep -qxF 'PRE_PUSH_SKIP_CLASSES: 2 listed class(es) not run here (run them on a desktop or in CI)'; echo $?)
+
 # 3. a Guard stage that matches nothing is RED too
 FAKE_GUARD_TOTAL=0 run_gate guard0 "$sel_small" "$list_d" "$list_l" --skip-build
 check guard0 "exit 1 and GATE RED naming Stage=Guard" $([ $rc -eq 1 ] && last | grep -q '^GATE RED: guard-darling Stage=Guard ran 0 tests'; echo $?)
