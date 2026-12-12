@@ -116,6 +116,21 @@ def check(name, repo, approved, new, base, expect_skip):
 repos = []
 
 
+def merge_chain(count):
+    """A repo whose feature branch merges dev `count` times, each time after a new dev commit that adds a file.
+    Returns the repo, the last dev tip and the feature tip."""
+    r = new_repo()
+    repos.append(r.root)
+    tip = r.sha("dev")
+    for i in range(count):
+        r.git("checkout", "-q", "dev")
+        r.write("d%d.txt" % i, "dev file %d\n" % i)
+        tip = r.commit("D%d" % i)
+        r.git("checkout", "-q", "feature")
+        r.git("merge", "-q", "--no-edit", "dev")
+    return r, tip, r.sha()
+
+
 def fresh():
     repo = new_repo()
     repos.append(repo.root)
@@ -214,6 +229,13 @@ try:
     r = fresh()
     check("the new head is the approved head", r, r.f1, r.f1, r.sha("dev"), False)
     check("an argument that is not a SHA", r, r.f1, "--help", r.sha("dev"), False)
+
+    # #11282: the chain cap. Twenty clean merges are still merge-only, a twenty-first is not (a long chain
+    # would run the decide job out of time).
+    r, tip, head = merge_chain(20)
+    check("twenty clean merges in a row", r, r.f1, head, tip, True)
+    r, tip, head = merge_chain(21)
+    check("twenty-one clean merges in a row", r, r.f1, head, tip, False)
 finally:
     for root in repos:
         shutil.rmtree(root, ignore_errors=True)

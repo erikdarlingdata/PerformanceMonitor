@@ -15,6 +15,9 @@
 #   - carry exactly the tree `git merge-tree --write-tree <first> <second>` computes, which is a clean
 #     merge with nothing added: a conflict resolved by hand, an extra edit folded into the merge, or
 #     a merge that dropped something all give another tree.
+# A chain of more than 20 commits is "not merge-only" without a check of any: each commit costs a few git
+# calls and the decide job has a few minutes, so a long chain would run it out of time and skip the review
+# (a follow-up pass is the safe answer, and 20 base merges in one push is not a normal push).
 # An ordinary commit, a force-push (the approved head is not an ancestor of the new head), a
 # commit this clone does not hold, and any git command that fails all end in "not merge-only".
 set -u
@@ -37,6 +40,9 @@ git merge-base --is-ancestor "$approved" "$new" 2>/dev/null \
 
 chain=$(git rev-list --first-parent --reverse "$approved..$new") || no "the commits cannot be listed"
 [ -n "$chain" ] || no "no commit between the two heads"
+max_chain=20
+count=$(printf '%s\n' "$chain" | wc -l)
+[ "$count" -le "$max_chain" ] || no "the push holds $count commits, more than the $max_chain this check walks"
 
 prev=$approved
 while IFS= read -r c; do

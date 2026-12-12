@@ -212,8 +212,15 @@ jobs:
       # the pull request's commits as git objects. The token stays in .git/config (it holds only
       # contents: read) so the few blobs a merge check needs can be fetched when git asks. Nothing
       # from the pull request's tree is checked out or run.
+      #
+      # A checkout that fails or hangs must not end the decide job: a dead decide skips the review, and
+      # the review job needs it. So the step has a 2 minute limit and continue-on-error, and merge_only()
+      # below answers "not merge-only" when the script file is missing, which is what a failed checkout
+      # leaves (#11282). The follow-up pass then runs.
       - name: Check out the base branch's merge-only check
         if: ${{ env.HAS_OAUTH_TOKEN == 'true' && github.event.action == 'synchronize' }}
+        continue-on-error: true
+        timeout-minutes: 2
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.base.ref }}
@@ -308,7 +315,8 @@ jobs:
           # reads them with no checkout of their files. The three SHAs are checked as 40-character hex
           # before they reach a command, and nothing else the pull request controls is used. MERGE_NOTE
           # holds the script's answer for the log. A missing script (the base branch does not have it
-          # yet), a failed fetch or any other failure is "not merge-only".
+          # yet, or its checkout failed), a failed fetch, a script that runs past 60 seconds (timeout
+          # exits 124) or any other failure is "not merge-only".
           merge_only() {
             local sha_re='^[0-9a-f]{40}$' base_tip
             MERGE_NOTE=''
@@ -318,7 +326,7 @@ jobs:
             if ! git fetch --no-tags --quiet --filter=blob:none origin "$1" "$HEAD_SHA" 2>/dev/null; then
               MERGE_NOTE="the pull request's commits could not be fetched"; return 1
             fi
-            MERGE_NOTE=$(bash .github/scripts/pr-merge-only.sh "$1" "$HEAD_SHA" "$base_tip" 2>&1) || return 1
+            MERGE_NOTE=$(timeout 60 bash .github/scripts/pr-merge-only.sh "$1" "$HEAD_SHA" "$base_tip" 2>&1) || return 1
           }
 
           pass=''; base=''; reason=''; marker_note=''; verdict_lgtm=false
@@ -742,7 +750,15 @@ jobs:
       - name: Pick the heredoc delimiter
         id: heredoc
         if: ${{ env.HAS_OAUTH_TOKEN == 'true' }}
-        run: echo "tag=EOF_$(openssl rand -hex 12)" >> "$GITHUB_OUTPUT"
+        run: |
+          # The tag is masked so the run log shows *** and not the delimiter. A failed openssl would leave
+          # the fixed tag EOF_, which the pull request could guess, so anything but 24 hex digits fails the
+          # step: no review step, no approval, the safe side.
+          set -u
+          tag="EOF_$(openssl rand -hex 12)" || exit 1
+          [[ "$tag" =~ ^EOF_[0-9a-f]{24}$ ]] || { echo "the heredoc delimiter is not EOF_ and 24 hex digits"; exit 1; }
+          echo "::add-mask::$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       # The step NAME is read by claude-review-guard.yml (REVIEW_STEP) to tell a clean no-op from a
       # run that said nothing; renaming it blinds the guard. The id is for the steps below.
