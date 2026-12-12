@@ -54,7 +54,8 @@ public static class FamilyTimeBudget
     /// <paramref name="payload"/> itself when no family was left out, so such a reply keeps its bytes. Otherwise the payload
     /// as a <see cref="JsonObject"/> with <c>families_left_out</c> appended last: one entry per family, in family order.
     /// </summary>
-    public static object Attach(object payload, IReadOnlyList<string> leftOut, TimeSpan? budget, JsonSerializerOptions options)
+    public static object Attach(
+        object payload, IReadOnlyList<string> leftOut, TimeSpan? budget, JsonSerializerOptions options, ReadTimeline? timeline = null)
     {
         ArgumentNullException.ThrowIfNull(payload);
         if (leftOut is null || leftOut.Count == 0)
@@ -62,12 +63,21 @@ public static class FamilyTimeBudget
 
         var reply = payload as JsonObject ?? JsonSerializer.SerializeToNode(payload, options)!.AsObject();
         var seconds = Math.Round((budget ?? OnDemand).TotalSeconds, 1);
-        reply["families_left_out"] = new JsonArray(leftOut.Select(family => (JsonNode)new JsonObject
+        reply["families_left_out"] = new JsonArray(leftOut.Select(family =>
         {
-            ["family"] = family,
-            ["reason"] = Reason,
-            ["budget_seconds"] = seconds,
-            ["read_it_with"] = $"a shorter hours_back, or {StageTimeBudget.LastWholePass}"
+            var entry = new JsonObject
+            {
+                ["family"] = family,
+                ["reason"] = Reason,
+                ["budget_seconds"] = seconds,
+                ["read_it_with"] = $"a shorter hours_back, or {StageTimeBudget.LastWholePass}"
+            };
+
+            /* #11356: whether the read had started when the budget ended: false is a family that never had a slot, true one
+               the deadline stopped part way. Absent when the reply has no timeline to say. */
+            if (timeline?.WasStarted(ReadTimeline.FamilyStage, family) is { } started)
+                entry["started"] = started;
+            return (JsonNode)entry;
         }).ToArray());
         return reply;
     }

@@ -316,8 +316,9 @@ internal static class DarlingQueryStoreRegressionReader
     /// window's whole days come from the daily totals too.</summary>
     internal static string TableSqlFor(QueryStoreRegressionBaseline.Plan plan, bool splitAtEnd = false) =>
         splitAtEnd
-            /* #11340: an as-of read never reads the recent days from the totals (its plan is resolved without a window end). */
-            ? BuildSql(wide: true, useDailyTotals: plan.BuiltDayCount > 0, regularFromLatest: plan.RegularFromLatest, splitAtEnd: true)
+            /* #11358: an as-of read takes the recent days that were whole by its end from the totals (ChooseRecentAsOf), the late part kept. */
+            ? BuildSql(wide: true, useDailyTotals: plan.BuiltDayCount > 0, regularFromLatest: plan.RegularFromLatest,
+                recentFromDaily: QueryStoreRegressionBaseline.ReadsRecentDays(plan), splitAtEnd: true)
             : QueryStoreRegressionBaseline.ReadsRecentDays(plan)
             ? (plan.BuiltDayCount > 0 ? s_recentDailySql : s_recentLiveSql)
             : plan.RegularFromLatest
@@ -331,7 +332,7 @@ internal static class DarlingQueryStoreRegressionReader
             ? QueryStoreRegressionBaseline.WithSelfKeys(sql)
             : sql;
 
-    private static async Task SetReadOnlyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken)
+    internal static async Task SetReadOnlyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken)
     {
         await using var readOnly = new NpgsqlCommand(DarlingDataReader.SetTransactionReadOnlySql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
         await readOnly.ExecuteNonQueryAsync(cancellationToken);
@@ -412,7 +413,7 @@ internal static class DarlingQueryStoreRegressionReader
                 connection, transaction, serverId, baselineStartUtc, wide, McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, cancellationToken);
             var plan = await QueryStoreRegressionBaseline.ResolveAsync(
                 connection, transaction, serverId, spans.RegularStart, startUtc, McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, cancellationToken,
-                windowEnd: wide.SplitAtEnd ? null : endUtc, spans: spans);
+                windowEnd: endUtc, spans: spans, anchored: wide.SplitAtEnd);
             /* #6750: the cost start the plan chose (the baseline's first midnight when its built day serves it) is the one every
                Regular bind, the hours held and cost_baseline_start use. */
             spans = QueryStoreRegressionBaseline.WithPlanStart(spans, plan);

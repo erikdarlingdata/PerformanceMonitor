@@ -87,10 +87,11 @@ VALUES ($1, $2, $3, 'grouped-read', 'max degree of parallelism', $4, $4, true, f
     /// 13  a         b/c   10   0       3     30    the same concatenated key as 12
     /// 14  NULL      NULL  11   0       1     10    both NULL
     /// 15  dbA       h8    NULL 0       1     10    no max_dop reading
+    /// 16  dbA       h9    12   50      0     999   no completed execution: #11356 counts it
     /// </code>
-    /// Left out: a row with no executions (dop 12, spills 50, cpu 999), a row before the window and a row after it.
-    /// Sums: spills 3+3+7+1+2 = 16, executions 50+15+2+4+6+1+1 = 79, cpu 500+150+20+40+60+10+10 = 790. The spilling keys are
-    /// dbA/h1, dbA/h2, dbB/ and a/b/c: four.
+    /// Left out: a row before the window and a row after it.
+    /// Sums: spills 3+3+7+1+2+50 = 66, executions 50+15+2+4+6+1+1 = 79, cpu 500+150+20+40+60+10+10+999 = 1789. The spilling keys are
+    /// dbA/h1, dbA/h2, dbA/h9, dbB/ and a/b/c: five.
     /// </summary>
     private static async Task SeedServerAsync(NpgsqlConnection c, int serverId, CancellationToken ct)
     {
@@ -111,6 +112,7 @@ VALUES ($1, $2, $3, 'grouped-read', 'max degree of parallelism', $4, $4, true, f
         await SeedQueryStatsAsync(c, serverId, null, null, t.AddMinutes(14), 11, 0, 1, 10, ct);
         await SeedQueryStatsAsync(c, serverId, "dbA", "h8", t.AddMinutes(15), null, 0, 1, 10, ct);
 
+        /* #11356: a row with CPU and spills and no completed execution counts. */
         await SeedQueryStatsAsync(c, serverId, "dbA", "h9", t.AddMinutes(16), 12, 50, 0, 999, ct);
         await SeedQueryStatsAsync(c, serverId, "dbA", "h1", WindowStart.AddMinutes(-5), 12, 99, 100, 1000, ct);
         await SeedQueryStatsAsync(c, serverId, "dbA", "h10", WindowEnd.AddMinutes(5), 12, 99, 100, 1000, ct);
@@ -164,13 +166,13 @@ VALUES ($1, $2, $3, 'grouped-read', 'max degree of parallelism', $4, $4, true, f
         await SeedMaxDopAsync(c, belowEveryReading, WindowEnd.AddHours(-1), 4, ct);
 
         /* total_spills, high_dop_queries, spilling_queries, total_executions, total_cpu_time_us. High-DOP keys with no
-           setting known: h1 (12), h2 (16), h3 (9), h5 (10), dbB/ (10), a/b/c (10) and the both-NULL key (11): seven. With 12:
-           h2 drops out (16 is above 12): six. With 4: none. */
-        Assert.Equal(new object?[] { 16L, 6L, 4L, 79L, 790L }, await ReadAsync(c, PgFactCollector.QueryStatsSql, newestWins, ct));
-        Assert.Equal(new object?[] { 16L, 7L, 4L, 79L, 790L }, await ReadAsync(c, PgFactCollector.QueryStatsSql, noCapture, ct));
-        Assert.Equal(new object?[] { 16L, 7L, 4L, 79L, 790L }, await ReadAsync(c, PgFactCollector.QueryStatsSql, captureAfterEnd, ct));
-        Assert.Equal(new object?[] { 16L, 7L, 4L, 79L, 790L }, await ReadAsync(c, PgFactCollector.QueryStatsSql, unlimited, ct));
-        Assert.Equal(new object?[] { 16L, 0L, 4L, 79L, 790L }, await ReadAsync(c, PgFactCollector.QueryStatsSql, belowEveryReading, ct));
+           setting known: h1 (12), h2 (16), h3 (9), h5 (10), dbB/ (10), a/b/c (10), the both-NULL key (11) and h9 (12): eight. With 12:
+           h2 drops out (16 is above 12): seven. With 4: none. */
+        Assert.Equal(new object?[] { 66L, 7L, 5L, 79L, 1789L }, await ReadAsync(c, PgFactCollector.QueryStatsSql, newestWins, ct));
+        Assert.Equal(new object?[] { 66L, 8L, 5L, 79L, 1789L }, await ReadAsync(c, PgFactCollector.QueryStatsSql, noCapture, ct));
+        Assert.Equal(new object?[] { 66L, 8L, 5L, 79L, 1789L }, await ReadAsync(c, PgFactCollector.QueryStatsSql, captureAfterEnd, ct));
+        Assert.Equal(new object?[] { 66L, 8L, 5L, 79L, 1789L }, await ReadAsync(c, PgFactCollector.QueryStatsSql, unlimited, ct));
+        Assert.Equal(new object?[] { 66L, 0L, 5L, 79L, 1789L }, await ReadAsync(c, PgFactCollector.QueryStatsSql, belowEveryReading, ct));
 
         /* A server with no rows: the sums are NULL and the counts are zero. */
         Assert.Equal(new object?[] { null, 0L, 0L, null, null }, await ReadAsync(c, PgFactCollector.QueryStatsSql, noRows, ct));
@@ -219,13 +221,13 @@ VALUES ($1, $2, $3, 'grouped-read', $4, 'dbo', $5, '0xH', $6, $7, $8, $9, 60)",
         /* Two rows with no name: they add to the sums and are not a procedure in the count. */
         await SeedProcedureAsync(c, 1, "dbA", null, t.AddMinutes(7), 3, 30, 40, 5, ct);
         await SeedProcedureAsync(c, 1, "dbA", null, t.AddMinutes(8), 3, 30, 40, 5, ct);
-        /* Left out: no executions, before the window, after it. */
+        /* No completed execution (#11356): counts, as a row with CPU does. Left out: before the window, after it. */
         await SeedProcedureAsync(c, 1, "dbA", "procC", t.AddMinutes(9), 0, 999, 999, 999, ct);
         await SeedProcedureAsync(c, 1, "dbA", "procD", WindowStart.AddMinutes(-5), 100, 1000, 1000, 1000, ct);
         await SeedProcedureAsync(c, 1, "dbA", "procE", WindowEnd.AddMinutes(5), 100, 1000, 1000, 1000, ct);
 
-        /* distinct_procs 2 (procA, procB), executions 40+1+5+6 = 52, cpu 400+1+50+60 = 511, elapsed 800+1+60+80 = 941, reads 4000+1+7+10 = 4018. */
-        Assert.Equal(new object?[] { 2L, 52L, 511L, 941L, 4018L }, await ReadAsync(c, PgFactCollector.ProcedureStatsSql, 1, ct));
+        /* distinct_procs 3 (procA, procB, procC), executions 40+1+5+6+0 = 52, cpu 400+1+50+60+999 = 1510, elapsed 800+1+60+80+999 = 1940, reads 4000+1+7+10+999 = 5017. */
+        Assert.Equal(new object?[] { 3L, 52L, 1510L, 1940L, 5017L }, await ReadAsync(c, PgFactCollector.ProcedureStatsSql, 1, ct));
         Assert.Equal(new object?[] { 0L, null, null, null, null }, await ReadAsync(c, PgFactCollector.ProcedureStatsSql, 2, ct));
     }
 

@@ -17,8 +17,8 @@ namespace PerformanceMonitorLite.Analysis;
 
 public partial class DuckDbFactCollector
 {
-    /// <summary>#6640: the queries behind QUERY_SPILLS, most spilled pages first. Same window, filter and (database, query_hash)
-    /// identity as the aggregate, so the names are the queries its spilling_query_count counts. Run only when spills exist.</summary>
+    /// <summary>#6640: the queries behind QUERY_SPILLS, most spilled pages first. Same window and (database, query_hash)
+    /// identity as the aggregate (#11356: neither read filters on delta_execution_count, so a row with CPU or spills and no completed execution counts), so the names are the queries its spilling_query_count counts. Run only when spills exist.</summary>
     private static readonly string QuerySpillsRankedSql = @"
 SELECT
     v.database_name,
@@ -28,54 +28,46 @@ FROM v_query_stats AS v
 WHERE v.server_id = $1
 AND   v.collection_time >= $2
 AND   v.collection_time <= $3
-AND   v.delta_execution_count > 0
+AND   v.sample_interval_seconds IS DISTINCT FROM 0
 AND   v.delta_spills > 0
 GROUP BY v.database_name, v.query_hash
 ORDER BY spills DESC, v.database_name, v.query_hash
 LIMIT " + FactRanked.MaxObjects + ";";
 
     /// <summary>
-    /// Collects query-level aggregate facts from query_stats.
-    /// Focuses on spills (memory grant misestimates) and high-parallelism queries.
+    /// #11406: a family stamps <see cref="AnalysisContext.RawFirstRows"/> for its table at the start of its own read, on its own connection:
+    /// the first row inside the window that the read covers. Lite has no query or procedure rollup, so the family reads the window from
+    /// <c>v_query_stats</c> or <c>v_procedure_stats</c> through <c>PlanArchiveReadAsync</c> (hot table and archived months together), and the
+    /// minimum reads the same view under the same plan the family's read uses. A read that fails claims nothing: the family's own read reports
+    /// its own failures.
     /// </summary>
-    /// <summary>
-    /// #11406: the first row of raw <c>query_stats</c> and <c>procedure_stats</c> inside the window, stamped on <see cref="AnalysisContext.RawFirstRows"/>.
-    /// Lite keeps each collector for its own days (<c>ScheduleManager</c> retention), and the families read <c>v_query_stats</c> and
-    /// <c>v_procedure_stats</c> through <c>PlanArchiveReadAsync</c>, so the minimum reads the same views and archive plan the families do: it sees
-    /// archived months too, and a table an archive covers reports where the archive starts. One minimum per table, bounded to the window. A read that
-    /// fails claims nothing: the families' own reads report their own failures.
-    /// </summary>
-    private async Task StampRawFirstRowsAsync(AnalysisContext context)
+    private static async Task StampRawFirstRowAsync(DuckDBConnection connection, ArchiveReadPlan plan, AnalysisContext context, string table, string view)
     {
         if (context.PeriodDurationMs <= 0) return;
 
-        foreach (var (table, view) in new[] { (RawDataClips.QueryStatsTable, "v_query_stats"), (RawDataClips.ProcedureStatsTable, "v_procedure_stats") })
+        try
         {
-            try
-            {
-                var plan = await _duckDb.PlanArchiveReadAsync(table, "collection_time", context.TimeRangeStart, context.CancellationToken);
-                using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
-                using var connection = _duckDb.CreateConnection();
-                await connection.OpenAsync(context.CancellationToken);
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = plan.Apply("SELECT MIN(collection_time) FROM " + view + " WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3");
+            cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
+            cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
 
-                using var cmd = connection.CreateCommand();
-                cmd.CommandText = plan.Apply("SELECT MIN(collection_time) FROM " + view + " WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3");
-                cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
-                cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
-                cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
-
-                var first = await cmd.ExecuteScalarAsync(context.CancellationToken);
-                if (first is DateTime when)
-                    context.RawFirstRows[table] = when;
-            }
-            catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
-            {
-                /* record: false: the families' own reads report their own failures, and this one only withholds a claim. */
-                ReportCollectionFailure(ex, context, record: false);
-            }
+            var first = await cmd.ExecuteScalarAsync(context.CancellationToken);
+            if (first is DateTime when)
+                context.RawFirstRows[table] = when;
+        }
+        catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
+        {
+            /* record: false: the family's own read reports its own failures, and this one only withholds a claim. */
+            ReportCollectionFailure(ex, context, record: false);
         }
     }
 
+    /// <summary>
+    /// Collects query-level aggregate facts from query_stats.
+    /// Focuses on spills (memory grant misestimates) and high-parallelism queries.
+    /// </summary>
     private async Task CollectQueryStatsFactsAsync(AnalysisContext context, List<Fact> facts)
     {
         try
@@ -84,6 +76,7 @@ LIMIT " + FactRanked.MaxObjects + ";";
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
+            await StampRawFirstRowAsync(connection, plan, context, RawDataClips.QueryStatsTable, "v_query_stats"); /* #11406 */
 
             using var cmd = connection.CreateCommand();
             /* #2705/#2999: max_dop on v_query_stats is sys.dm_exec_query_stats' lifetime-max for the
@@ -128,7 +121,7 @@ LEFT JOIN current_maxdop AS m ON true
 WHERE v.server_id = $1
 AND   v.collection_time >= $2
 AND   v.collection_time <= $3
-AND   v.delta_execution_count > 0";
+AND   v.sample_interval_seconds IS DISTINCT FROM 0"; /* #11356: an interval-0 row (first sighting, counter reset, gap) holds zero deltas and the plan's lifetime max_dop, the population Darling's rollup and raw read drop. */
 
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
@@ -781,6 +774,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
+            await StampRawFirstRowAsync(connection, plan, context, RawDataClips.ProcedureStatsTable, "v_procedure_stats"); /* #11406 */
 
             using var cmd = connection.CreateCommand();
             cmd.CommandText = @"
@@ -794,8 +788,10 @@ FROM v_procedure_stats
 WHERE server_id = $1
 AND   collection_time >= $2
 AND   collection_time <= $3
-AND   delta_execution_count > 0";
+AND   sample_interval_seconds IS DISTINCT FROM 0";
 
+            /* #11356: the sums take every row with an interval, with or without a completed execution (an interval-0 row carries no interval's work, as in Darling). Those rows hold none of the procedures' CPU on the field
+               store, and BAD_ACTOR counts them, so the total no longer leaves out CPU its own ranking shows. */
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });

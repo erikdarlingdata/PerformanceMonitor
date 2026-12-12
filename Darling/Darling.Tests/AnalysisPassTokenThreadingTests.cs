@@ -230,11 +230,13 @@ public sealed class AnalysisPassTokenThreadingTests
            abandonment through and reports any other fault as a collection failure.
            33 since #11347: the late-snapshot caveat read of an anchored interval table read is one more; it lets the
            abandonment through and records no caveat on any other fault, so the fact stands.
-           34 since #11406: the first-row read of the raw query and procedure tables is one more; it lets the
-           abandonment through and makes no raw retention claim on any other fault.
+           34 since #11356: the procedure stats hourly-edges guard is one more; it lets the abandonment through and
+           reports any other fault without recording a failure, because the fact then reads raw and is whole.
+           35 since #11406: the first-row stamp of the query and procedure families (one helper, each family stamps on its
+           own snapshot) is one more; it lets the abandonment through and makes no raw retention claim on any other fault.
            The family deadline (#9879) adds none: a family under it runs through StageDeadline.RunAsync, whose catch opens
            with the same filter in a file of its own, so an abandonment of the pass is never taken as a deadline cut. */
-        Assert.Equal(34, AnalysisSources()
+        Assert.Equal(35, AnalysisSources()
             .Where(s => Path.GetFileName(s.File).StartsWith("PgFactCollector.", StringComparison.Ordinal))
             .SelectMany(s => s.Code)
             .Count(line => classified.IsMatch(line)));

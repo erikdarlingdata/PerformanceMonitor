@@ -297,6 +297,57 @@ public static partial class SystemHealthSignificance
         counts[key] = counts.TryGetValue(key, out var n) ? n + events : events;
     }
 
+    /// <summary>
+    /// What a memory-broker read answers when the store counts the events in the plain shape itself (#11244): the SHRINK rows to show, how many
+    /// SHRINK rows the window held in all, the count of events by notification value and the number of broker events read.
+    /// </summary>
+    public readonly record struct BrokerWindowAnswer(List<MemoryBrokerRecord> Shown, int SignificantCount, SortedDictionary<string, int> NotificationCounts, int RawEventCount, DateTime? EarliestSignificant);
+
+    /// <summary>
+    /// Folds a store's broker read into the answer shredding every event would give (#11244). <paramref name="counted"/> is the store's count of
+    /// the events in the plain shape by notification value, SHRINK included. <paramref name="xmls"/> is the XML the store handed back, newest
+    /// first: every event that is not in the plain shape (it may still be a SHRINK, so it is shredded) and the newest plain SHRINK events, flagged
+    /// with <c>IsPlainShrink</c>. A flagged event is counted in <paramref name="counted"/> already, so it is shredded to be shown and not counted
+    /// again. <paramref name="limit"/> caps the rows shown (null shows every SHRINK row), and <c>SignificantCount</c> is every SHRINK row of the window
+    /// whatever the cap.
+    /// </summary>
+    public static BrokerWindowAnswer FoldBrokerWindow(
+        IReadOnlyList<(string Notification, int Events)> counted, IReadOnlyList<(string Xml, bool IsPlainShrink)> xmls, int? limit,
+        Func<string, MemoryBrokerRecord?>? shred = null)
+    {
+        var records = new List<MemoryBrokerRecord>();
+        var others = new List<MemoryBrokerRecord>();
+        var otherEvents = 0;
+        foreach (var (xml, isPlainShrink) in xmls)
+        {
+            var record = isPlainShrink ? (shred ?? SystemHealthParser.ParseMemoryBroker)(xml) : ShredBrokerForCounting(xml, shred);
+            if (!isPlainShrink)
+            {
+                otherEvents++;
+                if (record != null)
+                    others.Add(record);
+            }
+
+            if (record != null && IsSignificant(record))
+                records.Add(record);
+        }
+
+        var counts = CountBrokerNotifications(others);
+        var raw = otherEvents;
+        var plainShrinkEvents = 0;
+        foreach (var (notification, events) in counted)
+        {
+            AddBrokerNotificationCount(counts, notification, events);
+            raw += events;
+            if (string.Equals(notification, BrokerShrinkNotification, StringComparison.Ordinal))
+                plainShrinkEvents += events;
+        }
+
+        var significant = plainShrinkEvents + others.Count(IsSignificant);
+        var earliest = records.Select(r => r.EventTime).Where(t => t.HasValue).Min();
+        return new BrokerWindowAnswer(limit is { } cap ? records.Take(cap).ToList() : records, significant, counts, raw, earliest);
+    }
+
     /// <summary>The key <see cref="CountBrokerNotifications"/> uses for a broker event that carried no notification value.</summary>
     public const string NoBrokerNotification = "(none)";
 
