@@ -413,6 +413,37 @@ public partial class DuckDbInitializer : IDisposable
     private static readonly TimeSpan StatusBarReadLockTimeout = TimeSpan.FromMilliseconds(100);
 
     /// <summary>
+    /// <see cref="TryAcquireReadLock"/> for a wait long enough that a stop must be able to end it (#11410). A token that cannot be
+    /// cancelled takes the single timed wait. Otherwise the wait runs in <see cref="ReadLockPollInterval"/> slices and checks the token
+    /// between them, so a cancelled token ends it within a slice.
+    /// </summary>
+    private IDisposable? TryAcquireReadLockCancellable(
+        TimeSpan timeout, CancellationToken cancellationToken, [CallerMemberName] string? holderMember = null, [CallerFilePath] string? holderFile = null)
+    {
+        if (!cancellationToken.CanBeCanceled)
+        {
+            return TryAcquireReadLock(timeout, holderMember, holderFile);
+        }
+
+        var started = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var remaining = timeout - Stopwatch.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero)
+            {
+                return null;
+            }
+
+            var readLock = TryAcquireReadLock(remaining < ReadLockPollInterval ? remaining : ReadLockPollInterval, holderMember, holderFile);
+            if (readLock is not null)
+            {
+                return readLock;
+            }
+        }
+    }
+
+    /// <summary>
     /// Acquires an exclusive write lock on the database. Blocks until all readers finish.
     /// Dispose the returned object to release the lock.
     /// When a timeout is specified, throws <see cref="TimeoutException"/> if the lock
@@ -4579,13 +4610,28 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
     /// <see cref="GetUsedDataSizeMb"/> with the reason when it gave nothing (#9250): the read lock was busy, or the query failed.
     /// The per-tick size check logs a run of failures with it. The status bar and the other callers use the plain method.
     /// </summary>
-    internal UsedDataRead ReadUsedDataSize()
+    internal UsedDataRead ReadUsedDataSize() => ReadUsedDataSize(StatusBarReadLockTimeout, CancellationToken.None);
+
+    /// <summary>
+    /// How long the housekeeping size check waits for the read lock (#11410). The status bar's 100 ms budget is for a UI thread. The check
+    /// runs on the maintenance loop, and a read that gave up left only the file's own ceiling (twice the reset point) to trigger a reset,
+    /// so a store sat past its reset point while long reads held the lock at each tick. A few seconds rides out those holds, and a tick
+    /// that still misses retries a minute later. The wait delays the later steps of the maintenance loop by at most this much, and only
+    /// on a tick where the file is at the reset point and the lock is busy. The collection loop is a separate loop and is not held.
+    /// </summary>
+    internal static readonly TimeSpan HousekeepingReadLockWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// <see cref="ReadUsedDataSize()"/> that waits up to <paramref name="lockWait"/> for the read lock. A caller with a stop token
+    /// waits in short slices and throws <see cref="OperationCanceledException"/> as soon as the token is cancelled.
+    /// </summary>
+    internal UsedDataRead ReadUsedDataSize(TimeSpan lockWait, CancellationToken cancellationToken)
     {
         /* Under the read lock (#2594). This was the one periodic connection site that opened without it,
            on the UI's 30-second timer, which put a live handle on the database file at moments the
            archival path may be deleting and recreating it. Bounded rather than blocking - see
            StatusBarReadLockTimeout for why this caller may give up where others may not. */
-        using var readLock = TryAcquireReadLock(StatusBarReadLockTimeout);
+        using var readLock = TryAcquireReadLockCancellable(lockWait, cancellationToken);
 
         if (readLock is null)
         {
