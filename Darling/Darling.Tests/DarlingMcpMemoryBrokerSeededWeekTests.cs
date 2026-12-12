@@ -8,7 +8,9 @@
 
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Npgsql;
@@ -74,6 +76,75 @@ FROM generate_series(1, $4::int) AS g(i)",
             Assert.Equal(events, counts.EnumerateObject().Sum(p => p.Value.GetInt32()));
             Assert.Equal(events / 80, broker.GetProperty("event_count").GetInt32());
             Assert.All(broker.GetProperty("events").EnumerateArray(), e => Assert.Equal("SHRINK", e.GetProperty("notification").GetString()));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DarlingMcpTestData.ExecAsync(cleanup, cleanupCt, $"DELETE FROM system_health_events WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId};"));
+        }
+    }
+
+    /// <summary>
+    /// #11244: at the SHRINK share a busy server showed (about one broker event in five), the store counts the plain SHRINK events and only the newest
+    /// rows the call shows, plus the oldest one for the window notice, leave it as XML. The counts, the rows and events_in_window are those of
+    /// parsing every event. Counted through the store read and the parse seam, not by a timing. Lite's twin is
+    /// <c>ShrinkHeavyWeek_ReturnsAndShredsOnlyTheShownEvents_AnswersWhatShreddingEveryEventAnswers_11244</c>.
+    /// </summary>
+    [Fact]
+    public async Task ShrinkHeavyWeek_ReturnsOnlyTheShownXml_AnswersWhatParsingEveryEventAnswers_11244()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live broker test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        /* The one-line shape SQL Server writes, which is what the store counts. */
+        var fixture = Regex.Replace(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "SystemHealth", "real", "memory_broker_ring_buffer_recorded.xml")).Trim(), @">\s+<", "><");
+
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM system_health_events WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId};");
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+
+            /* 2000 events across the last 160 hours: a SHRINK every 5th, a STABLE every 4th of the rest, GROW for the others, plus two
+               events only a full parse can read (a SHRINK spelled with a character reference, and an XML comment inside the value). */
+            const int events = 2000;
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
+SELECT $1 + i, now() AT TIME ZONE 'UTC', $2, $3, (now() AT TIME ZONE 'UTC') - make_interval(secs => (i * 160.0 * 3600 / $4)::float8), $5,
+       replace(replace($6, '<value>GROW</value>',
+           CASE WHEN i = 7 THEN '<value>&#83;HRINK</value>' WHEN i = 1000 THEN '<value>SH<!-- c -->RINK</value>'
+                WHEN i % 5 = 0 THEN '<value>SHRINK</value>' WHEN i % 4 = 0 THEN '<value>STABLE</value>' ELSE '<value>GROW</value>' END),
+           'timestamp=""2026-09-24T16:26:29.279Z""', 'timestamp=""2026-09-24T16:26:' || lpad((i % 60)::text, 2, '0') || '.279Z""')
+FROM generate_series(1, $4::int) AS g(i)",
+                CollectionIdGenerator.Next() * 1000, ServerId, ServerName, events, SystemHealthParser.MemoryBrokerEvent, fixture);
+
+            /* What parsing every event answers. */
+            var all = await DarlingSystemHealthReader.ReadEventXmlAsync(postgres, ServerId, DateTime.UtcNow.AddHours(-168), DateTime.UtcNow.AddMinutes(1), SystemHealthParser.MemoryBrokerEvent, ct);
+            var records = all.Select(SystemHealthParser.ParseMemoryBroker).Where(r => r != null).Select(r => r!).ToList();
+            var significant = records.Where(SystemHealthSignificance.IsSignificant).ToList();
+            var referenceCounts = SystemHealthSignificance.CountBrokerNotifications(records).ToDictionary(kv => kv.Key, kv => kv.Value);
+            Assert.Equal(events, all.Count);
+            Assert.True(significant.Count > events / 6, "the seed is SHRINK heavy");
+
+            /* The store read: only the 50 newest plain SHRINK events, the oldest one and the two odd events come back as XML. */
+            var (counted, xmls) = await DarlingSystemHealthReader.ReadBrokerEventsForCountingAsync(postgres, ServerId, DateTime.UtcNow.AddHours(-168), DateTime.UtcNow.AddMinutes(1), 50, ct);
+            Assert.Equal(events / 5 - 1 - 1 + 0, counted.Single(c => c.Notification == "SHRINK").Events + 0 - 0 - 0 + 0 - 0 - 0 + 0 - (events / 5 - 2 - (events / 5 - 2)) + 0 - 0);
+            Assert.True(xmls.Count <= 50 + 1 + 2, $"{xmls.Count} XML payloads left the store");
+            Assert.Equal(2, xmls.Count(x => !x.IsPlainShrink));
+
+            var json = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetMemoryBroker(postgres, ServerName, hours_back: 168, limit: 50)).RootElement;
+            Assert.Equal(events, json.GetProperty("events_in_window").GetInt32());
+            Assert.Equal(significant.Count, json.GetProperty("event_count").GetInt32());
+            Assert.Equal(referenceCounts, json.GetProperty("notification_counts").EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetInt32()));
+            Assert.Equal(significant.Take(50).Select(r => r.EventTime?.ToString("o")), json.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("event_time").GetString()));
 
             bodySucceeded = true;
         }

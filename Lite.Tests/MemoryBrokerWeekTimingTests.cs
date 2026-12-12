@@ -85,7 +85,7 @@ public sealed class MemoryBrokerWeekTimingTests : IDisposable
 
     /// <summary>
     /// The week: one broker event about every second, each XML in the shape the ring buffer writes (a data element per column with its
-    /// type element, on one line). A GROW every third event and a SHRINK every 97th, the rest STABLE. One event in 5000 writes its
+    /// type element, on one line). A GROW every third event and a SHRINK every <c>PM_BROKER_SHRINK_EVERY</c>th (default 5, the share the field's busiest server showed), the rest STABLE. One event in 5000 writes its
     /// notification with a character reference, which only a full parse reads. Other event types (wait_info) fill about a third of the table.
     /// </summary>
     private async Task SeedAsync(int serverId, int brokerEvents)
@@ -110,10 +110,10 @@ SELECT i, now()::TIMESTAMP, $1, 'BrokerWeekSrv', ts, $2,
        || '<data name=""previously_allocated""><type name=""int64"" package=""package0""/><value>' || (1100000 + i % 6000) || '</value></data>'
        || '<data name=""broker""><type name=""unicode_string"" package=""package0""/><value>' || list_extract(['MEMORYBROKER_FOR_CACHE', 'MEMORYBROKER_FOR_STEAL', 'MEMORYBROKER_FOR_RESERVE', 'MEMORYBROKER_FOR_HASHED_STATS', 'MEMORYBROKER_FOR_COMMITTED'], (i % 5) + 1) || '</value></data>'
        || '<data name=""notification""><type name=""unicode_string"" package=""package0""/><value>'
-       || CASE WHEN i % 97 = 0 THEN 'SHRINK' WHEN i % 5000 = 7 THEN '&#71;ROW' WHEN i % 3 = 0 THEN 'GROW' ELSE 'STABLE' END
+       || CASE WHEN i % $6 = 0 THEN 'SHRINK' WHEN i % 5000 = 7 THEN '&#71;ROW' WHEN i % 3 = 0 THEN 'GROW' ELSE 'STABLE' END
        || '</value></data></event>'
 FROM (SELECT i, $5::TIMESTAMP - to_microseconds(((i * $4) // $3)::BIGINT) - INTERVAL 5 MINUTE AS ts FROM range(1, $3 + 1) AS t(i))",
-            serverId, SystemHealthParser.MemoryBrokerEvent, brokerEvents, weekMicros, DateTime.UtcNow);
+            serverId, SystemHealthParser.MemoryBrokerEvent, brokerEvents, weekMicros, DateTime.UtcNow, (long)EnvInt("PM_BROKER_SHRINK_EVERY", 5));
 
         var waitInfo = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "SystemHealth", "wait_info.xml"));
         await ExecuteAsync(@"
@@ -358,11 +358,12 @@ ORDER BY event_time DESC NULLS LAST";
 
             var phases = new ReadPhaseSplit();
             timer.Restart();
-            var (rows, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(serverId, HoursBack, asOfUtc: end, phases: phases);
+            var (rows, significantCount, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(serverId, HoursBack, asOfUtc: end, phases: phases, limit: 50);
+            Assert.Equal(reference.Significant.Count, significantCount);
             newTotals.Add(timer.ElapsedMilliseconds);
             newReads.Add(PhaseMs(phases, "store read"));
             report.AppendLine($"round {round} now: {timer.ElapsedMilliseconds} ms, {phases.Describe(phases.Total)}");
-            AssertSame("now", reference, (rows.Select(r => (r.EventTime, r.BrokerId, r.Notification)).ToList(), counts, raw));
+            AssertSame("now", (reference.Significant.Take(50).ToList(), reference.Counts, reference.Raw), (rows.Select(r => (r.EventTime, r.BrokerId, r.Notification)).ToList(), counts, raw));
         }
 
         /* The tool again, after the rounds: the first two calls above ran on a store just seeded. */
