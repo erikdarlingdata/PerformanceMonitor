@@ -23,6 +23,9 @@ namespace Darling.Tests;
 /// <summary>
 /// #11353: one drill-down pass reads the server's metadata once per database name, not once per finding. Each bad actor's plan
 /// analysis read it again from the store, as did the plan advisory (Lite's #11246). A read that failed is not kept.
+///
+/// <para>#1776 own-store: mints its own scratch database (<see cref="ScratchPostgres"/>), never the
+/// shared <c>live-postgres</c> collection.</para>
 /// </summary>
 public sealed class PgDrillDownMetadataOncePerPassLiveTests
 {
