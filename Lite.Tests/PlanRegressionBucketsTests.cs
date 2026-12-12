@@ -44,6 +44,7 @@ public sealed class PlanRegressionBucketsTests : IDisposable
     private readonly DuckDbFactCollector _collector;
     private readonly List<string> _statements = [];
     private long _nextId = 1;
+    private int _active = ServerId;
     private long _nextInterval = 1;
     private int _holds;
     private int _buildHolds;
@@ -82,9 +83,9 @@ public sealed class PlanRegressionBucketsTests : IDisposable
 
     private static string Ts(DateTime t) => $"TIMESTAMP '{t:yyyy-MM-dd HH:mm:ss}'";
 
-    private static AnalysisContext Window(DateTime end) => new()
+    private AnalysisContext Window(DateTime end) => new()
     {
-        ServerId = ServerId,
+        ServerId = _active,
         ServerName = ServerName,
         TimeRangeStart = end.AddHours(-4),
         TimeRangeEnd = end,
@@ -126,7 +127,7 @@ public sealed class PlanRegressionBucketsTests : IDisposable
         $@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
      execution_type_desc, first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_cpu_time_us,
      avg_duration_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, interval_start_time_utc, avg_rowcount, replica_role)
-VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', {query}, {plan}, 'Regular', {Ts(first)}, {Ts(last)},
+VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {query}, {plan}, 'Regular', {Ts(first)}, {Ts(last)},
      'SELECT {query} FROM dbo.t{query}', '0xQ{query}', {execs}, {cpu}, {cpu + 20000}, '{hash}', false, 0, {interval}, {Ts(first)}, 10, NULL)";
 
     /// <summary>
@@ -279,7 +280,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
             .ThenBy(r => r.Row.ReplicaRole, StringComparer.Ordinal)
             .ToList();
 
-    private DuckDbFactCollector.BucketServer Server() => DuckDbFactCollector.BucketCache.Server(_duckDb, ServerId, "");
+    private DuckDbFactCollector.BucketServer Server() => DuckDbFactCollector.BucketCache.Server(_duckDb, _active, "");
 
     private Dictionary<long, DuckDbFactCollector.BucketEntry> Days()
     {
@@ -326,9 +327,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
         /* The read counted its edge, which only a read through the buckets does, and ran in the one hold its price fits. */
         Assert.DoesNotContain(-1L, LastExactEdge());
         Assert.Equal(1, _holds);
-        /* The days between the windows' starts and ends are kept as day buckets. */
+        /* The days between the windows' starts and ends are kept as day buckets, except Mar 2, the day after the second window's start
+           day, which is kept as its hours. */
         var days = Days();
-        for (var day = 2; day <= 14; day++) Assert.True(days.ContainsKey(DayOf(At(3, day, 0))), $"Mar {day} is kept as a day");
+        for (var day = 3; day <= 14; day++) Assert.True(days.ContainsKey(DayOf(At(3, day, 0))), $"Mar {day} is kept as a day");
+        Assert.False(days.ContainsKey(DayOf(At(3, 2, 0))), "Mar 2 is kept as its hours, not as a day");
     }
 
     [Fact]
@@ -1337,5 +1340,185 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', 
 
         AssertAnswerIsNotVacuous(keyed);
         Assert.Equal(keyed, viaBuckets);
+    }
+
+    private static long RowsOfDay(Dictionary<long, DuckDbFactCollector.BucketEntry> days, Dictionary<long, DuckDbFactCollector.BucketEntry> hours, long day) =>
+        (days.TryGetValue(day, out var dayEntry) ? dayEntry.Rows.Count : 0) + Enumerable.Range(0, 24).Sum(h => hours.TryGetValue(day * 24 + h, out var e) ? e.Rows.Count : 0);
+
+    private List<(long Day, long Use, long Rows)> StatsOf(int serverId)
+    {
+        var server = DuckDbFactCollector.BucketCache.Server(_duckDb, serverId, "");
+        lock (server) return server.DayStats();
+    }
+
+    private void SeedBoth(int other)
+    {
+        SeedAll();
+        _active = other;
+        SeedAll();
+        _active = ServerId;
+    }
+
+    [Fact]
+    public async Task TwoServersOverTheStoresRowCap_KeepTheStoreAtOrUnderIt_DropTheLeastRecentlyUsedDaysAcrossServers_AndEachAnswerIsTheKeyedReads()
+    {
+        const int other = ServerId + 1;
+        SeedBoth(other);
+        var a = await CompareOfAsync(TimeSpan.Zero);
+        _active = other;
+        var b = await CompareOfAsync(TimeSpan.Zero);
+        _active = ServerId;
+        await BuildAsync(a);
+        var rowsOfOne = DuckDbFactCollector.KeptRowsForTests(_duckDb);
+        Assert.True(rowsOfOne > 20, "a server's buckets hold rows to cap");
+        /* The cap holds one server's buckets and half of another's. */
+        var cap = (int)(rowsOfOne * 3 / 2);
+        DuckDbFactCollector.SetBucketMaxRowsForTests(_duckDb, cap);
+        var usesOfA = StatsOf(ServerId);
+
+        await BuildAsync(b);
+
+        var afterB = StatsOf(ServerId);
+        var keptOfA = afterB.Select(s => s.Day).ToHashSet();
+        var droppedOfA = usesOfA.Where(s => !keptOfA.Contains(s.Day)).ToList();
+        Assert.True(DuckDbFactCollector.KeptRowsForTests(_duckDb) <= cap, "the store keeps no more rows than its cap");
+        Assert.NotEmpty(droppedOfA);
+        Assert.Equal(rowsOfOne, StatsOf(other).Sum(s => s.Rows));
+        Assert.True(droppedOfA.Max(s => s.Use) < usesOfA.Where(s => keptOfA.Contains(s.Day)).Min(s => s.Use), "the days dropped are the server's least recently used");
+
+        _active = other;
+        AssertAnswerIsNotVacuous(await KeyedAsync(b));
+        Assert.Equal(await KeyedAsync(b), await ThroughBucketsAsync(b));
+        Assert.True(DuckDbFactCollector.KeptRowsForTests(_duckDb) <= cap);
+        _active = ServerId;
+        Assert.Equal(await KeyedAsync(a), await ThroughBucketsAsync(a));
+        Assert.True(DuckDbFactCollector.KeptRowsForTests(_duckDb) <= cap);
+    }
+
+    [Fact]
+    public async Task ADayWhoseRowsAlonePassTheRowCap_IsNotKept_AndTheCompareThatNeedsItAnswersThroughTheKeyedRead()
+    {
+        SeedAll();
+        await BuildAsync(await CompareOfAsync(TimeSpan.Zero));
+        var rowsOfTheStore = (int)DuckDbFactCollector.KeptRowsForTests(_duckDb);
+        DuckDbFactCollector.ClearBucketsForTests(_duckDb);
+        /* The cap holds the store as seeded with ten rows to spare. Mar 5 gains more plans of query 1, one an hour, than the store held
+           rows, so its day bucket alone passes the cap while every other day fits it. */
+        var cap = rowsOfTheStore + 10;
+        for (var i = 0; i < rowsOfTheStore + 8; i++) _statements.AddRange(Interval("Db1", 1, 1001 + i, "0xBIG" + i, At(3, 5, i % 24), 25_000));
+        Flush();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        DuckDbFactCollector.SetBucketMaxRowsForTests(_duckDb, cap);
+        var bigDay = DayOf(At(3, 5, 0));
+        PinBuildPrice(0.001);
+
+        var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
+
+        Assert.True(time.BuildTooLarge, "the day does not fit the cap, so the compare is answered through the keyed read");
+        Assert.Empty(rows);
+        Assert.False(Days().ContainsKey(bigDay), "the day is not kept");
+        await BuildAsync(c);
+        Assert.False(Days().ContainsKey(bigDay), "a build skips the day");
+        Assert.True(Days().ContainsKey(DayOf(At(3, 4, 0))) && Days().ContainsKey(DayOf(At(3, 6, 0))), "the days beside it are kept");
+        Assert.True(DuckDbFactCollector.KeptRowsForTests(_duckDb) <= cap);
+        var (again, timeAgain) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
+        Assert.True(timeAgain.BuildTooLarge, "a later compare of the same scan is answered through the keyed read too");
+        Assert.Empty(again);
+        AssertAnswerIsNotVacuous(await KeyedAsync(c));
+    }
+
+    private DateTime _now = new(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public async Task AServerNoCompareOrBuildUsedFor25Hours_DropsItsBuckets_AtTheNextCompareOfAnyServer_AndItsNextCompareIsTheKeyedReads()
+    {
+        const int other = ServerId + 1;
+        DuckDbFactCollector.SetBucketClockForTests(_duckDb, () => _now);
+        SeedBoth(other);
+        var a = await CompareOfAsync(TimeSpan.Zero);
+        _active = other;
+        var b = await CompareOfAsync(TimeSpan.Zero);
+        _active = ServerId;
+        Assert.Equal(await KeyedAsync(a), await ThroughBucketsAsync(a));
+        Assert.True(_collector.PlanRegressionBucketsKept(a.First));
+
+        _now = _now.AddHours(23);
+        _active = other;
+        Assert.Equal(await KeyedAsync(b), await ThroughBucketsAsync(b));
+        Assert.True(_collector.PlanRegressionBucketsKept(a.First), "23 hours idle keeps the buckets");
+
+        _now = _now.AddHours(2);
+        _active = other;
+        Assert.Equal(await KeyedAsync(b), await ThroughBucketsAsync(b));
+
+        Assert.False(_collector.PlanRegressionBucketsKept(a.First), "the buckets of the server idle for 25 hours are gone");
+        Assert.True(_collector.PlanRegressionBucketsKept(b.First), "the server in use keeps its buckets");
+        _active = ServerId;
+        Assert.Equal(await KeyedAsync(a), await ThroughBucketsAsync(a));
+        Assert.True(_collector.PlanRegressionBucketsKept(a.First));
+        DuckDbFactCollector.SetBucketClockForTests(_duckDb, null);
+    }
+
+    [Fact]
+    public async Task AServerWithABuildInFlight_IsNotDroppedAsIdle()
+    {
+        const int other = ServerId + 1;
+        DuckDbFactCollector.SetBucketClockForTests(_duckDb, () => _now);
+        SeedBoth(other);
+        var a = await CompareOfAsync(TimeSpan.Zero);
+        _active = other;
+        var b = await CompareOfAsync(TimeSpan.Zero);
+        _active = ServerId;
+        await BuildAsync(a);
+        Assert.True(_collector.PlanRegressionBucketsKept(a.First));
+        DuckDbFactCollector.SetBucketBuildsStartForTests(_duckDb, true);
+        _collector.BucketBuildBetweenHoldsForTests = async token =>
+        {
+            _buildReached.TrySetResult();
+            await _buildRelease.Task.WaitAsync(token);
+        };
+        _collector.StartPlanRegressionBucketBuildAfterAnswer(a.First, a.Second);
+        var build = Server().BuildTask;
+        await _buildReached.Task.WaitAsync(HangGuard);
+        Assert.False(build.IsCompleted);
+
+        _now = _now.AddHours(25);
+        _active = other;
+        Assert.Equal(await KeyedAsync(b), await ThroughBucketsAsync(b));
+
+        Assert.True(_collector.PlanRegressionBucketsKept(a.First), "a server whose build is in flight keeps its buckets");
+        _buildRelease.TrySetResult();
+        await build.WaitAsync(HangGuard);
+        _collector.BucketBuildBetweenHoldsForTests = null;
+        DuckDbFactCollector.SetBucketClockForTests(_duckDb, null);
+    }
+
+    [Fact]
+    public async Task ALookaheadDay_IsKeptOnceAsItsHours_AndEveryCompareThatUsesTheDayIsTheKeyedReads()
+    {
+        SeedAll();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        await BuildAsync(c);
+        var startDays = new[] { c.FirstScan.ScanStart, c.SecondScan.ScanStart }.Select(DayOf).ToHashSet();
+        var lookahead = startDays.Select(d => d + 1).Where(d => !startDays.Contains(d)).ToList();
+        var lookaheadDay = Assert.Single(lookahead);
+        Assert.Equal(DayOf(At(3, 2, 0)), lookaheadDay);
+
+        var days = Days();
+        var hours = Hours();
+        var hourRows = Enumerable.Range(0, 24).Sum(h => hours.TryGetValue(lookaheadDay * 24 + h, out var e) ? e.Rows.Count : 0);
+        Assert.True(hourRows > 0, "the lookahead day is kept as its hours");
+        Assert.False(days.ContainsKey(lookaheadDay), "the lookahead day has no day bucket beside its hours");
+        /* Kept as a day and as its hours, the day would hold its rows twice: three queries with two plans each, of which the day's own
+           intervals give one row a key in each bucket. */
+        Assert.Equal(hourRows, RowsOfDay(days, hours, lookaheadDay));
+        Assert.All(startDays.Concat(lookahead), d => Assert.False(days.ContainsKey(d) && Enumerable.Range(0, 24).Any(h => hours.ContainsKey(d * 24 + h)), "no day is kept both ways"));
+
+        AssertAnswerIsNotVacuous(await KeyedAsync(c));
+        Assert.Equal(await KeyedAsync(c), await ThroughBucketsAsync(c));
+        var next = await CompareOfAsync(TimeSpan.FromDays(1));
+        Assert.Equal(await KeyedAsync(next), await ThroughBucketsAsync(next));
+        Assert.Equal(await KeyedAsync(c), await ThroughBucketsAsync(c));
+        Assert.False(Days().ContainsKey(lookaheadDay), "a compare that took the lookahead day from its hours built no day bucket for it");
     }
 }

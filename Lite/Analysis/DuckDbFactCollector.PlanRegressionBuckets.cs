@@ -38,7 +38,9 @@ namespace PerformanceMonitorLite.Analysis;
 /// final read stop once they pass their cap, and a compare whose edge count stopped at its cap (a floor, not an estimate) is answered through
 /// the keyed read. Every hold runs its statements in one read transaction on its own connection, and a hold after the first checks the store's
 /// generation (a reset or the archive restore bumps it) and the hot stamps of the pieces it merges before it merges them. A build runs under a
-/// token that the store's reset and close cancel, and each waits for it.
+/// token that the store's reset and close cancel, and each waits for it. A store keeps at most <see cref="BucketMaxRows"/> partial rows
+/// (least recently used days go first, across its servers, and a day whose rows alone pass the cap is not kept), a lookahead day is kept
+/// as its hours only, and a server none of whose buckets a compare or a build used for a day drops them all.
 /// </summary>
 public partial class DuckDbFactCollector
 {
@@ -64,6 +66,18 @@ public partial class DuckDbFactCollector
     /// </summary>
     internal const int BucketMaxDays = 32;
 
+    /// <summary>
+    /// The most partial rows one store keeps, over every server and every day and hour bucket. A <see cref="BucketPartial"/> is a struct
+    /// of about 192 bytes (four string references of 8 bytes, three longs of 8, and eight nullable 8-byte values of 16 each, with
+    /// padding), stored inline in its list's array, and a list that grew by doubling holds about a third more slots than rows, so a row
+    /// costs about 256 bytes (the strings are pooled and shared). 64 MiB / 256 bytes = 262,144 rows. A day past the cap goes by least
+    /// recent use across the store's servers, and a day whose rows alone pass it is not kept.
+    /// </summary>
+    internal const int BucketMaxRows = 64 * 1024 * 1024 / 256;
+
+    /// <summary>A server none of whose buckets a compare or a build has used for this long drops them all.</summary>
+    internal static readonly TimeSpan BucketIdleAfter = TimeSpan.FromHours(24);
+
     /// <summary>The most distinct strings a store's pool holds for its partial rows; a pool that reaches it starts again, which costs only the sharing.</summary>
     private const int BucketStringPoolMax = 200_000;
 
@@ -80,6 +94,19 @@ public partial class DuckDbFactCollector
         var state = BucketCache.State(store);
         lock (state) state.BuildsStart = start;
     }
+
+    /// <summary>The most partial rows the store keeps (a test's lower cap, read by every build hold).</summary>
+    internal static void SetBucketMaxRowsForTests(DuckDbInitializer store, int maxRows) => BucketCache.State(store).MaxRows = maxRows;
+
+    /// <summary>The store's clock for the idle check of its servers' buckets (a test moves time without waiting); null restores the system clock.</summary>
+    internal static void SetBucketClockForTests(DuckDbInitializer store, Func<DateTime>? utcNow)
+    {
+        var state = BucketCache.State(store);
+        lock (state) state.UtcNow = utcNow ?? (static () => DateTime.UtcNow);
+    }
+
+    /// <summary>The partial rows the store keeps now, over all its servers.</summary>
+    internal static long KeptRowsForTests(DuckDbInitializer store) => BucketCache.KeptRows(BucketCache.State(store));
 
     /// <summary>Completes when the builds of the store's buckets that a pass or an answered compare started have ended: a test's wait on the builds' own end.</summary>
     internal static Task BucketBuildsEndedForTests(DuckDbInitializer store) => BucketCache.BuildsEnded(store);
@@ -146,7 +173,7 @@ public partial class DuckDbFactCollector
         internal long HotMaxId;
         internal List<BucketPartial> Rows = [];
 
-        /// <summary>The server's use clock when the entry was built or last taken by a read: the order the day cap evicts in.</summary>
+        /// <summary>The store's use clock when the entry was built or last taken by a read: the order the day cap and the row cap evict in.</summary>
         internal long LastUsed;
 
         /// <summary>True when every row of the bucket passes the window: the bucket's partial is then the window's own contribution.</summary>
@@ -182,12 +209,28 @@ public partial class DuckDbFactCollector
         /// <summary>The most days this server keeps buckets for.</summary>
         internal int MaxDays = BucketMaxDays;
 
-        private long _useClock;
+        /// <summary>The store this server's entries are kept in: its use clock orders every entry of every server of the store.</summary>
+        private readonly BucketStoreState _store;
 
-        /// <summary>Marks an entry as used now. Called under the server's lock.</summary>
-        internal void Touch(BucketEntry entry) => entry.LastUsed = ++_useClock;
+        internal BucketServer(BucketStoreState store) => _store = store;
 
-        private static long DayOfHour(long hour) => (long)Math.Floor(hour / (double)BucketHours);
+        /// <summary>
+        /// When a compare or a build of this server last began, by the store's clock. A server none of whose buckets has been used for
+        /// <see cref="BucketIdleAfter"/> drops them all. Guarded by the store state's lock.
+        /// </summary>
+        internal DateTime LastUsedUtc;
+
+        /// <summary>
+        /// The days whose rows alone passed the store's row cap when they were built: they are kept no more, so a compare whose scan
+        /// holds one answers through the keyed read and a build skips it. A day leaves the set when it falls before a read's scan, and the
+        /// set goes with the server's buckets. Guarded by the server's lock.
+        /// </summary>
+        internal readonly HashSet<long> OversizeDays = [];
+
+        /// <summary>Marks an entry as used now, on the store's clock. Lock-free, so it is safe under the server's lock.</summary>
+        internal void Touch(BucketEntry entry) => entry.LastUsed = Interlocked.Increment(ref _store.UseClock);
+
+        internal static long DayOfHour(long hour) => (long)Math.Floor(hour / (double)BucketHours);
 
         /// <summary>The use clock of each kept day: the latest use of its day bucket and of its hour buckets. Called under the server's lock.</summary>
         private Dictionary<long, long> DayUses()
@@ -203,6 +246,34 @@ public partial class DuckDbFactCollector
             return uses;
         }
 
+        /// <summary>The partial rows kept for a day, in its day bucket and its hour buckets. Called under the server's lock.</summary>
+        internal long RowsOfDay(long day)
+        {
+            long rows = Buckets.TryGetValue(day, out var dayEntry) ? dayEntry.Rows.Count : 0;
+            for (var h = day * BucketHours; h < (day + 1) * BucketHours; h++) if (HourBuckets.TryGetValue(h, out var hourEntry)) rows += hourEntry.Rows.Count;
+            return rows;
+        }
+
+        /// <summary>Each kept day with its use clock and its partial rows. Called under the server's lock.</summary>
+        internal List<(long Day, long Use, long Rows)> DayStats() => [.. DayUses().Select(x => (x.Key, x.Value, RowsOfDay(x.Key)))];
+
+        /// <summary>Drops a day's bucket and its hour buckets, and returns the partial rows dropped. Called under the server's lock.</summary>
+        internal long RemoveDay(long day)
+        {
+            var rows = RowsOfDay(day);
+            Buckets.Remove(day);
+            for (var h = day * BucketHours; h < (day + 1) * BucketHours; h++) HourBuckets.Remove(h);
+            return rows;
+        }
+
+        /// <summary>Drops every bucket and what was learned about them. Called under the server's lock.</summary>
+        internal void ClearBuckets()
+        {
+            Buckets.Clear();
+            HourBuckets.Clear();
+            OversizeDays.Clear();
+        }
+
         /// <summary>The days that have a day bucket or an hour bucket. Called under the server's lock.</summary>
         internal int DayCount() => DayUses().Count;
 
@@ -214,8 +285,7 @@ public partial class DuckDbFactCollector
             {
                 var victim = uses.MinBy(x => x.Value).Key;
                 uses.Remove(victim);
-                Buckets.Remove(victim);
-                for (var h = victim * BucketHours; h < (victim + 1) * BucketHours; h++) HourBuckets.Remove(h);
+                RemoveDay(victim);
             }
         }
     }
@@ -230,6 +300,15 @@ public partial class DuckDbFactCollector
 
         /// <summary>False keeps a pass and an answered compare on this store from starting a build (a test's switch, read under the state's lock).</summary>
         internal bool BuildsStart = true;
+
+        /// <summary>The use clock of the store: every entry of every server takes its next value, so the days of all servers order by one recency.</summary>
+        internal long UseClock;
+
+        /// <summary>The most partial rows the store keeps.</summary>
+        internal int MaxRows = BucketMaxRows;
+
+        /// <summary>The clock the idle check reads. Guarded by the state's lock.</summary>
+        internal Func<DateTime> UtcNow = static () => DateTime.UtcNow;
 
         /// <summary>
         /// The store's generation: bumped when a stop begins (a reset or the archive restore, ahead of its write lock) and when the builds
@@ -256,16 +335,82 @@ public partial class DuckDbFactCollector
             var state = State(store);
             lock (state)
             {
-                if (!state.Servers.TryGetValue((serverId, secondaries), out var server)) state.Servers[(serverId, secondaries)] = server = new BucketServer();
+                if (!state.Servers.TryGetValue((serverId, secondaries), out var server))
+                {
+                    state.Servers[(serverId, secondaries)] = server = new BucketServer(state) { LastUsedUtc = state.UtcNow() };
+                }
+
                 return server;
             }
         }
 
-        /// <summary>The server and the store's generation, read together under the state's lock: a reset either came before both or after.</summary>
+        /// <summary>
+        /// The server and the store's generation, read together under the state's lock: a reset either came before both or after. This is
+        /// the start of a compare or a build: it drops the buckets of every server of the store that none has used for
+        /// <see cref="BucketIdleAfter"/> (never one whose build is in flight), then marks this server used.
+        /// </summary>
         internal static (BucketServer Server, long Generation) ServerAtGeneration(DuckDbInitializer store, int serverId, string secondaries)
         {
             var state = State(store);
-            lock (state) return (Server(store, serverId, secondaries), state.Generation);
+            lock (state)
+            {
+                var now = state.UtcNow();
+                foreach (var idle in state.Servers.Values)
+                {
+                    if (Volatile.Read(ref idle.Building) != 0 || now - idle.LastUsedUtc < BucketIdleAfter) continue;
+                    lock (idle) idle.ClearBuckets();
+                }
+
+                var server = Server(store, serverId, secondaries);
+                server.LastUsedUtc = now;
+                return (server, state.Generation);
+            }
+        }
+
+        /// <summary>The partial rows the store keeps now, over all its servers.</summary>
+        internal static long KeptRows(BucketStoreState state)
+        {
+            long rows = 0;
+            lock (state)
+            {
+                foreach (var server in state.Servers.Values)
+                {
+                    lock (server) foreach (var stat in server.DayStats()) rows += stat.Rows;
+                }
+            }
+
+            return rows;
+        }
+
+        /// <summary>
+        /// Drops the least recently used days of the store, whichever server holds them, until the kept partial rows are no more than
+        /// <see cref="BucketStoreState.MaxRows"/>. Takes the state's lock and then each server's, the one order every caller uses, so
+        /// call it with no server's lock held.
+        /// </summary>
+        internal static void EvictOverRows(BucketStoreState state)
+        {
+            lock (state)
+            {
+                var days = new List<(BucketServer Server, long Day, long Use, long Rows)>();
+                long total = 0;
+                foreach (var server in state.Servers.Values)
+                {
+                    lock (server)
+                    {
+                        foreach (var (day, use, rows) in server.DayStats())
+                        {
+                            days.Add((server, day, use, rows));
+                            total += rows;
+                        }
+                    }
+                }
+
+                foreach (var victim in days.OrderBy(d => d.Use))
+                {
+                    if (total <= state.MaxRows) break;
+                    lock (victim.Server) total -= victim.Server.RemoveDay(victim.Day);
+                }
+            }
         }
 
         /// <summary>The store's generation now.</summary>
@@ -562,7 +707,7 @@ GROUP BY b";
 
     /// <summary>
     /// The day after each window's start day, which a build also keeps per hour: the compare of a day on cuts its windows there, so the
-    /// cut leaves hours to read and not a day. The day is also a day bucket.
+    /// cut leaves hours to read and not a day. The day is kept as its hours only, never also as a day bucket.
     /// </summary>
     private static HashSet<long> LookaheadStartDays(PlanRegressionCostWindow[] windows)
     {
@@ -1140,8 +1285,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
             {
                 if (archiveDiff.Replaced)
                 {
-                    server.Buckets.Clear();
-                    server.HourBuckets.Clear();
+                    server.ClearBuckets();
                 }
                 else if (addedSpan is { } span)
                 {
@@ -1163,6 +1307,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
         List<long> missingDays = [];
         List<long> missingHours = [];
         var buildTooLarge = false;
+        var oversizeInScan = false;
         var countsComplete = true;
         /* The days and hours this read can take or build: the scan's days, and the days a build keeps per hour. Hold 1 checks the hot
            stamps of the kept buckets in this range only, so it never scans every hot hour of the server. */
@@ -1206,6 +1351,10 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
                     if (now.Item1 != entry.HotCount || now.Item2 != entry.HotMaxId) server.HourBuckets.Remove(h);
                 }
 
+                /* A day that passed the row cap on its own is not kept, so it is neither missing nor built; one that fell before the scan is forgotten. */
+                server.OversizeDays.RemoveWhere(d => d < scanFirstDay);
+                oversizeInScan = server.OversizeDays.Any(d => d <= bHi);
+
                 bool DayCovered(long b)
                 {
                     if (server.Buckets.ContainsKey(b)) return true;
@@ -1213,19 +1362,29 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
                     return true;
                 }
 
+                /* A lookahead day is built as its hours and never also as a day: the read takes a whole day from its hours when it has no
+                   day bucket. A lookahead day a compare kept as a day bucket keeps no hours beside it. */
                 for (var b = bLo; b <= bBuildHi; b++)
                 {
-                    if (!hourKept.Contains(b) && !DayCovered(b)) missingDays.Add(b);
+                    if (!hourKept.Contains(b) && !lookahead.Contains(b) && !server.OversizeDays.Contains(b) && !DayCovered(b)) missingDays.Add(b);
                 }
 
                 var firstHour = HourOf(both.ScanStart) + 1;
                 foreach (var d in hourKept.Union(lookahead).OrderBy(x => x))
                 {
+                    if (server.OversizeDays.Contains(d) || (!hourKept.Contains(d) && server.Buckets.ContainsKey(d))) continue;
                     for (var h = d * hours; h < (d + 1) * hours; h++)
                     {
                         if (h >= firstHour && BucketStart(h + 1, 1) <= both.ScanEnd && !server.HourBuckets.ContainsKey(h)) missingHours.Add(h);
                     }
                 }
+            }
+
+            /* A compare whose scan holds a day the cap does not keep answers through the keyed read, and the build that follows skips the day. */
+            if (!buildOnly && oversizeInScan)
+            {
+                buildTooLarge = true;
+                return 0L;
             }
 
             if (missingDays.Count == 0 && missingHours.Count == 0)
@@ -1346,6 +1505,14 @@ LIMIT {budget + 1})", values);
                 while (nextIndex < missing.Count && !abandoned)
                 {
                     var b = missing[nextIndex];
+                    bool oversize;
+                    lock (server) oversize = server.OversizeDays.Contains(width == hours ? b : BucketServer.DayOfHour(b));
+                    if (oversize)
+                    {
+                        nextIndex++;
+                        continue;
+                    }
+
                     var rows = await RawOfAsync(b, width);
                     if (abandoned) break;
                     if (width == hours && rows > budget)
@@ -1434,7 +1601,19 @@ LIMIT {budget + 1})", values);
                         }
 
                         server.EvictDaysOverCap();
+
+                        /* A day whose rows alone pass the store's row cap is not kept, whatever else the store drops for it. The compare that
+                           built it answers through the keyed read; a build goes on to the next bucket, and later builds skip the day. */
+                        foreach (var day in take.Select(b => width == hours ? b : BucketServer.DayOfHour(b)).Distinct().ToList())
+                        {
+                            if (server.RowsOfDay(day) <= strings.MaxRows) continue;
+                            server.RemoveDay(day);
+                            server.OversizeDays.Add(day);
+                            if (!buildOnly) abandoned = true;
+                        }
                     }
+
+                    BucketCache.EvictOverRows(strings);
 
                     return taken;
                 });
