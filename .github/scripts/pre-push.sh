@@ -332,10 +332,15 @@ elif [ $DRY -eq 0 ]; then
   for suite in darling lite; do
     if [ $suite = darling ]; then proj=$DARLING; else proj=$LITE; fi
     gx=()
-    if [ -s "$SCRATCH/skip.txt" ] && list_classes "$proj" "$SCRATCH/guardall-$suite.txt" -trait Stage=Guard; then
-      skip_gone "$SCRATCH/guardall-$suite.txt" "$SCRATCH/guardskip-$suite.txt"
-      skip_say "$SCRATCH/guardskip-$suite.txt"
-      while IFS= read -r c; do gx+=(-class- "$c"); done < "$SCRATCH/guardskip-$suite.txt"
+    if [ -s "$SCRATCH/skip.txt" ]; then
+      if list_classes "$proj" "$SCRATCH/guardall-$suite.txt" -trait Stage=Guard; then
+        skip_gone "$SCRATCH/guardall-$suite.txt" "$SCRATCH/guardskip-$suite.txt"
+        skip_say "$SCRATCH/guardskip-$suite.txt"
+        while IFS= read -r c; do gx+=(-class- "$c"); done < "$SCRATCH/guardskip-$suite.txt"
+      else
+        # the stage fails open: with no listing there is no full name to exclude, so a listed Guard class runs here
+        echo "PRE_PUSH_SKIP_CLASSES: the Guard listing of $suite failed, so listed Guard classes run in this stage"
+      fi
     fi
     run_suite "guard-$suite" "Stage=Guard" "$proj" -trait Stage=Guard -failSkips "${gx[@]}"
   done
@@ -464,7 +469,14 @@ if [ -s "$SCRATCH/skip.txt" ]; then
     fi
   done
 fi
-[ $skip_total -gt 0 ] && echo "PRE_PUSH_SKIP_CLASSES: $skip_total listed class(es) not run here (run them on a desktop or in CI)"
+if [ $skip_total -gt 0 ]; then
+  echo "PRE_PUSH_SKIP_CLASSES: $skip_total listed class(es) not run here (run them on a desktop or in CI)"
+  # every count the gate prints below is the classes that ran: recount the kept selection (the stop subset's, or the whole one's)
+  for suite in darling lite; do
+    kept=$(wc -l < "$SCRATCH/selected-$suite.txt" | tr -d ' ')
+    if [ $subset_on -eq 1 ]; then sub_n[$suite]=$kept; else sel_n[$suite]=$kept; fi
+  done
+fi
 
 # batches cut by the length of their -class arguments, under the command-line limit (32,767 characters on Windows)
 for suite in darling lite; do
