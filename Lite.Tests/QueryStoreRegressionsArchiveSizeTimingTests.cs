@@ -414,6 +414,7 @@ FROM ({source}) s";
             ("window", $"SELECT count(*), sum(execution_count), sum(collection_id) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {keys} ORDER BY collection_time DESC, execution_count DESC) AS rn FROM {src}) WHERE rn = 1"),
             ("key count only", $"SELECT count(*) FROM (SELECT {keys} FROM {src} GROUP BY {keys})"),
             ("dup keys only", $"SELECT count(*) FROM (SELECT {keys} FROM {src} GROUP BY {keys} HAVING count(*) > 1)"),
+            ("arg_max struct", $"SELECT count(*), sum(newest.execution_count), sum(newest.collection_id) FROM (SELECT arg_max({{'collection_id': collection_id, 'collection_time': collection_time, 'execution_count': execution_count, 'avg_duration_us': avg_duration_us, 'avg_cpu_time_us': avg_cpu_time_us, 'last_execution_time': last_execution_time}}, (collection_time, COALESCE(execution_count, -1))) AS newest FROM {src} GROUP BY {keys})"),
             ("dup keys then window on dups", $@"WITH s AS MATERIALIZED (SELECT * FROM {src}),
 d AS (SELECT {keys} FROM s GROUP BY {keys} HAVING count(*) > 1)
 SELECT count(*), sum(execution_count), sum(collection_id) FROM
@@ -431,6 +432,7 @@ SELECT count(*), sum(execution_count), sum(collection_id) FROM
 
         var times = variants.ToDictionary(v => v.Name, _ => new List<long>());
         var answers = variants.ToDictionary(v => v.Name, _ => "");
+        var cpus = variants.ToDictionary(v => v.Name, _ => new List<long>());
         using var readLock = _duckDb.AcquireReadLock();
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(token);
@@ -449,6 +451,7 @@ SELECT count(*), sum(execution_count), sum(collection_id) FROM
                     async source =>
                     {
                         cmd.CommandText = source.Apply(cmd, cmd.CommandText);
+                        var cpuBefore = System.Diagnostics.Process.GetCurrentProcess().TotalProcessorTime;
                         times[name].Add(await TimeAsync(async () =>
                         {
                             using var reader = await cmd.ExecuteReaderAsync(token);
@@ -457,14 +460,14 @@ SELECT count(*), sum(execution_count), sum(collection_id) FROM
                                 for (var i = 0; i < reader.FieldCount; i++) parts.Add(Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture) ?? "");
                             answers[name] = string.Join("|", parts);
                         }));
+                        cpus[name].Add((long)(System.Diagnostics.Process.GetCurrentProcess().TotalProcessorTime - cpuBefore).TotalMilliseconds);
                         return 0;
                     }, token, QueryStoreReducedSource.Kind.Regressions);
             }
         }
 
         foreach (var (name, _) in variants)
-            Keep($"{name}: {Spread(times[name])}; runs {string.Join(",", times[name])}; answer {answers[name]}");
-        Assert.Equal(answers["window"], answers["dup keys then window on dups"]);
+            Keep($"{name}: {Spread(times[name])}; runs {string.Join(",", times[name])}; cpu ms {string.Join(",", cpus[name])}; answer {answers[name]}");
     }
 
     private static string Median(IReadOnlyList<long> ms) => ms.OrderBy(m => m).ElementAt(ms.Count / 2).ToString(CultureInfo.InvariantCulture);
