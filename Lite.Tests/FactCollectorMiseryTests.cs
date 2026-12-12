@@ -692,11 +692,11 @@ VALUES (-99999, $1, $2, $3, 1118, true, false, true)";
 
     /* ═══════════════════════════════════════════════════════════════════
        Query stats: all queries have delta_execution_count = 0
-       (stale data — queries exist but had no new executions in window)
+       (queries exist but completed no execution in the window; #11356: their spills and CPU still count)
        ═══════════════════════════════════════════════════════════════════ */
 
     [Fact]
-    public async Task QueryStats_ZeroExecutions_ProducesNoFacts()
+    public async Task QueryStats_ZeroExecutionsWithSpills_StillProduceTheFacts()
     {
         using var seeder = new TestDataSeeder(_duckDb);
         await seeder.ClearTestDataAsync();
@@ -729,8 +729,8 @@ VALUES (-99998, $1, $2, $3, '0xSTALE0001', 500, 16, 0, 0, 0)";
         var context = TestDataSeeder.CreateTestContext();
         var facts = await collector.CollectFactsAsync(context);
 
-        // delta_execution_count = 0 rows are excluded by WHERE clause
-        Assert.DoesNotContain(facts, f => f.Key == "QUERY_SPILLS");
-        Assert.DoesNotContain(facts, f => f.Key == "QUERY_HIGH_DOP");
+        // #11356: the sums do not filter on delta_execution_count, so the row's spills and DOP count.
+        Assert.Equal(500.0, Assert.Single(facts, f => f.Key == "QUERY_SPILLS").Value);
+        Assert.Equal(1.0, Assert.Single(facts, f => f.Key == "QUERY_HIGH_DOP").Value);
     }
 }
