@@ -144,7 +144,7 @@ public sealed partial class PgDrillDownCollector : IDrillDownCollector
     internal static async Task EnrichEachAsync(
         List<AnalysisFinding> findings, AnalysisContext context, Func<AnalysisFinding, AnalysisContext, Task> enrichOne)
     {
-        var width = Math.Min(Math.Clamp(context.FamilyParallelism, 1, PgFactCollector.MaxFamilyParallelism), findings.Count);
+        var width = 1 * Math.Min(Math.Clamp(context.FamilyParallelism, 1, PgFactCollector.MaxFamilyParallelism), findings.Count);
         if (width <= 1)
         {
             foreach (var finding in findings)
