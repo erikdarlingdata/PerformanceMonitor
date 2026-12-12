@@ -2737,3 +2737,4 @@
 {"kind":"classes","run_id":49016034227,"attempt":1,"created_at":"2026-12-12T19:25:39Z","classes_ran":null,"skipped_artifacts":0}
 {"run_id":49016706283,"attempt":1,"workflow":"PR CI","event":"push","branch":"dev","head_sha":"238f1666d80ac88ab597461f0ab230c7e7016fec","pr":null,"fork":false,"conclusion":"success","created_at":"2026-12-12T19:32:11Z","finished_at":"2026-12-12T19:39:50Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"kind":"classes","run_id":49016706283,"attempt":1,"created_at":"2026-12-12T19:32:11Z","classes_ran":null,"skipped_artifacts":0}
+{"run_id":49011386914,"attempt":1,"workflow":"PR CI","event":"pull_request","branch":"fix/11244-broker-empty-value","head_sha":"28d4cc34cbbb448a181b4cb0f325a12ab78256cc","pr":11450,"fork":false,"conclusion":"cancelled","created_at":"2026-12-12T18:40:21Z","finished_at":"2026-12-12T19:40:46Z","failed_jobs":[],"failed":[],"logs":"none"}
