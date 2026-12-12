@@ -751,9 +751,10 @@ ORDER BY p.last_collected DESC, p.server_id, p.query_hash, p.database_name";
     /// <summary>#8570: one server's sample read for a pattern that matched at most <see cref="ProbeDigestCap"/> texts, one span of the raw window, run
     /// newest span first in place of <see cref="PlanCacheSql"/> when the plan-cache text index is <c>Ready</c>. $1 server_id, $2 database or null, $3 the
     /// matched digests, $4 and $5 the span's floor and ceiling (naive UTC, floor inclusive), $6 the rows still wanted, $7 and $8 the query_hash and
-    /// database_name of the rows earlier spans found, $9 the escaped pattern. $3 is empty when the match read found no text after a span had been
-    /// read (#10937): <c>= ANY</c> of an empty array is false and <c>&lt;&gt; ALL</c> of one is true, so the first arm reads nothing and <c>late</c> is
-    /// every matching text this snapshot holds. The texts were matched before this span, so it tests no sample's
+    /// database_name of the rows earlier spans found, $9 the escaped pattern. $3 is empty only when a statement is bound with no digests (#10937): <c>= ANY</c>
+    /// of an empty array is false and <c>&lt;&gt; ALL</c> of one is true, so the first arm reads nothing and <c>late</c> is every matching text this
+    /// snapshot holds. #11371: the one-server search no longer binds that after a span was read. A match with no text then sets one more match for the
+    /// spans left, so the digests of a span left are that match's, or the search ends complete when it finds none. The texts were matched before this span, so it tests no sample's
     /// text: it reads the server's samples by the digests, as <see cref="PlanCacheAllServersProbeSql"/> does for every server, and by the matching
     /// texts stored since (below). One row per query_hash and database, the newest
     /// sighting of each, paged and read back in <see cref="PlanCacheSql"/>'s order; the first column is <c>hit</c>, so the rows read as that
@@ -1137,6 +1138,10 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
             var nothingMatched = false;
             byte[][]? digests = null;
 
+            /* #11371: a match, the first or the one for the spans left, found more texts than the cap, so the spans took the span read: the stopped
+               advice says how many texts the pattern matches and asks for a more specific one. */
+            var matchedOverCap = false;
+
             /* #11371: the match read came back with no text after a span was read, so the spans left are matched once more, in place of a
                probe per span (each probe's late matched the pattern again, #10933), and the answer decides how they are read. */
             var rematchDue = false;
@@ -1150,13 +1155,19 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
             {
                 settled = true;
                 probeWanted = answer.Probe;
+                if (answer.Probe && answer.Matched is { } over && over.Count > planCacheBudget.DigestCap)
+                {
+                    matchedOverCap = true;
+                }
+
                 if (answer.Probe && answer.Matched is { } matched && matched.Count <= planCacheBudget.DigestCap)
                 {
                     /* Each probe span matches the pattern again in its own statement (PlanCacheProbeSql), so it lists the matching texts stored
                        after the match read's snapshot as well. #10933: the zero-match end is taken only before any span is read. The reply is then
-                       the match read's answer, and no span read after it could have seen a text stored since. #10937: once a span has been read, a
-                       text stored since may have samples in the spans left, so they are bound to the probe with no digests: the statement's
-                       pattern match is then the whole of what they list, and no span left tests every text it holds. */
+                       the match read's answer, and no span read after it could have seen a text stored since. #10937, #11371: once a span has been
+                       read, a text stored since may have samples in the spans left, so a match with no text sets rematchDue, and the source matches
+                       the pattern once more before the next span (MatchedDigestsSql again, under what is left of the budget) and reads the spans
+                       left by that answer: none ends the search complete, some within the cap are the digests, more take the span read. */
                     digests = matched.ToArray();
                     nothingMatched = matched.Count == 0 && step == 0;
                     rematchDue = matched.Count == 0 && step > 0;
@@ -1217,6 +1228,7 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
                             else
                             {
                                 digests = again.Count <= planCacheBudget.DigestCap ? again.ToArray() : null;
+                                matchedOverCap |= again.Count > planCacheBudget.DigestCap;
                             }
                         }
                     }
@@ -1247,7 +1259,14 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
                     return new SourceStatement(
                         PlanCacheSql, p => BindPlanCacheSpan(p, serverId, database, escaped, wanted, span, collected, judgedDigests, judgedVerdicts));
                 },
-                () => PlanCacheStoppedAdvice(database, text, tracker.Read(), matchReading && !matchAhead.IsCompleted),
+                () => PlanCacheStoppedAdvice(
+                    database, text, tracker.Read(),
+                    /* #11371: a match read under way with no answer at the stop is the cause: still running, or ended on its own timeout or a failure (matchCancel fires
+                       only after the source returns, so a null answer here is not the source's doing). */
+                    matchReading && (!matchAhead.IsCompletedSuccessfully || matchAhead.Result.Matched is null),
+                    /* #11371: a match read that answered over the cap while a span statement ran reaches the stop with no Settle after it. */
+                    matchedOverCap || (matchAhead.IsCompletedSuccessfully && matchAhead.Result is (true, { Count: var matchedCount }) && matchedCount > planCacheBudget.DigestCap)
+                        ? planCacheBudget.DigestCap : null),
                 completedSteps => completedSteps == 0
                     ? $"before the newest span of the {RawTierDays} raw tier had been searched"
                     : $"after the newest {DescribeSearched(completedSteps, floor, now)} of the {RawTierDays} raw tier had been searched, newest first, and the rest had not",
@@ -1656,16 +1675,25 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
     }
 
     /// <summary>#11371: the plan-cache source's stopped advice. The common-pieces sentence (#11214) is for a stop whose cause is known: the plan-cache
-    /// text index is Ready and its match read was still running when the budget ran out, which is a pattern whose pieces match most texts.
+    /// text index is Ready and its match read was still running or had ended with no answer (its own timeout, or a failure) when the budget ran out, which is a pattern whose pieces match most texts.
     /// Any other stop of a long pattern only says the search reached its time budget, and names the opt-in index when it is off or where its
     /// state is when it is on, as <see cref="QueryStoreStoppedAdvice"/> does for the Query Store text. A short pattern keeps the advice to
-    /// lengthen it. Pure.</summary>
-    internal static string PlanCacheStoppedAdvice(string? database, string pattern, QueryTextTrigramIndexTracker.Snapshot snapshot, bool matchReadStillRunning)
+    /// lengthen it. <paramref name="matchedMoreThan"/> is the digest cap when a match read found more texts than it (#11371): the stop then says
+    /// the pattern matches more than that many texts and asks for a more specific one, whatever its length. Pure.</summary>
+    internal static string PlanCacheStoppedAdvice(
+        string? database, string pattern, QueryTextTrigramIndexTracker.Snapshot snapshot, bool matchReadStillRunning, int? matchedMoreThan = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         if (matchReadStillRunning)
         {
             return StoppedAdvice(database, pattern);
+        }
+
+        if (matchedMoreThan is { } cap)
+        {
+            return "The pattern matches more than " + cap.ToString(CultureInfo.InvariantCulture) + " texts, so the search reached its time budget before it finished. "
+                + "Use a more specific pattern: put a rare name, such as a table, column or procedure name, in place of the common words."
+                + (database is null ? " Naming a database with database_name narrows the search too." : "");
         }
 
         var lead = database is null

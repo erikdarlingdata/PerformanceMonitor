@@ -1038,6 +1038,9 @@ public sealed partial class DarlingCollectorRunner
     /// <summary>Test seam (#11365): called with the server id as a seed starts and before it waits for the gate.</summary>
     internal Action<int>? SeedQueuedHook { get; set; }
 
+    /// <summary>The clock a seed reads its window from when its read starts (#11365), the UTC clock in production. A test moves it between queueing a seed and releasing the gate.</summary>
+    internal Func<DateTime> PersistentSeedClockForTests { get; set; } = static () => DateTime.UtcNow;
+
     /// <summary>#11334: one database's persistent-plan counts. A test seeds earlier intervals through it, because a live Query Store takes hours to make six.</summary>
     internal QueryStorePersistentPlans PersistentPlansFor(int serverId, string databaseName)
     {

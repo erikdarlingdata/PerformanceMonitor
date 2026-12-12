@@ -114,11 +114,11 @@ public sealed class FindQueriesByTextPlanCacheStopLiveTests
     }
 
     private static async Task<JsonElement> PlanCacheAsync(
-        string connectionString, string pattern, DarlingMcpFindQueriesByTextTools.SourceBudget planCache, CancellationToken ct)
+        string connectionString, string pattern, DarlingMcpFindQueriesByTextTools.SourceBudget planCache, CancellationToken ct, string? database = null)
     {
         await using var data = NpgsqlDataSource.Create(connectionString);
         var reply = await DarlingMcpFindQueriesByTextTools.FindQueriesByText(
-            data, pattern, Server, null, 20, McpDataDetail.Full, DarlingMcpFindQueriesByTextTools.SourceBudget.Default, planCache, ct, ReadyTracker());
+            data, pattern, Server, database, 20, McpDataDetail.Full, DarlingMcpFindQueriesByTextTools.SourceBudget.Default, planCache, ct, ReadyTracker());
         return JsonDocument.Parse(reply).RootElement.GetProperty("sources").GetProperty("plan_cache");
     }
 
@@ -165,6 +165,94 @@ public sealed class FindQueriesByTextPlanCacheStopLiveTests
         Assert.Equal(1, planCache.GetProperty("returned").GetInt32());
         Assert.Equal("probe", planCache.GetProperty("sample_read").GetString());
         Assert.Equal(1, planCache.GetProperty("matched_texts").GetInt32());
+    }
+
+    /// <summary>A long pattern no text contains, so only the stop's advice differs between the two tests below.</summary>
+    private const string LongPattern = "SELECT * FROM dbo.NotThereAnywhere WHERE k = 9";
+
+    /// <summary>#11371: the match read ends on its own timeout (100 ms, a held sleep of 5 s behind it) well inside the source's budget, and the
+    /// source then stops on its budget (its first statement waits behind a sleep past it). The match read is under way with no answer, so the
+    /// stop names the pattern's common pieces and not only the time budget. Before the fix the advice looked only at a match read still running,
+    /// and this one had ended.</summary>
+    [Fact]
+    public async Task ASourceThatStopsOnItsBudget_AfterTheMatchReadRanOutOfItsTimeout_NamesTheCommonPieces()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await OpenScratchAsync(ct);
+
+        var budget = new DarlingMcpFindQueriesByTextTools.SourceBudget(1500, TestDelaySeconds: 3)
+        {
+            MatchMilliseconds = 100,
+            MatchTestDelaySeconds = 5,
+        };
+        var planCache = await PlanCacheAsync(scratch.ConnectionString, LongPattern, budget, ct, "Books");
+
+        Assert.Equal("stopped", planCache.GetProperty("status").GetString());
+        var message = planCache.GetProperty("message").GetString()!;
+        Assert.Contains("common pieces", message, StringComparison.Ordinal);
+    }
+
+    /// <summary>#11371: a long pattern that matches more texts than the digest cap (two here, against the four stored) and then stops on its
+    /// budget is told so, with the count and the advice to use a more specific pattern, not the general time budget wording. The clock reads
+    /// zero until the first span's statement is bound and past the budget after it, so the stop comes after the match read's answer is in.</summary>
+    [Fact]
+    public async Task ALongPatternThatMatchesMoreTextsThanTheCap_AndStopsOnItsBudget_SaysSoAndAsksForAMoreSpecificPattern()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await OpenScratchAsync(ct);
+
+        var statements = 0;
+        var budget = new DarlingMcpFindQueriesByTextTools.SourceBudget(20000)
+        {
+            DigestCap = 2,
+            MatchHeadStartMilliseconds = 10000,
+            StatementBound = (_, _) => statements++,
+            ElapsedClock = () => statements >= 1 ? TimeSpan.FromMilliseconds(20001) : TimeSpan.Zero,
+        };
+        var planCache = await PlanCacheAsync(scratch.ConnectionString, "SELECT * FROM dbo.Orders WHERE k = ", budget, ct, "Books");
+
+        Assert.Equal("stopped", planCache.GetProperty("status").GetString());
+        var message = planCache.GetProperty("message").GetString()!;
+        Assert.Contains("matches more than 2 texts", message, StringComparison.Ordinal);
+        Assert.Contains("more specific pattern", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("common pieces", message, StringComparison.Ordinal);
+    }
+
+    /// <summary>#11371: the match read is held past the head start, so the first span's statement is bound beside it. The match read then answers
+    /// over the cap while that statement is running, and the budget stops that same statement (the statement waits behind a sleep past the budget
+    /// the source armed). No span is bound after the answer, so the stop is the only place that sees it, and it still says the pattern matches more
+    /// texts than the cap, not the general time budget wording.</summary>
+    [Fact]
+    public async Task AMatchReadThatAnswersOverTheCap_WhileASpanStatementRuns_AndTheBudgetStopsThatStatement_SaysSo()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await OpenScratchAsync(ct);
+
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? match = null;
+        var statements = 0;
+        var budget = new DarlingMcpFindQueriesByTextTools.SourceBudget(1500)
+        {
+            DigestCap = 2,
+            MatchHeadStartMilliseconds = 0,
+            MatchHeld = token => hold.Task.WaitAsync(token),
+            MatchReadStarted = task => match = task,
+            StatementBound = (_, _) => statements++,
+            BeforeStatement = async (connection, transaction, token) =>
+            {
+                hold.TrySetResult();
+                await match!.WaitAsync(token);
+                await using var sleep = new NpgsqlCommand("SELECT pg_sleep(5)", connection, transaction);
+                await sleep.ExecuteNonQueryAsync(token);
+            },
+        };
+        var planCache = await PlanCacheAsync(scratch.ConnectionString, "SELECT * FROM dbo.Orders WHERE k = ", budget, ct, "Books");
+
+        Assert.Equal(1, statements);
+        Assert.Equal("stopped", planCache.GetProperty("status").GetString());
+        var message = planCache.GetProperty("message").GetString()!;
+        Assert.Contains("matches more than 2 texts", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("common pieces", message, StringComparison.Ordinal);
     }
 
     /// <summary>#11371 part 3: a source that ends on its budget marks the read as left out for time, so the slow-read log keeps it whatever its

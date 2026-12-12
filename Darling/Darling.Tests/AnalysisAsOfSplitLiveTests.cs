@@ -91,7 +91,9 @@ public sealed class AnalysisAsOfSplitLiveTests
         }
     }
 
-    private static async Task<Rig> SeedAsync(CancellationToken ct)
+    /// <param name="ct">The test's token.</param>
+    /// <param name="endAgo">How far before now the pass's end is, three hours unless a test needs an end the wide table's horizon has passed.</param>
+    private static async Task<Rig> SeedAsync(CancellationToken ct, TimeSpan? endAgo = null)
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11347 as_of split live tests.");
@@ -111,7 +113,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", connection))
         }
 
         var now = LiveClock.Now();
-        var end = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerSecond)).AddHours(-3);
+        var end = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerSecond)) - (endAgo ?? TimeSpan.FromHours(3));
         return new Rig
         {
             Scratch = scratch,
@@ -319,6 +321,20 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", connection))
     }
 
     /// <summary>
+    /// Query 1's costly interval opened two hours before the end and query 4's twelve hours before it, each collected before the end and again after it. Raw counts
+    /// both. For a server of hourly intervals the late set's measured floor keeps the first and leaves out the second, which hourly intervals never store.
+    /// </summary>
+    private static async Task SeedHourlyRegressionsAsync(Rig rig, CancellationToken ct)
+    {
+        var end = rig.End;
+        var below = end.AddHours(-12);
+        await SeedRegressionAsync(rig, ct);
+        await rig.WriteAsync("Regular", 4, 41, end.AddDays(-5), end.AddDays(-5).AddMinutes(30), 100, 20_000, end.AddDays(-5).AddMinutes(40), ct);
+        await rig.WriteAsync("Regular", 4, 42, below, below.AddHours(1), 100, 200_000, end.AddHours(-11), ct);
+        await rig.WriteAsync("Regular", 4, 42, below, below.AddHours(2), 140, 400_000, end.AddMinutes(30), ct);
+    }
+
+    /// <summary>
     /// #11358: a server with hourly intervals floors the late set at the measured margin, which is shorter than the full one. A late row inside
     /// the margin is read as raw reads it, and a late row below the floor is left out. Query 1 holds the first, query 4 the second: a row whose
     /// interval began 12 hours before the end and was collected again after it, which hourly intervals never store (the store keeps
@@ -334,13 +350,9 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", connection))
 
         var margin = await LateFloorMarginAsync(rig, ct);
         Assert.True(margin < QueryStoreIntervalWide.PurgeEdgeMargin, "the trust test must vouch for the seeded interval length, or this test reads the fallback margin");
-        var below = end.AddHours(-12);
-        Assert.True(below < end - margin - QueryStoreIntervalWide.AsOfProbeClockSlack);
+        Assert.True(end.AddHours(-12) < end - margin - QueryStoreIntervalWide.AsOfProbeClockSlack);
 
-        await SeedRegressionAsync(rig, ct);
-        await rig.WriteAsync("Regular", 4, 41, end.AddDays(-5), end.AddDays(-5).AddMinutes(30), 100, 20_000, end.AddDays(-5).AddMinutes(40), ct);
-        await rig.WriteAsync("Regular", 4, 42, below, below.AddHours(1), 100, 200_000, end.AddHours(-11), ct);
-        await rig.WriteAsync("Regular", 4, 42, below, below.AddHours(2), 140, 400_000, end.AddMinutes(30), ct);
+        await SeedHourlyRegressionsAsync(rig, ct);
 
         await SetCoverageAsync(rig, end.AddDays(1), ct);
         var fromRaw = await ReadAsync(rig, end);
@@ -356,6 +368,85 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", connection))
         Assert.Equal(1, fromTable.Fact!.Metadata["offender_count"]);
         Assert.Contains("\"query_id\":1,", fromTable.DrillDown, StringComparison.Ordinal);
         Assert.DoesNotContain("\"query_id\":4,", fromTable.DrillDown, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #11358: an end past the wide table's horizon (the days it reaches into are older than <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/>) takes the
+    /// full margin, not a measured one: the trust test lists databases from the wide table, which no longer holds those days, so it cannot vouch. The seeded server
+    /// has hourly intervals and the trust test would vouch for them here (the first assert), so a late row of an interval that began twelve hours before the end is
+    /// left out by a measured floor and kept by the full one. The answer is raw's.
+    /// </summary>
+    [Fact]
+    public async Task ThePlanRegressionFact_OfAnAnchoredPass_EndingPastTheWideTablesHorizon_TakesTheFullMargin_AndAnswersAsRawDoes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await SeedAsync(ct, TimeSpan.FromDays(QueryStoreIntervalPartitions.WideHorizonDays + 2));
+        var end = rig.End;
+        Assert.True(end - QueryStoreIntervalWide.PurgeEdgeMargin < DateTime.UtcNow.AddDays(-QueryStoreIntervalPartitions.WideHorizonDays), "the end must be past the horizon");
+        await SeedIntervalLengthAsync(rig, 60, ct);
+        Assert.True(
+            await LateFloorMarginAsync(rig, ct) < QueryStoreIntervalWide.PurgeEdgeMargin,
+            "the trust test must vouch for the seeded interval length, or the guard is not what keeps the full margin");
+
+        await SeedHourlyRegressionsAsync(rig, ct);
+
+        await SetCoverageAsync(rig, end.AddDays(1), ct);
+        var fromRaw = await ReadAsync(rig, end);
+        Assert.False(fromRaw.Pass.PlanRegressionReadsIntervalTable);
+        Assert.NotNull(fromRaw.Fact);
+        Assert.Equal(2, fromRaw.Fact!.Metadata["offender_count"]);
+
+        await SetCoverageAsync(rig, end.AddDays(-40), ct);
+        var fromTable = await ReadAsync(rig, end);
+        Assert.True(fromTable.Pass.PlanRegressionReadsIntervalTable);
+        Assert.NotNull(fromTable.Fact);
+        Assert.Equal(2, fromTable.Fact!.Metadata["offender_count"]);
+        Assert.Equal(fromRaw.DrillDown, fromTable.DrillDown);
+        Assert.Contains("\"query_id\":4,", fromTable.DrillDown, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #11358: the failure read floors the late set at the measured margin too. Query 20 timed out five times in an interval that opened two hours before the end
+    /// and query 21 five times in one that opened twelve hours before it, each collected before the end and again after it. Raw flags both. For a server of hourly
+    /// intervals the table read keeps query 20, whose interval is inside the margin, and leaves out query 21, which hourly intervals never store.
+    /// </summary>
+    [Fact]
+    public async Task TheFailureRead_OfAnAnchoredPass_FloorsTheLateSetAtTheMeasuredMargin_OfAServerWithHourlyIntervals()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await SeedAsync(ct);
+        var end = rig.End;
+        await SeedIntervalLengthAsync(rig, 60, ct);
+        var margin = await LateFloorMarginAsync(rig, ct);
+        Assert.True(margin < QueryStoreIntervalWide.PurgeEdgeMargin, "the trust test must vouch for the seeded interval length, or this test reads the fallback margin");
+        Assert.True(end.AddHours(-12) < end - margin - QueryStoreIntervalWide.AsOfProbeClockSlack);
+
+        await rig.WriteAsync("Aborted", 20, 201, end.AddHours(-2), end.AddHours(-1), 5, 1000, end.AddMinutes(-30), ct);
+        await rig.WriteAsync("Aborted", 20, 201, end.AddHours(-2), end.AddMinutes(10), 9, 1000, end.AddMinutes(30), ct);
+        await rig.WriteAsync("Aborted", 21, 211, end.AddHours(-12), end.AddHours(-11), 5, 1000, end.AddHours(-11).AddMinutes(5), ct);
+        await rig.WriteAsync("Aborted", 21, 211, end.AddHours(-12), end.AddMinutes(10), 9, 1000, end.AddMinutes(30), ct);
+        await rig.WriteAsync("Regular", 2, 21, end.AddDays(-16), end.AddDays(-16).AddMinutes(30), 100, 2000, end.AddDays(-16).AddMinutes(40), ct);
+
+        /* The failure read's own gate asks the wide table's coverage, not the latest table's. */
+        async Task CoverFromAsync(DateTime filledSince)
+        {
+            await SetCoverageAsync(rig, filledSince, ct);
+            await rig.ExecAsync(
+                "UPDATE collect.query_store_interval_wide_coverage SET filled_since = $1 WHERE server_id = $2", ct,
+                new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = filledSince }, new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = ServerId });
+        }
+
+        await CoverFromAsync(end.AddDays(1));
+        var fromRaw = await ReadAsync(rig, end);
+        Assert.NotNull(fromRaw.Fact);
+        Assert.Equal(2, fromRaw.Fact!.Metadata["failure_offender_count"]);
+
+        await CoverFromAsync(end.AddDays(-40));
+        var fromTable = await ReadAsync(rig, end);
+        Assert.NotNull(fromTable.Fact);
+        Assert.Equal(1, fromTable.Fact!.Metadata["failure_offender_count"]);
+        Assert.Equal(20L, Convert.ToInt64(fromTable.Fact.Metadata["worst_timeout_query_id"], CultureInfo.InvariantCulture));
+        Assert.Equal(5L, Convert.ToInt64(fromTable.Fact.Metadata["worst_timeout_recent_runs"], CultureInfo.InvariantCulture));
     }
 
     [Fact]
