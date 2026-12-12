@@ -177,12 +177,21 @@ LIMIT 1";
     internal Action<string?>? ServerMetadataReadObserver { get; set; }
 
     /// <summary>
+    /// Called with the database name by each finding that holds the read of the server metadata and is about to wait on it, the one that
+    /// started it too. Null in the product. A test that holds the read open uses it to know who is waiting before it stops one.
+    /// </summary>
+    internal Action<string?>? ServerMetadataWaitObserver { get; set; }
+
+    /// <summary>
     /// The server metadata of <see cref="DarlingServerMetadataReader"/> for this pass and database name, read once. It depends on the server
     /// and the database alone, which a pass fixes, yet every bad actor's plan analysis and the plan advisory read it again (#11353, Lite's
     /// #11246). Findings that run at the same time await one read. The read runs on the pass's own token, so a finding the drill-down
     /// deadline stops does not stop the read the others wait on, and each finding leaves the wait on its own token. A read that failed (the
     /// reader answers <c>null</c> for both a failure and no rows, so it is its outcome flag that tells them apart) or was cancelled is not
     /// kept, and the next finding tries again as before.
+    ///
+    /// <para>When the drill-down deadline stops every waiter, the read goes on until the pass token or its command timeout
+    /// (<c>StorageCommandDeadlines.McpReadSeconds</c>), holding one pooled store connection, with nobody waiting.</para>
     /// </summary>
     private async Task<ServerMetadata?> ServerMetadataOncePerPassAsync(AnalysisContext context, string? databaseName)
     {
@@ -202,6 +211,7 @@ LIMIT 1";
             read = kept;
         }
 
+        ServerMetadataWaitObserver?.Invoke(databaseName);
         return (await read.WaitAsync(context.CancellationToken)).Metadata;
     }
 

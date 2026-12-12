@@ -245,12 +245,67 @@ VALUES ($1, $2, $3, $4, 'max degree of parallelism', 8)", connection))
         Assert.Equal(serial, beside);
     }
 
+    [Fact]
+    public async Task AFindingTheDeadlineCuts_LeavesTheSharedReadRunningForTheFindingStillWaiting()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SeedAsync(ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        /* The read is held open by a lock on the table it reads, which the test releases. */
+        await using var holder = new NpgsqlConnection(scratch.ConnectionString);
+        await holder.OpenAsync(ct);
+        await using var held = await holder.BeginTransactionAsync(ct);
+        await using (var lockTable = new NpgsqlCommand("LOCK TABLE server_properties IN ACCESS EXCLUSIVE MODE", holder, held))
+            await lockTable.ExecuteNonQueryAsync(ct);
+
+        var cutWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var otherWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waiters = 0;
+        var reads = new List<string?>();
+        var collector = new PgDrillDownCollector(postgres, new Fetcher { Plan = BatchModeDop2Xml })
+        {
+            ServerMetadataReadObserver = reads.Add,
+            ServerMetadataWaitObserver = _ => (Interlocked.Increment(ref waiters) == 1 ? cutWaiting : otherWaiting).TrySetResult(),
+        };
+
+        using var deadline = new CancellationTokenSource();
+        var context = Context();
+        var cut = BadActor(0);
+        var other = BadActor(1);
+
+        /* The first finding starts the read and runs under the deadline. It is stopped while the other still waits on the read, so a
+           read that observed the stopped finding's token would end under the other. */
+        context.DrillDownDeadline = deadline.Token;
+        var cutRun = collector.EnrichFindingsAsync([cut], context);
+        await cutWaiting.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+        context.DrillDownDeadline = CancellationToken.None;
+        var otherRun = collector.EnrichFindingsAsync([other], context);
+        await otherWaiting.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+
+        deadline.Cancel();
+        await cutRun.WaitAsync(TimeSpan.FromSeconds(30), ct);
+        Assert.Equal([cut.RootFactKey], context.DrillDownsLeftOutForTime);
+        Assert.Null(cut.DrillDown);
+        Assert.False(otherRun.IsCompleted);
+
+        await held.RollbackAsync(ct);
+        await otherRun.WaitAsync(TimeSpan.FromSeconds(30), ct);
+
+        /* The other finding got the metadata (a Standard Edition server at MAXDOP 8 gives the warning, no metadata an Info one),
+           and nobody read it a second time. */
+        Assert.Equal([DbA], reads);
+        Assert.NotNull(other.DrillDown);
+        Assert.Contains("MAXDOP is set to 8", System.Text.Json.JsonSerializer.Serialize(other.DrillDown), StringComparison.Ordinal);
+    }
+
     private sealed class Fetcher : IPlanFetcher
     {
         private int _calls;
         private readonly TaskCompletionSource _all = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public int WaitForCallers { get; init; }
+        public string Plan { get; init; } = EmptyPlan;
         public Func<int, Task>? OnFetch { get; set; }
         public int Calls => Volatile.Read(ref _calls);
 
@@ -272,7 +327,7 @@ VALUES ($1, $2, $3, $4, 'max degree of parallelism', 8)", connection))
                 await _all.Task;
             }
 
-            return EmptyPlan;
+            return Plan;
         }
     }
 }
