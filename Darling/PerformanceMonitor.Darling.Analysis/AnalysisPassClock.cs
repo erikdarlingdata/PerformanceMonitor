@@ -27,6 +27,9 @@ public sealed class AnalysisPassClock
     /// <summary>A clock that starts now.</summary>
     public static AnalysisPassClock Start() => new(Stopwatch.GetTimestamp());
 
+    /// <summary>The <see cref="Stopwatch.GetTimestamp"/> value the clock started at (#11356).</summary>
+    public long StartTimestamp => _startedAt;
+
     /// <summary>The time since the clock started.</summary>
     public TimeSpan Elapsed => Stopwatch.GetElapsedTime(_startedAt);
 
