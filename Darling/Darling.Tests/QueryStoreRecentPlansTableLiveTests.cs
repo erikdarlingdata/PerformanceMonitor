@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -126,6 +127,43 @@ public sealed class QueryStoreRecentPlansTableLiveTests
 
         Assert.Equal(99L, (await RawOnlyPickAsync(connection, start, end, ct))["dbA|1"]);
         Assert.Equal(12L, (await ProductPickAsync(dataSource, start, end, ct))["dbA|1"]);
+    }
+
+    /// <summary>
+    /// A gate whose first probe fails on the server answers raw for every open group. The probe reads the coverage table, which a second
+    /// connection holds under ACCESS EXCLUSIVE, and the reader's data source times a lock out after 200 ms. That error aborts the read's
+    /// transaction, so without a savepoint around the gate the statement fails with 25P02. The statement itself never reads the coverage
+    /// table, so only the gate sees the lock.
+    /// </summary>
+    [Fact]
+    public async Task WhenTheGateProbeFailsOnTheServer_EveryOpenGroupStillAnswersFromRaw()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var end = LiveClock.AnchoredEnd();
+        var start = end.AddHours(-168);
+        await using var connection = await OpenAndSeedAsync(scratch, start, end, ct);
+        var storeConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath };
+        await using var dataSource = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(storeConnectionString.ConnectionString) { Options = "-c lock_timeout=200" }.ConnectionString);
+
+        var expected = await RawOnlyPickAsync(connection, start, end, ct);
+        Assert.Equal(Groups.Length, expected.Count);
+
+        await using var holder = new NpgsqlConnection(storeConnectionString.ConnectionString);
+        await holder.OpenAsync(ct);
+        await using var held = await holder.BeginTransactionAsync(ct);
+        await ExecAsync(holder, "LOCK TABLE collect.query_store_interval_wide_coverage IN ACCESS EXCLUSIVE MODE", [], ct);
+
+        var logger = new CapturingTestLogger();
+        using var scope = ReadScope.Open(logger);
+        var actual = await ProductPickAsync(dataSource, start, end, ct);
+
+        Assert.Equal(ReadFallback.GateFailed, scope.Fallback);
+        Assert.Equal(expected, actual);
+        await held.RollbackAsync(ct);
     }
 
     private static DateTime U(DateTime t) => DateTime.SpecifyKind(t, DateTimeKind.Unspecified);
