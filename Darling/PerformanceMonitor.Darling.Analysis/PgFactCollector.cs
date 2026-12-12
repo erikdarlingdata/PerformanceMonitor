@@ -218,6 +218,46 @@ public sealed partial class PgFactCollector : IFactCollector
         FactCollectorHelpers.GroupParallelismWaits(facts, context);
     }
 
+    /// <summary>
+    /// #11356: the family reads one pass runs after the coverage stamp, in the order their facts land in the reply. One
+    /// list, so a test can ask each family for its start tier (<see cref="StartTier"/>).
+    /// </summary>
+    internal List<Func<AnalysisContext, List<Fact>, Task>> Families() =>
+    [
+        WaitStatsAndGroupStepAsync,
+        CollectBlockingFactsAsync,
+        CollectBlockingChainFactsAsync,
+        CollectDeadlockFactsAsync,
+        CollectServerConfigFactsAsync,
+        CollectMemoryFactsAsync,
+        CollectDatabaseSizeFactAsync,
+        CollectServerMetadataFactsAsync,
+        CollectCpuUtilizationFactsAsync,
+        CollectRunnableTaskFactsAsync,
+        CollectIoLatencyFactsAsync,
+        CollectTempDbFactsAsync,
+        CollectMemoryGrantFactsAsync,
+        CollectQueryStatsFactsAsync,
+        CollectParameterSensitivityFactsAsync,
+        CollectPlanRegressionFactsAsync,
+        CollectBadActorFactsAsync,
+        CollectPerfmonFactsAsync,
+        CollectMemoryClerkFactsAsync,
+        CollectPlanCacheFactsAsync,
+        CollectMemoryPressureEventFactsAsync,
+        CollectDatabaseConfigFactsAsync,
+        CollectFileAutogrowthFactsAsync,
+        CollectTempDbFileSetupFactsAsync,
+        CollectProcedureStatsFactsAsync,
+        CollectActiveQueryFactsAsync,
+        CollectRunningJobFactsAsync,
+        CollectSessionFactsAsync,
+        CollectTraceFlagFactsAsync,
+        CollectServerPropertiesFactsAsync,
+        CollectDiskSpaceFactsAsync,
+        CollectPlanAdvisoryFactsAsync
+    ];
+
     public async Task<List<Fact>> CollectFactsAsync(AnalysisContext context)
     {
         var facts = new List<Fact>();
@@ -247,41 +287,7 @@ public sealed partial class PgFactCollector : IFactCollector
            parallelism rows) inside its own step, which is where the serial pass grouped them: the list held only the coverage
            stamp and the wait facts at that point. */
         /* #8570: a read asked for some sources only (get_analysis_facts with source) runs the families those sources need. */
-        await RunFamiliesAsync(context, facts, NarrowToRequestedSources(context,
-        [
-            WaitStatsAndGroupStepAsync,
-            CollectBlockingFactsAsync,
-            CollectBlockingChainFactsAsync,
-            CollectDeadlockFactsAsync,
-            CollectServerConfigFactsAsync,
-            CollectMemoryFactsAsync,
-            CollectDatabaseSizeFactAsync,
-            CollectServerMetadataFactsAsync,
-            CollectCpuUtilizationFactsAsync,
-            CollectRunnableTaskFactsAsync,
-            CollectIoLatencyFactsAsync,
-            CollectTempDbFactsAsync,
-            CollectMemoryGrantFactsAsync,
-            CollectQueryStatsFactsAsync,
-            CollectParameterSensitivityFactsAsync,
-            CollectPlanRegressionFactsAsync,
-            CollectBadActorFactsAsync,
-            CollectPerfmonFactsAsync,
-            CollectMemoryClerkFactsAsync,
-            CollectPlanCacheFactsAsync,
-            CollectMemoryPressureEventFactsAsync,
-            CollectDatabaseConfigFactsAsync,
-            CollectFileAutogrowthFactsAsync,
-            CollectTempDbFileSetupFactsAsync,
-            CollectProcedureStatsFactsAsync,
-            CollectActiveQueryFactsAsync,
-            CollectRunningJobFactsAsync,
-            CollectSessionFactsAsync,
-            CollectTraceFlagFactsAsync,
-            CollectServerPropertiesFactsAsync,
-            CollectDiskSpaceFactsAsync,
-            CollectPlanAdvisoryFactsAsync
-        ]));
+        await RunFamiliesAsync(context, facts, NarrowToRequestedSources(context, Families()));
 
         return facts;
     }
