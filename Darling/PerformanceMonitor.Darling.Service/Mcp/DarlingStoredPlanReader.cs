@@ -395,8 +395,10 @@ internal static class DarlingStoredPlanReader
     /// The <c>inline_text</c> read is also bounded above by $6 (#11333), the stamp of <see cref="InlineTextLastRung"/> read by
     /// <see cref="ReadInlineTextBoundAsync"/>: no snapshot collected after the store began running a build with the plan map carries inline
     /// text, so a bound before the window start reads no snapshot at all. NULL ($6 of a store with no stamp for that rung) means no bound.
-    /// The interval pick is gated on an uncorrelated EXISTS (some wanted group has no raw row), so PostgreSQL evaluates it once as a
-    /// one-time filter and the default path, where raw answers every group, never reads the interval table (#10861 item B).
+    /// The interval pick joins <c>raw_missing</c>, the wanted groups with no raw row, not every wanted group (#11220): a probe per wanted
+    /// key read the interval rows of every key to keep the few the raw pick had not answered. It is gated on an uncorrelated EXISTS over
+    /// <c>raw_missing</c>, so PostgreSQL evaluates it once as a one-time filter and the default path, where raw answers every group, never
+    /// reads the interval table (#10861 item B).
     /// </para>
     /// </summary>
     public static readonly string QueryStoreRecentPlansSql = $$"""
@@ -461,12 +463,24 @@ internal static class DarlingStoredPlanReader
             ) AS c
             ORDER BY c.database_name, c.query_id, c.last_execution_time DESC, c.plan_id DESC
         ),
+        raw_missing AS
+        (
+            SELECT w.database_name, w.query_id
+            FROM wanted AS w
+            WHERE NOT EXISTS
+                  (
+                      SELECT 1
+                      FROM picked_raw AS r
+                      WHERE r.database_name = w.database_name
+                      AND   r.query_id = w.query_id
+                  )
+        ),
         picked_interval AS
         (
             SELECT DISTINCT ON (i.database_name, i.query_id)
                 i.database_name, i.query_id, i.plan_id
             FROM collect.query_store_interval_wide AS i
-            JOIN wanted AS w
+            JOIN raw_missing AS w
               ON  w.database_name = i.database_name
               AND w.query_id = i.query_id
             WHERE i.server_id = $1
@@ -475,25 +489,7 @@ internal static class DarlingStoredPlanReader
             AND   i.last_execution_time >= $4
             AND   i.collection_time <= $5
             AND   i.plan_id IS NOT NULL
-            AND   EXISTS
-                  (
-                      SELECT 1
-                      FROM wanted AS w2
-                      WHERE NOT EXISTS
-                            (
-                                SELECT 1
-                                FROM picked_raw AS r2
-                                WHERE r2.database_name = w2.database_name
-                                AND   r2.query_id = w2.query_id
-                            )
-                  )
-            AND   NOT EXISTS
-                  (
-                      SELECT 1
-                      FROM picked_raw AS r
-                      WHERE r.database_name = i.database_name
-                      AND   r.query_id = i.query_id
-                  )
+            AND   EXISTS (SELECT 1 FROM raw_missing)
             ORDER BY i.database_name, i.query_id, i.last_execution_time DESC, i.plan_id DESC
         ),
         picked AS
