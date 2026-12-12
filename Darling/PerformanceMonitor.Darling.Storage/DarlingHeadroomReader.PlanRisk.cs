@@ -570,8 +570,8 @@ days AS (
     /// the days of [$8, $9) whose 24 hours all hold a CPU sample come from the io daily, one row a day, and every other hour of [$6, $7) from
     /// the io hourly. The io hourly reads [$6, $8), [$9, $7) and each day of [$8, $9) that is not full as range scans, so the full days'
     /// buckets are never decompressed. A day's io daily sums are its 24 io hourly buckets' sums, so the arm sums both sources' worker_time_sum
-    /// before it converts to ms once, and its rows are the stitched form's, ties included. The hash pass ranks in one step: the rollup arm's
-    /// per-hash CPU joins the raw arms' per-hash total and the join is cut once (<see cref="PlanRiskRankDaysRanked"/>). The database pass
+    /// before it converts to ms once, and its rows are the stitched form's, ties included. The hash pass ranks in one aggregate: the rollup's
+    /// source rows and the raw arms' per-hash rows are grouped by hash together and cut once (<see cref="PlanRiskRankDaysRanked"/>). The database pass
     /// takes the kept hashes as a condition on every scan. $8 is at or below $9, else the two io hourly ranges overlap.
     /// </summary>
     internal static readonly string PlanRiskRankStitchedDaysSql = PlanRiskRankStitchedDaysSqlOver(PlanRiskRankHours);
@@ -635,7 +635,13 @@ days AS (
     SELECT
         r.query_hash AS consumer_key,{(byDatabase ? @"
         r.database_name," : "")}
-        sum(r.worker_time_sum::bigint)::double precision / 1000.0 AS cpu_ms
+        sum(r.worker_time_sum::bigint)::double precision / 1000.0 AS cpu_ms{PlanRiskRankDaysRollupRows(byDatabase)}{(byDatabase ? @"
+    GROUP BY r.query_hash, r.database_name" : @"
+    GROUP BY r.query_hash")}";
+
+    /* The rollup arm's source rows (alias r), one per io daily day, io hourly bucket and hash (and database): the arm's own FROM clause,
+       and the hash pass's rows before they are summed (#11404). */
+    private static string PlanRiskRankDaysRollupRows(bool byDatabase) => $@"
     FROM
     ({PlanRiskRankDailyScan(byDatabase)}
         UNION ALL{PlanRiskRankDayRollupScan("f.bucket >= $6 AND f.bucket < $8", byDatabase)}
@@ -651,28 +657,34 @@ days AS (
             OFFSET 0
         ) AS p
         WHERE NOT y.whole
-    ) AS r{(byDatabase ? @"
-    GROUP BY r.query_hash, r.database_name" : @"
-    GROUP BY r.query_hash")}";
+    ) AS r";
 
-    /* #11206: the days form's hash pass in one ranked step. The rollup arm's per-hash CPU and the raw arms' per-hash total join on the hash
-       (a hash with CPU in one side only still ranks) and the join's rows are cut once, on the two sides' sum, ties to the smaller hash. The
-       raw and stitched forms keep PlanRiskRankHashPass (#11311). */
+    /* #11206, #11404: the days form's hash pass in one aggregate. One row per rollup source row (microseconds, cpu_us) and one per raw arm
+       hash (milliseconds, cpu_ms) are grouped by hash once, and the groups are cut on the two sums, ties to the smaller hash. The rollup's
+       microseconds are whole numbers, summed exactly in double and converted to ms once, then the raw ms are added: the same two operands
+       as the rollup arm's per-hash cpu_ms plus the raw arms' per-hash total, so ranks and ties do not move. A hash with CPU in one source
+       only still ranks. The raw and stitched forms keep PlanRiskRankHashPass (#11311). */
     private static string PlanRiskRankDaysRanked() => $@"
 ranked AS (
-    SELECT coalesce(r.consumer_key, a.consumer_key) AS consumer_key
-    FROM ({PlanRiskRankDaysRollupArm(false)}
-    ) AS r
-    FULL JOIN (
-        SELECT p.consumer_key, sum(p.cpu_ms) AS cpu_ms
+    SELECT u.consumer_key
+    FROM (
+        SELECT
+            r.query_hash AS consumer_key,
+            r.worker_time_sum::bigint::double precision AS cpu_us,
+            NULL::double precision AS cpu_ms{PlanRiskRankDaysRollupRows(false)}
+        UNION ALL
+        SELECT
+            p.consumer_key,
+            NULL::double precision AS cpu_us,
+            p.cpu_ms
         FROM ({PlanRiskRankDaysLowRaw(false)}
             UNION ALL
 {PlanRiskRankDaysHighRaw(false)}
         ) AS p
-        GROUP BY p.consumer_key
-    ) AS a ON a.consumer_key = r.consumer_key
-    WHERE coalesce(r.cpu_ms, 0) + coalesce(a.cpu_ms, 0) > 0
-    ORDER BY coalesce(r.cpu_ms, 0) + coalesce(a.cpu_ms, 0) DESC, coalesce(r.consumer_key, a.consumer_key)
+    ) AS u
+    GROUP BY u.consumer_key
+    HAVING coalesce(sum(u.cpu_us), 0) / 1000.0 + coalesce(sum(u.cpu_ms), 0) > 0
+    ORDER BY coalesce(sum(u.cpu_us), 0) / 1000.0 + coalesce(sum(u.cpu_ms), 0) DESC, u.consumer_key
     LIMIT $5
 ),";
 
