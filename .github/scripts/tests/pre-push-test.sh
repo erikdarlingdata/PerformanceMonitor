@@ -306,6 +306,39 @@ PRE_PUSH_STOP_SUBSET_CAP=0 run_gate suboff "$sel_big" "$list_sub" "$list_l" --sk
 check suboff "a cap of 0 is the old stop: no -class run" $([ $rc -eq 3 ] && ! grep -q -- '-class' "$calls"; echo $?)
 g checkout -q "$main_br"
 
+# 4d. #11395: the selection is a STOP and the suite the subset selects into (lite) had an empty selection of its own (a darling-only
+# diff), so the gate never listed it. The subset must list that suite and resolve its keys to full names: a bare name matches no class
+# of the runner's -class filter, ran no test and ended GATE RED. The subset's lite rows come from a map's covering classes, which no
+# replay here has a map for, so a stand-in ci-select.py answers stop-subset with two lite classes (ci-select-stop-subset-test.py
+# holds the real answer) and hands every other command to the real one. LiteGhostTests is no class of the lite listing (a name the
+# build no longer has), so it is counted as unlisted and not run. A suite whose listing fails is RED, as for a selection.
+g checkout -q -b stop-subset-lite origin/dev
+printf 'namespace Darling.Tests;\npublic class SubsetTests\n{\n    [Fact]\n    public void Runs() { }\n}\n' > "$repo/Darling/Darling.Tests/SubsetTests.cs"
+g add -A && g commit -qm subset-lite
+mv "$repo/.github/scripts/ci-select.py" "$repo/.github/scripts/ci-select-real.py"
+cat > "$repo/.github/scripts/ci-select.py" <<'SHIM'
+import os, runpy, sys
+here = os.path.dirname(os.path.abspath(__file__))
+if len(sys.argv) > 1 and sys.argv[1] == "stop-subset":
+    sys.stdout.write("lite\tLiteSubsetTests\tcovers a changed file\nlite\tLiteGhostTests\tcovers a changed file\n")
+    sys.stderr.write("stop-subset: lite 2 classes (own file changed 0, text pattern 0, covers a changed file 2, names a changed symbol 0)\n")
+    sys.exit(0)
+sys.argv[0] = os.path.join(here, "ci-select-real.py")
+runpy.run_path(sys.argv[0], run_name="__main__")
+SHIM
+sel_big_nolite="{\"full\": false, \"guard_stage_separate\": true, \"selected\": {\"darling\": [$(printf '"%s",' $names | sed 's/,$//')], \"lite\": []}}"
+list_sub_l='["Lite.Tests.BetaTests", "Lite.Tests.LiteSubsetTests"]'
+run_gate sublite "$sel_big_nolite" "$list_sub" "$list_sub_l" --skip-build
+check sublite "exit 3: a green subset still ends in GATE STOP" $([ $rc -eq 3 ] && last | grep -qF "GATE STOP: selection is the whole suite (darling 402, lite 0)"; echo $?)
+check sublite "the lite class ran by its full name" $(grep -qxF 'lite -class Lite.Tests.LiteSubsetTests' "$calls"; echo $?)
+check sublite "no bare name reached the runner" $(! grep -qE -- '-class [A-Za-z0-9_]+( |$)' "$calls"; echo $?)
+check sublite "the unlisted class is counted and not run" $(printf '%s\n' "$out" | grep -q '^stop subset unlisted: darling 0, lite 1 ' && ! grep -q LiteGhostTests "$calls"; echo $?)
+check sublite "the subset line counts one lite class" $(printf '%s\n' "$out" | grep -qxF 'stop subset: darling 0, lite 1 classes passed (cap 25 per suite, PRE_PUSH_STOP_SUBSET_CAP)'; echo $?)
+run_gate sublitefail "$sel_big_nolite" "$list_sub" '[]' --skip-build
+check sublitefail "a lite listing that fails is GATE RED, nothing runs by a bare name" $([ $rc -eq 1 ] && last | grep -q '^GATE RED: .*classes-lite class listing failed' && ! grep -qE -- '-class [A-Za-z0-9_]+( |$)' "$calls"; echo $?)
+rm -f "$repo/.github/scripts/ci-select.py"; mv "$repo/.github/scripts/ci-select-real.py" "$repo/.github/scripts/ci-select.py"
+g checkout -q "$main_br"
+
 # 5. batches are cut by length: 401 classes under a 2000-character budget run in several batches, each under it
 FAKE_CLASS_TOTAL=3 PRE_PUSH_MAX_CLASSES=1000 PRE_PUSH_ARG_BUDGET=2000 run_gate chunks "$sel_big" "$list_big" "$list_l" --skip-build
 nb=$(grep -c '^darling -class ' "$calls")
