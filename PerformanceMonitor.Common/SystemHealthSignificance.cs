@@ -203,11 +203,13 @@ public static partial class SystemHealthSignificance
     /// <summary>
     /// The one shape a stored broker event has: an <c>event</c> element, then <c>data</c> elements (a name, an optional type, a value, an optional text), each
     /// a flat run of printable ASCII with no ampersand or angle bracket in it (so no reference, CDATA, comment or other markup, no carriage return to fold and no
-    /// character the XML reader could refuse). Whitespace between the elements is allowed. A match is well formed whatever else the event holds.
+    /// character the XML reader could refuse). Whitespace between the elements is allowed. A value or text with nothing in it may be the self-closing
+    /// <c>&lt;value/&gt;</c> or <c>&lt;text/&gt;</c>, which is how SQL Server serializes an empty element, and the call_stack data element of every broker event is
+    /// one (#11244). A match is well formed whatever else the event holds.
     /// </summary>
     public const string PlainBrokerEventPattern =
         "\\A<event name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\" timestamp=\"[0-9TZ:.+-]+\">[ \\t\\r\\n]*"
-        + "(?:<data name=\"[A-Za-z0-9_]+\">(?:<type name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\"/>)?<value>[\\x20-\\x25\\x27-\\x3B\\x3D\\x3F-\\x7E]*</value>(?:<text>[\\x20-\\x25\\x27-\\x3B\\x3D\\x3F-\\x7E]*</text>)?</data>[ \\t\\r\\n]*)*"
+        + "(?:<data name=\"[A-Za-z0-9_]+\">(?:<type name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\"/>)?(?:<value>[\\x20-\\x25\\x27-\\x3B\\x3D\\x3F-\\x7E]*</value>|<value/>)(?:<text>[\\x20-\\x25\\x27-\\x3B\\x3D\\x3F-\\x7E]*</text>|<text/>)?</data>[ \\t\\r\\n]*)*"
         + "</event>[ \\t\\r\\n]*\\z";
 
     /// <summary>
@@ -221,6 +223,9 @@ public static partial class SystemHealthSignificance
     [GeneratedRegex(PlainBrokerEventPattern, RegexOptions.CultureInvariant)]
     private static partial Regex PlainBrokerEvent();
 
+    [GeneratedRegex("\\G" + PlainBrokerNotificationPattern, RegexOptions.CultureInvariant)]
+    private static partial Regex PlainBrokerNotificationAtNode();
+
     private const string NotificationNode = "<data name=\"notification\">";
 
     private static bool TryReadPlainNotification(string xml, out string notification)
@@ -230,10 +235,13 @@ public static partial class SystemHealthSignificance
         if (node < 0 || !PlainBrokerEvent().IsMatch(xml))
             return false;
 
-        const string open = "<value>";
-        var start = xml.IndexOf(open, node, StringComparison.Ordinal) + open.Length;
-        var end = xml.IndexOf("</value>", start, StringComparison.Ordinal);
-        notification = xml.Substring(start, end - start);
+        /* The value must open the notification node itself. An empty self-closing <value/> there has no <value> to read, and IndexOf from
+           the node would take the next data element's value for it (#11244). That event is shredded instead. */
+        var read = PlainBrokerNotificationAtNode().Match(xml, node);
+        if (!read.Success)
+            return false;
+
+        notification = read.Groups[1].Value;
         return true;
     }
 
