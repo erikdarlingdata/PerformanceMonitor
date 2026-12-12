@@ -136,11 +136,12 @@ public sealed class DrillDownBesideEachOtherTests : IClassFixture<SharedDuckDbFi
     {
         using var cts = new CancellationTokenSource();
         var running = 0;
+        var bothRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var collector = new DrillDownCollector(_duckDb)
         {
             FindingEnrichmentForTests = async (_, _) =>
             {
-                Interlocked.Increment(ref running);
+                if (Interlocked.Increment(ref running) == 2) bothRunning.TrySetResult();
                 try { await Task.Delay(Stuck, cts.Token); }
                 finally { Interlocked.Decrement(ref running); }
             }
@@ -148,7 +149,7 @@ public sealed class DrillDownBesideEachOtherTests : IClassFixture<SharedDuckDbFi
         var context = Window(DuckDbFactCollector.MaxFamilyParallelism, cts.Token);
 
         var run = collector.EnrichFindingsAsync([Finding("A"), Finding("B")], context);
-        while (Volatile.Read(ref running) < 2) await Task.Yield();
+        await bothRunning.Task.WaitAsync(Stuck);
         cts.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(Stuck));
