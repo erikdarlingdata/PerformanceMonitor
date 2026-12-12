@@ -2078,7 +2078,12 @@ AND   m.plan_id = ANY($3)";
 
     /* #11344: one row per procedure, then the counts. COUNT(DISTINCT object_name) sorted every snapshot row on object_name within each
        chunk. COUNT(g.object_name) counts the groups with a name, as COUNT(DISTINCT) did: a NULL name makes a group of its own that adds to
-       the sums and not to the count. */
+       the sums and not to the count.
+       #11356: the sums take every row with a measured interval, with or without a completed execution (those rows hold none of the
+       procedures' CPU on the field store, and BAD_ACTOR counts them). The interval filter is the population procedure_stats_io_hourly
+       and the hour ledger hold, so this read and the hourly-plus-edges read below (ProcedureStatsHourlyEdgesSql) return the same
+       figures. A restart row (interval 0) carries no delta, so the sums do not move, and a procedure seen only in restart rows is no
+       longer one of distinct_procs. */
     public const string ProcedureStatsSql = @"
 SELECT
     COUNT(g.object_name) AS distinct_procs,
@@ -2098,7 +2103,7 @@ FROM
     WHERE server_id = $1
     AND   collection_time >= $2
     AND   collection_time <= $3
-    AND   delta_execution_count > 0
+    AND   sample_interval_seconds IS DISTINCT FROM 0
     GROUP BY object_name
 ) AS g";
 
@@ -2111,10 +2116,24 @@ FROM
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
-            using var cmd = new NpgsqlCommand(ProcedureStatsSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+            /* #11356: one snapshot for the count guard and the read it vouches for. The middle whole hours come from
+               procedure_stats_io_hourly when the guard proves it holds every raw row of them, and the rest reads raw. */
+            await using var snapshot = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, context.CancellationToken);
+            var start = AsNaive(context.TimeRangeStart);
+            var end = AsNaive(context.TimeRangeEnd);
+            var mid = await PlanProcedureStatsMidAsync(connection, snapshot, context.ServerId, start, end, context);
+
+            using var cmd = mid is not null
+                ? new NpgsqlCommand(ProcedureStatsHourlyEdgesSql, connection, snapshot) { CommandTimeout = FactCommandTimeoutSeconds }
+                : new NpgsqlCommand(ProcedureStatsSql, connection, snapshot) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
-            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
-            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+            cmd.Parameters.AddWithValue(start);
+            cmd.Parameters.AddWithValue(end);
+            if (mid is { } hours)
+            {
+                cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, hours.Start);
+                cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, hours.End);
+            }
 
             using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
             if (!await reader.ReadAsync(context.CancellationToken)) return;
