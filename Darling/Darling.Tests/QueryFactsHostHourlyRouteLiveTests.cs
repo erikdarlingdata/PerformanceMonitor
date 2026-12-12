@@ -203,16 +203,16 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, P(NpgsqlDbType.Int
         AssertRows(new[] { new object?[] { "dbA", "h1", 6L }, new object?[] { "dbA", "h2", 5L } }, ranked);
         AssertRows(rankedRaw, ranked);
 
-        /* Only h3 reaches 100 executions: 4000000 us over 200 executions is 20000 ms each. */
+        /* Only h3 reaches 100 executions: 4000000 us over 200 executions is 20 ms each. */
         var badActor = await ReadAsync(c, PgFactCollector.BadActorHostHourlySql, ServerId, true, ct);
         Assert.Single(badActor);
-        AssertRows(new[] { new object?[] { "dbA", "h3", 200L, 20000L, 20000L, 0L, 4000000L, 0L, 0L, 3L } }, badActor);
+        AssertRows(new[] { new object?[] { "dbA", "h3", 200L, 20L, 20L, 0L, 4000000L, 0L, 0L, 3L } }, badActor);
         AssertRows(badActorRaw, badActor);
     }
 
     /// <summary>
     /// The collector end to end, with hours 9 to 12 gone from raw: the facts carry the full figures. An hour with no build row at the end of the
-    /// span reads raw, so it keeps its rows, and a late row in a middle hour (a ledger that no longer matches the build) sends the whole read to raw.
+    /// span reads raw, so it keeps its rows, and a late row in a middle hour (the collector adds its batch to the ledger, which then no longer matches the build) sends the whole read to raw.
     /// </summary>
     [Fact]
     public async Task Collector_ReadsTheRollup_AnUnbuiltEndHourFromRaw_AndALateRowInTheMiddleFromRaw()
@@ -252,7 +252,8 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, P(NpgsqlDbType.Int
         /* A late row in hour 10: the ledger moves, the build no longer matches it, and the read takes the whole window from raw. Raw has lost
            hours 9 to 11, so the figures drop to what raw alone holds, which shows the read did go to raw. */
         await SeedAsync(c, ServerId, H9.AddHours(1).AddMinutes(30), "dbA", "h6", 4, 4, 40, 2, 300, ct);
-        await QueryStatsLedgerSeed.RecountAsync(c, H9.AddHours(1), H9.AddHours(2), ct);
+        await ExecAsync(c, "UPDATE collect.query_stats_hour_ledger SET n = n + 1 WHERE server_id = $1 AND bucket = $2", ct,
+            P(NpgsqlDbType.Integer, ServerId), P(NpgsqlDbType.Timestamp, H9.AddHours(1)));
         var late = await FactsAsync();
         Assert.Equal(2.0 + 0.0 + 1.0 + 4.0, late.Single(f => f.Key == "QUERY_SPILLS").Value);
     }
