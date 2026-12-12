@@ -134,6 +134,20 @@ VALUES ($1, $2, $3, $4, 'Alpha', $5, $6, $7, $8, $9, $9, $10)";
         Assert.Equal("0xC3", backward.TopQueryHash);
     }
 
+    /// <summary>The MCP read (the whole text, cut in C#) picks a tied cell's top query the same way, and its hash and text are one row's.</summary>
+    [Fact]
+    public async Task TheMcpRead_PicksATiedCellsTopQuery_AsOneRow()
+    {
+        await SeedTieAsync(ServerId, new[] { "0xA1", "0xB2", "0xC3" });
+        _seed.Flush();
+
+        var rows = await new LocalDataService(_duckDb).GetQueryHeatmapCellsAsync(ServerId, HeatmapMetric.Duration, 3, asOfUtc: End, previewLength: 80);
+
+        var row = Assert.Single(rows);
+        Assert.Equal("0xC3", row.TopQueryHash);
+        Assert.Equal(TextOf("0xC3")[..80], row.TopQueryText);
+    }
+
     /// <summary>More executions beat a greater hash, and the text is the winning row's.</summary>
     [Fact]
     public async Task TheMostExecutedQuery_BeatsAGreaterHash()
