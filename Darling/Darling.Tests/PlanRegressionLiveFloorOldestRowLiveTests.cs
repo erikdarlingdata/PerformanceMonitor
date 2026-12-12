@@ -259,7 +259,7 @@ public sealed class PlanRegressionLiveFloorOldestRowLiveTests
             await Exec(connection, "ANALYZE collect.plan_regression_daily_built", ct);
 
             var built = await QueryStoreIntervalLatest.ReadBuiltDaysAsync(connection, null, ServerA, windowFloor, 60, null, _ => false, ct);
-            var wholeBy = end.AddDays(-PgFactCollector.PlanRegressionSkewMarginDays);
+            var wholeBy = end - PlanRegressionDaily.AsOfWholeMargin;
             built = built.Where(b => b.ThroughOrDayEnd <= wholeBy).ToList();
             Assert.Equal(10, built.Count);
             Assert.Equal(DateOnly.FromDateTime(firstBuilt), built.Min(b => b.Day));
