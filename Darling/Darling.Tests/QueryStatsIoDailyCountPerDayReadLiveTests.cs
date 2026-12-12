@@ -79,13 +79,13 @@ public sealed class QueryStatsIoDailyCountPerDayReadLiveTests
             }
         });
 
-    private static async Task<string> StatementAsync(NpgsqlDataSource source, RetentionTier tier, DateTime start, CancellationToken ct)
+    internal static async Task<string> StatementAsync(NpgsqlDataSource source, RetentionTier tier, DateTime start, CancellationToken ct)
     {
         var coverage = await TimescaleSupport.DetectRollupCoverageAsync(source, await TimescaleSupport.DetectRollupsAsync(source, ct), ct);
         return DailySummarySql.RangeSqlFor(tier, coverage, start);
     }
 
-    private static async Task<Dictionary<DateTime, long>> ReadCountsAsync(
+    internal static async Task<Dictionary<DateTime, long>> ReadCountsAsync(
         NpgsqlConnection connection, string sql, int server, DateTime start, DateTime end, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(sql, connection);
@@ -111,7 +111,7 @@ public sealed class QueryStatsIoDailyCountPerDayReadLiveTests
     }
 
     /// <summary>The oracle: each day's distinct non-NULL hashes of one server, counted from the io daily itself, for every day the io daily holds.</summary>
-    private static async Task<Dictionary<DateTime, long>> DirectCountsAsync(NpgsqlConnection connection, int server, CancellationToken ct)
+    internal static async Task<Dictionary<DateTime, long>> DirectCountsAsync(NpgsqlConnection connection, int server, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(
             $"SELECT bucket, count(DISTINCT query_hash) FROM collect.{TimescaleSupport.QueryStatsIoDailyView} WHERE server_id = $1 GROUP BY bucket", connection);
@@ -129,7 +129,7 @@ public sealed class QueryStatsIoDailyCountPerDayReadLiveTests
     private static async Task<long> DirectCountAsync(NpgsqlConnection connection, int server, DateTime day, CancellationToken ct) =>
         (await DirectCountsAsync(connection, server, ct))[day];
 
-    private static async Task InsertStoredAsync(NpgsqlConnection connection, int server, DateTime day, long count, CancellationToken ct)
+    internal static async Task InsertStoredAsync(NpgsqlConnection connection, int server, DateTime day, long count, CancellationToken ct)
     {
         await using var insert = new NpgsqlCommand("INSERT INTO collect.query_stats_io_daily_cnt (server_id, bucket, unique_hashes) VALUES ($1, $2, $3)", connection);
         insert.Parameters.AddWithValue(server);

@@ -28,9 +28,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// verify sweep orders by.</para>
 ///
 /// <para><b>Unit of work: one day, all servers.</b> <see cref="RecountDayAsync"/> deletes the day's rows and inserts them again from the io daily in one
-/// transaction. A day is stored only below the writer's boundary (<see cref="BoundarySql"/>): the read's boundary is the daily refresh policy's window plus two
-/// whole days, so a stored day is one no policy run can refresh. The writer widens the boundary to the policy job's actual <c>start_offset</c> plus two days when an
-/// operator widened the window, and a pass that cannot read the offset does nothing.</para>
+/// transaction. A day is stored only below the boundary (<see cref="BoundarySql(string)"/>): the daily refresh policy's window plus two whole days, so a stored day
+/// is one no policy run can refresh. The boundary is the larger of <see cref="BoundaryDays"/> and the policy job's actual <c>start_offset</c> plus two days
+/// (<see cref="EffectiveBoundaryDays"/>), so an operator who widened the window widens it. The writer reads the offset in C# and a pass that cannot read it does
+/// nothing. The read renders the same days from the job in SQL (<see cref="ReadBoundarySql"/>), so the read stops trusting a stored day the moment the policy
+/// can refresh it, with no wait for the next pass.</para>
 ///
 /// <para><b>Who changes a stored day.</b> A manual refresh of the io daily (<see cref="RollupBackfill"/>) is the only path that rewrites a closed day. It takes
 /// <see cref="LockKey"/> exclusively, deletes the range's count rows before the refresh and again after it, so a crash or a failed refresh leaves no stale
@@ -92,23 +94,40 @@ CREATE TABLE IF NOT EXISTS collect.query_stats_io_daily_cnt
     public const string MigrationSql = CreateSql;
 
     /// <summary>
-    /// The writer's and the read's boundary as SQL text: the UTC day <paramref name="days"/> days before today, a <c>timestamp</c>. One place builds the text, so a
-    /// read and a writer cannot disagree.
+    /// The writer's and the read's boundary as SQL text: the UTC day before today by the days <paramref name="daysSql"/> evaluates to, a <c>timestamp</c>. One
+    /// place builds the text, so a read and a writer cannot disagree.
     /// </summary>
-    public static string BoundarySql(int days)
-        => string.Create(CultureInfo.InvariantCulture, $"(date_trunc('day', now() AT TIME ZONE 'UTC') - INTERVAL '{days} days')");
+    public static string BoundarySql(string daysSql)
+        => $"(date_trunc('day', now() AT TIME ZONE 'UTC') - make_interval(days => {daysSql}))";
 
-    /// <summary>The days the read's boundary lies before today: the daily refresh policy's window and <see cref="BoundaryMarginDays"/>.</summary>
+    /// <summary>The boundary <paramref name="days"/> whole days before today as SQL text. See <see cref="BoundarySql(string)"/>.</summary>
+    public static string BoundarySql(int days) => BoundarySql(days.ToString(CultureInfo.InvariantCulture));
+
+    /// <summary>The days the boundary lies before today when the daily refresh policy has its built-in window: the window and <see cref="BoundaryMarginDays"/>.</summary>
     public static int BoundaryDays
         => (int)Math.Ceiling(TimescaleSupport.DailyRefreshStartSpanFor(SourceView).TotalDays) + BoundaryMarginDays;
 
-    /// <summary>The boundary a read uses: a day older than it with a stored row takes that row.</summary>
-    public static string ReadBoundarySql() => BoundarySql(BoundaryDays);
+    /// <summary>
+    /// The days the boundary lies before today for a policy whose <c>start_offset</c> is <paramref name="offsetSeconds"/>: the larger of <see cref="BoundaryDays"/>
+    /// and the offset in whole days (rounded up) plus <see cref="BoundaryMarginDays"/>, so an operator who widened the window widens the boundary with it.
+    /// <see cref="EffectiveBoundaryDaysSql"/> is the same formula in SQL.
+    /// </summary>
+    public static int EffectiveBoundaryDays(long offsetSeconds)
+        => Math.Max(BoundaryDays, (int)Math.Ceiling(offsetSeconds / 86400.0) + BoundaryMarginDays);
 
-    /// <summary>The io daily's refresh policy window in seconds, null when the job or its offset is missing. Read from the job, not from a constant.</summary>
-    public const string PolicyStartOffsetSql = @"
-SELECT EXTRACT(EPOCH FROM (j.config->>'start_offset')::interval)::bigint
-FROM timescaledb_information.jobs AS j
+    /// <summary>
+    /// <see cref="EffectiveBoundaryDays"/> as one SQL expression: <c>GREATEST</c> of <see cref="BoundaryDays"/> and the policy offset's days plus
+    /// <see cref="BoundaryMarginDays"/>, where a missing job or offset reads NULL and <c>GREATEST</c> skips it. The offset comes from a scalar subquery with no
+    /// outer reference, which PostgreSQL runs once for the statement as an InitPlan and never for each row. It is an aggregate, so it returns one row.
+    /// </summary>
+    public static string EffectiveBoundaryDaysSql() => string.Create(CultureInfo.InvariantCulture, $@"GREATEST({BoundaryDays}, (SELECT ceil(max(EXTRACT(EPOCH FROM (j.config->>'start_offset')::interval)::bigint) / 86400.0)::integer + {BoundaryMarginDays}
+{PolicyJobFromSql}))");
+
+    /// <summary>The boundary a read uses: a day older than it with a stored row takes that row. It follows the policy's current window, as the writer's does.</summary>
+    public static string ReadBoundarySql() => BoundarySql(EffectiveBoundaryDaysSql());
+
+    /// <summary>The io daily's refresh policy job: the FROM and WHERE both the writer's offset read and the read's boundary expression use.</summary>
+    internal const string PolicyJobFromSql = @"FROM timescaledb_information.jobs AS j
 JOIN timescaledb_information.continuous_aggregates AS ca
   ON  (ca.view_schema = j.hypertable_schema AND ca.view_name = j.hypertable_name)
   OR  (ca.materialization_hypertable_schema = j.hypertable_schema AND ca.materialization_hypertable_name = j.hypertable_name)
@@ -117,6 +136,11 @@ WHERE j.proc_name = 'policy_refresh_continuous_aggregate'
   AND ca.view_name = 'query_stats_io_daily'";
 
     /// <summary>
+    /// <summary>The io daily's refresh policy window in seconds, null when the job or its offset is missing. Read from the job, not from a constant.</summary>
+    public const string PolicyStartOffsetSql = @"
+SELECT EXTRACT(EPOCH FROM (j.config->>'start_offset')::interval)::bigint
+" + PolicyJobFromSql;
+
     /// The io daily's oldest chunk start as a UTC <c>timestamp</c>, from chunk metadata, never <c>min(bucket)</c> over compressed chunks. Null when the view
     /// has no chunk. <c>to_regclass</c> guards the view, so a store without it reads null instead of an error.
     /// </summary>
@@ -326,8 +350,7 @@ LIMIT $1";
             return new PassResult(0, 0, 0, true, 0, "the io daily has no chunk");
         }
 
-        var days = Math.Max(BoundaryDays, (int)Math.Ceiling(offsetSeconds.Value / 86400.0) + BoundaryMarginDays);
-        var boundarySql = BoundarySql(days);
+        var boundarySql = BoundarySql(EffectiveBoundaryDays(offsetSeconds.Value));
 
         long removed;
         using (var boundaryDelete = new NpgsqlCommand($"DELETE FROM collect.{Table} WHERE bucket >= {boundarySql}", connection) { CommandTimeout = CommandTimeoutSeconds })

@@ -383,7 +383,8 @@ public sealed class QueryStatsIoDailyCountLiveTests
     /// the store's UTC date changed since it started runs once more on a fresh store with fresh seeds, and midnight cannot pass twice in one body. A body that fails
     /// on the same date fails once.
     /// </summary>
-    internal static async Task WithStoreAsync(Func<ScratchPostgres, NpgsqlConnection, DateTime, CancellationToken, Task> body)
+    internal static async Task WithStoreAsync(
+        Func<ScratchPostgres, NpgsqlConnection, DateTime, CancellationToken, Task> body, Func<NpgsqlConnection, CancellationToken, Task>? cleanup = null)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -392,12 +393,12 @@ public sealed class QueryStatsIoDailyCountLiveTests
         var midnight = new MidnightWatch();
         try
         {
-            await RunOnceAsync(baseConnectionString!, body, midnight);
+            await RunOnceAsync(baseConnectionString!, body, midnight, cleanup);
         }
         catch when (midnight.Crossed)
         {
             midnight.Crossed = false;
-            await RunOnceAsync(baseConnectionString!, body, midnight);
+            await RunOnceAsync(baseConnectionString!, body, midnight, cleanup);
         }
     }
 
@@ -407,7 +408,8 @@ public sealed class QueryStatsIoDailyCountLiveTests
     }
 
     private static async Task RunOnceAsync(
-        string baseConnectionString, Func<ScratchPostgres, NpgsqlConnection, DateTime, CancellationToken, Task> body, MidnightWatch midnight)
+        string baseConnectionString, Func<ScratchPostgres, NpgsqlConnection, DateTime, CancellationToken, Task> body, MidnightWatch midnight,
+        Func<NpgsqlConnection, CancellationToken, Task>? cleanup)
     {
         var ct = TestContext.Current.CancellationToken;
 
@@ -457,7 +459,7 @@ public sealed class QueryStatsIoDailyCountLiveTests
         }
         finally
         {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, cleanup ?? (static (_, _) => Task.CompletedTask));
         }
     }
 }
