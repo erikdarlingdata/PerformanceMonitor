@@ -553,7 +553,7 @@ AND   collection_time >= $3", storeConnection))
             /* #11365: the first pass per server after a start starts the restore of the plans that had qualified, in the background, and goes on at once. The read is
                too slow to wait on (about 14 s cold on a large store), so this pass selects against whatever the trackers hold now and the seed lands when it finishes.
                The start never throws, so it cannot turn this pass into "fetch everything". */
-            StartPersistentSeed(server.ServerId, context.CollectionTime);
+            StartPersistentSeed(server.ServerId);
 
             var (stored, _) = await ReadStoredHourRowsAsync(storeConnection, server.ServerId, databaseName, context.CollectionTime, rows, cancellationToken);
 
@@ -641,7 +641,7 @@ ORDER BY s.database_name, s.plan_id, s.start_time;";
     /// process and a failed one is never retried. A second call, or a call for a server whose seed already started, does nothing. The task is kept for
     /// <see cref="PersistentSeedTaskFor"/>.
     /// </summary>
-    internal void StartPersistentSeed(int serverId, DateTime collectionTime)
+    internal void StartPersistentSeed(int serverId)
     {
         if (!_persistentSeeded.TryAdd(serverId, 0))
         {
@@ -659,7 +659,7 @@ ORDER BY s.database_name, s.plan_id, s.start_time;";
             }
         }
 
-        _persistentSeedTasks[serverId] = Task.Run(() => SeedPersistentPlansAsync(serverId, collectionTime));
+        _persistentSeedTasks[serverId] = Task.Run(() => SeedPersistentPlansAsync(serverId));
     }
 
     /// <summary>#11365: the background seed task of one server, null when none was started. A test awaits it, because the seed runs off the pass.</summary>
@@ -673,7 +673,7 @@ ORDER BY s.database_name, s.plan_id, s.start_time;";
     /// (the gate <see cref="ReadStoredHourRowsAsync"/> uses). On a timeout or any other error it logs one warning with the server id and the reason and leaves the trackers as they
     /// are: empty or as the passes built them. Returns true when it read and seeded.
     /// </summary>
-    private async Task<bool> SeedPersistentPlansAsync(int serverId, DateTime collectionTime)
+    private async Task<bool> SeedPersistentPlansAsync(int serverId)
     {
         var stop = StopToken;
         var holdsGate = false;
@@ -691,9 +691,12 @@ ORDER BY s.database_name, s.plan_id, s.start_time;";
                 await hold(serverId);
             }
 
+            /* #11365: the window is anchored at the instant this read starts, not at the collection time of the pass that queued the seed. A seed queued behind other servers
+               would otherwise read a window that ended when it was queued, and seed the trackers with a floor that is already old. */
+            var readStart = PersistentSeedClockForTests();
             await using var storeConnection = await _postgres.OpenConnectionAsync(StoreSessionNames.ForCollector(QueryStoreCollector.Instance.Name), deadline.Token);
 
-            var windowStart = DateTime.SpecifyKind(collectionTime - QueryStoreFetchSelection.PersistentWindow, DateTimeKind.Unspecified);
+            var windowStart = DateTime.SpecifyKind(readStart - QueryStoreFetchSelection.PersistentWindow, DateTimeKind.Unspecified);
             bool covered;
             using (var gate = new NpgsqlCommand(WideCoverageGateSql, storeConnection))
             {
@@ -733,7 +736,7 @@ ORDER BY s.database_name, s.plan_id, s.start_time;";
             {
                 PersistentPlansFor(serverId, database.Key).Seed(
                     database.Select(kv => new QueryStorePersistentPlans.SeedPlan(kv.Key.Database, kv.Key.PlanId, kv.Value.QueryId, kv.Value.Intervals)),
-                    collectionTime);
+                    readStart);
             }
 
             _logger?.LogDebug("query_store persistent-plan seed on server {ServerId}: {Plans} plan(s) restored from the store.", serverId, byPlan.Count);
