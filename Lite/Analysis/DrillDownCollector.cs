@@ -62,7 +62,7 @@ public partial class DrillDownCollector
            finding's own dictionary, and the dictionary's key order is the reply's), and each finding writes only its own, so the
            reply's findings and each finding's drill-down are the serial pass's. The scheduled pass and the Recommendations tab keep
            the serial pass (FamilyParallelism 1). */
-        var width = Math.Min(context.FamilyParallelism, MaxEnricherParallelism);
+        var width = 1;
         if (width <= 1 || findings.Count < 2)
         {
             foreach (var finding in findings)
