@@ -164,6 +164,23 @@ VALUES ($1, $2, $3, $4, 'Alpha', $5, $6, $7, $8, $9, $9, $10)";
         Assert.Equal("statement without a hash", cell.TopQueryText);
     }
 
+    /// <summary>
+    /// The most executed row has no hash: the cell shows no hash and that row's own text. The old read took the hash from the best row that had
+    /// one and the text from the best row, so the two came from different rows.
+    /// </summary>
+    [Fact]
+    public async Task ANullHashOnTheMostExecutedRow_ShowsThatRowsText_NotAnotherQuerysHash()
+    {
+        await InsertAsync(ServerId, Cell.AddMinutes(1), "0xA1", 2, "named statement");
+        await InsertAsync(ServerId, Cell.AddMinutes(1), null, 7, "statement without a hash");
+
+        var cell = await TheOnlyCellAsync(ServerId);
+
+        Assert.Equal(2, cell.Count);
+        Assert.Equal("", cell.TopQueryHash);
+        Assert.Equal("statement without a hash", cell.TopQueryText);
+    }
+
     /// <summary>The statement the tab used before #11264, verbatim apart from the table name, as the oracle for cells that hold no tie.</summary>
     private const string OldStatement = @"
 WITH per_query AS (
@@ -199,7 +216,7 @@ GROUP BY time_bin, bucket_index
 ORDER BY time_bin, bucket_index";
 
     /// <summary>
-    /// Cells with no tie (every query in a step has its own execution count, one of them with no hash and one with a text past the preview width):
+    /// Cells with no tie (every query in a step has its own execution count, the least executed of a cell has no hash, and some texts run past the preview width):
     /// every cell's count, bucket, top hash and top text match the old statement's.
     /// </summary>
     [Fact]
@@ -211,7 +228,7 @@ ORDER BY time_bin, bucket_index";
             for (var k = 0; k < 9; k++)
             {
                 /* Execution counts 1 + k are all different in a step, and the per-execution time 2 * 10^(k mod 4) ms spreads the rows over four buckets. */
-                var hash = k == 8 ? null : "0xHM" + k.ToString("D3");
+                var hash = k == 0 ? null : "0xHM" + k.ToString("D3");
                 var count = 1 + k;
                 var text = k % 2 == 0 ? TextOf(hash ?? "none") : "short text " + k;
                 await InsertAsync(ServerId, from.AddMinutes(step * 5 + 1), hash, count, text, 2000 * (long)Math.Pow(10, k % 4));
