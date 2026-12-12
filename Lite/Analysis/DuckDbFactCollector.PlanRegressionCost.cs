@@ -2294,6 +2294,11 @@ HAVING bool_or(two_plans)";
                 /* More missing than one build hold reads: the read returned no rows, and this compare answers through the keyed read. */
                 answeredFromBuckets = !time.BuildTooLarge;
             }
+            else
+            {
+                AppLogger.Info("DuckDbFactCollector", string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"Plan regression bucket read for server {first.ServerId}: no bucket is kept for the server, so the compare is answered through the keyed read"));
+            }
 
             if (!answeredFromBuckets)
             {

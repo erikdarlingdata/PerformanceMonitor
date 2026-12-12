@@ -408,7 +408,11 @@ public partial class DuckDbFactCollector
                 foreach (var victim in days.OrderBy(d => d.Use))
                 {
                     if (total <= state.MaxRows) break;
-                    lock (victim.Server) total -= victim.Server.RemoveDay(victim.Day);
+                    long dropped;
+                    lock (victim.Server) dropped = victim.Server.RemoveDay(victim.Day);
+                    total -= dropped;
+                    AppLogger.Info("DuckDbFactCollector", string.Create(CultureInfo.InvariantCulture,
+                        $"Plan regression buckets: evicted day {victim.Day} ({dropped} partial rows) over the store's cap of {state.MaxRows}, {total} kept"));
                 }
             }
         }
@@ -874,6 +878,8 @@ GROUP BY b";
         var statement = TimeSpan.Zero;
         var longest = TimeSpan.Zero;
         var buildGate = buildOnly ? s_pairReadGates.GetValue(duckDb, static _ => new SemaphoreSlim(1, 1)) : null;
+        /* Why a compare left the bucket path: logged once when the read ends, so a fallback to the keyed read is never silent. */
+        var leftReason = "";
 
         /* One hold of the store's read lock and one connection. The body returns the rows it read, for the sizing. A build takes the
            compare gate for the hold only, so a compare that arrives waits for one hold at most. The hold owns its connection, and all
@@ -897,6 +903,7 @@ GROUP BY b";
                 wait += Stopwatch.GetElapsedTime(waitFrom, heldFrom);
                 if (BucketCache.GenerationOf(strings) != generation)
                 {
+                    if (leftReason.Length == 0) leftReason = "abandoned: the store's generation changed (a reset or a restore)";
                     abandoned = true;
                     return TimeSpan.Zero;
                 }
@@ -1155,6 +1162,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
             /* A hold after hold 1 checks what it takes against its own snapshot; hold 1's own check ran in the same snapshot. */
             if (recheck && await TakenPiecesChangedAsync(connection))
             {
+                if (leftReason.Length == 0) leftReason = "abandoned: a kept piece changed since hold 1";
                 abandoned = true;
                 return 0L;
             }
@@ -1162,6 +1170,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
             for (var wi = 0; wi < 2; wi++) exactEdge[wi] = await CountEdgeAsync(connection, wi);
             if (edgeCapped)
             {
+                if (leftReason.Length == 0) leftReason = "edge cap: an edge count stopped at its cap";
                 abandoned = true;
                 AppLogger.Info("DuckDbFactCollector", string.Create(CultureInfo.InvariantCulture,
                     $"Plan regression bucket read for server {context.ServerId}: an edge count stopped at its cap, a floor and not an estimate, so the compare is answered through the keyed read"));
@@ -1254,6 +1263,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
                 {
                     if (await TakenPiecesChangedAsync(connection))
                     {
+                        if (leftReason.Length == 0) leftReason = "abandoned: a kept piece changed since hold 1";
                         abandoned = true;
                         return 0L;
                     }
@@ -1308,6 +1318,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
         List<long> missingHours = [];
         var buildTooLarge = false;
         var oversizeInScan = false;
+        List<long> oversizeScanDays = [];
         var countsComplete = true;
         /* The days and hours this read can take or build: the scan's days, and the days a build keeps per hour. Hold 1 checks the hot
            stamps of the kept buckets in this range only, so it never scans every hot hour of the server. */
@@ -1354,6 +1365,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
                 /* A day that passed the row cap on its own is not kept, so it is neither missing nor built; one that fell before the scan is forgotten. */
                 server.OversizeDays.RemoveWhere(d => d < scanFirstDay);
                 oversizeInScan = server.OversizeDays.Any(d => d <= bHi);
+                oversizeScanDays = server.OversizeDays.Where(d => d <= bHi).OrderBy(d => d).ToList();
 
                 bool DayCovered(long b)
                 {
@@ -1383,6 +1395,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
             /* A compare whose scan holds a day the cap does not keep answers through the keyed read, and the build that follows skips the day. */
             if (!buildOnly && oversizeInScan)
             {
+                if (leftReason.Length == 0) leftReason = $"oversizeInScan: a day of the scan ({string.Join(",", oversizeScanDays)}) passed the store's row cap of {strings.MaxRows} on its own and is not kept";
                 buildTooLarge = true;
                 return 0L;
             }
@@ -1418,6 +1431,7 @@ GROUP BY b", countValues);
             /* A compare never builds more than one hold's rows under its gate: missing buckets that take more answer this compare through the
                keyed read, and the build that follows it takes the rest in holds of their own. */
             var overBudget = rowsRead > budget;
+            if (!buildOnly && overBudget && leftReason.Length == 0) leftReason = $"hold budget: the missing buckets hold {rowsRead} raw rows, past one build hold's budget of {budget}";
             buildTooLarge = !buildOnly && overBudget;
             countsComplete = !overBudget;
             return 0L;
@@ -1433,6 +1447,8 @@ GROUP BY b", countValues);
             time.Statement = statement;
             time.Held = longest;
             time.BuildTooLarge = true;
+            AppLogger.Info("DuckDbFactCollector", string.Create(CultureInfo.InvariantCulture,
+                $"Plan regression bucket read for server {context.ServerId}: answered through the keyed read, not the buckets: {(leftReason.Length > 0 ? leftReason : "a hold ended the read")}"));
             return (result, time);
         }
 
@@ -1607,9 +1623,16 @@ LIMIT {budget + 1})", values);
                         foreach (var day in take.Select(b => width == hours ? b : BucketServer.DayOfHour(b)).Distinct().ToList())
                         {
                             if (server.RowsOfDay(day) <= strings.MaxRows) continue;
+                            var dayRows = server.RowsOfDay(day);
                             server.RemoveDay(day);
                             server.OversizeDays.Add(day);
-                            if (!buildOnly) abandoned = true;
+                            AppLogger.Info("DuckDbFactCollector", string.Create(CultureInfo.InvariantCulture,
+                                $"Plan regression bucket {(buildOnly ? "build" : "read")} for server {context.ServerId}: day {day} holds {dayRows} partial rows alone, past the store's cap of {strings.MaxRows}, so it is not kept and later builds skip it"));
+                            if (!buildOnly)
+                            {
+                                if (leftReason.Length == 0) leftReason = $"oversize day built: day {day} holds {dayRows} partial rows, past the cap {strings.MaxRows}";
+                                abandoned = true;
+                            }
                         }
                     }
 
