@@ -22,6 +22,7 @@ using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Extensions.Tasks;
 using ModelContextProtocol.Protocol;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -122,6 +123,7 @@ public sealed class McpTasksTests : IClassFixture<SharedDuckDbFixture>, IDisposa
 
         var answer = await tasks.CallToolAsTaskAsync(new CallToolRequestParams { Name = "analyze_server" }, TestContext.Current.CancellationToken);
         Assert.True(answer.IsTask, "a client that sent the Tasks extension gets a task handle");
+        Assert.Equal((int)McpTasks.PollInterval.TotalMilliseconds, answer.TaskCreated!.PollIntervalMs);
 
         var finished = Assert.IsType<CompletedTaskResult>(await UntilFinishedAsync(tasks, answer.TaskCreated!.TaskId));
         Assert.Equal(synchronous, TextOf(finished.Result.Deserialize<CallToolResult>(McpJsonUtilities.DefaultOptions)!));

@@ -709,6 +709,10 @@ WHERE rn = 1";
         var databases = groups.Select(g => g.DatabaseName).Distinct(StringComparer.Ordinal).ToList();
         var queryIds = groups.Select(g => g.QueryId).Distinct().ToList();
 
+        /* #11245: the pick reads the archive's derived newest-row files in place of every snapshot row of the window, as the regressions
+           read does (QueryStoreReducedSource, Kind.RecentPlans). A window that starts after the newest archived row reads the hot table alone. */
+        var archivePlan = await PlanArchiveReadAsync(CancellationToken.None, new ArchiveWindow("query_store_stats", "collection_time", startTime));
+
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -742,7 +746,7 @@ WITH picked AS
                 PARTITION BY database_name, query_id
                 ORDER BY last_execution_time DESC, plan_id DESC
             ) AS rn
-        FROM v_query_store_stats
+        FROM " + QueryStoreReducedSource.Marker + @"
         WHERE server_id = $1
         AND   collection_time >= $2
         AND   collection_time <= $3
@@ -759,7 +763,7 @@ SELECT
     p.plan_id,
     (
         SELECT t.query_plan_text
-        FROM v_query_store_stats AS t
+        FROM " + archivePlan.SourceFor("query_store_stats") + @" AS t
         WHERE t.server_id = $1
         AND   t.database_name = p.database_name
         AND   t.query_id = p.query_id
@@ -773,16 +777,25 @@ SELECT
 FROM picked AS p";
 
         var wanted = groups.ToHashSet();
-        using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-        {
-            var key = (reader.GetString(0), Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture));
-            if (!wanted.Contains(key))
-                continue;
-            var plan = reader.IsDBNull(3) ? null : reader.GetString(3);
-            found[key] = new RecentQueryStorePlan(
-                Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture), SensitiveStatements.Xml(plan) ?? plan);
-        }
+        await QueryStoreReducedSource.RunAsync(
+            connection.Connection, _duckDb, archivePlan, serverId, [new QueryStoreReducedSource.Window(startTime, endTime)],
+            async source =>
+            {
+                command.CommandText = source.Apply(command, command.CommandText);
+                using var reader = await command.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    var key = (reader.GetString(0), Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture));
+                    if (!wanted.Contains(key))
+                        continue;
+                    var plan = reader.IsDBNull(3) ? null : reader.GetString(3);
+                    found[key] = new RecentQueryStorePlan(
+                        Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture), SensitiveStatements.Xml(plan) ?? plan);
+                }
+
+                return 0;
+            },
+            CancellationToken.None, QueryStoreReducedSource.Kind.RecentPlans);
 
         return found;
     }

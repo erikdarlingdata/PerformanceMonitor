@@ -1661,14 +1661,19 @@ export async function apiGet(path, signal) {
   const scope = pageReads;
   scope.n++;
   try {
+    /* #11444: the guard covers the fetch and the one read of the body, so an abort that lands after the headers arrive
+       (resp.text() rejects with AbortError) returns "aborted" rather than rejecting out of apiGet. Classifying the body
+       already read stays outside it: a throw from a session-expired listener is not a network failure and is not reported as one. */
     let resp;
+    let raw;
     try {
       resp = await fetch(path, { headers: storeHeaders({ Accept: "application/json" }), signal });
+      raw = await resp.text();
     } catch (e) {
       if (e && e.name === "AbortError") return { kind: "aborted" };
       return { kind: "error", message: networkErrorText(e) };
     }
-    return await classifyResponse(resp);
+    return await classifyResponse({ ok: resp.ok, status: resp.status, url: resp.url, text: async () => raw, retryAfter: retryAfterOf(resp) });
   } finally {
     scope.n--;
   }

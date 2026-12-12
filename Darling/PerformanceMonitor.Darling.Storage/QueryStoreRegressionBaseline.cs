@@ -362,8 +362,17 @@ public static class QueryStoreRegressionBaseline
     /// the full 27 hour 10 minute margin leaves it as it is. Not applied to the wide form: measured on a production store, the narrower range flipped the wide table's plan
     /// from a bitmap scan to a slower plain index scan, while on latest it cut the last run day's node from about 116 MB to
     /// 12 MB read cold, the plan unchanged.
+    /// <para><b>#11220, <paramref name="onUtcDayGrid"/>.</b> The margin still reads the day partition before the next midnight: its last
+    /// hour holds rows of intervals that ended before the midnight, which the daily totals already count, and each of them is read from
+    /// the heap and dropped (a cold first call spent half a second there for no row). When no interval can straddle a UTC midnight a row
+    /// whose last execution is at or after the midnight has its first execution there too, so the range starts at the midnight and the
+    /// partition before it is excluded. That holds when Query Store cuts its intervals on their length counted from UTC midnight, and
+    /// one length throughout divides a day (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginSpanAndGridAsync"/>). The cut was observed
+    /// on Query Store's own interval start times, not documented, and a server whose time zone is off the whole hour might cut on local
+    /// time, so the callers pass the value <see cref="ShowsUtcDayGridAsync"/> returns, which checks it from the rows of the server the
+    /// raised range reads. A server that cannot show the grid keeps the margin.</para>
     /// </summary>
-    public static Plan WithMeasuredHighStart(Plan plan, TimeSpan edgeMargin)
+    public static Plan WithMeasuredHighStart(Plan plan, TimeSpan edgeMargin, bool onUtcDayGrid = false)
     {
         if (!plan.RegularFromLatest)
         {
@@ -372,7 +381,7 @@ public static class QueryStoreRegressionBaseline
 
         if (plan.BuiltDayCount > 0)
         {
-            var raised = plan.HighStart.AddDays(1) - edgeMargin;
+            var raised = onUtcDayGrid ? plan.HighStart.AddDays(1) : plan.HighStart.AddDays(1) - edgeMargin;
             if (raised > plan.HighStart)
             {
                 plan = plan with { HighStart = raised };
@@ -383,7 +392,7 @@ public static class QueryStoreRegressionBaseline
            day's next midnight, and its first execution within one interval before that. */
         if (plan.RecentDays.Length > 0)
         {
-            var raised = plan.RecentHighStart.AddDays(1) - edgeMargin;
+            var raised = onUtcDayGrid ? plan.RecentHighStart.AddDays(1) : plan.RecentHighStart.AddDays(1) - edgeMargin;
             /* #9606: a partial last day keeps its rows from the watermark on live, so the range never starts above it. The
                watermark is after that day's midnight, so the range still starts at or after the low range's end. */
             if (plan.RecentPartialThrough is DateTime through && raised > through)
@@ -398,6 +407,74 @@ public static class QueryStoreRegressionBaseline
         }
 
         return plan;
+    }
+
+    /// <summary>
+    /// #11220: whether the server's own rows show the UTC day grid that <see cref="WithMeasuredHighStart"/> needs to start a high live range
+    /// at a midnight. <paramref name="onUtcDayGrid"/> is the length test (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginSpanAndGridAsync"/>,
+    /// <paramref name="intervalLength"/> its one length, <paramref name="edgeMargin"/> the margin the callers pass <see cref="WithMeasuredHighStart"/>).
+    /// For each high range the midnight start would raise above what the margin gives (a range capped at the partial day's watermark may not be
+    /// raised at all), this reads the first 32 rows of the wide table at or after the range's midnight start (the rows the raised range reads
+    /// anyway, ascending through the <c>(server_id, first_execution_time)</c> index) and answers true only when every such range returned at
+    /// least one row and every row's <c>interval_start_time_utc</c> is not NULL and a whole number of lengths after its UTC midnight. A server
+    /// whose intervals sit at half past the hour, a row from before the column existed, or a range with no row yet all answer false, and the
+    /// caller keeps the margin. One statement, run once per read, and not run when the length test already failed or no range would be raised.
+    /// The latest table does not carry the interval start, so the wide table is read.
+    /// </summary>
+    public static async Task<bool> ShowsUtcDayGridAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, Plan plan, TimeSpan edgeMargin, TimeSpan intervalLength, bool onUtcDayGrid,
+        int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        if (!onUtcDayGrid || !plan.RegularFromLatest || intervalLength <= TimeSpan.Zero)
+        {
+            return false;
+        }
+
+        var onGrid = WithMeasuredHighStart(plan, edgeMargin, onUtcDayGrid: true);
+        var withMargin = WithMeasuredHighStart(plan, edgeMargin);
+        var starts = new List<DateTime>();
+        if (onGrid.HighStart > withMargin.HighStart)
+        {
+            starts.Add(DateTime.SpecifyKind(onGrid.HighStart, DateTimeKind.Unspecified));
+        }
+
+        if (onGrid.RecentHighStart > withMargin.RecentHighStart)
+        {
+            starts.Add(DateTime.SpecifyKind(onGrid.RecentHighStart, DateTimeKind.Unspecified));
+        }
+
+        if (starts.Count == 0)
+        {
+            return false;
+        }
+
+        const string Sql = @"
+SELECT COALESCE(bool_and(c.shows_grid), false)
+FROM unnest($2::timestamp[]) AS m(start)
+CROSS JOIN LATERAL
+(
+    SELECT COUNT(*) > 0
+           AND COUNT(*) = COUNT(*) FILTER
+           (
+               WHERE s.interval_start_time_utc IS NOT NULL
+               AND   MOD(CAST(EXTRACT(EPOCH FROM s.interval_start_time_utc - date_trunc('day', s.interval_start_time_utc)) AS bigint), $3) = 0
+           ) AS shows_grid
+    FROM
+    (
+        SELECT w.interval_start_time_utc
+        FROM collect.query_store_interval_wide AS w
+        WHERE w.server_id = $1
+        AND   w.first_execution_time >= m.start
+        ORDER BY w.first_execution_time
+        LIMIT 32
+    ) AS s
+) AS c";
+
+        await using var command = new NpgsqlCommand(Sql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, Value = serverId });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Timestamp, Value = starts.ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = (long)intervalLength.TotalSeconds });
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     /// <summary>

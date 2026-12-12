@@ -430,8 +430,9 @@ internal static class DarlingQueryStoreRegressionReader
                #11358: resolved before the plan, because an as-of read takes its whole days by the same margin it writes into asof_late. The
                lookup's trust test is relative to its start, and the plan can move the Regular start down to spans.BaselineDay (the midnight
                before it), so the lookup starts at the lowest start the plan can choose. A later start would trust a measured margin on a
-               young store where the lookup after the plan fell back to the full margin. */
-            var (edgeMargin, longestSpan) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(
+               young store where the lookup after the plan fell back to the full margin.
+               #11220: the same lookup returns whether this server's rows show the UTC day grid, used after the plan. */
+            var (edgeMargin, longestSpan, onUtcDayGrid) = await QueryStoreIntervalWide.ResolveEdgeMarginSpanAndGridAsync(
                 connection, serverId, EdgeMarginLookupStart(spans), endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
             var plan = await QueryStoreRegressionBaseline.ResolveAsync(
                 connection, transaction, serverId, spans.RegularStart, startUtc, McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, cancellationToken,
@@ -452,7 +453,10 @@ internal static class DarlingQueryStoreRegressionReader
 
             /* #5506: on the latest form the high live range starts at the next midnight minus the same floor, not at the last
                run day's midnight, so that day's rows are not read only to be dropped. */
-            plan = QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, liveFloor);
+            /* #11220: the midnight start is kept only where this server's rows show the UTC day grid (one statement, once per read). */
+            onUtcDayGrid = await QueryStoreRegressionBaseline.ShowsUtcDayGridAsync(
+                connection, transaction, serverId, plan, liveFloor, longestSpan, onUtcDayGrid, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            plan = QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, liveFloor, onUtcDayGrid);
 
             await using (var workMem = new NpgsqlCommand(TableReadWorkMemSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
             {

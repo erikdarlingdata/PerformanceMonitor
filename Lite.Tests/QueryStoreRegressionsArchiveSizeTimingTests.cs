@@ -858,4 +858,121 @@ SELECT count(*), sum(execution_count), sum(collection_id) FROM
         var j = text.IndexOf(before, i, StringComparison.Ordinal);
         return j < 0 ? "?" : text[i..j];
     }
+    /// <summary>
+    /// #11245: the recent-plan pick, the statement as it ran over <c>v_query_store_stats</c> (old) against the read over the derived files (new),
+    /// interleaved <c>PM_RUNS</c> times (default 7), on the seeded store with its derived files built. Every run checks that both answer the same
+    /// plans. The window floor and the regressions read, which this change leaves as they are, are timed beside them.
+    /// </summary>
+    [Fact]
+    public async Task ArchivedQueryStore_RecentPlansOldAgainstNew()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
+        var token = TestContext.Current.CancellationToken;
+        var report = new StringBuilder();
+        var freshConfig = Path.Combine(Path.GetTempPath(), "LiteTestsCfg_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(freshConfig);
+        var serverManager = new ServerManager(freshConfig);
+        var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = ServerName, IsEnabled = true };
+        serverManager.AddServer(server);
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+        await SeedArchiveAsync(serverId, EnvInt("PM_QS_DAYS", 10), EnvInt("PM_QS_ROWS", 3000), report);
+        await QueryStoreDerivedFiles.ReconcileAsync(_duckDb!.ArchivePath, logger: null, token);
+        Keep(string.Create(CultureInfo.InvariantCulture, $"store: rows per collection {EnvInt("PM_QS_ROWS", 3000)}, days {EnvInt("PM_QS_DAYS", 10)}, hot hours {EnvInt("PM_QS_HOT_HOURS", 0)}, {report.ToString().Trim()}"));
+
+        var service = new LocalDataService(_duckDb!);
+        const int hoursBack = 168;
+        var windowEnd = DateTime.UtcNow;
+        var baselineStart = windowEnd.AddHours(-hoursBack).AddDays(-LocalDataService.BaselineLookbackDays);
+        var floorMs = new List<long>();
+        var readMs = new List<long>();
+        var oldMs = new List<long>();
+        var newMs = new List<long>();
+        List<QueryStoreRegressionRow> rows = [];
+        DateTime? floor = null;
+        for (var rep = 0; rep < EnvInt("PM_RUNS", 7); rep++)
+        {
+            floorMs.Add(await TimeAsync(async () => floor = await service.GetQueryWindowFloorAsync(QueryWindowRelation.QueryStoreStats, serverId, baselineStart, windowEnd)));
+            readMs.Add(await TimeAsync(async () => (rows, _, _) = await service.GetQueryStoreRegressionsWithCoverageAsync(
+                serverId, hoursBack, 31, null, asOfUtc: windowEnd, dataStartUtc: McpQueryTools.EffectiveWindowStart(floor, baselineStart))));
+            var groups = rows.Take(30).Select(r => (r.DatabaseName, r.QueryId)).Distinct().ToList();
+            Dictionary<(string, long), long> oldPlans = [];
+            Dictionary<(string, long), long> newPlans = [];
+            var oldFirst = rep % 2 == 0;
+            for (var turn = 0; turn < 2; turn++)
+            {
+                if ((turn == 0) == oldFirst)
+                    oldMs.Add(await TimeAsync(async () => oldPlans = await OldRecentPlansAsync(serverId, groups, hoursBack, windowEnd)));
+                else
+                    newMs.Add(await TimeAsync(async () => newPlans = (await service.GetQueryStoreRecentPlansAsync(serverId, groups, hoursBack, windowEnd))
+                        .ToDictionary(kv => (kv.Key.DatabaseName, kv.Key.QueryId), kv => kv.Value.PlanId)));
+            }
+
+            Assert.NotEmpty(oldPlans);
+            Assert.Equal(oldPlans.OrderBy(kv => kv.Key).ToList(), newPlans.OrderBy(kv => kv.Key).ToList());
+        }
+
+        string Stat(List<long> v) { var o = v.OrderBy(x => x).ToList(); return $"median {o[o.Count / 2]} ms, range {o[0]}-{o[^1]} ({string.Join(", ", v)})"; }
+        Keep("window floor (unchanged): " + Stat(floorMs));
+        Keep("regressions read (unchanged): " + Stat(readMs));
+        Keep("recent plans OLD: " + Stat(oldMs));
+        Keep("recent plans NEW: " + Stat(newMs));
+    }
+
+    /// <summary>The recent-plan statement as it read before #11245, over the whole archive view.</summary>
+    private async Task<Dictionary<(string, long), long>> OldRecentPlansAsync(int serverId, List<(string DatabaseName, long QueryId)> groups, int hoursBack, DateTime windowEnd)
+    {
+        var start = windowEnd.AddHours(-hoursBack);
+        using var readLock = _duckDb!.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        using var command = connection.CreateCommand();
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = start });
+        command.Parameters.Add(new DuckDBParameter { Value = windowEnd });
+        var dbList = new List<string>();
+        foreach (var name in groups.Select(g => g.DatabaseName).Distinct())
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = name });
+            dbList.Add("$" + command.Parameters.Count);
+        }
+
+        var idList = new List<string>();
+        foreach (var id in groups.Select(g => g.QueryId).Distinct())
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = id });
+            idList.Add("$" + command.Parameters.Count);
+        }
+
+        command.CommandText = @"
+WITH picked AS
+(
+    SELECT database_name, query_id, plan_id
+    FROM
+    (
+        SELECT database_name, query_id, plan_id,
+            ROW_NUMBER() OVER (PARTITION BY database_name, query_id ORDER BY last_execution_time DESC, plan_id DESC) AS rn
+        FROM v_query_store_stats
+        WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3 AND last_execution_time >= $2 AND plan_id IS NOT NULL
+        AND   database_name IN (" + string.Join(", ", dbList) + @")
+        AND   query_id IN (" + string.Join(", ", idList) + @")
+    )
+    WHERE rn = 1
+)
+SELECT p.database_name, p.query_id, p.plan_id,
+    (SELECT t.query_plan_text FROM v_query_store_stats AS t
+     WHERE t.server_id = $1 AND t.database_name = p.database_name AND t.query_id = p.query_id AND t.plan_id = p.plan_id
+     AND t.collection_time >= $2 AND t.collection_time <= $3 AND t.query_plan_text IS NOT NULL
+     ORDER BY t.collection_time DESC LIMIT 1) AS query_plan_text
+FROM picked AS p";
+        var wanted = groups.ToHashSet();
+        var found = new Dictionary<(string, long), long>();
+        using var reader = await command.ExecuteReaderAsync(TestContext.Current.CancellationToken);
+        while (await reader.ReadAsync(TestContext.Current.CancellationToken))
+        {
+            var key = (reader.GetString(0), Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture));
+            if (wanted.Contains(key)) found[key] = Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture);
+        }
+
+        return found;
+    }
 }
