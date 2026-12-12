@@ -1090,7 +1090,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         using var cmd = connection.CreateCommand();
         /* The shared CTEs number their parameters $1, $3, $4 and $7: the narrow read binds them as $1 to $4, in order, so no number is left unbound. */
         var ctes = PspSignatureCtesSql.TrimEnd().TrimEnd(',')
-            .Replace("$3", "$2", StringComparison.Ordinal).Replace("$4", "$3", StringComparison.Ordinal);
+            .Replace("$3", "$2", StringComparison.Ordinal).Replace("$4", "$3", StringComparison.Ordinal).Replace("$7", "$4", StringComparison.Ordinal);
         cmd.CommandText = ctes + @"
 SELECT p.database_name, p.query_hash, p.creation_time, svr.offset_minutes, svr.time_zone_id
 FROM psp_signature AS p
