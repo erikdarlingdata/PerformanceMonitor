@@ -175,7 +175,13 @@ check("unknown path among known ones: all", run(["README.md", "unknown/odd.txt"]
 check("unknown path says which", "unknown/odd.txt" in run(["unknown/odd.txt"])["why"], True)
 check("base main: all", run(["README.md"], base="main")["areas"], "all")
 check("base main: builds", run(["README.md"], base="main")["build"], "true")
-check("base release branch: all", run(["README.md"], base="release/3.10")["areas"], "all")
+# #11283: a pull request into a release branch plans from its changed files as one into dev does. The release pull request into main
+# (base main, above) still runs every area. A base that only starts like release/ is not on the line.
+check("base release branch: planned as dev is (docs only)", run(["README.md"], base="release/3.16.0")["areas"], "docs-only")
+check("base release branch: a Lite file gives the Lite suite", run(["Lite/X.cs"], base="release/3.16.0")["areas"], "lite")
+check("base release branch: unknown path stays all", run(["unknown/odd.txt"], base="release/3.16.0")["areas"], "all")
+check("base releases (no slash): all", run(["README.md"], base="releases/3.16.0")["areas"], "all")
+check("base other branch: all", run(["README.md"], base="feature/x")["areas"], "all")
 check("dev push: all", run(["README.md"], event="push", base="dev")["areas"], "all")
 check("dev push of Lite files: all", run(["Lite/X.cs"], event="push")["areas"], "all")
 check("empty file list: all", run([])["areas"], "all")
@@ -1337,6 +1343,8 @@ for name, files in (
     check(f"harness restore: {name} does not restore", harness(files), False)
 check("harness restore: a plan of every area restores", harness([LITE_SOURCE], areas="all"), True)
 check("harness restore: a pull request into main restores", harness([LITE_SOURCE], base="main"), True)
+check("harness restore: a pull request into a release branch is planned as dev is", harness([LITE_SOURCE], base="release/3.16.0"), False)
+check("harness restore: a pull request into a non-release branch restores", harness([LITE_SOURCE], base="feature/x"), True)
 check("harness restore: a dispatch restores", harness([LITE_SOURCE], event="workflow_dispatch"), True)
 check("harness restore: a dev push with a source file does not restore", harness([LITE_SOURCE], event="push"), False)
 check("harness restore: a dev push with a restore input restores", harness(["Directory.Packages.props"], event="push"), True)

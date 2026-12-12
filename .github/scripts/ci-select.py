@@ -1266,14 +1266,25 @@ def restore_input(path: str) -> bool:
 PR_WORKFLOW = ".github/workflows/pr.yml"
 
 
+def dev_line(base_ref: str) -> bool:
+    """Whether a pull request's base branch is one whose pull requests plan from the changed files: dev, or a `release/**` branch
+    (#11283). A release branch is cut from a dev commit of a clean nightly and takes fixes by pull request, so a fix is planned
+    as a pull request into dev is, against its own base. `main` is not on the line: the release pull request runs everything."""
+    ref = (base_ref or "").strip()
+    if ref.startswith("refs/heads/"):
+        ref = ref[len("refs/heads/"):]
+    return ref == "dev" or ref.startswith("release/")
+
+
 def exporter_run(event: str, base_ref: str, plan_areas: str, files: list[str]) -> bool:
     """Whether pr.yml's exporter job runs: an event that is not a pull request or a push, a plan of every area, a base other than
-    dev, an empty or untrusted file list, an exporter or root file, Directory.Packages.props, or a change to pr.yml itself."""
+    dev or a release branch, an empty or untrusted file list, an exporter or root file, Directory.Packages.props, or a change to
+    pr.yml itself."""
     areas = Rules().areas(files)
     return (
         event not in ("pull_request", "push")
         or plan_areas == "all"
-        or base_ref != "dev"
+        or not dev_line(base_ref)
         or not files
         or any(f.startswith("unknown/") for f in files)
         or bool(areas["exporter"])
@@ -1287,12 +1298,12 @@ def harness_restore(event: str, base_ref: str, plan_areas: str, files: list[str]
     """Whether pr.yml's build job restores the WPF smoke harness in locked mode.
 
     True when a changed file is a restore input, a file of the harness itself or pr.yml (the job is defined there, #10543). Also true on every run whose file list
-    cannot narrow anything: an event that is not a pull request or a push, a plan of every area, a base other than dev,
-    an empty list, and a list that cannot be trusted (an unknown/ path)."""
+    cannot narrow anything: an event that is not a pull request or a push, a plan of every area, a base other than dev or a
+    release branch, an empty list, and a list that cannot be trusted (an unknown/ path)."""
     return (
         event not in ("pull_request", "push")
         or plan_areas == "all"
-        or base_ref != "dev"
+        or not dev_line(base_ref)
         or not files
         or any(f.startswith("unknown/") for f in files)
         or any(restore_input(f) or f.startswith(HARNESS_DIR) for f in files)
@@ -2094,7 +2105,7 @@ MAIN_BRANCH = "main"
 
 def narrows(event: str, base_ref: str = "") -> bool:
     """Whether a run may run less than everything: only a pull_request whose base branch is not `main` (#5459).
-    A pull request into main is the release gate (dev to main), so it runs every class, Cost=Slow ones included.
+    A pull request into main is the release gate (a release branch, or dev, into main), so it runs every class, Cost=Slow ones included.
     An empty or absent base ref keeps the old behaviour: the replay corpus rows carry none."""
     if event != "pull_request":
         return False

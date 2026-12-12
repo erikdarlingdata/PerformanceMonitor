@@ -5,7 +5,7 @@ on:
     branches: [dev]
     paths: ['install/**', '.github/sql/**', '.github/workflows/sql-validation.yml']
   pull_request:
-    branches: [dev]
+    branches: [dev, 'release/**']
     paths: ['install/**', '.github/sql/**', '.github/workflows/sql-validation.yml']
 
 # A re-push to a PR cancels that PR's superseded in-flight matrix, and a dev push cancels

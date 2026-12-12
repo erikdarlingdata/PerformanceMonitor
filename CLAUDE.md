@@ -1,7 +1,7 @@
 # Performance Monitor: agent notes
 
 ## Git workflow
-- Never commit to `dev` or `main`. Work on a branch named `fix/{issue}-{slug}` made from `origin/dev`, and reach `dev` through a pull request. Only `dev` merges to `main`, at a release.
+- Never commit to `dev` or `main`. Work on a branch named `fix/{issue}-{slug}` made from `origin/dev`, and reach `dev` through a pull request. A release gets its own branch, `release/<version>`, cut from `dev`. `dev` stays open during the cut. Only `release/<version>` merges to `main` (before 3.16.0, `dev` did). A fix found during the release gates is made from `origin/release/<version>` and reaches it through a pull request with that base.
 - Stage only the files you changed. Other changed or untracked files can belong to another session working in parallel.
 - Don't edit `CHANGELOG.md` in a fix. Release notes are written at release.
 

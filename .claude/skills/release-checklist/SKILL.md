@@ -26,7 +26,7 @@ on a workflow or script that reads a version from any path but `Directory.Build.
 
 Verify no other files contain hardcoded version strings that need updating.
 
-Right after the release is tagged (step 11), open a PR to `dev` that bumps `<Version>` to the next minor. Nightlies then sort above the release just shipped, and `MigrationUpgradeLadderLiveTests.TheMostRecentRelease_HasALadderFixture` checks for that release's fixture instead of the one before it.
+Make the bump on `release/<version>` (step 10), never on `dev`. Right after the merge-back PR (step 11) has merged, open a PR to `dev` that bumps `<Version>` to the next minor. Nightlies then sort above the release just shipped, and `MigrationUpgradeLadderLiveTests.TheMostRecentRelease_HasALadderFixture` checks for that release's fixture instead of the one before it.
 
 ### 2. CHANGELOG
 
@@ -238,21 +238,26 @@ Before cutting the release, verify the nightly build has been clean:
 - The nightly's two Linux legs, `Darling suite on Linux (shard 0 to 3)` and `Darling under systemd (linux-x64 tarball)` (`darling-linux-tests.yml`, #9686), are report-only and never turn the nightly red, so open both BY NAME and read a red one as a finding before the cut
 - Confirm no community bug reports against the nightly in the last 24-48 hours
 - If any issues were reported and fixed, wait for a new clean nightly before proceeding
+- Note the `dev` commit that nightly built. Step 10 cuts `release/<version>` from that commit, so the nightly's result is the release branch's result
 
 ### 10. Commit and PR
 
-- Do the version-bump + changelog commits on a branch off `dev` (e.g. `release/v{version}`) — NEVER commit directly to `dev` or `main` (branch protection)
-- Push the branch and merge it into `dev` first (open that PR with base `dev`)
-- Then open the release PR **from `dev` to `main`** — the head MUST be `dev`. `check-pr-branch.yml` rejects any PR to `main` whose head is not `dev`, so a `release/*` → `main` PR fails CI (the "all jobs failed" email)
-- Merge the `dev` to `main` release PR with **Create a merge commit**, never squash. A squash leaves `dev`'s commits out of `main`'s history, so the next release PR conflicts on every file `dev` changed. 3.10.0 was squashed, and the 3.11.0 release PR could merge only after `main` was merged into `dev` with a merge commit (#6485). An admin merge does not get past a conflict.
+The release gets its own branch, `release/<version>` (for example `release/3.16.0`), so `dev` stays open. The flow was first used for 3.16.0. Before it, the release PR was `dev` into `main` and `dev` held still.
+
+- Cut `release/<version>` from the `dev` commit of the clean nightly that step 9 checked: `git fetch origin`, then `git switch -c release/<version> <that sha>`. Push it.
+- The version bump and the CHANGELOG commits (steps 1, 2 and 2a) go on `release/<version>`. NEVER commit directly to `dev` or `main`: branch protection stops it. Do not commit directly to `release/<version>` either. Reach it by pull request with base `release/<version>`.
+- `dev` stays open. PRs keep merging to it during the cut. They are in the next release, not this one.
+- A fix found during the release gates goes to `release/<version>` by PR. Make its branch from `origin/release/<version>` and open the PR with base `release/<version>`. A fix the release needs and `dev` also needs goes in once, to `release/<version>`, and reaches `dev` in the merge-back below.
+- Open the release PR **from `release/<version>` to `main`**. `check-pr-branch.yml` allows a PR to `main` only from `dev` or from a head that matches `release/*`.
+- Merge the release PR with **Create a merge commit**, never squash. A squash leaves the release branch's commits out of `main`'s history, so the next release PR conflicts on every file the release changed. 3.10.0 was squashed, and the 3.11.0 release PR could merge only after `main` was merged into `dev` with a merge commit (#6485). An admin merge does not get past a conflict.
 - The release PR's CI is the full test gate, slow tests included. A pull request whose base is `main` plans every area, so both suites run every class (the `Cost=Slow` classes too), on the tree the release build compiles. The statement filter release gate (step 4) is one of its steps: it runs in that PR's CI, before the tag, and fails the PR's `CI result` while a statement column is pending. Every check that can block the release is green on that PR before you tag. Do not merge a red release PR and plan to look at it later.
-- At release-PR merge time, dev must equal the sha the field validation ran against (or the delta must be explicitly accepted)
+- `release/<version>`'s head must equal the commit the gates ran on (the field validation and the checks above), or the delta must be explicitly accepted. `dev` moving is expected and is not a delta. A fix merged to `release/<version>` after a gate ran makes that gate run again.
 
 ### 11. Tag and Release
 
-Do not tag or publish until step 8 passes on the unsigned Setup.exe files from the release PR's head. Publishing notifies watchers, so every check that can block the release runs before it.
+Do not tag or publish until step 8 passes on the unsigned Setup.exe files from the release PR's head, which is the head of `release/<version>`. Publishing notifies watchers, so every check that can block the release runs before it.
 
-After PR is merged to main:
+After the release PR is merged to main:
 ```
 git checkout main && git pull
 git tag v{version}
@@ -267,6 +272,12 @@ gh release create v{version} --title "v{version}" --notes "See CHANGELOG.md for 
 The build workflow will then run, compile all artifacts, sign them (if SignPath is configured), and attach them to the release. It does not re-run the Lite or Darling test suites (#8756): the release PR's CI was that gate, and a test failure that first shows up after publishing is too late to stop anything. It runs no test step: the statement filter gate from step 4 already ran in the release PR's CI before the tag. Monitor at https://github.com/erikdarlingdata/PerformanceMonitor/actions
 
 SignPath blocks on **seven** approval requests, in the order the workflow submits them: **Lite** (zip), **Darling** (service + viewer apphost exes), **Darling Export** (the export tool's win-x64 folder, `DarlingExport` artifact configuration: every exe and dll), **Darling MSI**, **Lite (Velopack)**, **Darling Viewer (Velopack)**, and **the executables Velopack generates** — the Dashboard/Installer signing steps left with their artifacts. The MSI is its own request since the repository variable `DARLING_MSI_SIGNING` was set to 'true' (2026-10-23): the `Sign Darling MSI` step uses the `DarlingMsi` artifact configuration (the MSI file at the root) and is skipped if the variable is unset. The seventh (#3288) comes after `vpk pack` and carries both products in one request: each `Setup.exe`, and the root launcher and `Update.exe` inside each `Portable.zip`. It uses the `SignTemplate` artifact configuration, whose `**/*.exe` and `**/*.dll` includes both need `min-matches="0"` because the batch contains no dll. Two executables per product stay unsigned by design and only inside the `.nupkg` — `lib/app/<App>_ExecutionStub.exe` and `lib/app/Squirrel.exe` — because `releases.<channel>.json` records that package's SHA256 and the delta patches against those bytes; the release guard allowlists exactly those, keyed on the container as well as the path. The `Darling` artifact-configuration slug on signpath.io signs the two apphost exes (`PerformanceMonitor.Darling.Service.exe` at the root and `viewer/PerformanceMonitor.Darling.Viewer.exe`) and leaves the `PerformanceMonitor.*` / third-party dlls and `pg-runtime.zip` alone; if it ever goes missing the single `Sign Darling` step fails the release. The Darling zip (`PerformanceMonitorDarling-{version}.zip` — service at root with `pg-runtime.zip` beside the exe, viewer in `viewer\`) joins the release assets; the pg-runtime build downloads ~340MB on a cold cache (cached across re-releases on the fetch script's content hash). Verify the Darling zip is attached and listed in `SHA256SUMS.txt`, alongside the Lite zip/Setup.exe and the Viewer Setup.exe.
+
+#### Merge back to `dev`
+
+After the tag and the release, open a PR that merges `release/<version>` into `dev`, and merge it with **Create a merge commit**, never squash. It carries the version bump, the CHANGELOG entry and every fix made on the release branch. Its CI runs, but the `claude-review.yml` pass and the test-count check skip it, because its changes already came in through PRs.
+
+A CHANGELOG conflict is expected, because `dev` kept adding entries under `[Unreleased]` during the cut. Resolve it by keeping `dev`'s new entries under `[Unreleased]`, above the released version's entry. Delete `release/<version>` after the merge-back lands.
 
 ### 12. Publish the Darling docs to erikdarling.com (after the tag)
 

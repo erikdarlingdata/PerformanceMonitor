@@ -48,7 +48,7 @@ Rules, in order:
      admin merges it, after the train covered it).
   4. A draft runs (#7717): agent pull requests open as drafts and need their first build and test run on CI, not on the
      laptop. The draft flag gates nothing and narrows nothing (#10387, rule 7): a draft plans as a ready pull request does.
-  5. Areas: base other than dev, a push, a build input or CI file no area knows (rule 11), an empty list, or a list the API may have cut: all.
+  5. Areas: base other than dev or a `release/**` branch (#11283), a push, a build input or CI file no area knows (rule 11), an empty list, or a list the API may have cut: all.
      Only documentation: docs-only. Otherwise Darling files give the Darling suite, Lite files the Lite suite, and
      each side keeps its cross-reading classes of the other.
   6. Areas classes (#6734): every changed file is documentation or a .cs file under Darling/Darling.Tests or Lite.Tests
@@ -411,8 +411,8 @@ def _settled_reason(event: str, base: str, selection: "dict | None") -> str:
     # that is not a pull request (the hourly workflow_dispatch run, a push without the map) runs every area.
     if event != "pull_request" and not (event == "push" and selection is not None):
         return f"a {event} runs every area."
-    if base != "dev":
-        return f"the base branch is '{base}', not dev, so every area runs."
+    if not _CS.dev_line(base):
+        return f"the base branch is '{base}', not dev or a release branch, so every area runs."
     return ""
 
 
@@ -717,7 +717,7 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
         return out
 
     picks_from_map = selection is not None and event in ("pull_request", "push") and not _all_docs(rules, files)
-    # #11284: a base other than dev (a release pull request into main) and a run that is not a pull request settle "every area" from
+    # #11284: a base other than dev or a release branch (a release pull request into main) and a run that is not a pull request settle "every area" from
     # the event and the base alone, so nothing narrows and the class scan waits for the estimate below.
     settled = bool(_settled_reason(event, base, selection))
     if not decide_only and not settled:
