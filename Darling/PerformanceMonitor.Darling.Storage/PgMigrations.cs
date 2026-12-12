@@ -4299,6 +4299,9 @@ END $$;";
            store-maintenance pass fills it. An older build never reads it, so a rollback reads nothing differently. A manual refresh run on the older build can leave a stale count the newer build's
            verify sweep corrects: docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
         new Migration(QueryStatsIoDailyCount.Version, "query-stats-io-daily-count", QueryStatsIoDailyCount.MigrationSql),
+        /* V359 (#11247): collect.collection_log_daily, a plain table of the stored run and error counts of each closed day of collect.collection_log, created empty on every store. The housekeeping
+           pass fills it after the hourly rollup. An older build never reads it, so a rollback reads nothing differently. */
+        new Migration(CollectionLogDaily.Version, "collection-log-daily", CollectionLogDaily.MigrationSql),
     };
 
     /// <summary>

@@ -29,7 +29,7 @@ public static class DailySummarySql
     /// Grouped per-day daily-summary aggregate. $1 server_id, $2 range start, $3 range end (naive UTC,
     /// half-open <c>[start, end)</c>), $4 the <see cref="EventWindowFloor"/> for $2 (the deadlock and blocked-report
     /// CTEs window on the event's own time, so they need the partition-column floor beside it; bind it at every
-    /// caller). Deadlocks and blocked-process reports count on the day they happened; every other source on the
+    /// caller). $5 is the Azure master-scope list, bound only by the master-scoped routes, and $6 to $8 are the coll family's plain bounds the caller reads first with <see cref="CollectionLogDaily.ReadRunAsync"/>: $6 the oldest hour the hourly rollup can hold, $7 the first stored day inside the window, $8 the end of the contiguous run of stored days from it (bind all of them at every caller). Deadlocks and blocked-process reports count on the day they happened; every other source on the
     /// day it was collected. Postgres dialect: <c>date_trunc('day', ...)</c> day bucketing,
     /// <c>DISTINCT ON (d)</c> for the per-day top wait, <c>FILTER</c> conditional
     /// counts, and a day spine (UNION of every source's days) LEFT JOINed so a quiet-but-collected day still
@@ -128,33 +128,55 @@ public static class DailySummarySql
             WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
             GROUP BY 1
         ),
-        /* #8549: coll counts runs and errors per day, and it read the raw log for the whole window. On a busy store the
-           uncompressed chunks hold every server's rows on shared pages, so one server's rows sit two to a heap block and
-           a bitmap scan of one chunk read about 4,000 blocks (5.5 s cold for the 30-day window, 19,800 blocks for 40,400
-           rows). The hourly rollup (V186, collect.collection_log_hourly, the table the 7-day health read uses) holds
-           the same two counts per closed hour, from the same cycle-row exclusion. It keeps 31 days plus 3 hours
-           (CollectionLogHourly.RetentionHours), exactly this window, so closed hours come from it, summed per day, and the raw
-           log is read only for the hours it does not hold: the window's partial edge hours, any closed hour the rollup pass has
-           not reached or failed on (the viewer reads the store directly, so that happens, and a store catches up a day per pass
-           after an upgrade), and the open hour. Until the table kept the month, the older hours were read raw on the
-           assumption that compressed chunks are cheap: on a field store they were not (109 chunks decompressed, 735,000 rows,
-           771 ms of a 2.6 s read). The same island shape as CollectionHealthStatements.ComposedSql,
-           bounded by the window on both ends. A rolled hour's row holds every collector that ran in it, so an hour with
-           no row is read raw and found empty, which is the raw answer. */
+        /* coll counts runs and errors per day (#8549, #11247). The caller reads the run of stored days first (CollectionLogDaily.ReadRunAsync) and binds
+           $6 the oldest hour the hourly rollup can hold, $7 the first stored day inside the window and $8 the end of the contiguous run of stored days from it
+           (an empty table gives $7 = $8 = $2). Every raw arm is bounded by those plain parameters, so only the chunks of the days outside the run are planned
+           (a bound the planner cannot see plans every raw chunk, 351 of them on a 366-day window):
+             - coll_stored: the stored days [$7, $8). A stored row with zero runs is an empty day, which has no row here, as the raw read has none.
+             - coll_raw_head: raw before $7, the window's head (the partial first day, the days before the first stored day).
+             - coll_rolled, coll_raw_ranges, coll_raw: from $8 on, the closed hours the hourly rollup (V186, collect.collection_log_hourly) holds, summed per hour,
+               and the raw log for the hours it does not hold (an hour with no row is read raw and found empty, which is the raw answer): the window's partial
+               edge hours, an hour the rollup pass has not reached, the open hour.
+             - coll_raw_old: raw from $8 to $6, the days older than the hourly table that no stored row covers.
+           The stored day and the hourly and raw arms never overlap, so the answer equals a plain raw count. A row written after the run was read lies
+           outside [$7, $8) or is in the same transaction snapshot, so a writer pass between the two statements cannot change the rows. */
+        coll_stored AS MATERIALIZED (
+            SELECT s.day AS d, s.runs, s.errs
+            FROM collect.collection_log_daily AS s
+            WHERE s.server_id = $1 AND s.day >= $7::timestamp AND s.day < $8::timestamp AND s.runs > 0
+        ),
         coll_rolled AS MATERIALIZED (
             SELECT hr.hour_start, SUM(hr.total_runs) AS runs, SUM(hr.error_count) AS errs
             FROM collect.collection_log_hourly AS hr
-            WHERE hr.server_id = $1 AND hr.hour_start >= $2 AND hr.hour_start <= $3 - INTERVAL '1 hour'
+            WHERE hr.server_id = $1 AND hr.hour_start >= GREATEST($2, $6::timestamp, $8::timestamp) AND hr.hour_start <= $3 - INTERVAL '1 hour'
             GROUP BY hr.hour_start
         ),
+        coll_raw_head AS (
+            SELECT date_trunc('day', x.collection_time) AS d,
+                   COUNT(*) AS runs,
+                   COUNT(*) FILTER (WHERE x.status = 'ERROR') AS errs
+            FROM v_collection_log AS x
+            WHERE x.server_id = $1 AND x.collection_time >= $2 AND x.collection_time < $3 AND x.collection_time < $7::timestamp
+            AND   x.{CollectionCycleRow.NotCycleRowSql}
+            GROUP BY 1
+        ),
+        coll_raw_old AS (
+            SELECT date_trunc('day', x.collection_time) AS d,
+                   COUNT(*) AS runs,
+                   COUNT(*) FILTER (WHERE x.status = 'ERROR') AS errs
+            FROM v_collection_log AS x
+            WHERE x.server_id = $1 AND x.collection_time >= $2 AND x.collection_time < $3 AND x.collection_time >= $8::timestamp AND x.collection_time < $6::timestamp
+            AND   x.{CollectionCycleRow.NotCycleRowSql}
+            GROUP BY 1
+        ),
         coll_raw_ranges AS (
-            /* The window's hours the rollup does not hold, as islands of consecutive hours, clipped to the window. */
+            /* The hours from $8 on that the rollup does not hold, as islands of consecutive hours, clipped to the window. */
             SELECT GREATEST(MIN(g.hour_start), $2) AS range_start,
                    LEAST(MAX(g.hour_start) + INTERVAL '1 hour', $3) AS range_end
             FROM (
                 SELECT s.hour_start,
                        s.hour_start - ROW_NUMBER() OVER (ORDER BY s.hour_start) * INTERVAL '1 hour' AS island
-                FROM generate_series(date_trunc('hour', $2::timestamp), date_trunc('hour', $3::timestamp - INTERVAL '1 microsecond'), INTERVAL '1 hour') AS s(hour_start)
+                FROM generate_series(date_trunc('hour', GREATEST($2, $6::timestamp, $8::timestamp)::timestamp), date_trunc('hour', $3::timestamp - INTERVAL '1 microsecond'), INTERVAL '1 hour') AS s(hour_start)
                 WHERE NOT EXISTS (SELECT 1 FROM coll_rolled AS r WHERE r.hour_start = s.hour_start)
             ) AS g
             GROUP BY g.island
@@ -171,6 +193,7 @@ public static class DailySummarySql
                 FROM v_collection_log AS x
                 WHERE x.server_id = $1
                 AND   x.collection_time >= rr.range_start AND x.collection_time < rr.range_end
+                AND   x.collection_time >= GREATEST($2, $6::timestamp, $8::timestamp) AND x.collection_time < $3
                 AND   x.{CollectionCycleRow.NotCycleRowSql}
                 OFFSET 0
             ) AS l
@@ -182,7 +205,13 @@ public static class DailySummarySql
                error SHARE bands on (#3539 A2); errs alone used to make the day Critical on presence. */
             SELECT p.d, SUM(p.runs)::bigint AS runs, SUM(p.errs)::bigint AS errs
             FROM (
+                SELECT d, runs, errs FROM coll_stored
+                UNION ALL
                 SELECT date_trunc('day', hour_start) AS d, runs, errs FROM coll_rolled
+                UNION ALL
+                SELECT d, runs, errs FROM coll_raw_head
+                UNION ALL
+                SELECT d, runs, errs FROM coll_raw_old
                 UNION ALL
                 SELECT d, runs, errs FROM coll_raw
             ) AS p

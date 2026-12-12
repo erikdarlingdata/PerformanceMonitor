@@ -211,6 +211,7 @@ public sealed class WaitNameSpacedHistoryLivePostgresTests
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = day });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = day.AddDays(1) });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(day) });
+        await DailySummaryRunBinder.BindAsync(connection, read, ServerId, day, day.AddDays(1), cancellationToken: ct);
 
         string? topWait = null;
         await using (var reader = await read.ExecuteReaderAsync(ct))

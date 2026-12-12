@@ -127,7 +127,7 @@ public sealed class QueryStatsIoDailyCountReadLiveTests
 
             /* A stored count off by one is the read's count and is not the live one: the comparison with the old statement names it. */
             await Execute(connection, $"UPDATE collect.query_stats_io_daily_cnt SET unique_hashes = unique_hashes + 1 WHERE server_id = {ServerA} AND bucket = {Ts(today.AddDays(-12))}", ct);
-            var (difference, _) = await StoreQueryDifferential.CompareAsync(connection, oldSql, newSql, Parameters(start, end), cancellationToken: ct);
+            var (difference, _) = await StoreQueryDifferential.CompareAsync(connection, oldSql, newSql, await DailySummaryRunBinder.ValuesAsync(connection, ServerA, start, end, cancellationToken: ct), cancellationToken: ct);
             Assert.NotNull(difference);
 
             /* A row at or after the boundary is not read: day 6 back is the boundary day, day 5 back is newer. A day older than the boundary with a new
@@ -198,14 +198,13 @@ public sealed class QueryStatsIoDailyCountReadLiveTests
             var start = today.AddDays(-12);
             var end = today.AddDays(1);
 
+            var scopedValues = await DailySummaryRunBinder.ValuesAsync(connection, ServerA, start, end, new[] { Orders }, ct);
             void Bind(NpgsqlCommand command)
             {
-                foreach (var value in Parameters(start, end))
+                foreach (var value in scopedValues)
                 {
                     command.Parameters.Add(new NpgsqlParameter { Value = value });
                 }
-
-                command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = new[] { Orders } });
             }
 
             await QueryStatsIoDailyCount.RunPassAsync(source, null, ct);
@@ -248,31 +247,17 @@ public sealed class QueryStatsIoDailyCountReadLiveTests
         return swapped[..pairsAt] + DevPairs + swapped[pairsEnd..];
     }
 
-    private static IReadOnlyList<object?> Parameters(DateTime start, DateTime end) =>
-        new object?[]
-        {
-            ServerA,
-            DateTime.SpecifyKind(start, DateTimeKind.Unspecified),
-            DateTime.SpecifyKind(end, DateTimeKind.Unspecified),
-            DateTime.SpecifyKind(EventWindowFloor.For(start), DateTimeKind.Unspecified),
-        };
-
-    private static Task<int> AssertSameAsync(NpgsqlConnection connection, string oldSql, string newSql, DateTime start, DateTime end, CancellationToken ct) =>
-        StoreQueryDifferential.AssertSameRowsAsync(connection, oldSql, newSql, Parameters(start, end), cancellationToken: ct);
+    private static async Task<int> AssertSameAsync(NpgsqlConnection connection, string oldSql, string newSql, DateTime start, DateTime end, CancellationToken ct) =>
+        await StoreQueryDifferential.AssertSameRowsAsync(connection, oldSql, newSql, await DailySummaryRunBinder.ValuesAsync(connection, ServerA, start, end, cancellationToken: ct), cancellationToken: ct);
 
     /// <summary>Each returned day's unique-query count (column 3 of the statement), keyed by day. <paramref name="scope"/> binds the scoped statement's list.</summary>
     private static async Task<Dictionary<DateTime, long>> UniqueQueriesAsync(
         NpgsqlConnection connection, string sql, DateTime start, DateTime end, CancellationToken ct, string? scope = null)
     {
         await using var command = new NpgsqlCommand(sql, connection);
-        foreach (var value in Parameters(start, end))
+        foreach (var value in await DailySummaryRunBinder.ValuesAsync(connection, ServerA, start, end, scope is null ? null : new[] { scope }, ct))
         {
             command.Parameters.Add(new NpgsqlParameter { Value = value });
-        }
-
-        if (scope is not null)
-        {
-            command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = new[] { scope } });
         }
 
         var counts = new Dictionary<DateTime, long>();

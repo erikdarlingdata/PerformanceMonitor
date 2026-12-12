@@ -180,7 +180,12 @@ public sealed partial class ViewerDataService
         {
             DailySummaryRangeReadHookForTests?.Invoke(start.Date, end.Date);
             var raws = new List<RawDailySummaryDay>();
-            await using var command = _dataSource.CreateCommand(sql);
+            /* #11247: one REPEATABLE READ READ ONLY transaction holds the run read and the statement, so a writer pass between them cannot move a stored day. */
+            var readToken = ViewerReadScope.Effective(ct);
+            await using var connection = await _dataSource.OpenConnectionAsync(readToken);
+            await using var transaction = await CollectionLogDaily.BeginReadAsync(connection, readToken);
+            var run = await CollectionLogDaily.ReadRunAsync(connection, transaction, serverId, start.Date, end.Date, DateTime.UtcNow, readToken);
+            await using var command = new NpgsqlCommand(sql, connection, transaction);
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(start.Date, DateTimeKind.Unspecified) });
@@ -193,7 +198,9 @@ public sealed partial class ViewerDataService
                 command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = scope.ToArray() });
             }
 
-            await using (var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(ct)))
+            CollectionLogDaily.BindRun(command.Parameters, run, scope is not null);
+
+            await using (var reader = await command.ExecuteReaderAsync(readToken))
             {
                 while (await reader.ReadAsync(ct))
                 {

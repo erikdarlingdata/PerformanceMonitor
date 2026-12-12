@@ -100,6 +100,8 @@ public sealed class QueryStatsIoDailyCountPerDayReadLiveTests
             command.Parameters.Add(new NpgsqlParameter { Value = value });
         }
 
+        await DailySummaryRunBinder.BindAsync(connection, command, server, start, end, cancellationToken: ct);
+
         var counts = new Dictionary<DateTime, long>();
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))

@@ -326,8 +326,8 @@ public sealed class DailySummaryClosedHoursLiveTests
     private static async Task<long> UniqueQueriesAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, CancellationToken ct)
     {
         await ExecuteAsync(connection, "DROP TABLE IF EXISTS pg_temp.qs_sum; DEALLOCATE ALL", ct);
-        await ExecuteAsync(connection, $"PREPARE qs_sum_q(int, timestamp, timestamp, timestamp) AS {sql}", ct);
-        await ExecuteAsync(connection, $"CREATE TEMP TABLE qs_sum AS EXECUTE qs_sum_q({ServerId}, '{Ts(start)}', '{Ts(end)}', '{Ts(EventWindowFloor.For(start))}')", ct);
+        await ExecuteAsync(connection, $"PREPARE qs_sum_q({DailySummaryRunBinder.PrepareTypes}) AS {sql}", ct);
+        await ExecuteAsync(connection, $"CREATE TEMP TABLE qs_sum AS EXECUTE qs_sum_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
         return await ScalarAsync<long>(connection, "SELECT COALESCE(sum(unique_queries), 0)::bigint FROM qs_sum", ct);
     }
 
@@ -341,8 +341,8 @@ public sealed class DailySummaryClosedHoursLiveTests
     private static async Task<long> AssertSameRowsAsync(
         NpgsqlConnection connection, RetentionTier tier, RollupCoverage coverage, DateTime start, DateTime end, CancellationToken ct)
     {
-        const string types = "int, timestamp, timestamp, timestamp";
-        var args = $"{ServerId}, '{Ts(start)}', '{Ts(end)}', '{Ts(EventWindowFloor.For(start))}'";
+        const string types = DailySummaryRunBinder.PrepareTypes;
+        var args = await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct);
         await ExecuteAsync(connection, "DROP TABLE IF EXISTS pg_temp.qs_raw; DROP TABLE IF EXISTS pg_temp.qs_roll; DEALLOCATE ALL", ct);
         await ExecuteAsync(connection, $"PREPARE qs_raw_q({types}) AS {DailySummarySql.RangeSql}", ct);
         await ExecuteAsync(connection, $"PREPARE qs_roll_q({types}) AS {DailySummarySql.RangeSqlFor(tier, coverage, start)}", ct);
@@ -361,9 +361,9 @@ public sealed class DailySummaryClosedHoursLiveTests
         NpgsqlConnection connection, string sql, DateTime start, DateTime end, ISet<string> rawChunks, CancellationToken ct)
     {
         await ExecuteAsync(connection, "DEALLOCATE ALL", ct);
-        await ExecuteAsync(connection, $"PREPARE qs_rows_q(int, timestamp, timestamp, timestamp) AS {sql}", ct);
+        await ExecuteAsync(connection, $"PREPARE qs_rows_q({DailySummaryRunBinder.PrepareTypes}) AS {sql}", ct);
         var plan = await ScalarAsync<object>(connection,
-            $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE qs_rows_q({ServerId}, '{Ts(start)}', '{Ts(end)}', '{Ts(EventWindowFloor.For(start))}')", ct);
+            $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE qs_rows_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
         return (ExplainBuffers.RowsReadAtLeast(plan, rawChunks), ExplainBuffers.RowsReadAtMost(plan, rawChunks));
     }
 

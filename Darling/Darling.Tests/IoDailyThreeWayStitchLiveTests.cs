@@ -294,6 +294,7 @@ public sealed class IoDailyThreeWayStitchLiveTests
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = from });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = to });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(from) });
+        await DailySummaryRunBinder.BindAsync(connection, read, serverId, from, to, cancellationToken: ct);
         await using var reader = await read.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {

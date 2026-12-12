@@ -460,7 +460,7 @@ public sealed class DailySummaryReadShapeLiveTests
         var sql = DailySummarySql.RangeSqlFor(RetentionTier.Hourly, TimescaleSupport.QueryStatsHourlyView);
 
         await using var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, connection);
-        AddWindow(explain, from, to);
+        await AddWindowAsync(connection, explain, from, to, ct);
         var json = (string)(await explain.ExecuteScalarAsync(ct))!;
         using var plan = JsonDocument.Parse(json);
 
@@ -660,12 +660,13 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
 
     /* ───────────────────────────── reads ───────────────────────────── */
 
-    private static void AddWindow(NpgsqlCommand command, DateTime from, DateTime to)
+    private static async Task AddWindowAsync(NpgsqlConnection connection, NpgsqlCommand command, DateTime from, DateTime to, CancellationToken ct)
     {
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = from });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = to });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(from) });
+        await DailySummaryRunBinder.BindAsync(connection, command, ServerId, from, to, cancellationToken: ct);
     }
 
     /// <summary>Every column of every row, as text, NULL spelled out: the comparison is the whole answer, not
@@ -674,7 +675,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
     {
         var rows = new List<string>();
         await using var read = new NpgsqlCommand(sql, connection);
-        AddWindow(read, from, to);
+        await AddWindowAsync(connection, read, from, to, ct);
         await using var reader = await read.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
