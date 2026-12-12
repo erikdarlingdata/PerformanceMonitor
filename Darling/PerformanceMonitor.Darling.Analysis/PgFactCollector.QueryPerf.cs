@@ -179,15 +179,16 @@ AND   collection_time >= $2
 AND   collection_time <= $3";
 
     /// <summary>
-    /// #11406: a family stamps <see cref="AnalysisContext.RawFirstRows"/> for its table at the start of its own read, on its own connection and
-    /// the repeatable-read transaction that carries the route, after the route is chosen. The stamp is the first instant the family's read covers:
+    /// #11406: a family stamps <see cref="AnalysisContext.RawFirstRows"/> under its own name at the start of its own read, on its own connection and
+    /// the transaction that carries the route, after the route is chosen. Families of one table choose their routes apart (one reads the rollup for the
+    /// middle of the window, another raw alone), so the stamp is per family. The stamp is the first instant the family's read covers:
     /// where it takes a rollup middle, the earlier of the first raw row in the leading raw edge <c>[window start, middle start)</c> and the middle's
     /// start, so a family that reads the window from the rollup from its first hour is not a clip. Where it reads raw alone, the first raw row of
     /// the window. A window with no raw row and no middle claims nothing. The read runs under a savepoint, so a fault in it is undone and the
     /// family's own read still runs in the snapshot: a failed stamp withholds a claim and nothing else (record: false).
     /// </summary>
     private async Task StampRawFirstRowAsync(
-        NpgsqlConnection connection, NpgsqlTransaction snapshot, AnalysisContext context, string table, string firstRowSql, DateTime? midStart)
+        NpgsqlConnection connection, NpgsqlTransaction snapshot, AnalysisContext context, string family, string firstRowSql, DateTime? midStart)
     {
         if (context.PeriodDurationMs <= 0) return;
 
@@ -216,7 +217,7 @@ AND   collection_time <= $3";
             };
             if (stamp is { } when)
             {
-                context.RawFirstRows[table] = when;
+                context.RawFirstRows[family] = when;
             }
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
@@ -255,7 +256,7 @@ AND   collection_time <= $3";
                     : await UsableHostHourlyMidAsync(connection, transaction, context);
 
                 /* #11406: the stamp is read here, on this snapshot, for the span this read takes from raw. */
-                await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.QueryStatsTable, QueryStatsFirstRowSql, statsMid?.MidStart);
+                await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.QueryStatsFamily, QueryStatsFirstRowSql, statsMid?.MidStart);
 
                 using var cmd = new NpgsqlCommand(statsMid is null ? QueryStatsSql : QueryStatsHostHourlySql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
                 cmd.Parameters.AddWithValue(context.ServerId);
@@ -330,7 +331,7 @@ AND   collection_time <= $3";
                     ["period_duration_ms"] = context.PeriodDurationMs
                 };
                 /* #11406: the hours the raw query stats cover, not the wait series' coverage: the raw table keeps fewer days. */
-                RawDataClips.AddCoverageFraction(spillMetadata, context, RawDataClips.QueryStatsTable);
+                RawDataClips.AddCoverageFraction(spillMetadata, context, RawDataClips.QueryStatsFamily);
 
                 facts.Add(new Fact
                 {
@@ -491,6 +492,9 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             await using var transaction = await connection.BeginTransactionAsync(context.CancellationToken);
             await using (var set = new NpgsqlCommand(ParameterSensitivityParallelCostsSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds })
                 await set.ExecuteNonQueryAsync(context.CancellationToken);
+
+            /* #11406: this family reads raw alone, so its first covered instant is the first raw row of the window, whatever route the query family took. */
+            await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.ParameterSensitivityFamily, QueryStatsFirstRowSql, null);
 
             using var cmd = new NpgsqlCommand(ParameterSensitivitySql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
@@ -2224,7 +2228,7 @@ FROM
             var mid = await PlanProcedureStatsMidAsync(connection, snapshot, context.ServerId, start, end, context);
 
             /* #11406: the stamp is read here, on this snapshot, for the span this read takes from raw. */
-            await StampRawFirstRowAsync(connection, snapshot, context, RawDataClips.ProcedureStatsTable, ProcedureStatsFirstRowSql, mid?.Start);
+            await StampRawFirstRowAsync(connection, snapshot, context, RawDataClips.ProcedureStatsFamily, ProcedureStatsFirstRowSql, mid?.Start);
 
             using var cmd = mid is not null
                 ? new NpgsqlCommand(ProcedureStatsHourlyEdgesSql, connection, snapshot) { CommandTimeout = FactCommandTimeoutSeconds }
@@ -2437,7 +2441,11 @@ ORDER BY r.delta_worker_time DESC";
                the parse, even though PG holds no lock. */
             await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken))
             {
-                using var command = new NpgsqlCommand(PlanAdvisorySql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+                /* #11406: this family reads raw alone, so its first covered instant is the first raw row of the window. The transaction carries the stamp's savepoint. */
+                await using var transaction = await connection.BeginTransactionAsync(context.CancellationToken);
+                await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.PlanAdvisoryFamily, QueryStatsFirstRowSql, null);
+
+                using var command = new NpgsqlCommand(PlanAdvisorySql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
                 command.Parameters.AddWithValue(context.ServerId);
                 command.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
                 command.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));

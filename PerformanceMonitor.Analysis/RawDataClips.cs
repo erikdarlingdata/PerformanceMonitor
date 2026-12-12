@@ -11,8 +11,8 @@ namespace PerformanceMonitor.Analysis;
 /// hold and the coverage witness (which reads wait stats) says nothing about it.
 /// </summary>
 /// <param name="Table">The raw table, <c>query_stats</c> or <c>procedure_stats</c>.</param>
-/// <param name="Families">The fact families that read the table.</param>
-/// <param name="FirstRow">The first row of the table inside the window.</param>
+/// <param name="Families">The fact families that read the table and start at <paramref name="FirstRow"/>.</param>
+/// <param name="FirstRow">The first instant of the window that these families cover.</param>
 /// <param name="HoursCovered">The hours from <paramref name="FirstRow"/> to the window's end.</param>
 /// <param name="WindowHours">The hours of the whole window.</param>
 public sealed record RawDataClip(string Table, IReadOnlyList<string> Families, DateTime FirstRow, double HoursCovered, double WindowHours)
@@ -23,19 +23,33 @@ public sealed record RawDataClip(string Table, IReadOnlyList<string> Families, D
 
 /// <summary>
 /// The raw tables the query families read and the clips the window puts on them (#11406). One type for both products: each
-/// stamps <see cref="AnalysisContext.RawFirstRows"/> from its own store (one indexed minimum per table, inside the window), and
-/// this class turns the stamp into the reply's wording and into the divisor QUERY_SPILLS is graded over.
+/// family stamps <see cref="AnalysisContext.RawFirstRows"/> from its own store (the first instant its own read covers), and
+/// this class turns the stamps into the reply's wording and into the divisor QUERY_SPILLS is graded over.
 /// </summary>
 public static class RawDataClips
 {
     public const string QueryStatsTable = "query_stats";
     public const string ProcedureStatsTable = "procedure_stats";
 
-    /// <summary>The families that read each raw table, by the names the collection caveat uses.</summary>
-    public static readonly IReadOnlyList<(string Table, string[] Families)> Tables =
+    /// <summary>The family names <see cref="AnalysisContext.RawFirstRows"/> is keyed by: the names the collection caveat uses.</summary>
+    public const string QueryStatsFamily = "query_stats";
+    public const string BadActorFamily = "bad_actor";
+    public const string ParameterSensitivityFamily = "parameter_sensitivity";
+    public const string PlanAdvisoryFamily = "plan_advisory";
+    public const string ProcedureStatsFamily = "procedure_stats";
+
+    /// <summary>
+    /// Each family that reads a raw table and the table it reads. The stamp is per family, not per table: the families of one table
+    /// choose their own routes (one reads a rollup for the middle of the window, another reads raw alone), so they can cover different
+    /// hours of the same window (#11406).
+    /// </summary>
+    public static readonly IReadOnlyList<(string Family, string Table)> Families =
     [
-        (QueryStatsTable, ["query_stats", "bad_actor", "parameter_sensitivity", "plan_advisory"]),
-        (ProcedureStatsTable, ["procedure_stats"])
+        (QueryStatsFamily, QueryStatsTable),
+        (BadActorFamily, QueryStatsTable),
+        (ParameterSensitivityFamily, QueryStatsTable),
+        (PlanAdvisoryFamily, QueryStatsTable),
+        (ProcedureStatsFamily, ProcedureStatsTable)
     ];
 
     /// <summary>
@@ -46,42 +60,50 @@ public static class RawDataClips
 
     public const double MinCoveredFraction = 0.95;
 
-    /// <summary>The tables whose first row starts after the window, with the hours they cover. Empty when none does.</summary>
+    /// <summary>
+    /// The families whose first covered instant starts after the window, with the hours they cover. Families of one table with the same
+    /// first instant share one clip, so the common case (every family on raw, all equal) reads as one clause. Empty when none is clipped.
+    /// </summary>
     public static IReadOnlyList<RawDataClip> For(AnalysisContext context)
     {
         var windowHours = context.PeriodDurationMs / 3_600_000.0;
         if (windowHours <= 0 || context.RawFirstRows.IsEmpty) return [];
 
-        var clips = new List<RawDataClip>();
-        foreach (var (table, families) in Tables)
+        var groups = new List<(string Table, DateTime First, List<string> Families)>();
+        foreach (var (family, table) in Families)
         {
-            if (!context.RawFirstRows.TryGetValue(table, out var first)) continue;
+            if (!context.RawFirstRows.TryGetValue(family, out var first)) continue;
             var late = first - context.TimeRangeStart;
             if (late <= Tolerance) continue;
             var covered = Math.Max(0, (context.TimeRangeEnd - first).TotalHours);
-            var clip = new RawDataClip(table, families, first, covered, windowHours);
-            if (clip.Fraction < MinCoveredFraction) clips.Add(clip);
+            if (new RawDataClip(table, [family], first, covered, windowHours).Fraction >= MinCoveredFraction) continue;
+
+            var at = groups.FindIndex(g => string.Equals(g.Table, table, StringComparison.Ordinal) && g.First == first);
+            if (at >= 0) groups[at].Families.Add(family);
+            else groups.Add((table, first, [family]));
         }
 
-        return clips;
+        return groups
+            .Select(g => new RawDataClip(g.Table, g.Families, g.First, Math.Max(0, (context.TimeRangeEnd - g.First).TotalHours), windowHours))
+            .ToList();
     }
 
     /// <summary>
-    /// The share of the window the rows of <paramref name="table"/> cover, for a fact summed from it: the coverage the wait
-    /// series gives, held down to what the table holds. The coverage witness reads wait stats, which outlive the raw tables
+    /// The share of the window the rows of <paramref name="family"/> cover, for a fact summed from them: the coverage the wait
+    /// series gives, held down to what the family's own read covers. The coverage witness reads wait stats, which outlive the raw tables
     /// (#11406), so a rate over raw rows that divided by the wait coverage read low by the ratio of the two.
     /// </summary>
-    public static double CoveredFraction(AnalysisContext context, string table, double waitFraction)
+    public static double CoveredFraction(AnalysisContext context, string family, double waitFraction)
     {
-        var clip = For(context).FirstOrDefault(c => string.Equals(c.Table, table, StringComparison.Ordinal));
+        var clip = For(context).FirstOrDefault(c => c.Families.Contains(family, StringComparer.Ordinal));
         return clip is null ? waitFraction : Math.Min(waitFraction, clip.Fraction);
     }
 
-    /// <summary>Stamps <c>coverage_fraction</c> on a fact summed from <paramref name="table"/> (the QUERY_SPILLS rate's divisor, #11406).</summary>
-    public static void AddCoverageFraction(Dictionary<string, double> metadata, AnalysisContext context, string table)
+    /// <summary>Stamps <c>coverage_fraction</c> on a fact summed from <paramref name="family"/> (the QUERY_SPILLS rate's divisor, #11406).</summary>
+    public static void AddCoverageFraction(Dictionary<string, double> metadata, AnalysisContext context, string family)
     {
         if (context.Coverage is { } coverage)
-            metadata["coverage_fraction"] = CoveredFraction(context, table, coverage.Fraction);
+            metadata["coverage_fraction"] = CoveredFraction(context, family, coverage.Fraction);
     }
 
     /// <summary>The sentence for the reply's caveat, or null when no table is clipped.</summary>

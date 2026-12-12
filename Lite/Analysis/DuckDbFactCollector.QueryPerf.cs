@@ -35,27 +35,29 @@ ORDER BY spills DESC, v.database_name, v.query_hash
 LIMIT " + FactRanked.MaxObjects + ";";
 
     /// <summary>
-    /// #11406: a family stamps <see cref="AnalysisContext.RawFirstRows"/> for its table at the start of its own read, on its own connection:
+    /// #11406: a family stamps <see cref="AnalysisContext.RawFirstRows"/> under its own name at the start of its own read, on its own connection:
     /// the first row inside the window that the read covers. Lite has no query or procedure rollup, so the family reads the window from
     /// <c>v_query_stats</c> or <c>v_procedure_stats</c> through <c>PlanArchiveReadAsync</c> (hot table and archived months together), and the
-    /// minimum reads the same view under the same plan the family's read uses. A read that fails claims nothing: the family's own read reports
+    /// minimum reads the same relation under the same plan the family's read uses (<paramref name="plan"/> null when the family already named
+    /// the one relation it reads). A read that fails claims nothing: the family's own read reports
     /// its own failures.
     /// </summary>
-    private static async Task StampRawFirstRowAsync(DuckDBConnection connection, ArchiveReadPlan plan, AnalysisContext context, string table, string view)
+    private static async Task StampRawFirstRowAsync(DuckDBConnection connection, ArchiveReadPlan? plan, AnalysisContext context, string family, string relation)
     {
         if (context.PeriodDurationMs <= 0) return;
 
         try
         {
             using var cmd = connection.CreateCommand();
-            cmd.CommandText = plan.Apply("SELECT MIN(collection_time) FROM " + view + " WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3");
+            var sql = "SELECT MIN(collection_time) FROM " + relation + " WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3";
+            cmd.CommandText = plan is null ? sql : plan.Apply(sql);
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
 
             var first = await cmd.ExecuteScalarAsync(context.CancellationToken);
             if (first is DateTime when)
-                context.RawFirstRows[table] = when;
+                context.RawFirstRows[family] = when;
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
         {
@@ -76,7 +78,7 @@ LIMIT " + FactRanked.MaxObjects + ";";
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
-            await StampRawFirstRowAsync(connection, plan, context, RawDataClips.QueryStatsTable, "v_query_stats"); /* #11406 */
+            await StampRawFirstRowAsync(connection, plan, context, RawDataClips.QueryStatsFamily, "v_query_stats"); /* #11406 */
 
             using var cmd = connection.CreateCommand();
             /* #2705/#2999: max_dop on v_query_stats is sys.dm_exec_query_stats' lifetime-max for the
@@ -183,7 +185,7 @@ AND   v.sample_interval_seconds IS DISTINCT FROM 0"; /* #11356: an interval-0 ro
                     ["period_duration_ms"] = context.PeriodDurationMs
                 };
                 /* #11406: the hours the raw query stats cover, not the wait series' coverage: the raw table keeps fewer days. */
-                RawDataClips.AddCoverageFraction(spillMetadata, context, RawDataClips.QueryStatsTable);
+                RawDataClips.AddCoverageFraction(spillMetadata, context, RawDataClips.QueryStatsFamily);
 
                 facts.Add(new Fact
                 {
@@ -238,6 +240,7 @@ AND   v.sample_interval_seconds IS DISTINCT FROM 0"; /* #11356: an interval-0 ro
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
+            await StampRawFirstRowAsync(connection, plan, context, RawDataClips.ParameterSensitivityFamily, "v_query_stats"); /* #11406 */
 
             using var cmd = connection.CreateCommand();
             cmd.CommandText = @"
@@ -774,7 +777,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
-            await StampRawFirstRowAsync(connection, plan, context, RawDataClips.ProcedureStatsTable, "v_procedure_stats"); /* #11406 */
+            await StampRawFirstRowAsync(connection, plan, context, RawDataClips.ProcedureStatsFamily, "v_procedure_stats"); /* #11406 */
 
             using var cmd = connection.CreateCommand();
             cmd.CommandText = @"
@@ -895,6 +898,7 @@ ORDER BY top.delta_worker_time DESC";
             using (var connection = _duckDb.CreateConnection())
             {
                 await connection.OpenAsync(context.CancellationToken);
+                await StampRawFirstRowAsync(connection, plan, context, RawDataClips.PlanAdvisoryFamily, "v_query_stats"); /* #11406 */
 
                 using var command = connection.CreateCommand();
                 command.CommandText = DuckDbFactCollector.PlanAdvisorySql;

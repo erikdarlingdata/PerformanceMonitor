@@ -35,6 +35,7 @@ public partial class DuckDbFactCollector
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
+            await StampRawFirstRowAsync(connection, null, context, RawDataClips.BadActorFamily, relation); /* #11406: the relation this read takes */
 
             using var cmd = connection.CreateCommand();
             /* #8403: every row of the window counts, including a row whose execution delta is 0 while its CPU and reads

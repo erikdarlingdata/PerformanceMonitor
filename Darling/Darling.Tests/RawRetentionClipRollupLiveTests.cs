@@ -23,9 +23,9 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #11406 with the rollup routes of #11356 in play (gated, DARLING_TEST_PG). Raw query stats keep three days here and the hourly host rollup keeps
-/// the week, so the stamp the query family takes is the first instant ITS read covers, not the first raw row. A family that reads the window from the
-/// rollup's first hour reports no clip, and QUERY_SPILLS divides by the whole window. A rollup that starts mid-window stamps its first complete hour.
-/// Two families stamp from one pass and both stamps land.
+/// the week, so the stamp a family takes is the first instant ITS read covers, not the first raw row. A family that reads the window from the
+/// rollup's first hour reports no clip, and QUERY_SPILLS divides by the whole window, while a family that reads raw alone reports raw's first row. A rollup
+/// that starts mid-window stamps its first complete hour. Families stamp from one pass side by side and every stamp lands.
 /// </summary>
 /* #1776 own-store: every test mints its own scratch database through ScratchPostgres. */
 public sealed class RawRetentionClipRollupLiveTests
@@ -129,12 +129,48 @@ FROM generate_series($4::timestamp, $5::timestamp, interval '15 minutes') AS t",
         var context = Context();
         var facts = await new PgFactCollector(postgres).CollectFactsAsync(context);
 
-        Assert.Empty(RawDataClips.For(context));
-        Assert.Equal(WindowStart.AddMinutes(30), context.RawFirstRows[RawDataClips.QueryStatsTable]);
+        /* The families that read raw alone still start three days in (the next test); the query family reads the rollup and is whole. */
+        Assert.DoesNotContain(RawDataClips.For(context), x => x.Families.Contains(RawDataClips.QueryStatsFamily));
+        Assert.Equal(WindowStart.AddMinutes(30), context.RawFirstRows[RawDataClips.QueryStatsFamily]);
 
         var spills = Assert.Single(facts, f => f.Key == "QUERY_SPILLS");
         Assert.Equal(168.0 * PerSnapshot, spills.Value);
         Assert.InRange(ObservedHours(spills), 165.0, 168.1);
+    }
+
+    /// <summary>
+    /// The rollup holds all seven days and raw the last three. The stamp is per family: the query family and BAD_ACTOR read the window from the rollup
+    /// and report no clip, while parameter_sensitivity and plan_advisory read raw alone and report raw's first row. One stamp per table said "no clip"
+    /// for all four, and the two raw-only families read three days.
+    /// </summary>
+    [Fact]
+    public async Task RollupCoversTheWholeWindow_RawHoldsThreeDays_RawOnlyFamiliesReportRawsFirstRow()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live raw retention rollup test.");
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, c, postgres) = await SeedAsync(H13.AddHours(-72), ct);
+        await using var _s = scratch;
+        await using var _c = c;
+        await using var _p = postgres;
+
+        var context = Context();
+        await new PgFactCollector(postgres).CollectFactsAsync(context);
+
+        var rawFirst = H13.AddHours(-72).AddMinutes(10);
+        Assert.Equal(WindowStart.AddMinutes(30), context.RawFirstRows[RawDataClips.QueryStatsFamily]);
+        Assert.Equal(WindowStart.AddMinutes(30), context.RawFirstRows[RawDataClips.BadActorFamily]);
+        Assert.Equal(rawFirst, context.RawFirstRows[RawDataClips.ParameterSensitivityFamily]);
+        Assert.Equal(rawFirst, context.RawFirstRows[RawDataClips.PlanAdvisoryFamily]);
+
+        var clip = Assert.Single(RawDataClips.For(context));
+        Assert.Equal(RawDataClips.QueryStatsTable, clip.Table);
+        Assert.Equal([RawDataClips.ParameterSensitivityFamily, RawDataClips.PlanAdvisoryFamily], clip.Families);
+        Assert.Equal(rawFirst, clip.FirstRow);
+        Assert.InRange(clip.HoursCovered, 71.9, 72.5);
+
+        var sentence = RawDataClips.Describe(RawDataClips.For(context));
+        Assert.DoesNotContain("bad_actor", sentence);
+        Assert.DoesNotContain("query_stats,", sentence);
     }
 
     /// <summary>
@@ -158,8 +194,8 @@ FROM generate_series($4::timestamp, $5::timestamp, interval '15 minutes') AS t",
         var context = Context();
         var facts = await new PgFactCollector(postgres).CollectFactsAsync(context);
 
-        Assert.Equal(rollupFrom, context.RawFirstRows[RawDataClips.QueryStatsTable]);
-        var clip = Assert.Single(RawDataClips.For(context), x => x.Table == RawDataClips.QueryStatsTable);
+        Assert.Equal(rollupFrom, context.RawFirstRows[RawDataClips.QueryStatsFamily]);
+        var clip = Assert.Single(RawDataClips.For(context), x => x.Families.Contains(RawDataClips.QueryStatsFamily));
         Assert.InRange(clip.HoursCovered, 120.4, 120.6);
 
         var spills = Assert.Single(facts, f => f.Key == "QUERY_SPILLS");
@@ -194,11 +230,13 @@ FROM generate_series($4::timestamp, $5::timestamp, interval '1 hour') AS t", ct,
         context.FamilyParallelism = 6;
         await new PgFactCollector(postgres).CollectFactsAsync(context);
 
-        Assert.Equal(2, context.RawFirstRows.Count);
-        Assert.Equal(WindowStart.AddMinutes(30), context.RawFirstRows[RawDataClips.QueryStatsTable]);
-        Assert.Equal(H13.AddHours(-72).AddMinutes(10), context.RawFirstRows[RawDataClips.ProcedureStatsTable]);
-        var clip = Assert.Single(RawDataClips.For(context));
-        Assert.Equal(RawDataClips.ProcedureStatsTable, clip.Table);
-        Assert.InRange(clip.HoursCovered, 71.9, 72.5);
+        Assert.Equal(5, context.RawFirstRows.Count);
+        Assert.Equal(WindowStart.AddMinutes(30), context.RawFirstRows[RawDataClips.QueryStatsFamily]);
+        Assert.Equal(H13.AddHours(-72).AddMinutes(10), context.RawFirstRows[RawDataClips.ProcedureStatsFamily]);
+        /* The raw-only query families and the procedure family are clipped, the query family and BAD_ACTOR (rollup) are whole, in the family list's order. */
+        var clips = RawDataClips.For(context);
+        Assert.Equal([RawDataClips.QueryStatsTable, RawDataClips.ProcedureStatsTable], clips.Select(x => x.Table).ToArray());
+        Assert.Equal([RawDataClips.ProcedureStatsFamily], clips[1].Families);
+        Assert.InRange(clips[1].HoursCovered, 71.9, 72.5);
     }
 }
