@@ -419,6 +419,9 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         /// <summary>#9994: true when a read through the kept buckets found more to build than one build hold reads and returned no rows: the compare answers through the keyed read.</summary>
         public bool BuildTooLarge;
 
+        /// <summary>#9994: why a read through the kept buckets returned no rows (a day past the row cap, the hold budget, an abandoned read, an edge cap), set with <see cref="BuildTooLarge"/> and logged.</summary>
+        public string? BucketLeftReason;
+
         /// <summary>#9957: on a read that ran the statement, how many reads the keep answered since the previous statement was stored (the hit rate, since a keep answer is too fast to log).</summary>
         public int KeepHitsSincePreviousStatement;
 
