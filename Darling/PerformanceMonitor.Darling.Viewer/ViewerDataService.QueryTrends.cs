@@ -731,7 +731,7 @@ public sealed partial class ViewerDataService
             var (useTable, clampedStart) = await QueryStoreIntervalWide.ReadsTableAsync(
                 connection, serverId, startUtc, endUtc, literalEndUtc, QueryStoreDurationTrendMinWindow,
                 ViewerCommandDeadlines.CurrentInteractiveReadSeconds, logger: null, legacyRows: QueryStoreIntervalWide.LegacyRows.Refuse,
-                cancellationToken);
+                cancellationToken, inTransaction: true);
             if (!useTable)
             {
                 return null;

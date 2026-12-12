@@ -244,7 +244,7 @@ public static class QueryStoreRegressionBaseline
         if (below is { } b && latestFloor is DateTime lf)
         {
             var verdict = await QueryStoreIntervalWide.CadenceAllowsAsync(
-                connection, serverId, lf, commandTimeoutSeconds, logger, cancellationToken, QueryStoreIntervalLatest.TableName);
+                connection, serverId, lf, commandTimeoutSeconds, logger, cancellationToken, QueryStoreIntervalLatest.TableName, inTransaction: true);
             if (verdict == QueryStoreIntervalWide.BelowFloorVerdict.Allowed)
             {
                 regularStart = b.Start;

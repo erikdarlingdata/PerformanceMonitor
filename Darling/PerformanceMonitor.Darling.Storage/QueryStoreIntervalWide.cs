@@ -1404,13 +1404,25 @@ FROM (
     }
 
     /// <summary>The cadence and gap verdict for reading below raw's floor from a table whose floor is <paramref name="tableFloor"/>.
-    /// <paramref name="table"/> (#6750) keys the gap cache, so the wide table's and latest's verdicts are cached apart.</summary>
+    /// <paramref name="table"/> (#6750) keys the gap cache, so the wide table's and latest's verdicts are cached apart.
+    /// <para>#11426: <paramref name="inTransaction"/> says the connection is inside an explicit transaction. The override probe, whose
+    /// failure this method swallows, then runs under a SAVEPOINT and rolls back to it on a fault, as the table floors do
+    /// (<see cref="StoreWideInputsCache.EnsureTableFloorsAsync"/>). Without it a server-side error (a lock or statement timeout, a refused
+    /// grant) aborts the caller's transaction while the gate still answers, and the caller's next statement fails with 25P02. The gap read
+    /// after it is not swallowed here: its fault propagates to <see cref="ResolveReadAsync"/>, which answers <c>DecisionFailed</c>.</para></summary>
     internal static async Task<BelowFloorVerdict> CadenceAllowsAsync(
         NpgsqlConnection connection, int serverId, DateTime tableFloor, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken,
-        string table = TableName)
+        string table = TableName, bool inTransaction = false)
     {
         int? perServer = null;
         int? fleet = null;
+        if (inTransaction)
+        {
+            /* Outside the try: a failure here means the transaction or connection is already gone, and it must reach the caller as the
+               decision's fault, not as a slow cadence. */
+            await StoreWideInputsCache.ExecuteAsync(connection, CadenceSavepointSql, commandTimeoutSeconds, cancellationToken);
+        }
+
         try
         {
             await using var cadence = new NpgsqlCommand(CadenceOverridesSql, connection) { CommandTimeout = commandTimeoutSeconds };
@@ -1428,11 +1440,30 @@ FROM (
                     perServer = minutes;
                 }
             }
+
+            if (inTransaction)
+            {
+                await StoreWideInputsCache.ExecuteAsync(connection, CadenceReleaseSql, commandTimeoutSeconds, cancellationToken);
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* The cadence is unknown, so reading below the floor is not allowed; the at-floor table read stands. */
             logger?.LogWarning(ex, "Query Store cadence probe failed for server {ServerId}; not reading below raw's floor", serverId);
+            if (inTransaction)
+            {
+                /* Undo the failed probe only, so the transaction, its snapshot and every later statement on it carry on. If this fails
+                   too, the connection is gone, and the gap read that follows (or the caller's next statement) fails and refuses. */
+                try
+                {
+                    await StoreWideInputsCache.ExecuteAsync(connection, CadenceRollbackSql, commandTimeoutSeconds, cancellationToken);
+                }
+                catch (Exception rollback) when (rollback is not OperationCanceledException)
+                {
+                    logger?.LogWarning("Query Store cadence probe: the rollback to the savepoint failed ({Failure})", rollback.Message);
+                }
+            }
+
             return BelowFloorVerdict.SlowCadence;
         }
 
@@ -1512,11 +1543,12 @@ FROM (
         int commandTimeoutSeconds,
         ILogger? logger,
         LegacyRows legacyRows,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool inTransaction = false)
     {
         var p = await ResolveReadAsync(
             connection, serverId, windowStart, windowEnd, literalWindowEnd, minWindow,
-            commandTimeoutSeconds, logger, legacyRows, cancellationToken);
+            commandTimeoutSeconds, logger, legacyRows, cancellationToken, inTransaction: inTransaction);
         return (p.UseTable, p.ClampedStart);
     }
 
@@ -1563,6 +1595,9 @@ FROM (
 
         private int[]? _floorServers;
         private bool _inTransaction;
+
+        /// <summary>#11426: the caller said the connection is inside an explicit transaction (<see cref="ReadTableFloorsTogether"/>).</summary>
+        internal bool InTransaction => _inTransaction;
         private bool _floorsTried;
 
         /// <summary>
@@ -1694,12 +1729,21 @@ FROM (
             }
         }
 
-        private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        internal static async Task ExecuteAsync(NpgsqlConnection connection, string sql, int commandTimeoutSeconds, CancellationToken cancellationToken)
         {
             await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = commandTimeoutSeconds };
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
     }
+
+    /// <summary>#11426: the savepoint the cadence override probe runs under inside an explicit transaction.</summary>
+    private const string CadenceSavepointSql = "SAVEPOINT query_store_cadence";
+
+    /// <summary>#11426: drops the savepoint once the cadence override probe answered.</summary>
+    private const string CadenceReleaseSql = "RELEASE SAVEPOINT query_store_cadence";
+
+    /// <summary>#11426: undoes a failed cadence override probe, and only it, so the transaction and its snapshot carry on.</summary>
+    private const string CadenceRollbackSql = "ROLLBACK TO SAVEPOINT query_store_cadence; RELEASE SAVEPOINT query_store_cadence";
 
     /// <summary>#6807: the savepoint the fleet floor statement runs under inside an explicit transaction.</summary>
     private const string TableFloorsSavepointSql = "SAVEPOINT query_store_table_floors";
@@ -1724,6 +1768,11 @@ FROM (
     /// <para>#11340: <paramref name="splitAtLiteralEnd"/> is the reader's promise that it handles <see cref="WideReadPlan.SplitAtEnd"/>. Without it a
     /// literal end before <c>applied_through</c> reads raw, as before: a reader that does not know the split would let a snapshot collected
     /// after the end into an as-of answer.</para>
+    /// <para>#11426: <paramref name="inTransaction"/> is the caller's statement that <paramref name="connection"/> is inside an explicit
+    /// transaction. The one probe whose fault this method swallows (the cadence override read) then runs under its own savepoint, so a
+    /// server-side error in it cannot abort the caller's transaction while the gate still answers "table". Every other probe's fault
+    /// propagates to <c>DecisionFailed</c>, and the caller rolls back its own savepoint. A caller whose <paramref name="storeWide"/>
+    /// named the transaction (<see cref="StoreWideInputsCache.ReadTableFloorsTogether"/>) need not repeat it.</para>
     /// </summary>
     public static async Task<WideReadPlan> ResolveReadAsync(
         NpgsqlConnection connection,
@@ -1737,7 +1786,8 @@ FROM (
         LegacyRows legacyRows,
         CancellationToken cancellationToken,
         StoreWideInputsCache? storeWide = null,
-        bool splitAtLiteralEnd = false)
+        bool splitAtLiteralEnd = false,
+        bool inTransaction = false)
     {
         /* The probes bind these as timestamp-without-time-zone, which Npgsql refuses for Kind=Utc; a caller that
            resolves its window from DateTime.UtcNow (the MCP tool) would otherwise fail every decision and read raw. */
@@ -1860,7 +1910,8 @@ FROM (
             var clampReason = (WideStartBound?)null;
             if (below is not null && tableFloor is DateTime tf)
             {
-                var verdict = await CadenceAllowsAsync(connection, serverId, tf, commandTimeoutSeconds, logger, cancellationToken);
+                var verdict = await CadenceAllowsAsync(
+                    connection, serverId, tf, commandTimeoutSeconds, logger, cancellationToken, inTransaction: inTransaction || storeWide is { InTransaction: true });
                 if (verdict != BelowFloorVerdict.Allowed)
                 {
                     below = null;
