@@ -150,6 +150,21 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", connection))
         AsOfUtc = end,
     };
 
+    /// <summary>
+    /// Builds every day of the anchored pass's comparison window up to three days before <paramref name="end"/>, starting from the product's own
+    /// window floor (#11401): the floor is the day of the pass's start less the window, which is the day before end's date when end is under
+    /// four hours past midnight UTC, so a loop from end's date left that day unbuilt and the live half read the whole window.
+    /// </summary>
+    private static async Task BuildWindowDaysAsync(Rig rig, DateTime end, CancellationToken ct)
+    {
+        var first = DateOnly.FromDateTime(PgFactCollector.PlanRegressionWindowFloor(AnchoredAt(end).TimeRangeStart.AddDays(-PgFactCollector.PlanRegressionWindowDays)));
+        var last = DateOnly.FromDateTime(end.Date.AddDays(-3));
+        for (var day = first; day <= last; day = day.AddDays(1))
+        {
+            await PlanRegressionDaily.BuildDayAsync(rig.Connection, ServerId, day, DateTime.UtcNow, ct);
+        }
+    }
+
     /// <summary>The fact, and the drill-down a caller runs for that pass, of a pass anchored at <paramref name="end"/>.</summary>
     private static async Task<(Fact? Fact, string DrillDown, AnalysisContext Pass)> ReadAsync(Rig rig, DateTime end)
     {
@@ -191,10 +206,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", connection))
 
         if (route == "days")
         {
-            for (var d = -PgFactCollector.PlanRegressionWindowDays; d <= -3; d++)
-            {
-                await PlanRegressionDaily.BuildDayAsync(rig.Connection, ServerId, DateOnly.FromDateTime(end.Date.AddDays(d)), DateTime.UtcNow, ct);
-            }
+            await BuildWindowDaysAsync(rig, end, ct);
         }
 
         /* Raw: the table's coverage starts after the read's collection bound. */
@@ -492,10 +504,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", connection))
            the live floor, so the row is not one the read counts from a snapshot stored after the end. */
         await rig.WriteAsync("Regular", 3, 31, end.AddDays(-10), end.AddDays(-10).AddMinutes(30), 100, 5000, end.AddMinutes(30), ct);
         await rig.WriteAsync("Regular", 2, 21, end.AddDays(-16), end.AddDays(-16).AddMinutes(30), 100, 2000, end.AddDays(-16).AddMinutes(40), ct);
-        for (var d = -PgFactCollector.PlanRegressionWindowDays; d <= -3; d++)
-        {
-            await PlanRegressionDaily.BuildDayAsync(rig.Connection, ServerId, DateOnly.FromDateTime(end.Date.AddDays(d)), DateTime.UtcNow, ct);
-        }
+        await BuildWindowDaysAsync(rig, end, ct);
 
         await rig.ExecAsync("DELETE FROM collect.query_store_stats WHERE server_id = $1 AND collection_time <= $2", ct,
             new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = ServerId },
