@@ -69,11 +69,14 @@ public partial class DuckDbFactCollector
     /// <summary>
     /// The most partial rows one store keeps, over every server and every day and hour bucket. A <see cref="BucketPartial"/> is a struct
     /// of about 192 bytes (four string references of 8 bytes, three longs of 8, and eight nullable 8-byte values of 16 each, with
-    /// padding), stored inline in its list's array, and a list that grew by doubling holds about a third more slots than rows, so a row
-    /// costs about 256 bytes (the strings are pooled and shared). 64 MiB / 256 bytes = 262,144 rows. A day past the cap goes by least
-    /// recent use across the store's servers, and a day whose rows alone pass it is not kept.
+    /// padding), stored inline in its list's array, and a list that grew by doubling holds more slots than rows; a kept scan of
+    /// 1.3 million rows measures about 200 bytes a row of managed memory (the strings are pooled and shared). A server's scan of 16 days
+    /// keeps one row a query plan and day for each day built as a day, and one row a query plan and hour for each day kept per hour (the
+    /// start days and the lookahead day), about 1.29 million rows for a busy server. The cap of 1,310,720 rows (1.25 Mi) holds one busy
+    /// server's scan at about 250 MiB, and a second busy server evicts days by least recent use across the store's servers. A day whose
+    /// rows alone pass the cap is not kept.
     /// </summary>
-    internal const int BucketMaxRows = 64 * 1024 * 1024 / 256;
+    internal const int BucketMaxRows = 1_310_720;
 
     /// <summary>A server none of whose buckets a compare or a build has used for this long drops them all.</summary>
     internal static readonly TimeSpan BucketIdleAfter = TimeSpan.FromHours(24);
@@ -408,7 +411,11 @@ public partial class DuckDbFactCollector
                 foreach (var victim in days.OrderBy(d => d.Use))
                 {
                     if (total <= state.MaxRows) break;
-                    lock (victim.Server) total -= victim.Server.RemoveDay(victim.Day);
+                    long dropped;
+                    lock (victim.Server) dropped = victim.Server.RemoveDay(victim.Day);
+                    total -= dropped;
+                    AppLogger.Info("DuckDbFactCollector", string.Create(CultureInfo.InvariantCulture,
+                        $"Plan regression buckets: evicted day {victim.Day} ({dropped} partial rows) over the store's cap of {state.MaxRows}, {total} kept"));
                 }
             }
         }
@@ -723,13 +730,20 @@ GROUP BY b";
     /// </summary>
     private static List<BucketPartial> MergePartials(List<BucketPartial> rows)
     {
+        var map = new Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>(Math.Max(16, rows.Count / 8));
+        MergeInto(map, rows);
+        return map.Values.ToList();
+    }
+
+    /// <summary>Folds partial rows into <paramref name="map"/> by the plan_agg key; the aggregates are associative, so any grouping of the rows folds to the same row.</summary>
+    private static void MergeInto(Dictionary<(string, long, string?, long?, string?, string?), BucketPartial> map, List<BucketPartial> rows)
+    {
         static long? SumL(long? a, long? b) => a is null ? b : b is null ? a : a + b;
         static double? SumD(double? a, double? b) => a is null ? b : b is null ? a : a + b;
         static long? MaxL(long? a, long? b) => a is null ? b : b is null ? a : Math.Max(a.Value, b.Value);
         static DateTime? MaxT(DateTime? a, DateTime? b) => a is null ? b : b is null ? a : (a.Value >= b.Value ? a : b);
         static bool? Or(bool? a, bool? b) => a is null ? b : b is null ? a : (a.Value || b.Value);
 
-        var map = new Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>(Math.Max(16, rows.Count / 8));
         foreach (var p in rows)
         {
             var key = (p.Db, p.QueryId, p.QueryHash, p.PlanId, p.Role, p.PlanHash);
@@ -744,8 +758,34 @@ GROUP BY b";
                 SumL(a.Execs, p.Execs), SumD(a.CpuNum, p.CpuNum), SumD(a.DurNum, p.DurNum), MaxT(a.LastExec, p.LastExec), Or(a.Forced, p.Forced),
                 MaxL(a.Fail, p.Fail), MaxL(a.TextId, p.TextId), a.RcCount + p.RcCount, a.N + p.N, SumD(a.RcNum, p.RcNum));
         }
+    }
 
-        return map.Values.ToList();
+    /// <summary>
+    /// The hours of a day that the hold budget split, folded into one partial row per key as each hold lands, so only the day's own keys
+    /// are held until its 24th hour is in and the day is kept as one day bucket (#9994).
+    /// </summary>
+    private sealed class PendingDay
+    {
+        internal readonly Dictionary<(string, long, string?, long?, string?, string?), BucketPartial> Rows = new();
+        internal readonly HashSet<long> Hours = [];
+        internal long Intervals;
+        internal DateTime? MinLet;
+        internal bool HasNullLet;
+        internal DateTime? MaxCt;
+        internal long HotCount;
+        internal long HotMaxId;
+
+        internal void Fold(long hour, BucketEntry e)
+        {
+            if (!Hours.Add(hour)) return;
+            Intervals += e.Intervals;
+            if (e.MinLet is { } m && (MinLet is null || m < MinLet)) MinLet = m;
+            HasNullLet |= e.HasNullLet;
+            if (e.MaxCt is { } c && (MaxCt is null || c > MaxCt)) MaxCt = c;
+            HotCount += e.HotCount;
+            if (e.HotMaxId > HotMaxId) HotMaxId = e.HotMaxId;
+            MergeInto(Rows, e.Rows);
+        }
     }
 
     /// <summary>
@@ -874,6 +914,8 @@ GROUP BY b";
         var statement = TimeSpan.Zero;
         var longest = TimeSpan.Zero;
         var buildGate = buildOnly ? s_pairReadGates.GetValue(duckDb, static _ => new SemaphoreSlim(1, 1)) : null;
+        /* Why a compare left the bucket path: logged once when the read ends, so a fallback to the keyed read is never silent. */
+        var leftReason = "";
 
         /* One hold of the store's read lock and one connection. The body returns the rows it read, for the sizing. A build takes the
            compare gate for the hold only, so a compare that arrives waits for one hold at most. The hold owns its connection, and all
@@ -897,6 +939,7 @@ GROUP BY b";
                 wait += Stopwatch.GetElapsedTime(waitFrom, heldFrom);
                 if (BucketCache.GenerationOf(strings) != generation)
                 {
+                    if (leftReason.Length == 0) leftReason = "abandoned: the store's generation changed (a reset or a restore)";
                     abandoned = true;
                     return TimeSpan.Zero;
                 }
@@ -1155,6 +1198,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
             /* A hold after hold 1 checks what it takes against its own snapshot; hold 1's own check ran in the same snapshot. */
             if (recheck && await TakenPiecesChangedAsync(connection))
             {
+                if (leftReason.Length == 0) leftReason = "abandoned: a kept piece changed since hold 1";
                 abandoned = true;
                 return 0L;
             }
@@ -1162,6 +1206,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
             for (var wi = 0; wi < 2; wi++) exactEdge[wi] = await CountEdgeAsync(connection, wi);
             if (edgeCapped)
             {
+                if (leftReason.Length == 0) leftReason = "edge cap: an edge count stopped at its cap";
                 abandoned = true;
                 AppLogger.Info("DuckDbFactCollector", string.Create(CultureInfo.InvariantCulture,
                     $"Plan regression bucket read for server {context.ServerId}: an edge count stopped at its cap, a floor and not an estimate, so the compare is answered through the keyed read"));
@@ -1254,6 +1299,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
                 {
                     if (await TakenPiecesChangedAsync(connection))
                     {
+                        if (leftReason.Length == 0) leftReason = "abandoned: a kept piece changed since hold 1";
                         abandoned = true;
                         return 0L;
                     }
@@ -1308,6 +1354,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
         List<long> missingHours = [];
         var buildTooLarge = false;
         var oversizeInScan = false;
+        List<long> oversizeScanDays = [];
         var countsComplete = true;
         /* The days and hours this read can take or build: the scan's days, and the days a build keeps per hour. Hold 1 checks the hot
            stamps of the kept buckets in this range only, so it never scans every hot hour of the server. */
@@ -1354,6 +1401,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
                 /* A day that passed the row cap on its own is not kept, so it is neither missing nor built; one that fell before the scan is forgotten. */
                 server.OversizeDays.RemoveWhere(d => d < scanFirstDay);
                 oversizeInScan = server.OversizeDays.Any(d => d <= bHi);
+                oversizeScanDays = server.OversizeDays.Where(d => d <= bHi).OrderBy(d => d).ToList();
 
                 bool DayCovered(long b)
                 {
@@ -1383,6 +1431,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
             /* A compare whose scan holds a day the cap does not keep answers through the keyed read, and the build that follows skips the day. */
             if (!buildOnly && oversizeInScan)
             {
+                if (leftReason.Length == 0) leftReason = $"oversizeInScan: a day of the scan ({string.Join(",", oversizeScanDays)}) passed the store's row cap of {strings.MaxRows} on its own and is not kept";
                 buildTooLarge = true;
                 return 0L;
             }
@@ -1418,6 +1467,7 @@ GROUP BY b", countValues);
             /* A compare never builds more than one hold's rows under its gate: missing buckets that take more answer this compare through the
                keyed read, and the build that follows it takes the rest in holds of their own. */
             var overBudget = rowsRead > budget;
+            if (!buildOnly && overBudget && leftReason.Length == 0) leftReason = $"hold budget: the missing buckets hold {rowsRead} raw rows, past one build hold's budget of {budget}";
             buildTooLarge = !buildOnly && overBudget;
             countsComplete = !overBudget;
             return 0L;
@@ -1433,6 +1483,9 @@ GROUP BY b", countValues);
             time.Statement = statement;
             time.Held = longest;
             time.BuildTooLarge = true;
+            time.BucketLeftReason = leftReason.Length > 0 ? leftReason : "a hold ended the read";
+            AppLogger.Info("DuckDbFactCollector", string.Create(CultureInfo.InvariantCulture,
+                $"Plan regression bucket read for server {context.ServerId}: answered through the keyed read, not the buckets: {time.BucketLeftReason}"));
             return (result, time);
         }
 
@@ -1440,6 +1493,11 @@ GROUP BY b", countValues);
         if (abandoned) return (result, time);
 
         var lazyCounts = new Dictionary<(int Width, long Index), long>();
+
+        /* The days a build split into hours for the hold budget (not the hour-kept and lookahead days, which stay per hour), and the hours of
+           those days that are in so far. A split day is merged into one day bucket when its last hour lands. */
+        var splitDays = new HashSet<long>();
+        var pendingDays = new Dictionary<long, PendingDay>();
 
         /* The raw rows of one missing bucket. Hold 1's counts are exact when they stopped under the budget; past it the bucket is counted
            in a hold of its own, the count stopping once it has read more than one build hold's budget, so no count reads past a hold. */
@@ -1478,9 +1536,10 @@ LIMIT {budget + 1})", values);
         }
 
         /* A day that holds more raw rows than one build hold's budget is built as its 24 hour buckets, which pack across holds by the same
-           budget; a day kept per hour already has them. */
+           budget, and is kept as one day bucket when its last hour is built; a day kept per hour already has them. */
         void SplitDayIntoHours(long day)
         {
+            splitDays.Add(day);
             lock (server)
             {
                 for (var h = day * hours; h < (day + 1) * hours; h++)
@@ -1597,7 +1656,40 @@ LIMIT {budget + 1})", values);
                                 Rows = byBucket.TryGetValue(b, out var rows) ? rows : [],
                             };
                             server.Touch(entry);
+                            if (width == 1 && splitDays.Contains(BucketServer.DayOfHour(b)))
+                            {
+                                var splitDay = BucketServer.DayOfHour(b);
+                                if (!pendingDays.TryGetValue(splitDay, out var pending)) pendingDays[splitDay] = pending = new PendingDay();
+                                pending.Fold(b, entry);
+                                continue;
+                            }
+
                             target[b] = entry;
+                        }
+
+                        /* A day split only by the hold budget is kept as one day bucket once all 24 of its hours are in (built now or kept
+                           before), so it costs its day keys and not its key-hours. */
+                        foreach (var (splitDay, pending) in pendingDays.ToList())
+                        {
+                            var complete = true;
+                            for (var h = splitDay * hours; h < (splitDay + 1) * hours && complete; h++) complete = pending.Hours.Contains(h) || server.HourBuckets.ContainsKey(h);
+                            if (!complete) continue;
+                            for (var h = splitDay * hours; h < (splitDay + 1) * hours; h++)
+                            {
+                                if (server.HourBuckets.TryGetValue(h, out var kept)) pending.Fold(h, kept);
+                                server.HourBuckets.Remove(h);
+                            }
+
+                            var dayEntry = new BucketEntry
+                            {
+                                Intervals = pending.Intervals, MinLet = pending.MinLet, HasNullLet = pending.HasNullLet, MaxCt = pending.MaxCt,
+                                HotCount = pending.HotCount, HotMaxId = pending.HotMaxId, Rows = pending.Rows.Values.ToList(),
+                            };
+                            server.Touch(dayEntry);
+                            server.Buckets[splitDay] = dayEntry;
+                            pendingDays.Remove(splitDay);
+                            AppLogger.Info("DuckDbFactCollector", string.Create(CultureInfo.InvariantCulture,
+                                $"Plan regression bucket build for server {context.ServerId}: day {splitDay} was built as hours for the hold budget and is kept as one day bucket of {dayEntry.Rows.Count} partial rows"));
                         }
 
                         server.EvictDaysOverCap();
@@ -1607,9 +1699,16 @@ LIMIT {budget + 1})", values);
                         foreach (var day in take.Select(b => width == hours ? b : BucketServer.DayOfHour(b)).Distinct().ToList())
                         {
                             if (server.RowsOfDay(day) <= strings.MaxRows) continue;
+                            var dayRows = server.RowsOfDay(day);
                             server.RemoveDay(day);
                             server.OversizeDays.Add(day);
-                            if (!buildOnly) abandoned = true;
+                            AppLogger.Info("DuckDbFactCollector", string.Create(CultureInfo.InvariantCulture,
+                                $"Plan regression bucket {(buildOnly ? "build" : "read")} for server {context.ServerId}: day {day} holds {dayRows} partial rows alone, past the store's cap of {strings.MaxRows}, so it is not kept and later builds skip it"));
+                            if (!buildOnly)
+                            {
+                                if (leftReason.Length == 0) leftReason = $"oversize day built: day {day} holds {dayRows} partial rows, past the cap {strings.MaxRows}";
+                                abandoned = true;
+                            }
                         }
                     }
 

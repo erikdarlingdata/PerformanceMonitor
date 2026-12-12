@@ -577,11 +577,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         Assert.True(_collector.KeyPassReadsForTests > 0);
         Assert.Equal(new long[] { -1, -1 }, LastExactEdge());
         await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb);
-        /* The build the compare started kept the stale day: its raw rows are past the one-row budget this price allows, so it is kept per
-           hour, and the next read through the buckets is the keyed read's answer. */
-        Assert.False(Days().ContainsKey(staleDay));
+        /* The build the compare started kept the stale day: its raw rows are past the one-row budget this price allows, so it was built
+           per hour and is kept as one day bucket, and the next read through the buckets is the keyed read's answer. */
+        Assert.True(Days().ContainsKey(staleDay));
         var hours = Hours();
-        for (var hour = 0; hour < 24; hour++) Assert.True(hours.ContainsKey(staleDay * 24 + hour), $"hour {hour} of the stale day is kept");
+        for (var hour = 0; hour < 24; hour++) Assert.False(hours.ContainsKey(staleDay * 24 + hour), $"hour {hour} of the stale day is not kept beside its day bucket");
         var viaBuckets = await ThroughBucketsAsync(c);
         Assert.Equal(keyed, viaBuckets);
         Assert.DoesNotContain(-1L, LastExactEdge());
@@ -785,7 +785,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
     }
 
     [Fact]
-    public async Task ADayOfMoreRawRowsThanTheBudget_IsBuiltAsItsHours_PackedAcrossHolds_AndReadsTheKeyedReadsRows()
+    public async Task ADayOfMoreRawRowsThanTheBudget_IsBuiltAsItsHours_PackedAcrossHolds_ThenKeptAsOneDayBucket_AndReadsTheKeyedReadsRows()
     {
         SeedAll();
         /* Mar 5 gains five intervals of query 1: with the three queries' intervals at 10:00 it holds more raw rows than the budget below. */
@@ -806,9 +806,13 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         Assert.DoesNotContain(planned, p => p.Width == 24 && p.Buckets.Contains(day));
         var ofTheDay = planned.Where(p => p.Width == 1 && p.Buckets.Any(h => h >= day * 24 && h < (day + 1) * 24)).ToList();
         Assert.True(ofTheDay.Count > 1, "the day's hours are packed over more than one hold");
-        Assert.False(Days().ContainsKey(day), "the oversized day is kept per hour");
+        /* The day was split only for the hold budget, so once its 24th hour is built it is kept as one day bucket of its three keys (not
+           the eight partial rows its hours held), and none of its hours stays beside it. */
+        Assert.True(Days().TryGetValue(day, out var kept), "the day split for the hold budget is kept as one day bucket");
+        Assert.Equal(3, kept!.Rows.Count);
+        Assert.Equal(8, kept.Intervals);
         var hours = Hours();
-        for (var hour = 0; hour < 24; hour++) Assert.True(hours.ContainsKey(day * 24 + hour), $"hour {hour} of the oversized day is kept");
+        for (var hour = 0; hour < 24; hour++) Assert.False(hours.ContainsKey(day * 24 + hour), $"hour {hour} of the day is not kept beside its day bucket");
 
         var viaBuckets = await ThroughBucketsAsync(c);
         var keyed = await KeyedAsync(c);
@@ -850,7 +854,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         Assert.True(answered);
         Assert.True(_collector.KeyPassReadsForTests > 0);
         await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
-        Assert.True(Hours().ContainsKey(DayOf(At(3, 5, 0)) * 24 + 14), "the build the compare started kept the stale day, per hour");
+        Assert.True(Days().ContainsKey(DayOf(At(3, 5, 0))), "the build the compare started kept the stale day, as one day bucket");
         _collector.BucketBuildMicrosPerRowForTests = null;
         var viaBuckets = await ThroughBucketsAsync(c);
         Assert.Equal(keyed, viaBuckets);
@@ -1415,6 +1419,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
 
         Assert.True(time.BuildTooLarge, "the day does not fit the cap, so the compare is answered through the keyed read");
+        Assert.Contains("oversize day built", time.BucketLeftReason);
         Assert.Empty(rows);
         Assert.False(Days().ContainsKey(bigDay), "the day is not kept");
         await BuildAsync(c);
@@ -1423,6 +1428,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         Assert.True(DuckDbFactCollector.KeptRowsForTests(_duckDb) <= cap);
         var (again, timeAgain) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
         Assert.True(timeAgain.BuildTooLarge, "a later compare of the same scan is answered through the keyed read too");
+        Assert.Contains("oversizeInScan", timeAgain.BucketLeftReason);
         Assert.Empty(again);
         AssertAnswerIsNotVacuous(await KeyedAsync(c));
     }

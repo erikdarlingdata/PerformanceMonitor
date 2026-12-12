@@ -212,7 +212,8 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
         /* The reference statement names no statement hash, so the candidates are compared without the one the shipped read hands back (#10262).
            A compare of two shipped reads keeps it (keepHash). */
         var candidates = await DuckDbFactCollector.ReadPlanRegressionCandidatesAsync(connection, context, plan, sql);
-        return keepHash ? candidates : candidates.Select(c => c with { QueryHash = null }).ToList();
+        /* #11246: the reference names no replica and no force target either, columns the shipped read appends for the drill-down. */
+        return keepHash ? candidates : candidates.Select(c => c with { QueryHash = null, ReplicaRole = null, BestForcePlanId = null, BestPlanShared = false }).ToList();
     }
 
     [Fact]

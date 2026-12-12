@@ -68,7 +68,12 @@ public partial class DuckDbFactCollector
         int InputBasis = 0,
         string? LatestHash = null,
         string? BestHash = null,
-        string? QueryHash = null);
+        string? QueryHash = null,
+        double? LatestDuration = null,
+        double? BestDuration = null,
+        string? ReplicaRole = null,
+        long? BestForcePlanId = null,
+        bool BestPlanShared = false);
 
     /// <summary>
     /// #9195: why a candidate stays unverified. Every unverified candidate has exactly one, so the counts on the slow-check
