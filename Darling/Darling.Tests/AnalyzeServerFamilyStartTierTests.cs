@@ -112,8 +112,7 @@ public sealed class AnalyzeServerFamilyStartTierTests
         await using var postgres = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=nobody;Database=nothing");
         var listed = new PgFactCollector(postgres).Families().Select(f => f.Method.Name).ToList();
 
-        Assert.Empty(listed.Where(name => !PgFactCollector.FamilyStartTiers.ContainsKey(name)));
-        Assert.Empty(PgFactCollector.FamilyStartTiers.Keys.Except(listed));
+        Assert.Equal(listed.Order(), PgFactCollector.FamilyStartTiers.Keys.Order());
         Assert.Equal(listed.Count, listed.Distinct().Count());
     }
 }
