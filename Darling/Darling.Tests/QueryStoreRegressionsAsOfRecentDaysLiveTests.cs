@@ -37,11 +37,13 @@ namespace Darling.Tests;
 [Collection("gap-cache-serial")]
 public sealed class QueryStoreRegressionsAsOfRecentDaysLiveTests
 {
-    private const int ServerId = QueryStoreIntervalWideBelowFloorLiveTests.ServerId;
-    private const string Db = "qsAsOfDays";
+    /* The seed, its rig and these identifiers are shared with QueryStoreRegressionsAsOfRecentDaysViewerLiveTests, which reads the same store through the Viewer.
+       That class names the Viewer, so it is left out of the Linux build, and this file stays free of the Viewer to keep these tests there. */
+    internal const int ServerId = QueryStoreIntervalWideBelowFloorLiveTests.ServerId;
+    internal const string Db = "qsAsOfDays";
     private const string ServerName = "qsasofdays";
     private const long FillerQuery = 81;
-    private const long RegressQuery = 82;
+    internal const long RegressQuery = 82;
     private const long LateQuery = 83;
     private const long FullDayQuery = 84;
     private const long OtherDbQuery = 86;
@@ -58,7 +60,7 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysLiveTests
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private sealed class Rig : IAsyncDisposable
+    internal sealed class Rig : IAsyncDisposable
     {
         public required ScratchPostgres Scratch { get; init; }
         public required NpgsqlConnection Connection { get; init; }
@@ -95,7 +97,7 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysLiveTests
     /// that day lies seven to ten days back, inside the builder's 14 days, and ends the read six days and four hours later. The baseline arm then holds the whole block that
     /// ends the day before the window, and the recent arm the whole block that starts the window plus one loose day, on any calendar day. A second database carries one more
     /// regression, for the database filter.</param>
-    private static async Task<Rig> StartAsync(
+    internal static async Task<Rig> StartAsync(
         CancellationToken ct, bool fullDayInterval = false, TimeSpan? asOfTimeOfDay = null, bool measuredInterval = false, bool blockAligned = false)
     {
         var baseCs = BaseConnectionString;
