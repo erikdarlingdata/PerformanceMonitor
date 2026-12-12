@@ -108,9 +108,9 @@ LIMIT 1";
             if (!string.IsNullOrWhiteSpace(plan.ParseError))
                 return;
 
-            // #4530/#4597: one store read per drill-down call so rule 38 can see the server's edition/MAXDOP. The
-            // finding's database scopes the read when the fact carries one (#8317).
-            var metadata = await DarlingServerMetadataReader.ReadAsync(_postgres, context.ServerId, finding.DatabaseName, context.CancellationToken);
+            // #4530/#4597: the store read rule 38 needs to see the server's edition/MAXDOP. The finding's database scopes
+            // the read when the fact carries one (#8317). It is read once per pass and database name (#11353).
+            var metadata = await ServerMetadataOncePerPassAsync(context, finding.DatabaseName);
             PlanAnalysisPipeline.Run(plan, _analyzerConfig, metadata, context.CancellationToken);
 
             // #4514: includes statements nested inside a stored procedure or UDF body, so a
@@ -161,6 +161,50 @@ LIMIT 1";
 
     public const string PlanAdvisoryXmlSql = PgFactCollector.PlanAdvisorySql;
 
+    /// <summary>What a pass has read for its findings so far, so findings that need the same figure read it once (#11353).</summary>
+    private sealed class PassReads
+    {
+        internal readonly object Gate = new();
+        internal readonly Dictionary<string, Task<(ServerMetadata? Metadata, bool Succeeded)>> Metadata = new(StringComparer.Ordinal);
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<AnalysisContext, PassReads> s_passReads = new();
+
+    /// <summary>
+    /// Called with the database name of each store read of the server metadata that <see cref="ServerMetadataOncePerPassAsync"/> starts. Null in
+    /// the product. A test counts the reads through it.
+    /// </summary>
+    internal Action<string?>? ServerMetadataReadObserver { get; set; }
+
+    /// <summary>
+    /// The server metadata of <see cref="DarlingServerMetadataReader"/> for this pass and database name, read once. It depends on the server
+    /// and the database alone, which a pass fixes, yet every bad actor's plan analysis and the plan advisory read it again (#11353, Lite's
+    /// #11246). Findings that run at the same time await one read. The read runs on the pass's own token, so a finding the drill-down
+    /// deadline stops does not stop the read the others wait on, and each finding leaves the wait on its own token. A read that failed (the
+    /// reader answers <c>null</c> for both a failure and no rows, so it is its outcome flag that tells them apart) or was cancelled is not
+    /// kept, and the next finding tries again as before.
+    /// </summary>
+    private async Task<ServerMetadata?> ServerMetadataOncePerPassAsync(AnalysisContext context, string? databaseName)
+    {
+        var reads = s_passReads.GetOrCreateValue(context);
+        Task<(ServerMetadata? Metadata, bool Succeeded)> read;
+        lock (reads.Gate)
+        {
+            var key = databaseName ?? "";
+            if (!reads.Metadata.TryGetValue(key, out var kept)
+                || (kept.IsCompleted && (kept.IsFaulted || kept.IsCanceled || !kept.Result.Succeeded)))
+            {
+                ServerMetadataReadObserver?.Invoke(databaseName);
+                kept = DarlingServerMetadataReader.ReadWithOutcomeAsync(_postgres, context.ServerId, databaseName, context.PassToken);
+                reads.Metadata[key] = kept;
+            }
+
+            read = kept;
+        }
+
+        return (await read.WaitAsync(context.CancellationToken)).Metadata;
+    }
+
     /// <summary>
     /// WS4: re-parses the top collected query plans (the same top-10-by-cost set the fact collector
     /// summarized) and attaches the specific missing indexes / plan warnings to a MISSING_INDEX or
@@ -183,10 +227,10 @@ LIMIT 1";
             if (planXmls.Count == 0)
                 return;
 
-            // #4530/#4597: one store read per collector call so rule 38 can see the server's edition/MAXDOP.
+            // #4530/#4597: the store read rule 38 needs to see the server's edition/MAXDOP, once per pass (#11353).
             // This aggregates plans across whatever databases fed the top-10-by-cost set (no single database
             // name), so Database stays null here.
-            var metadata = await DarlingServerMetadataReader.ReadAsync(_postgres, context.ServerId, cancellationToken: context.CancellationToken);
+            var metadata = await ServerMetadataOncePerPassAsync(context, null);
             var details = PlanAdvisoryAggregator.ExtractCancellable(planXmls, _analyzerConfig, metadata, context.CancellationToken);
 
             if (pathKeys.Contains("MISSING_INDEX") && details.MissingIndexes.Count > 0)
