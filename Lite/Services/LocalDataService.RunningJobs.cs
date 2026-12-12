@@ -70,7 +70,7 @@ FROM
     /// </summary>
     private async Task<LockedConnection> OpenConnectionNoticingBusyStoreAsync(Action? onStoreBusy)
     {
-        if (onStoreBusy is null || StoreBusyNoticeAfter > TimeSpan.Zero)
+        if (onStoreBusy is null)
         {
             return await OpenConnectionAsync(timer: null, CancellationToken.None, nameof(ReadRunningJobsAsync), "LocalDataService.RunningJobs.cs");
         }
