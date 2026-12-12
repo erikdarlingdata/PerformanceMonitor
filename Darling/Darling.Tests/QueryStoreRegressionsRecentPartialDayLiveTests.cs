@@ -289,9 +289,9 @@ ON CONFLICT (server_id) DO UPDATE SET filled_since = EXCLUDED.filled_since, appl
 
     /// <summary>The statement the MCP read runs for <paramref name="plan"/>, as it runs it: the text for the plan, the measured
     /// margin in the text and in the high starts, and the read's own parameter binder.</summary>
-    internal static NpgsqlCommand Command(Store s, NpgsqlConnection connection, QueryStoreRegressionBaseline.Plan plan, TimeSpan margin, string prefix = "")
+    internal static NpgsqlCommand Command(Store s, NpgsqlConnection connection, QueryStoreRegressionBaseline.Plan plan, TimeSpan margin, string prefix = "", bool onUtcDayGrid = false)
     {
-        var raised = QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, margin);
+        var raised = QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, margin, onUtcDayGrid);
         var sql = DarlingQueryStoreRegressionReader.TableSqlFor(raised);
         if (margin < QueryStoreIntervalWide.PurgeEdgeMargin)
         {
@@ -307,9 +307,9 @@ ON CONFLICT (server_id) DO UPDATE SET filled_since = EXCLUDED.filled_since, appl
     }
 
     /// <summary>Every column of every row, in order, each value in a round-trip text form, so two forms compare byte for byte.</summary>
-    private static async Task<List<string>> RowsAsync(Store s, QueryStoreRegressionBaseline.Plan plan, CancellationToken ct, TimeSpan? margin = null)
+    internal static async Task<List<string>> RowsAsync(Store s, QueryStoreRegressionBaseline.Plan plan, CancellationToken ct, TimeSpan? margin = null, bool onUtcDayGrid = false)
     {
-        await using var command = Command(s, s.Connection, plan, margin ?? s.Margin);
+        await using var command = Command(s, s.Connection, plan, margin ?? s.Margin, onUtcDayGrid: onUtcDayGrid);
         var rows = new List<string>();
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))

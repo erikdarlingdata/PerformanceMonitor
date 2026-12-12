@@ -775,7 +775,8 @@ SELECT EXISTS
                     AND   h2.capture_time >= $2 - interval '2 days'
                     AND   h2.capture_time <= $3 + interval '1 day'
                 )
-            )
+            ),
+            MIN(h.interval_length_minutes) FILTER (WHERE h.interval_length_minutes > 0)
         FROM v_query_store_health AS h
         LEFT JOIN wide_databases AS d
           ON d.database_name = h.database_name
@@ -811,10 +812,31 @@ SELECT EXISTS
         NpgsqlConnection connection, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds,
         CancellationToken cancellationToken)
     {
-        var span = await ResolveTrustedLongestSpanAsync(connection, null, serverId, readStart, end, commandTimeoutSeconds, cancellationToken);
+        var (edgeMargin, longestSpan, _) = await ResolveEdgeMarginSpanAndGridAsync(connection, serverId, readStart, end, commandTimeoutSeconds, cancellationToken);
+        return (edgeMargin, longestSpan);
+    }
+
+    /// <summary>
+    /// <see cref="ResolveEdgeMarginAndLongestSpanAsync"/>'s answer and, from the same statement, <c>OnUtcDayGrid</c> (#11220): true when every
+    /// database's captures over the trust range report ONE length, and that length divides a day (Query Store takes 1, 5, 10, 15, 30 or 60
+    /// minutes below a day). That is the length test only. Query Store's interval start times have been observed on that length counted from
+    /// UTC midnight, for stores turned on mid-hour too, but that is an observation: a server whose time zone is off the whole hour might cut on
+    /// local time, and an interval then straddles a UTC midnight. So the plan-regression read does not start its high live range at a midnight on
+    /// this flag alone. It passes it to <see cref="QueryStoreRegressionBaseline.ShowsUtcDayGridAsync"/>, which checks the grid from the
+    /// <c>interval_start_time_utc</c> of the rows the raised range reads, and only then to <see cref="QueryStoreRegressionBaseline.WithMeasuredHighStart"/>.
+    /// With the grid shown and one length throughout, a row's <c>last_execution_time</c> at or after a midnight means its <c>first_execution_time</c>
+    /// is at or after it too. False wherever the span cannot be trusted, a length changed inside the range (the interval the change cut need not
+    /// sit on the grid), or a length is a day or more (<see cref="IntervalSpanMargin"/>).
+    /// </summary>
+    public static async Task<(TimeSpan EdgeMargin, TimeSpan LongestSpan, bool OnUtcDayGrid)> ResolveEdgeMarginSpanAndGridAsync(
+        NpgsqlConnection connection, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        var (span, shortest) = await ResolveTrustedLongestSpanAsync(connection, null, serverId, readStart, end, commandTimeoutSeconds, cancellationToken);
         return span is { } trusted
-            ? (EdgeMarginFor(trusted), trusted < IntervalSpanMargin ? trusted : IntervalSpanMargin)
-            : (PurgeEdgeMargin, IntervalSpanMargin);
+            ? (EdgeMarginFor(trusted), trusted < IntervalSpanMargin ? trusted : IntervalSpanMargin,
+               trusted < IntervalSpanMargin && shortest == trusted && trusted > TimeSpan.Zero && IntervalSpanMargin.Ticks % trusted.Ticks == 0)
+            : (PurgeEdgeMargin, IntervalSpanMargin, false);
     }
 
     /// <summary>
@@ -833,12 +855,12 @@ SELECT EXISTS
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime readStart, DateTime end,
         int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        var span = await ResolveTrustedLongestSpanAsync(connection, transaction, serverId, readStart, end, commandTimeoutSeconds, cancellationToken);
+        var (span, _) = await ResolveTrustedLongestSpanAsync(connection, transaction, serverId, readStart, end, commandTimeoutSeconds, cancellationToken);
         return span is { } trusted && trusted < IntervalSpanMargin ? trusted : IntervalSpanMargin;
     }
 
-    /// <summary>The longest interval length <see cref="LongestIntervalSpanSql"/> reports, or null when it cannot be trusted (the fallbacks the edge margin and the live floor share).</summary>
-    private static async Task<TimeSpan?> ResolveTrustedLongestSpanAsync(
+    /// <summary>The longest interval length <see cref="LongestIntervalSpanSql"/> reports, or null when it cannot be trusted (the fallbacks the edge margin and the live floor share), with the shortest one it reports (#11220).</summary>
+    private static async Task<(TimeSpan? Span, TimeSpan? Shortest)> ResolveTrustedLongestSpanAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime readStart, DateTime end,
         int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
@@ -852,15 +874,15 @@ SELECT EXISTS
             || reader.GetInt64(1) == 0 || reader.GetInt64(2) != 0
             || reader.GetBoolean(4))
         {
-            return null;
+            return (null, null);
         }
 
         if (reader.GetDateTime(3) > DateTime.SpecifyKind(readStart, DateTimeKind.Unspecified) - IntervalSpanMargin)
         {
-            return null;
+            return (null, null);
         }
 
-        return TimeSpan.FromMinutes(reader.GetInt64(0));
+        return (TimeSpan.FromMinutes(reader.GetInt64(0)), reader.IsDBNull(5) ? null : TimeSpan.FromMinutes(reader.GetInt64(5)));
     }
 
     /// <summary>

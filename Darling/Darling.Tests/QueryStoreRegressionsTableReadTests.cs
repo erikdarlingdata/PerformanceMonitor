@@ -316,4 +316,25 @@ public sealed class QueryStoreRegressionsTableReadTests
         var live = QueryStoreRegressionBaseline.AllLive(new DateTime(2026, 10, 24, 18, 0, 0)) with { RegularFromLatest = true };
         Assert.Equal(live, QueryStoreRegressionBaseline.WithMeasuredHighStart(live, TimeSpan.FromHours(3)));
     }
+
+    /// <summary>#11220: on the day grid (no interval straddles a UTC midnight) both high ranges start at the next midnight, whatever the
+    /// margin, the recent one still never above the partial day's watermark. Off it they keep the margin, and the wide form and the
+    /// all-live plan keep their bounds either way.</summary>
+    [Fact]
+    public void OnTheDayGrid_TheHighStarts_AreTheNextMidnight_AndTheRecentOneStillStopsAtTheWatermark()
+    {
+        var days = new QueryStoreRegressionBaseline.Plan([new DateOnly(2026, 10, 22), new DateOnly(2026, 10, 23)], new DateTime(2026, 10, 22), new DateTime(2026, 10, 23));
+        var latest = days with { RegularFromLatest = true };
+        Assert.Equal(new DateTime(2026, 10, 24), QueryStoreRegressionBaseline.WithMeasuredHighStart(latest, TimeSpan.FromHours(3), onUtcDayGrid: true).HighStart);
+        Assert.Equal(new DateTime(2026, 10, 23, 21, 0, 0), QueryStoreRegressionBaseline.WithMeasuredHighStart(latest, TimeSpan.FromHours(3), onUtcDayGrid: false).HighStart);
+        Assert.Equal(new DateTime(2026, 10, 23), QueryStoreRegressionBaseline.WithMeasuredHighStart(days, TimeSpan.FromHours(3), onUtcDayGrid: true).HighStart);
+
+        var live = QueryStoreRegressionBaseline.AllLive(new DateTime(2026, 10, 24, 6, 0, 0)) with { RegularFromLatest = true };
+        var whole = QueryStoreRegressionBaseline.WithRecentDays(live, [new DateOnly(2026, 10, 26), new DateOnly(2026, 10, 27)]);
+        Assert.Equal(new DateTime(2026, 10, 28), QueryStoreRegressionBaseline.WithMeasuredHighStart(whole, TimeSpan.FromHours(3), onUtcDayGrid: true).RecentHighStart);
+        Assert.Equal(new DateTime(2026, 10, 27, 21, 0, 0), QueryStoreRegressionBaseline.WithMeasuredHighStart(whole, TimeSpan.FromHours(3)).RecentHighStart);
+
+        var partial = QueryStoreRegressionBaseline.WithRecentDays(live, [new DateOnly(2026, 10, 26), new DateOnly(2026, 10, 27)], Partial(28, 28, 3));
+        Assert.Equal(new DateTime(2026, 10, 28, 3, 0, 0), QueryStoreRegressionBaseline.WithMeasuredHighStart(partial, TimeSpan.FromHours(3), onUtcDayGrid: true).RecentHighStart);
+    }
 }
