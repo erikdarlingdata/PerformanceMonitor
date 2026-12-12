@@ -374,20 +374,21 @@ public sealed class DailySummaryHeapStoreLiveTests
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private static NpgsqlCommand Bind(NpgsqlConnection connection, string sql, DateTime start, DateTime end)
+    private static async Task<NpgsqlCommand> BindAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, CancellationToken ct)
     {
         var command = new NpgsqlCommand(sql, connection);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = ServerId });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = start });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = end });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = EventWindowFloor.For(start) });
+        await DailySummaryRunBinder.BindAsync(connection, command, ServerId, start, end, cancellationToken: ct);
         return command;
     }
 
     private static async Task<List<string>> ReadAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, CancellationToken ct)
     {
         var rows = new List<string>();
-        await using var command = Bind(connection, sql, start, end);
+        await using var command = await BindAsync(connection, sql, start, end, ct);
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
@@ -406,7 +407,7 @@ public sealed class DailySummaryHeapStoreLiveTests
     private static async Task<string> PlanAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, CancellationToken ct)
     {
         var lines = new List<string>();
-        await using var command = Bind(connection, "EXPLAIN " + sql, start, end);
+        await using var command = await BindAsync(connection, "EXPLAIN " + sql, start, end, ct);
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {

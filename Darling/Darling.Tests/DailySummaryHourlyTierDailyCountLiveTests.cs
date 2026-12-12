@@ -227,8 +227,8 @@ public sealed class DailySummaryHourlyTierDailyCountLiveTests
     private static async Task<long> AssertSameAsync(
         NpgsqlConnection connection, string sqlA, string sqlB, DateTime start, DateTime end, CancellationToken ct)
     {
-        const string types = "int, timestamp, timestamp, timestamp";
-        var args = $"{ServerId}, '{Ts(start)}', '{Ts(end)}', '{Ts(EventWindowFloor.For(start))}'";
+        const string types = DailySummaryRunBinder.PrepareTypes;
+        var args = await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct);
         await ExecuteAsync(connection, "DROP TABLE IF EXISTS pg_temp.qs_a; DROP TABLE IF EXISTS pg_temp.qs_b; DEALLOCATE ALL", ct);
         await ExecuteAsync(connection, $"PREPARE qs_a_q({types}) AS {sqlA}", ct);
         await ExecuteAsync(connection, $"PREPARE qs_b_q({types}) AS {sqlB}", ct);
@@ -247,9 +247,9 @@ public sealed class DailySummaryHourlyTierDailyCountLiveTests
         NpgsqlConnection connection, string sql, DateTime start, DateTime end, ISet<string> relations, CancellationToken ct)
     {
         await ExecuteAsync(connection, "DEALLOCATE ALL", ct);
-        await ExecuteAsync(connection, $"PREPARE qs_rows_q(int, timestamp, timestamp, timestamp) AS {sql}", ct);
+        await ExecuteAsync(connection, $"PREPARE qs_rows_q({DailySummaryRunBinder.PrepareTypes}) AS {sql}", ct);
         var plan = await ScalarAsync<object>(connection,
-            $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE qs_rows_q({ServerId}, '{Ts(start)}', '{Ts(end)}', '{Ts(EventWindowFloor.For(start))}')", ct);
+            $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE qs_rows_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
         return (ExplainBuffers.RowsReadAtLeast(plan, relations), ExplainBuffers.RowsReadAtMost(plan, relations));
     }
 

@@ -13,6 +13,7 @@ blocked_process_baseline,derived,derived,rollup view
 blocked_process_reports,collected,yes,
 collection_health_hourly,derived,derived,rollup view
 collection_log,internal,no,collector run log
+collection_log_daily,derived,derived,per-day run and error counts of collection_log for the Daily Summary
 collection_log_hourly,derived,derived,hourly rollup of collection_log
 collector_cost,internal,no,collector cost telemetry
 collector_stall_probes,internal,no,collector stall telemetry

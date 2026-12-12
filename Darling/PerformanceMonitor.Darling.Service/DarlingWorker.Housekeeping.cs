@@ -2257,6 +2257,18 @@ AND   j.hypertable_name = '{relation}'", connection))
                 await PassSteps.StepAsync(StorePassSteps.StoreSelfMetricsPass, "collection_log_hourly", async () =>
                 {
                     var rolled = await CollectionLogHourly.RollUpAsync(connection, DateTime.UtcNow, _logger, hourlyBudget.Token);
+                    /* #11247: the per-day counts, after the hourly rollup they sum, on the same connection and slice. */
+                    try
+                    {
+                        await CollectionLogDaily.RollUpAsync(connection, DateTime.UtcNow, _logger, hourlyBudget.Token);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        _logger.LogWarning(
+                            "Collection log daily rollup failed (SqlState {SqlState}); the next pass retries the days it lacks: {Message}",
+                            (ex as PostgresException)?.SqlState ?? "n/a", ex.Message);
+                    }
+
                     return CollectionLogHourlyStepCounts(rolled);
                 });
             }

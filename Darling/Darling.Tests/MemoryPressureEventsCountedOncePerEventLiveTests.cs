@@ -101,11 +101,12 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
     public async Task TheDailySummary_CountsAnEventOnce_AcrossNodes_AgainstDevPostgres() =>
         await RunAsync(async (connection, day, ct) =>
         {
-            using var read = new NpgsqlCommand("SELECT memory_pressure_events, memory_critical_events FROM (" + DailySummarySql.RangeSql + ") AS calendar WHERE day = $5", connection);
+            using var read = new NpgsqlCommand("SELECT memory_pressure_events, memory_critical_events FROM (" + DailySummarySql.RangeSql + ") AS calendar WHERE day = $9", connection);
             read.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
             read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = day });
             read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = day.AddDays(1) });
             read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(day) });
+            await DailySummaryRunBinder.BindAsync(connection, read, ServerId, day, day.AddDays(1), cancellationToken: ct);
             read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = day });
             using var reader = await read.ExecuteReaderAsync(ct);
             Assert.True(await reader.ReadAsync(ct));
