@@ -2103,7 +2103,7 @@ WITH per_query AS (
         time_bucket(INTERVAL '5 minutes', collection_time) AS time_bin,
         {metricExpr} AS metric_value,
         query_hash,
-        LEFT(query_text, 120) AS query_preview,
+        query_text,
         delta_execution_count
     FROM v_query_stats
     WHERE server_id = $1
@@ -2112,22 +2112,32 @@ WITH per_query AS (
     AND   delta_execution_count > 0
     AND   {metricExpr} IS NOT NULL{dbClause}
 )
+/* #11264: the cell's top query is picked ONCE, as one row, so its hash and its text belong together. Two ARG_MAX calls skip a row whose own
+   argument is NULL, so a top row with no hash (or no text) gave the hash of one row and the text of another. A struct argument is never NULL.
+   The text is cut to the preview width after the group by, once per cell, not per row of the window. */
 SELECT
     time_bin,
-    CASE
-        WHEN metric_value < 1 THEN 0
-        WHEN metric_value < 10 THEN 1
-        WHEN metric_value < 100 THEN 2
-        WHEN metric_value < 1000 THEN 3
-        WHEN metric_value < 10000 THEN 4
-        WHEN metric_value < 100000 THEN 5
-        ELSE 6
-    END AS bucket_index,
-    COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
-    ARG_MAX(query_hash, delta_execution_count) AS top_query_hash,
-    ARG_MAX(query_preview, delta_execution_count) AS top_query_text
-FROM per_query
-GROUP BY time_bin, bucket_index
+    bucket_index,
+    query_count,
+    pick.query_hash AS top_query_hash,
+    LEFT(pick.query_text, 120) AS top_query_text
+FROM (
+    SELECT
+        time_bin,
+        CASE
+            WHEN metric_value < 1 THEN 0
+            WHEN metric_value < 10 THEN 1
+            WHEN metric_value < 100 THEN 2
+            WHEN metric_value < 1000 THEN 3
+            WHEN metric_value < 10000 THEN 4
+            WHEN metric_value < 100000 THEN 5
+            ELSE 6
+        END AS bucket_index,
+        COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
+        ARG_MAX({{'query_hash': query_hash, 'query_text': query_text}}, delta_execution_count) AS pick
+    FROM per_query
+    GROUP BY time_bin, bucket_index
+) AS cells
 ORDER BY time_bin, bucket_index";
 
         command.CommandText = SwapArchiveView(command.CommandText, "query_stats", relation);
