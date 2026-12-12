@@ -949,8 +949,10 @@ public static class PgTableTuning
         "ALTER TABLE collect.collector_state SET (fillfactor = 80)",
         "ALTER TABLE collect.query_text_dim SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         "ALTER TABLE collect.pg_statement_text SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
-        /* #11275: query_stats_collection is a plain table that takes inserts only (no updates, no deletes outside retention), so the
-           insert trigger is the only thing that vacuums it, and the stock 0.2 scale factor waits for a fifth of the rows (about four
+        /* #11275: query_stats_collection is a plain table that takes mostly inserts. It also takes some updates (the ON CONFLICT ... DO UPDATE
+           arm of QueryStatsCollectionSummary.UpsertSql rewrites a row when a repeated batch changes a collection) and a daily slice of
+           retention deletes. Inserts dominate, so the insert trigger is what sets the vacuum cadence, and a vacuum it starts also clears the
+           dead rows those updates and deletes leave. The stock 0.2 scale factor waits for a fifth of the rows (about four
            days of inserts on a busy store). The duration trend's week and day reads are Index Only Scans on ux_query_stats_collection,
            and every page written since the last vacuum is not all-visible, so those scans fetch the heap for the rows on it: about half
            of a week's rows on a field store. 0.01 + 1000 starts a vacuum after about 1% of the rows are inserted, which keeps the
