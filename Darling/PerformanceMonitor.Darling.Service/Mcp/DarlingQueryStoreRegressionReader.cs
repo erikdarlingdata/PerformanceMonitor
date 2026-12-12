@@ -115,11 +115,23 @@ internal static class DarlingQueryStoreRegressionReader
     /// live <c>first_execution_time</c> bounds. #6750 put the failure arm's two starts at $12 (its row filters) and $13 (its hours
     /// held), so the recent days' three parameters are $14 to $16. #9606: $17 is the watermark of their partial last day
     /// (<see cref="QueryStoreRegressionBaseline.Plan.RecentPartialThrough"/>, timestamp or NULL).
+    /// <para>#11220: <paramref name="runBlocks"/> and <paramref name="recentBlocks"/> (an arm that takes whole blocks,
+    /// <see cref="QueryStoreRegressionBaseline.TakesRunBlocks"/> and <see cref="QueryStoreRegressionBaseline.TakesRecentBlocks"/>) name the block parameters after the
+    /// fixed ones: from $14, or from $18 on the recent-days form. The baseline arm's loose days and blocks come first, then the recent arm's
+    /// (<see cref="QueryStoreRegressionBaseline.BlockParameterReferences"/>).</para>
     /// </summary>
-    internal static string BuildSql(bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false, bool splitAtEnd = false) =>
-        QueryStoreRegressionBaseline.Bind(
-            QueryStoreRegressionBaseline.Statement(wide, useDailyTotals, regularFromLatest, recentFromDaily, splitAtEnd),
-            "$6", "$7", "$8", "$9", "$5", "$10", "$11", "$12", "$13", "$14", "$15", "$16", "$17");
+    internal static string BuildSql(
+        bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false, bool splitAtEnd = false,
+        bool runBlocks = false, bool recentBlocks = false)
+    {
+        var recentForm = wide && regularFromLatest && recentFromDaily;
+        var (runLoose, runBlockStarts, recentLoose, recentBlockStarts) = QueryStoreRegressionBaseline.BlockParameterReferences(
+            recentForm ? 18 : 14, runBlocks && useDailyTotals, recentBlocks && recentForm);
+        return QueryStoreRegressionBaseline.Bind(
+            QueryStoreRegressionBaseline.Statement(wide, useDailyTotals, regularFromLatest, recentFromDaily, splitAtEnd, runBlocks, recentBlocks),
+            "$6", "$7", "$8", "$9", "$5", "$10", "$11", "$12", "$13", "$14", "$15", "$16", "$17",
+            runLooseDays: runLoose, runBlocks: runBlockStarts, recentLooseDays: recentLoose, recentBlocks: recentBlockStarts);
+    }
 
     /// <summary>
     /// Where each arm of a regressions read started (#6750), for the answer's notice. <see cref="CostStart"/> is the start of the
@@ -315,7 +327,12 @@ internal static class DarlingQueryStoreRegressionReader
     /// <c>query_store_interval_latest</c> when its gate allows (#5506), else on the wide table. With recent days, the recent
     /// window's whole days come from the daily totals too.</summary>
     internal static string TableSqlFor(QueryStoreRegressionBaseline.Plan plan, bool splitAtEnd = false) =>
-        splitAtEnd
+        /* #11220: an arm that takes whole blocks names the block tokens, so the text is built for the plan's block shape. */
+        QueryStoreRegressionBaseline.TakesRunBlocks(plan) || QueryStoreRegressionBaseline.TakesRecentBlocks(plan)
+            ? BuildSql(wide: true, useDailyTotals: plan.BuiltDayCount > 0, regularFromLatest: plan.RegularFromLatest,
+                recentFromDaily: QueryStoreRegressionBaseline.ReadsRecentDays(plan), splitAtEnd: splitAtEnd,
+                runBlocks: QueryStoreRegressionBaseline.TakesRunBlocks(plan), recentBlocks: QueryStoreRegressionBaseline.TakesRecentBlocks(plan))
+        : splitAtEnd
             /* #11358: an as-of read takes the recent days that were whole by its end from the totals (ChooseRecentAsOf), the late part kept. */
             ? BuildSql(wide: true, useDailyTotals: plan.BuiltDayCount > 0, regularFromLatest: plan.RegularFromLatest,
                 recentFromDaily: QueryStoreRegressionBaseline.ReadsRecentDays(plan), splitAtEnd: true)
@@ -436,7 +453,7 @@ internal static class DarlingQueryStoreRegressionReader
                 connection, serverId, EdgeMarginLookupStart(spans), endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
             var plan = await QueryStoreRegressionBaseline.ResolveAsync(
                 connection, transaction, serverId, spans.RegularStart, startUtc, McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, cancellationToken,
-                windowEnd: endUtc, spans: spans, anchored: wide.SplitAtEnd, asOfWholeMargin: edgeMargin);
+                windowEnd: endUtc, spans: spans, anchored: wide.SplitAtEnd, asOfWholeMargin: edgeMargin, takeBlocks: true);
             /* #6750: the cost start the plan chose (the baseline's first midnight when its built day serves it) is the one every
                Regular bind, the hours held and cost_baseline_start use. */
             spans = QueryStoreRegressionBaseline.WithPlanStart(spans, plan);
@@ -589,6 +606,9 @@ internal static class DarlingQueryStoreRegressionReader
                 Value = plan.RecentPartialThrough is DateTime through ? DateTime.SpecifyKind(through, DateTimeKind.Unspecified) : DBNull.Value,
             });
         }
+
+        /* #11220: the block parameters follow, from $14 or from $18, only where an arm takes a block (the only text that names them). */
+        QueryStoreRegressionBaseline.AddBlockParameters(command, plan);
     }
 
     private static double? NullableDouble(NpgsqlDataReader reader, int ordinal) =>

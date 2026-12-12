@@ -44,6 +44,8 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysLiveTests
     private const long RegressQuery = 82;
     private const long LateQuery = 83;
     private const long FullDayQuery = 84;
+    private const long OtherDbQuery = 86;
+    private const string OtherDb = "qsAsOfDaysB";
     private const int Limit = 500;
 
     /// <summary>The late interval's execution counts: its snapshot collected before the end, and the later one the table holds.</summary>
@@ -69,8 +71,11 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysLiveTests
         /// <summary>A full-day rig only: the day whose last execution the full-day interval holds, two days before the end's day.</summary>
         public DateTime FullDay => AsOf.Date.AddDays(-2);
 
-        public DateTime WindowStart => AsOf.AddHours(-168);
-        public DateTime BaselineStart => AsOf.AddHours(-336);
+        /// <summary>#11220: a block-aligned rig starts its window on a block start, so the window's first whole days are one aligned block.</summary>
+        public DateTime? WindowStartOverride { get; init; }
+
+        public DateTime WindowStart => WindowStartOverride ?? AsOf.AddHours(-168);
+        public DateTime BaselineStart => WindowStart.AddHours(-168);
 
         public async ValueTask DisposeAsync()
         {
@@ -86,7 +91,12 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysLiveTests
     /// <param name="asOfTimeOfDay">#11358: puts the end at this time of day, two days back, so the day before it closes that long before the end.</param>
     /// <param name="measuredInterval">#11358: stores the server's own interval length (60 minutes), so the read measures an edge margin of four hours ten minutes
     /// and not the full 27 hours 10 minutes.</param>
-    private static async Task<Rig> StartAsync(CancellationToken ct, bool fullDayInterval = false, TimeSpan? asOfTimeOfDay = null, bool measuredInterval = false)
+    /// <param name="blockAligned">#11220: starts the window at the block start (<see cref="PlanRegressionBlock.BlockStart"/>) of the day seven days back, so
+    /// that day lies seven to ten days back, inside the builder's 14 days, and ends the read six days and four hours later. The baseline arm then holds the whole block that
+    /// ends the day before the window, and the recent arm the whole block that starts the window plus one loose day, on any calendar day. A second database carries one more
+    /// regression, for the database filter.</param>
+    private static async Task<Rig> StartAsync(
+        CancellationToken ct, bool fullDayInterval = false, TimeSpan? asOfTimeOfDay = null, bool measuredInterval = false, bool blockAligned = false)
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11358 live tests.");
@@ -97,10 +107,16 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysLiveTests
         await PgMigrations.MigrateAsync(connection, ct);
         var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         var now = LiveClock.NowNotAfterReal();
-        var asOf = fullDayInterval ? now.Date.AddDays(-2).AddMinutes(30)
+        var today = DateOnly.FromDateTime(now);
+        var blockStart = now.Date.AddDays(PlanRegressionBlock.BlockStart(today.AddDays(-7)).DayNumber - today.DayNumber);
+        var asOf = blockAligned ? blockStart.AddDays(6).AddHours(4)
+            : fullDayInterval ? now.Date.AddDays(-2).AddMinutes(30)
             : asOfTimeOfDay is TimeSpan timeOfDay ? now.Date.AddDays(-2) + timeOfDay : now.AddDays(-2);
         asOf = asOf.AddTicks(-(asOf.Ticks % TimeSpan.TicksPerSecond));
-        var rig = new Rig { Scratch = scratch, Connection = connection, Postgres = postgres, Now = now, AsOf = asOf };
+        var rig = new Rig
+        {
+            Scratch = scratch, Connection = connection, Postgres = postgres, Now = now, AsOf = asOf, WindowStartOverride = blockAligned ? blockStart : null,
+        };
 
         await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(connection, $@"
 INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
@@ -120,9 +136,9 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         };
 
         long intervalId = 81_000;
-        QueryStoreCollector.Row Row(long queryId, DateTime lastRun, long count, long cpuUs, long? interval = null, DateTime? first = null, DateTime? intervalStart = null) => new()
+        QueryStoreCollector.Row Row(long queryId, DateTime lastRun, long count, long cpuUs, long? interval = null, DateTime? first = null, DateTime? intervalStart = null, string? db = null) => new()
         {
-            DatabaseName = Db,
+            DatabaseName = db ?? Db,
             QueryId = queryId,
             PlanId = queryId + 91,
             ExecutionTypeDesc = "Regular",
@@ -153,6 +169,11 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
             rows.Add(Row(FillerQuery, t, 10, 1_000));
             /* #6781: enough recent runs that the rise adds at least 1 s of CPU (QueryStoreRegressionRules.CostMinAddedCpuMs). */
             rows.Add(Row(RegressQuery, t, 10, t < rig.WindowStart ? 1_000 : 20_000));
+            if (blockAligned)
+            {
+                rows.Add(Row(OtherDbQuery, t, 10, t < rig.WindowStart ? 1_000 : 20_000, db: OtherDb));
+            }
+
             if (t < rig.WindowStart)
             {
                 rows.Add(Row(LateQuery, t, 10, 1_000));
@@ -217,11 +238,11 @@ FROM generate_series(@from::timestamp, @to::timestamp, interval '6 hours') AS c(
     }
 
     /// <summary>The plan the anchored read resolves, as the table read resolves it (no spans: the interval table covers the whole baseline).</summary>
-    private static async Task<QueryStoreRegressionBaseline.Plan> ResolveAsync(Rig rig, CancellationToken ct)
+    private static async Task<QueryStoreRegressionBaseline.Plan> ResolveAsync(Rig rig, CancellationToken ct, bool takeBlocks = false)
     {
         await using var transaction = await rig.Connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
         var plan = await QueryStoreRegressionBaseline.ResolveAsync(
-            rig.Connection, transaction, ServerId, rig.BaselineStart, rig.WindowStart, 60, null, ct, windowEnd: rig.AsOf, anchored: true);
+            rig.Connection, transaction, ServerId, rig.BaselineStart, rig.WindowStart, 60, null, ct, windowEnd: rig.AsOf, anchored: true, takeBlocks: takeBlocks);
         await transaction.RollbackAsync(ct);
         return plan;
     }
@@ -357,6 +378,9 @@ FROM generate_series(@from::timestamp, @to::timestamp, interval '6 hours') AS c(
         await AssertEqualsRawAtTheEndAsync(rig, before.Rows, ct);
         var regress = Assert.Single(before.Rows, r => r.QueryId == RegressQuery);
 
+        /* #11220: a block that holds yesterday holds its daily row as it was summed, so the edit below reaches the read only where no block holds the day:
+           the stamps go, and the read takes the daily rows on any calendar day. */
+        await DropBlockStampsAsync(rig, ct);
         await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection,
             $"UPDATE plan_regression_daily SET execs = execs + 1000 WHERE server_id = @server_id AND query_id = {RegressQuery} AND day = DATE '{yesterday.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'", null, ct);
         var after = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
@@ -382,5 +406,208 @@ FROM generate_series(@from::timestamp, @to::timestamp, interval '6 hours') AS c(
         Assert.Equal("interval_table", read.Source);
         Assert.True(read.Spans!.EdgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin, "the stored 60 minute interval length is trusted");
         await AssertEqualsRawAtTheEndAsync(rig, read.Rows, ct);
+    }
+
+    private static string Iso(DateOnly day) => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    /// <summary>#11220: removes every block stamp, so no block is valid and the read takes the daily rows alone.</summary>
+    private static Task DropBlockStampsAsync(Rig rig, CancellationToken ct) =>
+        QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection, "DELETE FROM collect.plan_regression_block_built WHERE server_id = @server_id", null, ct);
+
+    /// <summary>The product's table read over the rig's window, through the reader the tool calls.</summary>
+    private static async Task<List<DarlingQueryStoreRegressionReader.RegressionRow>> ReadProductAsync(Rig rig, DatabaseFilter databases, CancellationToken ct)
+    {
+        var read = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
+            rig.Postgres, ServerId, rig.WindowStart, rig.AsOf, databases, Limit, rig.BaselineStart, null, ct);
+        Assert.Equal("interval_table", read.Source);
+        return read.Rows;
+    }
+
+    /// <summary>#11220: every day of an arm is in exactly one part, a block of the arm or its loose list: a block is aligned and its four days are the arm's own, and no
+    /// day a block holds is also read loose.</summary>
+    private static void AssertEveryDayIsInOnePart(DateOnly[] days, DateOnly[] blocks, DateOnly[] loose)
+    {
+        var covered = blocks.SelectMany(b => Enumerable.Range(0, PlanRegressionBlock.BlockDays).Select(i => b.AddDays(i))).ToArray();
+        Assert.All(blocks, b => Assert.Equal(PlanRegressionBlock.BlockStart(b), b));
+        Assert.All(covered, d => Assert.Contains(d, days));
+        Assert.Empty(loose.Intersect(covered));
+        Assert.Equal(days.OrderBy(d => d), loose.Concat(covered).OrderBy(d => d));
+    }
+
+    /// <summary>
+    /// #11220: each arm takes the whole 4-day block its days hold in place of their daily rows, and the answer is the one the daily rows give. The plan holds the block
+    /// and leaves its four days out of the loose list, and the read with every stamp removed (no block valid) answers row for row the same, and equals raw at the end.
+    /// </summary>
+    [Fact]
+    public async Task AnAnchoredRead_TakingWholeBlocks_AnswersAsTheReadWithNoBlocksDoes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, blockAligned: true);
+
+        var plan = await ResolveAsync(rig, ct, takeBlocks: true);
+        Assert.True(QueryStoreRegressionBaseline.ReadsRecentDays(plan));
+        Assert.True(QueryStoreRegressionBaseline.TakesRunBlocks(plan), "the baseline arm holds a whole aligned block");
+        Assert.True(QueryStoreRegressionBaseline.TakesRecentBlocks(plan), "the recent arm holds a whole aligned block");
+        AssertEveryDayIsInOnePart(plan.RunDays, plan.RunBlocks, plan.RunLooseDays);
+        AssertEveryDayIsInOnePart(plan.RecentDays, plan.RecentBlocks, plan.RecentLooseDays);
+        Assert.Equal(DateOnly.FromDateTime(rig.WindowStart), Assert.Single(plan.RecentBlocks));
+
+        var withBlocks = await ReadProductAsync(rig, DatabaseFilter.All, ct);
+        Assert.Contains(withBlocks, r => r.QueryId == RegressQuery);
+
+        await DropBlockStampsAsync(rig, ct);
+        var none = await ResolveAsync(rig, ct, takeBlocks: true);
+        Assert.Empty(none.RunBlocks);
+        Assert.Empty(none.RecentBlocks);
+        var without = await ReadProductAsync(rig, DatabaseFilter.All, ct);
+        Assert.Equal(without.Count, withBlocks.Count);
+        for (var i = 0; i < without.Count; i++)
+        {
+            Assert.Equal(without[i], withBlocks[i]);
+        }
+
+        await AssertEqualsRawAtTheEndAsync(rig, withBlocks, ct);
+    }
+
+    /// <summary>
+    /// #11220: a valid block is what its arm reads. Each arm's block row is raised by 1000 executions, and the answer rises by exactly that: the arm read the block row,
+    /// and not also the daily rows of the block's days (which would add their own sums on top).
+    /// </summary>
+    [Fact]
+    public async Task AnAnchoredRead_ReadsTheBlockRowOfEachArm_AndNotItsDays()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, blockAligned: true);
+        var plan = await ResolveAsync(rig, ct, takeBlocks: true);
+        var runBlock = plan.RunBlocks[0];
+        var recentBlock = plan.RecentBlocks[0];
+
+        var before = Assert.Single(await ReadProductAsync(rig, DatabaseFilter.All, ct), r => r.QueryId == RegressQuery);
+
+        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection,
+            $"UPDATE collect.plan_regression_block SET execs = execs + 1000 WHERE server_id = @server_id AND query_id = {RegressQuery} AND block_start = DATE '{Iso(runBlock)}'", null, ct);
+        var afterRun = Assert.Single(await ReadProductAsync(rig, DatabaseFilter.All, ct), r => r.QueryId == RegressQuery);
+        Assert.Equal(before.BaselineExecCount + 1000, afterRun.BaselineExecCount);
+        Assert.Equal(before.RecentExecCount, afterRun.RecentExecCount);
+
+        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection,
+            $"UPDATE collect.plan_regression_block SET execs = execs + 1000 WHERE server_id = @server_id AND query_id = {RegressQuery} AND block_start = DATE '{Iso(recentBlock)}'", null, ct);
+        var afterRecent = Assert.Single(await ReadProductAsync(rig, DatabaseFilter.All, ct), r => r.QueryId == RegressQuery);
+        Assert.Equal(before.BaselineExecCount + 1000, afterRecent.BaselineExecCount);
+        Assert.Equal(before.RecentExecCount + 1000, afterRecent.RecentExecCount);
+    }
+
+    /// <summary>
+    /// #11220: a block whose stamp no longer holds is left out and its days are read loose. Each arm's block row is raised by 1000 executions. The baseline block is made
+    /// stale by a rebuild of one of its days that did not sum the block again (the day stays whole, its sequence moves), the recent block by a late row on one of its
+    /// days (the day is no longer a whole build). Neither raise reaches the answer, which equals raw at the end, and the baseline arm's count is what it was.
+    /// </summary>
+    [Fact]
+    public async Task AStaleBlock_IsLeftOut_AndItsDaysAreReadLoose()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, blockAligned: true);
+        var plan = await ResolveAsync(rig, ct, takeBlocks: true);
+        var runBlock = plan.RunBlocks[0];
+        var recentBlock = plan.RecentBlocks[0];
+        var before = Assert.Single(await ReadProductAsync(rig, DatabaseFilter.All, ct), r => r.QueryId == RegressQuery);
+
+        foreach (var block in new[] { runBlock, recentBlock })
+        {
+            await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection,
+                $"UPDATE collect.plan_regression_block SET execs = execs + 1000 WHERE server_id = @server_id AND query_id = {RegressQuery} AND block_start = DATE '{Iso(block)}'", null, ct);
+        }
+
+        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection,
+            $"UPDATE collect.plan_regression_daily_built SET built_seq = built_seq + 1, late_seq = late_seq + 1 WHERE server_id = @server_id AND day = DATE '{Iso(runBlock.AddDays(1))}'", null, ct);
+        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection,
+            $"UPDATE collect.plan_regression_daily_built SET late_seq = late_seq + 1 WHERE server_id = @server_id AND day = DATE '{Iso(recentBlock.AddDays(1))}'", null, ct);
+
+        var stale = await ResolveAsync(rig, ct, takeBlocks: true);
+        Assert.Empty(stale.RunBlocks);
+        Assert.Empty(stale.RecentBlocks);
+        Assert.Contains(runBlock.AddDays(1), stale.RunDays);
+        Assert.DoesNotContain(recentBlock.AddDays(1), stale.RecentDays);
+
+        var rows = await ReadProductAsync(rig, DatabaseFilter.All, ct);
+        Assert.Equal(before.BaselineExecCount, Assert.Single(rows, r => r.QueryId == RegressQuery).BaselineExecCount);
+        await AssertEqualsRawAtTheEndAsync(rig, rows, ct);
+    }
+
+    /// <summary>
+    /// #11220: the database filter applies to the block rows as it does to the daily rows. Each database's read holds that database's rows only, with blocks taken and with
+    /// every stamp removed, and the two answers are the same row for row.
+    /// </summary>
+    [Fact]
+    public async Task AFilteredRead_AnswersTheDatabaseItNames_WithAndWithoutBlocks()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, blockAligned: true);
+        var plan = await ResolveAsync(rig, ct, takeBlocks: true);
+        Assert.True(QueryStoreRegressionBaseline.TakesRunBlocks(plan));
+        Assert.True(QueryStoreRegressionBaseline.TakesRecentBlocks(plan));
+
+        var other = DatabaseFilter.Of(new[] { OtherDb });
+        var main = DatabaseFilter.Of(new[] { Db });
+        var otherRows = await ReadProductAsync(rig, other, ct);
+        var mainRows = await ReadProductAsync(rig, main, ct);
+        Assert.Contains(otherRows, r => r.QueryId == OtherDbQuery);
+        Assert.All(otherRows, r => Assert.Equal(OtherDb, r.DatabaseName));
+        Assert.Contains(mainRows, r => r.QueryId == RegressQuery);
+        Assert.All(mainRows, r => Assert.Equal(Db, r.DatabaseName));
+
+        await DropBlockStampsAsync(rig, ct);
+        Assert.Equal(otherRows, await ReadProductAsync(rig, other, ct));
+        Assert.Equal(mainRows, await ReadProductAsync(rig, main, ct));
+    }
+
+    /// <summary>
+    /// #11220: which blocks an arm takes, over fixed days. A block is taken only when all four of its days are in that arm's own list, so a block that holds three of the
+    /// arm's days, or one that lies across the two arms, is left out; a recent arm's open (partial) last day is never in a block; an arm that takes no block names no block
+    /// table and keeps the statement it had; an arm that takes one names it.
+    /// </summary>
+    [Fact]
+    public void TheBlocksAnArmTakes_AreTheWholeAlignedBlocksOfItsOwnDays()
+    {
+        var b = PlanRegressionBlock.BlockStart(new DateOnly(2026, 11, 20));
+        DateOnly[] Days(DateOnly first, int count) => Enumerable.Range(0, count).Select(i => first.AddDays(i)).ToArray();
+        var run = Days(b.AddDays(-2), 7);
+        var plan = new QueryStoreRegressionBaseline.Plan(run, run[0].ToDateTime(TimeOnly.MinValue), run[^1].ToDateTime(TimeOnly.MinValue)) with { RegularFromLatest = true };
+
+        /* The baseline arm holds b..b+3 whole. The recent arm, b+5..b+9, holds no aligned block: b+4 starts a block it has three days of, b+8 one it has two of. */
+        var split = QueryStoreRegressionBaseline.WithRecentDays(plan, Days(b.AddDays(5), 5));
+        var taken = QueryStoreRegressionBaseline.WithBlocks(split, new[] { b.AddDays(-4), b, b.AddDays(4), b.AddDays(8) });
+        Assert.Equal(new[] { b }, taken.RunBlocks);
+        Assert.Equal(new[] { b.AddDays(-2), b.AddDays(-1), b.AddDays(4) }, taken.RunLooseDays);
+        Assert.Empty(taken.RecentBlocks);
+        Assert.Empty(taken.RecentLooseDays);
+        Assert.Equal(run, taken.RunDays);
+        Assert.Equal(split.RecentDays, taken.RecentDays);
+        Assert.True(QueryStoreRegressionBaseline.TakesRunBlocks(taken));
+        Assert.False(QueryStoreRegressionBaseline.TakesRecentBlocks(taken));
+        Assert.Contains("plan_regression_block", DarlingQueryStoreRegressionReader.TableSqlFor(taken, splitAtEnd: true), StringComparison.Ordinal);
+
+        /* No block an arm holds whole: the plan and its statement are unchanged. */
+        var none = QueryStoreRegressionBaseline.WithBlocks(split, new[] { b.AddDays(-4), b.AddDays(4), b.AddDays(8) });
+        Assert.Empty(none.RunBlocks);
+        Assert.Empty(none.RecentBlocks);
+        Assert.Equal(DarlingQueryStoreRegressionReader.TableSqlFor(split, splitAtEnd: true), DarlingQueryStoreRegressionReader.TableSqlFor(none, splitAtEnd: true));
+        Assert.DoesNotContain("plan_regression_block", DarlingQueryStoreRegressionReader.TableSqlFor(none, splitAtEnd: true), StringComparison.Ordinal);
+
+        /* A recent arm of b+4..b+7 takes the block, unless its last day is the open one. */
+        var recentWhole = QueryStoreRegressionBaseline.WithBlocks(
+            QueryStoreRegressionBaseline.WithRecentDays(plan, Days(b.AddDays(4), 4)), new[] { b.AddDays(4) });
+        Assert.Equal(new[] { b.AddDays(4) }, recentWhole.RecentBlocks);
+        Assert.Empty(recentWhole.RecentLooseDays);
+        var open = QueryStoreRegressionBaseline.WithRecentDays(
+            plan, Days(b.AddDays(4), 3), new PlanRegressionDaily.BuiltDay(b.AddDays(7), b.AddDays(7).ToDateTime(new TimeOnly(9, 0))));
+        Assert.Equal(4, open.RecentDays.Length);
+        Assert.NotNull(open.RecentPartialThrough);
+        var recentOpen = QueryStoreRegressionBaseline.WithBlocks(open, new[] { b.AddDays(4) });
+        Assert.Empty(recentOpen.RecentBlocks);
+        Assert.Empty(recentOpen.RecentLooseDays);
+
+        /* No valid block at all: the plan itself. */
+        Assert.Same(split, QueryStoreRegressionBaseline.WithBlocks(split, Array.Empty<DateOnly>()));
     }
 }

@@ -168,10 +168,19 @@ public sealed partial class ViewerDataService
     /// <para><paramref name="recentFromDaily"/> (latest only, #5506): the recent window's whole days from the daily totals,
     /// $13 the days (date[]), $14 and $15 the recent arm's live <c>first_execution_time</c> bounds (#6750 put the failure arm's row-filter
     /// start at $11 and its hours-held start at $12). #9606: $16 is the watermark of their partial last day (timestamp or NULL).</para>
-    internal static string BuildQueryStoreRegressionsSql(bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false) =>
-        QueryStoreRegressionBaseline.Bind(
-            QueryStoreRegressionBaseline.Statement(wide, useDailyTotals, regularFromLatest, recentFromDaily),
-            "$5", "$6", "$7", "$8", QueryStoreRegressionsRowCap.ToString(System.Globalization.CultureInfo.InvariantCulture), "$9", "$10", "$11", "$12", "$13", "$14", "$15", "$16");
+    /// <para>#11220: <paramref name="runBlocks"/> and <paramref name="recentBlocks"/> (an arm that takes whole blocks) name the block parameters after the fixed ones: from
+    /// $13, or from $17 on the recent-days form (<see cref="QueryStoreRegressionBaseline.BlockParameterReferences"/>).</para>
+    internal static string BuildQueryStoreRegressionsSql(
+        bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false, bool runBlocks = false, bool recentBlocks = false)
+    {
+        var recentForm = wide && regularFromLatest && recentFromDaily;
+        var (runLoose, runBlockStarts, recentLoose, recentBlockStarts) = QueryStoreRegressionBaseline.BlockParameterReferences(
+            recentForm ? 17 : 13, runBlocks && useDailyTotals, recentBlocks && recentForm);
+        return QueryStoreRegressionBaseline.Bind(
+            QueryStoreRegressionBaseline.Statement(wide, useDailyTotals, regularFromLatest, recentFromDaily, runBlocks: runBlocks, recentBlocks: recentBlocks),
+            "$5", "$6", "$7", "$8", QueryStoreRegressionsRowCap.ToString(System.Globalization.CultureInfo.InvariantCulture), "$9", "$10", "$11", "$12", "$13", "$14", "$15", "$16",
+            runLooseDays: runLoose, runBlocks: runBlockStarts, recentLooseDays: recentLoose, recentBlocks: recentBlockStarts);
+    }
 
     /// <summary>
     /// The Query-Store regressions read — the Dashboard's <c>report.query_store_regressions(@start,@end)</c> inline TVF
@@ -220,7 +229,12 @@ public sealed partial class ViewerDataService
 
     /// <summary>The table form for a resolved baseline plan, as the MCP read's <c>TableSqlFor</c> picks it (#5506).</summary>
     internal static string QueryStoreRegressionsTableSqlFor(QueryStoreRegressionBaseline.Plan plan) =>
-        QueryStoreRegressionBaseline.ReadsRecentDays(plan)
+        /* #11220: an arm that takes whole blocks names the block tokens, so the text is built for the plan's block shape. */
+        QueryStoreRegressionBaseline.TakesRunBlocks(plan) || QueryStoreRegressionBaseline.TakesRecentBlocks(plan)
+            ? BuildQueryStoreRegressionsSql(wide: true, useDailyTotals: plan.BuiltDayCount > 0, regularFromLatest: plan.RegularFromLatest,
+                recentFromDaily: QueryStoreRegressionBaseline.ReadsRecentDays(plan),
+                runBlocks: QueryStoreRegressionBaseline.TakesRunBlocks(plan), recentBlocks: QueryStoreRegressionBaseline.TakesRecentBlocks(plan))
+        : QueryStoreRegressionBaseline.ReadsRecentDays(plan)
             ? (plan.BuiltDayCount > 0 ? s_recentDailySql : s_recentLiveSql)
             : plan.RegularFromLatest
                 ? (plan.BuiltDayCount > 0 ? s_latestDailySql : s_latestLiveSql)
@@ -380,7 +394,7 @@ public sealed partial class ViewerDataService
                 connection, transaction, serverId, baselineStartUtc, plan, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, null, cancellationToken);
             var baselinePlan = await QueryStoreRegressionBaseline.ResolveAsync(
                 connection, transaction, serverId, spans.RegularStart, startUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, null, cancellationToken,
-                windowEnd: endUtc, spans: spans);
+                windowEnd: endUtc, spans: spans, takeBlocks: true);
             /* #6750: the cost start the plan chose, as in the MCP read, so the banner and the divisors follow it. */
             spans = QueryStoreRegressionBaseline.WithPlanStart(spans, baselinePlan);
             baselinePlan = QueryStoreRegressionBaseline.WithArmStarts(baselinePlan, spans, plan.ClampedStart, dataStartUtc);
@@ -459,6 +473,9 @@ public sealed partial class ViewerDataService
                 Value = plan.RecentPartialThrough is DateTime through ? DateTime.SpecifyKind(through, DateTimeKind.Unspecified) : DBNull.Value,
             });
         }
+
+        /* #11220: the block parameters follow, from $13 or from $17, only where an arm takes a block (the only text that names them). */
+        QueryStoreRegressionBaseline.AddBlockParameters(command, plan);
     }
 
     private static double? NullableMs(NpgsqlDataReader reader, int ordinal) =>
