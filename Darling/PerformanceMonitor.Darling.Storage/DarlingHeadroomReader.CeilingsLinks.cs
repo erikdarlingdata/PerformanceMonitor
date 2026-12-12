@@ -412,9 +412,9 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
     /// none are read by a second statement (<see cref="CeilingsOlderPlansSql"/>), under the same <paramref name="commandTimeoutSeconds"/>.
     /// When it fails or runs past that bound, the first statement's links stand, and the hashes of the pairs it did not answer are counted in
     /// NotSearched, not in WithoutPlan, with the reason in NotSearchedEnd (a failure's exception in OlderPlanFailure). <paramref name="bound"/>
-    /// is the time the whole read has, both statements and the plan parse together, and the read abandons a statement that has not answered
-    /// by then, and parses no plan after it (null: only <paramref name="cancellationToken"/> stops it). A plan not parsed counts its hash
-    /// in NotSearched. A first statement that runs past the bound or past <paramref name="cancellationToken"/> (the section's deadline)
+    /// is the time the whole read has for its statements, and the read abandons a statement that has not answered by then (null: only
+    /// <paramref name="cancellationToken"/> stops it). The plan parse has the same seconds from its own start, parses no plan after them,
+    /// and counts the hash of a plan it did not parse in NotSearched. A first statement that runs past the bound or past <paramref name="cancellationToken"/> (the section's deadline)
     /// throws. During the older-plan statement or the parse, only the caller's own request (the internal overload's <c>requestToken</c>,
     /// default <paramref name="cancellationToken"/>) propagates, and the section's deadline ending there is a bound end. Everywhere else, a
     /// coverage that is not measured included, the raw read (<see cref="CeilingsNewestPlansSql"/>) runs.
@@ -463,32 +463,40 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
         }
 
         var request = requestToken ?? cancellationToken;
-        /* One bound over both statements and the parse (#11385): the plan parse stops at it. */
         using var boundSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         if (bound is { } span)
         {
             boundSource.CancelAfter(span);
         }
 
-        var boundToken = boundSource.Token;
         var read = await ReadNewestPlansWithinAsync(
             postgres, serverId, start, end, hashes, commandTimeoutSeconds, coverageOf, boundSource, request);
         var plans = read.Plans;
         var notSearched = new HashSet<string>(read.NotSearched, StringComparer.Ordinal);
         var why = read.End;
 
+        /* The parse has the read's bound as its own allowance from its start (#11385), and it still runs when the section's deadline or
+           the bound ended during the older-plan statement, as the first statement's plans are already read. Only the request stops it
+           with an exception. */
+        using var parseSource = CancellationTokenSource.CreateLinkedTokenSource(request);
+        if (bound is { } parseSpan)
+        {
+            parseSource.CancelAfter(parseSpan);
+        }
+
+        var parseToken = parseSource.Token;
         var endUtc = DateTime.SpecifyKind(end, DateTimeKind.Utc);
         var parseIndex = 0;
         foreach (var (hash, database, seen, xml) in plans)
         {
-            TestOnlyBeforeCeilingsPlanParse.Value?.Invoke(parseIndex++, boundSource);
+            TestOnlyBeforeCeilingsPlanParse.Value?.Invoke(parseIndex++, parseSource);
             if (!links.ContainsKey(hash))
             {
                 continue;
             }
 
             withPlan.Add(hash);
-            if (boundToken.IsCancellationRequested)
+            if (parseToken.IsCancellationRequested)
             {
                 request.ThrowIfCancellationRequested();
                 notSearched.Add(hash);
@@ -499,7 +507,7 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
             CeilingMissingIndex? index;
             try
             {
-                index = CostliestRequest(xml, boundToken);
+                index = CostliestRequest(xml, parseToken);
             }
             catch (OperationCanceledException) when (!request.IsCancellationRequested)
             {
@@ -523,7 +531,7 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
             notSearched.Count, notSearched.Count == 0 ? OlderPlanEnd.None : why, read.Failure);
     }
 
-    /// <summary>Test seam (#11385): runs before each plan of the parse, with the plan's position and the source of the read's bound, so a
+    /// <summary>Test seam (#11385): runs before each plan of the parse, with the plan's position and the source of the parse's bound, so a
     /// test can end the bound between plans. Null parses with no hook.</summary>
     internal static readonly AsyncLocal<Action<int, CancellationTokenSource>?> TestOnlyBeforeCeilingsPlanParse = new();
 
