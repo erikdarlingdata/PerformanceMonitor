@@ -232,7 +232,7 @@ public sealed class QueryStatsIoDailyCountReadLiveTests
 
     private static string DevStatement(string newSql)
     {
-        var ctesAt = newSql.IndexOf("/* #11247: the days' unique-query counts.",StringComparison.Ordinal);
+        var ctesAt = newSql.IndexOf("/* #11247: the days' unique-query counts.", StringComparison.Ordinal);
         var ctesEnd = newSql.IndexOf("queries_ceiling AS (", ctesAt, StringComparison.Ordinal);
         Assert.True(ctesAt >= 0 && ctesEnd > ctesAt, "the held-daily CTEs were not found");
         var swapped = newSql[..ctesAt] + DevCtes + newSql[ctesEnd..];
