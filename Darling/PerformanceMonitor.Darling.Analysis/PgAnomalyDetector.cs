@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -195,15 +196,19 @@ public class PgAnomalyDetector : IAnomalyDetector
             DetectObjectStatsAnomalies
         ];
 
+        /* No baseline yet: no detector runs and none is left out, so there is nothing to record (#11356). */
+        if (hasBaseline is false)
+            return anomalies;
+
+        /* #11356: every detector is named up front, so one that never starts is in the record as not started. */
+        context.ReadTimeline?.Register(ReadTimeline.DetectorStage, detectors.Select(DetectorName));
+
         if (hasBaseline is null)
         {
             foreach (var detector in detectors)
                 context.DetectorsLeftOutForTime.Add(DetectorName(detector));
             return anomalies;
         }
-
-        if (hasBaseline is false)
-            return anomalies;
 
         await RunDetectorsAsync(context, anomalies, detectors);
         return anomalies;
@@ -263,6 +268,10 @@ public class PgAnomalyDetector : IAnomalyDetector
     {
         var deadline = context.DetectorDeadline;
         var leftOut = new bool[detectors.Count];
+
+        /* #11356: named again here (a no-op when DetectAnomaliesAsync did), so a caller that runs the detectors directly records
+           one that never starts too. */
+        context.ReadTimeline?.Register(ReadTimeline.DetectorStage, detectors.Select(DetectorName));
 
         /* Under a deadline the baseline computes this flow's detectors start belong to the provider, not to the detector
            the deadline stops. */
@@ -363,7 +372,7 @@ public class PgAnomalyDetector : IAnomalyDetector
             if (deadline.CanBeCanceled)
                 await RunUnderDeadline(index, lists[index]!);
             else
-                await detectors[index](context, lists[index]!);
+                await StageDeadline.RunRecordedAsync(context, ReadTimeline.DetectorStage, DetectorName(detectors[index]), () => detectors[index](context, lists[index]!));
         }
 
         /* Runs one detector through a token that ends at the deadline as well as at the pass's own token
@@ -371,7 +380,7 @@ public class PgAnomalyDetector : IAnomalyDetector
            read: it is named in the left-out record and logs no failure line. */
         async Task RunUnderDeadline(int index, List<Fact> detectorFacts)
         {
-            if (!await StageDeadline.RunAsync(context, () => detectors[index](context, detectorFacts), deadline))
+            if (!await StageDeadline.RunTimedAsync(context, ReadTimeline.DetectorStage, DetectorName(detectors[index]), () => detectors[index](context, detectorFacts), deadline))
                 RecordBudgetCut(index);
         }
 

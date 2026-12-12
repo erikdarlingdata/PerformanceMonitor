@@ -253,6 +253,13 @@ public sealed class DarlingAnalysisService
     public TimeSpan? LastFamilyBudget { get; private set; }
 
     /// <summary>
+    /// #11356: when each family and each anomaly detector of the last on-demand pass started and how long it took, counted from
+    /// the start of the call. Null after a scheduled pass, which keeps none. The reply reads it for the <c>started</c> of each
+    /// left-out entry.
+    /// </summary>
+    public ReadTimeline? LastReadTimeline { get; private set; }
+
+    /// <summary>
     /// The time an on-demand pass gives its family reads (#9879), from the start of the pass. Null runs them
     /// without one. The scheduled pass never has one, whatever this holds.
     /// </summary>
@@ -514,6 +521,8 @@ public sealed class DarlingAnalysisService
             ConfigCompareBudget = configCompareBudget,
             PassEndDeadline = passEndBudget is null ? CancellationToken.None : passEndDeadline.Token,
             PassEndBudget = passEndBudget,
+            /* #11356: an on-demand pass records when each family and detector started, from the start of the call. */
+            ReadTimeline = persistCollectionCaveats ? null : new ReadTimeline(passClock.StartTimestamp),
             /* #5812: an on-demand current pass may reuse PLAN_REGRESSION candidates younger than the reuse window; the
                scheduled pass (the one caller that persists caveats, #5633) always reads and refills them; a past as_of reads
                live. */
@@ -576,6 +585,7 @@ public sealed class DarlingAnalysisService
         LastSecondaryReplicaNote = AgReplicaScope.SkippedNote(context.SecondaryReplicaDatabases); /* #5558 */
         LastFamiliesLeftOutForTime = context.FamiliesLeftOutForTime; /* #9879: the pass's own list, filled by the family stage */
         LastFamilyBudget = context.FamilyBudget;
+        LastReadTimeline = context.ReadTimeline;
         /* #9879: the pass's own lists, filled by the detector dispatch, the configuration change compare, the drill-down
            stage and the reads no stage owns. */
         LastStageCuts = new StageTimeCuts(
@@ -584,7 +594,8 @@ public sealed class DarlingAnalysisService
             Compares = context.ComparesLeftOutForTime,
             CompareBudget = context.ConfigCompareBudget,
             Reads = context.ReadsLeftOutForTime,
-            ReadBudget = context.PassEndBudget
+            ReadBudget = context.PassEndBudget,
+            Timeline = context.ReadTimeline
         };
         LastPassLeftOutForTime = false;
 
@@ -1074,8 +1085,27 @@ public sealed class DarlingAnalysisService
             LastPlanRegressionReadMs = context.PlanRegressionReadMs;
             /* #9879: read here so every way out of the pass reports it, the early returns over an unobserved window included. */
             LastPassLeftOutForTime = context.LeftOutForTime;
+
+            LogReadTimelineWhenOverBudget(context);
             IsAnalyzing = false;
         }
+    }
+
+    /// <summary>
+    /// #11356: one Information line when the family or the detector stage of an on-demand pass ran past its budget, naming each
+    /// family and detector with when it started and how long it took, so a slow family can be told from one that never had a
+    /// slot. A pass that fit, and a scheduled pass, which keeps no timeline, log nothing.
+    /// </summary>
+    internal void LogReadTimelineWhenOverBudget(AnalysisContext context)
+    {
+        if (context.ReadTimeline?.DescribeOverBudget(
+                context.FamilyBudget, context.DetectorBudget, Math.Clamp(context.FamilyParallelism, 1, PgFactCollector.MaxFamilyParallelism),
+                context.FamilyDeadline.IsCancellationRequested, context.DetectorDeadline.IsCancellationRequested) is not { } overBudget)
+            return;
+
+        _logger?.LogInformation(
+            "[DarlingAnalysisService] On-demand pass for {Server} (server {ServerId}) ran past its budget: {Timeline}",
+            context.ServerName, context.ServerId, overBudget);
     }
 
     /// <summary>
