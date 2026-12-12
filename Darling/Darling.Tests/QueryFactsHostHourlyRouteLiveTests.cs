@@ -169,11 +169,11 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, P(NpgsqlDbType.Int
         await SeedWindowAsync(c, ServerId, ct);
         await BuildRollupAsync(c, postgres, ct);
 
-        AssertRows(new[] { QueryStatsFigures }, await ReadAsync(c, PgFactCollector.QueryStatsSql, ServerId, false, ct)));
-        AssertRows(new[] { QueryStatsFigures }, await ReadAsync(c, PgFactCollector.QueryStatsHostHourlySql, ServerId, true, ct)));
+        AssertRows(new[] { QueryStatsFigures }, await ReadAsync(c, PgFactCollector.QueryStatsSql, ServerId, false, ct));
+        AssertRows(new[] { QueryStatsFigures }, await ReadAsync(c, PgFactCollector.QueryStatsHostHourlySql, ServerId, true, ct));
 
         await DeleteRawMiddleAsync(c, H9, H13, ct);
-        AssertRows(new[] { QueryStatsFigures }, await ReadAsync(c, PgFactCollector.QueryStatsHostHourlySql, ServerId, true, ct)));
+        AssertRows(new[] { QueryStatsFigures }, await ReadAsync(c, PgFactCollector.QueryStatsHostHourlySql, ServerId, true, ct));
         Assert.NotEqual(11L, (await ReadAsync(c, PgFactCollector.QueryStatsSql, ServerId, false, ct))[0][0]);
     }
 
