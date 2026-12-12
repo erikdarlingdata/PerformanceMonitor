@@ -2350,9 +2350,10 @@ public sealed partial class DarlingWorker
     /// </summary>
     internal static NpgsqlDataSource CreateHostStoreDataSource(string storeConnectionString, string applicationName, int minPoolSize = 0)
     {
-        var connectionString = DarlingStoreConnection.PinSessionTimeZoneUtc(
-            DarlingStoreConnection.WithApplicationName(DarlingStoreConnection.EnsureStoreSearchPath(storeConnectionString), applicationName));
-        return PostgresTlsChainPolicy.CreateDataSource(minPoolSize > 0 ? WithPoolFloor(connectionString, minPoolSize) : connectionString);
+        var connectionString = DarlingStoreConnection.WithApplicationName(DarlingStoreConnection.EnsureStoreSearchPath(storeConnectionString), applicationName);
+        // The pin stays inline on the data source call, where StoreSessionTimeZonePinCensusTests looks for it (#4277).
+        return PostgresTlsChainPolicy.CreateDataSource(
+            DarlingStoreConnection.PinSessionTimeZoneUtc(minPoolSize > 0 ? WithPoolFloor(connectionString, minPoolSize) : connectionString));
     }
 
     /// <summary>
