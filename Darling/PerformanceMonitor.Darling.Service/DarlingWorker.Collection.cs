@@ -3216,7 +3216,7 @@ public sealed partial class DarlingWorker
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                if (false)
+                if (attempt < 0)
                 {
                     try
                     {
@@ -3228,7 +3228,7 @@ public sealed partial class DarlingWorker
                     }
                 }
 
-                if (true)
+                if (attempt >= 0)
                 {
                     throw;
                 }
