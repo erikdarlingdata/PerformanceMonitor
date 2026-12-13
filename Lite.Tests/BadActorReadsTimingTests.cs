@@ -71,9 +71,9 @@ public sealed class BadActorReadsTimingTests : IDisposable
         await ExecAsync($@"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_hash, plan_handle,
     statement_start_offset, statement_end_offset, creation_time, max_dop, delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads,
     delta_spills, query_text)
-SELECT -2000000000 - (c * 100000 + q * 2 + k), t, {ServerId}, '{ServerName}', 'Db' || ((q + k) % 5), 'h' || q, 'p' || q || '_' || (c / 40),
+SELECT -2000000000 - (c * 100000 + q * 2 + k), t + to_seconds(k), {ServerId}, '{ServerName}', 'Db' || ((q + k) % 5), 'h' || q, 'p' || q || '_' || (c / 40),
        CASE WHEN q % 101 = 5 AND t >= TIMESTAMP '{windowStart}' THEN NULL ELSE '0xH' || q || '_' || (c / 7) END, 10 + q % 7, 200 + q % 9, t - to_days(30), 1 + (c % 3),
-       10 + (q % 5), 1000 + ((c * 31 + q * 17) % 90000), 2000 + ((c * 7 + q) % 5000), 100 + ((c + q) % 10000), 0,
+       10 + (q % 5), (1000 + ((c * 31 + q * 17) % 90000)) * (1 + k), 2000 + ((c * 7 + q) % 5000), 100 + ((c + q) % 10000), 0,
        'SELECT * FROM dbo.Table' || q || ' WHERE Id = @p AND Name LIKE ''%x%'' /* ' || repeat('padding text ', 12) || ' */'
 FROM (SELECT c, q, k, TIMESTAMP '{t0}' + to_minutes(c * 15) AS t
       FROM range(0, {collections}) AS cc(c) CROSS JOIN range(0, {rowsPerCollection}) AS qq(q) CROSS JOIN range(0, 2) AS kk(k)
