@@ -265,6 +265,7 @@ WHERE cur.ms >= prv.ms ORDER BY ms_delta DESC LIMIT 1";
 
             /* NEW: a view pair is read once into a temp table that both statements read (the hot pair keeps DEV's statements). */
             long newMs = g0 + c0;
+            var newDetail = "";
             if (src == "v_index_object_stats")
             {
                 var watchNew = Stopwatch.StartNew();
@@ -272,9 +273,39 @@ WHERE cur.ms >= prv.ms ORDER BY ms_delta DESC LIMIT 1";
 SELECT server_id, collection_time, database_name, object_id, index_id, schema_name, table_name, index_name, reserved_mb,
        row_lock_wait_in_ms, index_lock_promotion_count
 FROM v_index_object_stats WHERE server_id = $1 AND collection_time IN ($2, $3)");
-                await RunAsync(Growth("object_stats_pair"));
-                await RunAsync(Contention("object_stats_pair"));
+                var createMs = watchNew.ElapsedMilliseconds;
+                var ng = await RunAsync(Growth("object_stats_pair"));
+                var nc = await RunAsync(Contention("object_stats_pair"));
                 newMs = watchNew.ElapsedMilliseconds;
+                newDetail = $"create{createMs}+g{ng}+c{nc}";
+            }
+
+            /* S6: one statement, the pair in a materialized CTE with the names, both checks' full predicates. */
+            long s6 = -1;
+            if (src == "v_index_object_stats")
+            {
+                using var cmd6 = connection.CreateCommand();
+                cmd6.CommandText = @"
+WITH pair AS MATERIALIZED (SELECT collection_time, database_name, object_id, index_id, schema_name, table_name, index_name, reserved_mb,
+        COALESCE(row_lock_wait_in_ms,0) ms, COALESCE(index_lock_promotion_count,0) esc
+        FROM v_index_object_stats WHERE server_id = $1 AND collection_time IN ($2, $3)),
+gcur AS (SELECT database_name, object_id, MAX(schema_name) schema_name, MAX(table_name) table_name, SUM(reserved_mb) mb FROM pair WHERE collection_time = $2 GROUP BY database_name, object_id),
+gprv AS (SELECT database_name, object_id, SUM(reserved_mb) mb FROM pair WHERE collection_time = $3 GROUP BY database_name, object_id),
+growth AS (SELECT gcur.database_name, gcur.schema_name, gcur.table_name, gprv.mb pmb, gcur.mb cmb, gcur.mb - gprv.mb AS v
+        FROM gcur JOIN gprv ON gcur.database_name = gprv.database_name AND gcur.object_id = gprv.object_id
+        WHERE gcur.mb - gprv.mb >= 100 AND (gprv.mb <= 0 OR (gcur.mb - gprv.mb) * 100.0 / NULLIF(gprv.mb, 0) >= 20) ORDER BY v DESC LIMIT 1),
+contention AS (SELECT c.database_name, c.schema_name, c.table_name, c.index_name, c.ms - p.ms AS v, c.esc - p.esc AS e
+        FROM pair c JOIN pair p ON c.database_name = p.database_name AND c.object_id = p.object_id AND c.index_id = p.index_id
+        WHERE c.collection_time = $2 AND p.collection_time = $3 AND c.ms >= p.ms AND c.ms - p.ms >= 60000 ORDER BY v DESC LIMIT 1)
+SELECT 'g', database_name, schema_name, table_name, NULL, pmb, cmb, v FROM growth
+UNION ALL SELECT 'c', database_name, schema_name, table_name, index_name, e, NULL, v FROM contention";
+                cmd6.Parameters.Add(new DuckDBParameter { Value = ServerId });
+                cmd6.Parameters.Add(new DuckDBParameter { Value = latest });
+                cmd6.Parameters.Add(new DuckDBParameter { Value = prior });
+                var w6 = Stopwatch.StartNew();
+                using var reader6 = await cmd6.ExecuteReaderAsync(ct);
+                while (await reader6.ReadAsync(ct)) { }
+                s6 = w6.ElapsedMilliseconds;
             }
 
             /* V1: growth without the string aggregates, the winner's names read after. V3: contention with the floor on the current side. */
@@ -312,7 +343,7 @@ SELECT 'g', database_name, v FROM growth UNION ALL SELECT 'c', database_name, v 
             }
 
             report.AppendLine(string.Create(CultureInfo.InvariantCulture,
-                $"{window.Name} r{run}: span {spanMs} probe {hotMs}/{viewMs} {srcLabel} | PRE g{g1}+c{c1}={g1 + c1} | DEV g{g0}+c{c0}={g0 + c0} | NEW {newMs} | V1 g{g1n}+n{gnm}={g1n + gnm} V3 c{c3} V6ids g{gid} | S5 {s5}"));
+                $"{window.Name} r{run}: span {spanMs} probe {hotMs}/{viewMs} {srcLabel} | PRE g{g1}+c{c1}={g1 + c1} | DEV g{g0}+c{c0}={g0 + c0} | NEW {newMs} {newDetail} | S6 {s6} | V1 g{g1n}+n{gnm}={g1n + gnm} V3 c{c3} V6ids g{gid} | S5 {s5}"));
         }
         return report.ToString();
     }
