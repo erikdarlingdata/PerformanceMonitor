@@ -1865,8 +1865,11 @@ public sealed partial class ViewerDataService
 
         /* #11493: the first arm is one SELECT over (lo, hi] by collection_time, or, when the hourly rollup answers whole hours of the window
            (QueryStoreComparisonHourlySql), one SELECT per range the rollup leaves. Every one keeps the WINDOW's first_execution_time bounds
-           (lo - margin, hi + slack), never a range's own: the rollup's rows were admitted by the same two bounds, so a range that took tighter
-           ones would read a row the rollup hour, and the unsegmented window, would not drop. */
+           (lo - margin, hi + slack), never a range's own. The rollup admits rows with first_execution_time >= hour - PurgeEdgeMargin and no
+           upper bound (QueryStoreComposeStamp.BuildCmpHourSql), and the read trusts an hour only when the ledger's cmp_fe_min and cmp_fe_max
+           lie inside the window's own first-execution bounds, so every row the rollup kept for that hour also passes the window's two bounds.
+           No row below hour - PurgeEdgeMargin exists (#11207, QueryStoreIntervalWide.PurgeEdgeMargin), so none is lost to the rollup's floor.
+           A range that took tighter bounds would read a row the rollup hour, and the unsegmented window, would not drop (#11493). */
         string FirstArm(string time) => $"""
             SELECT {select}
                 FROM query_store_interval_wide AS query_store_stats
