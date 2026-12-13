@@ -697,9 +697,11 @@ public sealed class McpAnalysisTools
             /* #6180: the fact rows are the bulk of this answer (about 650 bytes each, 48-57 KB measured), so they are cut to the
                shared response target. Rows are already worse first, then better, then stable, so what is left off the end is
                the stable tail; summary and families above still count every fact. */
-            var factRows = comparison.Rows.Select(r => r.ToPayload()).ToList();
+            /* #11475: the page leaves out the keys of the folded stable_negligible entry and ranks the stable rows by graded severity first, so a cut keeps the rows
+               that carry a severity. summary and families still count every row; facts_folded says how many rows the page left to the folded entry. */
+            var factRows = comparison.FactPageRows.Select(r => r.ToPayload()).ToList();
             string? CutNote(int factCount) => factCount < factRows.Count
-                ? $"{factRows.Count - factCount} of {factRows.Count} fact rows were left off the end ({comparison.LeftOffNoteFor(factCount)}) to keep this answer within about 32 KB. summary and families above still count every fact. For the rest, compare a shorter hours_back, or read one window's facts with get_analysis_facts (source / min_severity filters)."
+                ? $"{factRows.Count - factCount} of {factRows.Count} fact rows were left off the end ({comparison.FactPageLeftOffNote(factCount)}) to keep this answer within about 32 KB. summary and families above still count every fact. For the rest, compare a shorter hours_back, or read one window's facts with get_analysis_facts (source / min_severity filters)."
                 : null;
             return McpResponseBudget.FitPrefix(factRows.Count, factCount => JsonSerializer.Serialize(new
             {
@@ -735,6 +737,7 @@ public sealed class McpAnalysisTools
                 truncated = factCount < factRows.Count,
                 facts_returned = factCount,
                 facts_total = factRows.Count,
+                facts_folded = comparison.FoldedFactRows,
                 size_note = CutNote(factCount),
                 /* #9195: the budget keys every other read carries (#9140), the same sentence as size_note, which stays for readers of the older key. */
                 budget_truncated = factCount < factRows.Count,
