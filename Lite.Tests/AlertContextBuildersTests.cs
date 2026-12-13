@@ -827,6 +827,31 @@ public class AlertContextBuildersTests
         Assert.Equal("ab...", AlertContextBuilders.TruncateText("abcdef", 2));
     }
 
+    [Fact]
+    public void TruncateText_ACutThatWouldEndOnAHighSurrogate_EndsOneCharacterEarlier()
+    {
+        var emoji = char.ConvertFromUtf32(0x1F600);
+        const int max = 10;
+        var text = new string('a', max - 1) + emoji + "tail";
+
+        var preview = AlertContextBuilders.TruncateText(text, max);
+
+        Assert.Equal(new string('a', max - 1) + "...", preview);
+        Assert.False(char.IsSurrogate(preview[preview.Length - "...".Length - 1]));
+    }
+
+    [Fact]
+    public void TruncateText_ACutBetweenTwoWholePairs_CutsAtTheLimit()
+    {
+        var emoji = char.ConvertFromUtf32(0x1F600);
+        const int max = 10;
+        var text = new string('a', max - 2) + emoji + emoji + "tail";
+
+        var preview = AlertContextBuilders.TruncateText(text, max);
+
+        Assert.Equal(new string('a', max - 2) + emoji + "...", preview);
+    }
+
     /* ---------------- A0: the shared row types are the app's row types ---------------- */
 
     [Fact]

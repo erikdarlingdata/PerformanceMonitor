@@ -73,6 +73,18 @@ public sealed class AlertStatementCutOrderTests
     }
 
     [Fact]
+    public void TruncateStatement_ACutThatWouldEndOnAHighSurrogate_EndsOneCharacterEarlier()
+    {
+        var emoji = char.ConvertFromUtf32(0x1F600);
+        var clear = "SELECT " + new string('x', 20) + emoji + " FROM t";
+        var max = "SELECT ".Length + 20 + 1;
+
+        var preview = AlertContextBuilders.TruncateStatement(clear, max);
+
+        Assert.Equal("SELECT " + new string('x', 20) + "...", preview);
+    }
+
+    [Fact]
     public void BlockingContext_ShowsTheMarker_ForABlockedAndABlockingStatementWhoseNamingTextIsPastTheCut()
     {
         var rows = new List<BlockedProcessAlertRow>

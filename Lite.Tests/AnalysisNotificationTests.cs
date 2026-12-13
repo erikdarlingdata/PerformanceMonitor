@@ -348,6 +348,23 @@ public class AnalysisNotificationTests : IClassFixture<SharedDuckDbFixture>, IDi
     }
 
     [Fact]
+    public void BuildContext_ADrillDownValueCutOnAHighSurrogate_EndsOneCharacterEarlier()
+    {
+        var emoji = char.ConvertFromUtf32(0x1F600);
+        /* The 300-character field cap lands between the two halves of the pair that starts at index 299. */
+        var finding = MakeFinding("h", drillDown: new Dictionary<string, object>
+        {
+            ["spike_peak"] = new { note = new string('a', 299) + emoji + "tail" }
+        });
+
+        var context = FindingMessageFormatter.BuildContext(finding, notifyThreshold: 1.5);
+
+        var peak = context.Details.Single(d => d.Heading == "Spike Peak");
+        var note = peak.Fields.Single(f => f.Label == "Note").Value;
+        Assert.Equal(new string('a', 299) + "…", note);
+    }
+
+    [Fact]
     public void BuildContext_CapsListAtThreeItems()
     {
         var finding = MakeFinding("h", drillDown: new Dictionary<string, object>
