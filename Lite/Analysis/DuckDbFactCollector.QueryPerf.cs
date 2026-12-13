@@ -600,30 +600,23 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
                budget now gets in between the statements instead of waiting out both. */
             if (handed is null)
             {
-                var waitStarted = Stopwatch.GetTimestamp();
-                using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
-                var heldFrom = Stopwatch.GetTimestamp();
-                failuresRead.Wait = Stopwatch.GetElapsedTime(waitStarted, heldFrom);
-                using var connection = _duckDb.CreateConnection();
-                await connection.OpenAsync(context.CancellationToken);
-
                 /* #6267: the queries whose timeouts or errors rose. The cost read below counts Regular runs only, so a plan
-                   that regresses into timeouts or errors is found here. A failed read costs the failure half only. */
-                var statementFrom = Stopwatch.GetTimestamp();
+                   that regresses into timeouts or errors is found here. A failed read costs the failure half only. #11484: the
+                   statement runs over slices of databases, each under a hold of the read lock of its own, so no hold lasts as
+                   long as the scan, and the time is the read's wait, its statements and its longest hold. */
                 System.Threading.Interlocked.Increment(ref _planRegressionFailureOwnReads);
-                InPlanRegressionFailuresOwnHoldForTests?.Invoke();
                 try
                 {
-                    failures = await ReadPlanRegressionFailuresAsync(connection, context, plan);
+                    (failures, failuresRead) = await ReadPlanRegressionFailuresInSlicesAsync(
+                        _duckDb, context, plan, PlanRegressionHoldTargetForTests, BetweenPlanRegressionFailureSlicesForTests,
+                        InPlanRegressionFailuresOwnHoldForTests);
                 }
                 catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
                 {
                     ReportCollectionFailure(ex, context);
                 }
 
-                failuresRead.Statement = Stopwatch.GetElapsedTime(statementFrom);
                 failuresRead.Rows = failures.Count;
-                failuresRead.Held = Stopwatch.GetElapsedTime(heldFrom);
             }
 
             AfterPlanRegressionFailuresReadForTests?.Invoke();
