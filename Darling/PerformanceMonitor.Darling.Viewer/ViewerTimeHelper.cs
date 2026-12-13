@@ -74,7 +74,7 @@ public static class ViewerTimeHelper
     }
 
     /// <summary>The global timestamp display mode; the default (Server-time) mirrors Lite's default.</summary>
-    public static Action<string>? StrayProbe;
+    public static Action<string>? StrayProbe { get; set; }
     private static TimeDisplayMode _mode = TimeDisplayMode.ServerTime;
     public static TimeDisplayMode CurrentDisplayMode { get => _mode; set { StrayProbe?.Invoke("mode"); _mode = value; } }
 
