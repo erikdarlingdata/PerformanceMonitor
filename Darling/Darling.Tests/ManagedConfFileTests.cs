@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -488,6 +489,72 @@ public sealed class ManagedConfFileTests
         };
         var pinnedBody = ManagedConfFile.RenderBody(inputs with { OperatorPinned = pinned });
         Assert.DoesNotContain("log_lock_waits", pinnedBody, StringComparison.Ordinal);
+    }
+
+    /// <summary>#11520: a store on Windows gets the autovacuum cost delay and limit at the constants' values, once each, in the managed
+    /// body and in the full file text, and a store off Windows gets neither. A line the operator already assigns above the include is
+    /// left out for that key alone. Both keys are managed-only, so a store that migrates off the legacy blocks gets them.</summary>
+    [Fact]
+    public void RenderBody_OnWindows_ContainsTheAutovacuumThrottlePair_AndOffWindowsNeither()
+    {
+        var windows = SampleInputs() with { IsWindowsHost = true };
+        foreach (var text in new[] { ManagedConfFile.RenderBody(windows), ManagedConfFile.Render(windows) })
+        {
+            var lines = text.Split('\n').Where(l => l.StartsWith("autovacuum_vacuum_cost_", StringComparison.Ordinal)).ToList();
+            Assert.Equal(
+                new[]
+                {
+                    $"{WindowsVacuumTick.CostDelaySetting} = '{WindowsVacuumTick.CostDelayValue}'",
+                    $"{WindowsVacuumTick.CostLimitSetting} = '{WindowsVacuumTick.CostLimitValue}'",
+                },
+                lines);
+        }
+
+        var elsewhere = SampleInputs() with { IsWindowsHost = false };
+        foreach (var text in new[] { ManagedConfFile.RenderBody(elsewhere), ManagedConfFile.Render(elsewhere) })
+        {
+            Assert.DoesNotContain("autovacuum_vacuum_cost_", text, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(WindowsVacuumTick.CostDelayValue, ManagedConfFile.ManagedOnlyKeys[WindowsVacuumTick.CostDelaySetting]);
+        Assert.Equal(WindowsVacuumTick.CostLimitValue, ManagedConfFile.ManagedOnlyKeys[WindowsVacuumTick.CostLimitSetting]);
+
+        var pinned = new Dictionary<string, ManagedConfFile.OperatorPinnedLine>
+        {
+            [WindowsVacuumTick.CostDelaySetting] = new(5, "2ms"),
+        };
+        var pinnedBody = ManagedConfFile.RenderBody(windows with { OperatorPinned = pinned });
+        Assert.DoesNotContain(WindowsVacuumTick.CostDelaySetting, pinnedBody, StringComparison.Ordinal);
+        Assert.Contains($"{WindowsVacuumTick.CostLimitSetting} = '{WindowsVacuumTick.CostLimitValue}'", pinnedBody, StringComparison.Ordinal);
+    }
+
+    /// <summary>#11520: the file an older build wrote for a Windows store (the body without the pair, a header hash that matches it) is
+    /// not a hand edit, and a start replaces it. A hand-edited copy is left in force, never overwritten, and the changed-keys report
+    /// names both keys as the ones a fresh render would add.</summary>
+    [Fact]
+    public void WindowsFileWithoutTheThrottlePair_IsReplacedWhenUntouched_AndReportedWhenHandEdited()
+    {
+        var inputs = SampleInputs() with { IsWindowsHost = true };
+        var newFile = ManagedConfFile.Render(inputs);
+        var previousBody = ManagedConfFile.RenderBody(inputs with { IsWindowsHost = false });
+        Assert.NotEqual(ManagedConfFile.RenderBody(inputs), previousBody);
+        var previousFile = ManagedConfFile.RenderHeader(inputs, ManagedConfFile.ComputeBodyHash(previousBody)) + previousBody;
+
+        Assert.False(ManagedConfFile.IsHandEdited(previousFile));
+        Assert.True(ManagedConfFile.ShouldReplaceManagedConf(previousFile, newFile));
+        var diffs = ManagedConfFile.DiffBodyKeys(ManagedConfFile.ParseExisting(previousFile).Body, ManagedConfFile.ParseExisting(newFile).Body);
+        Assert.Equal(
+            new[] { WindowsVacuumTick.CostDelaySetting, WindowsVacuumTick.CostLimitSetting },
+            diffs.Select(d => d.Key).ToArray());
+        Assert.All(diffs, d => Assert.Null(d.FileValue));
+
+        var edited = previousFile.Replace("checkpoint_timeout = '15min'", "checkpoint_timeout = '30min'", StringComparison.Ordinal);
+        Assert.NotEqual(previousFile, edited);
+        Assert.True(ManagedConfFile.IsHandEdited(edited));
+        Assert.False(ManagedConfFile.ShouldReplaceManagedConf(edited, newFile));
+        var editedDiffs = ManagedConfFile.DiffBodyKeys(ManagedConfFile.ParseExisting(edited).Body, ManagedConfFile.ParseExisting(newFile).Body);
+        Assert.Contains(editedDiffs, d => d.Key == WindowsVacuumTick.CostDelaySetting && d.FileValue is null && d.RenderedValue == WindowsVacuumTick.CostDelayValue);
+        Assert.Contains(editedDiffs, d => d.Key == WindowsVacuumTick.CostLimitSetting && d.FileValue is null && d.RenderedValue == WindowsVacuumTick.CostLimitValue);
     }
 
     /// <summary>A file the previous version wrote (the same body without the page-cost line, with a header hash

@@ -830,7 +830,9 @@ public sealed class DarlingAnalysisService
                         retention = await ReadRetentionBoundaryAsync(CoverageTableFor(engineKind), context.ServerId, context.CancellationToken);
                         if (!dataSpanIsExact)
                         {
-                            dataSpanHours = await GetTotalDataSpanHoursAsync(engine, context.ServerId, context.TimeRangeEnd, context.CancellationToken);
+                            /* #11356: the gate passed, so the total cannot be below the range span it measured. A store fault on this second
+                               read reads as 0, and without the larger-of the answer would say "0.0 hours" right after a check that passed. */
+                            dataSpanHours = Math.Max(dataSpanHours, await GetTotalDataSpanHoursAsync(engine, context.ServerId, context.TimeRangeEnd, context.CancellationToken));
                             dataSpanIsExact = true;
                         }
                     }))

@@ -6928,6 +6928,13 @@ internal sealed class DarlingSelfAlertEvaluator
         }
     }
 
+    /// <summary>The closing sentence of the managed-store advice on the autovacuum cost limit (#11520). On a Windows store the service
+    /// writes the cost delay and limit itself, so the sentence says where an operator's lines win. No em dash and no semicolon.</summary>
+    private static readonly string ManagedVacuumThrottleSentence =
+        "On a Windows store the service writes " + PerformanceMonitor.Common.WindowsVacuumTick.CostDelaySetting + " and "
+        + PerformanceMonitor.Common.WindowsVacuumTick.CostLimitSetting + " to darling-managed.conf, and a line of yours below the include or in ALTER SYSTEM wins over it. "
+        + "The service does not manage autovacuum_max_workers, so there is nothing for it in darling.json, and darling-managed.conf is rewritten on every start.";
+
     private static string FormatAutovacuumRatio(double ratio) =>
         ratio.ToString("0.#", CultureInfo.InvariantCulture);
 
@@ -6990,8 +6997,14 @@ internal sealed class DarlingSelfAlertEvaluator
         text.Append(reading.ServerVersionNum >= 180000
             ? "On PostgreSQL 18 both take a reload, and autovacuum_max_workers can go up to autovacuum_worker_slots without a restart. "
             : "autovacuum_vacuum_cost_limit takes a reload, and autovacuum_max_workers takes a restart on this PostgreSQL version. ");
+        /* #11520: a Windows server sleeps a delay below the timer tick a whole tick, so the cost limit and delay overstate the rate. */
+        if (reading.SleepsATick)
+        {
+            text.Append(PerformanceMonitor.Common.WindowsVacuumTick.StoreNote);
+        }
+
         text.Append(managedStore
-            ? "On the managed store, set them with ALTER SYSTEM or add lines below the include line in postgresql.conf. The service does not manage these settings, so there is nothing for them in darling.json, and darling-managed.conf is rewritten on every start."
+            ? "On the managed store, set them with ALTER SYSTEM or add lines below the include line in postgresql.conf. " + ManagedVacuumThrottleSentence
             : "Change them on the store's PostgreSQL.");
         return text.ToString();
     }
@@ -7215,8 +7228,10 @@ internal sealed class DarlingSelfAlertEvaluator
         {
             text.Append("When every autovacuum worker is busy, raise autovacuum_vacuum_cost_limit and autovacuum_max_workers, or run VACUUM on the table at a quiet hour. ");
             text.Append("autovacuum_vacuum_cost_limit takes a reload, and autovacuum_max_workers takes a restart before PostgreSQL 18. ");
+            /* #11520: this read has no platform or delay, so the sentence carries its own condition. */
+            text.Append(PerformanceMonitor.Common.WindowsVacuumTick.ConditionalNote);
             text.Append(managedStore
-                ? "On the managed store, set them with ALTER SYSTEM or add lines below the include line in postgresql.conf. The service does not manage these settings, so there is nothing for them in darling.json, and darling-managed.conf is rewritten on every start."
+                ? "On the managed store, set them with ALTER SYSTEM or add lines below the include line in postgresql.conf. " + ManagedVacuumThrottleSentence
                 : "Change them on the store's PostgreSQL.");
         }
 

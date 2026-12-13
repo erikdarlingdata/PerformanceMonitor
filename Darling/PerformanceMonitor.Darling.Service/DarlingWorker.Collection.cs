@@ -3177,6 +3177,71 @@ public sealed partial class DarlingWorker
         => summary.Failures == 0;
 
     /// <summary>
+    /// #11527: the pauses before the second and third attempt of a catalog write that lost a race with the TimescaleDB
+    /// scheduler, which updates the same <c>bgw_job</c> row the stamp's <c>alter_job</c> writes.
+    /// </summary>
+    internal static readonly TimeSpan[] CatalogRaceRetryPauses = [TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(500)];
+
+    /// <summary>
+    /// #11527: whether <paramref name="ex"/> is PostgreSQL's "tuple concurrently updated" (XX000), the error a catalog
+    /// row update raises when another session updated the row first. Nothing else retries: an XX000 with another message
+    /// is an internal fault, not a lost race.
+    /// </summary>
+    internal static bool IsConcurrentCatalogUpdate(Exception ex)
+        => ex is PostgresException { SqlState: PostgresErrorCodes.InternalError } pg
+           && pg.MessageText.Contains("tuple concurrently updated", StringComparison.Ordinal);
+
+    /// <summary>
+    /// #11527: stamps one raw relation's retention job with the repair epoch, running again (up to three attempts, after
+    /// <see cref="CatalogRaceRetryPauses"/>) when the write lost a race with the scheduler. Any other failure, and the
+    /// failure of the last attempt, reaches the caller unchanged.
+    ///
+    /// <para>An XX-class error closes the Npgsql connection (the role provisioning retry reopens it for the same reason,
+    /// <see cref="DarlingManagedRoles.ExecuteSerializedAsync(NpgsqlConnection, Func{NpgsqlTransaction, CancellationToken, Task{NpgsqlCommand?}}, ILogger, CancellationToken, TimeSpan?)"/>).
+    /// So after ANY failure the connection is reopened when it is closed: the retry needs it, and so do the next relation's
+    /// stamp, the partial-daily heal (#4716) and the daily-child repair (#6070), which share this connection and
+    /// otherwise failed on a closed session after one lost stamp.</para>
+    /// </summary>
+    internal static async Task RunWithCatalogRaceRetryAsync(
+        NpgsqlConnection connection, Func<CancellationToken, Task> write, ILogger logger, string relation,
+        CancellationToken cancellationToken, Func<TimeSpan, CancellationToken, Task>? delay = null)
+    {
+        delay ??= Task.Delay;
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await write(cancellationToken);
+                return;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                if (connection.State != System.Data.ConnectionState.Open)
+                {
+                    try
+                    {
+                        await connection.OpenAsync(cancellationToken);
+                    }
+                    catch (Exception reopen) when (reopen is not OperationCanceledException)
+                    {
+                        /* The original failure is the one to report; a store that will not reopen fails the caller's next statement. */
+                    }
+                }
+
+                if (attempt >= CatalogRaceRetryPauses.Length || !IsConcurrentCatalogUpdate(ex))
+                {
+                    throw;
+                }
+
+                logger.LogDebug(
+                    "Stamping the repair epoch on {Relation}'s raw retention job lost a race with the scheduler ({Message}) - attempt {Attempt} of {Attempts} runs again.",
+                    relation, ex.Message, attempt + 2, CatalogRaceRetryPauses.Length + 1);
+                await delay(CatalogRaceRetryPauses[attempt], cancellationToken);
+            }
+        }
+    }
+
+    /// <summary>
     /// Scans every continuous aggregate for materialization holes and closes each with one targeted forced
     /// refresh (#3653, Q10 — <see cref="TimescaleSupport.RepairMaterializationHolesAsync"/>), concurrently with
     /// the rest of startup rather than ahead of it, for the reason <see cref="RunBaselineBackfillAsync"/> gives:
@@ -3255,9 +3320,15 @@ public sealed partial class DarlingWorker
                 {
                     try
                     {
-                        await using var stamp = new NpgsqlCommand(TimescaleSupport.RawRepairEpochStampSql(relation), connection);
-                        stamp.Parameters.AddWithValue(postmasterEpoch);
-                        await stamp.ExecuteNonQueryAsync(stoppingToken);
+                        /* #11527: the scheduler can update this job's row at the same moment, which fails the alter_job as
+                           XX000 "tuple concurrently updated" and closes the session. The helper runs it again and reopens. */
+                        var stampSql = TimescaleSupport.RawRepairEpochStampSql(relation);
+                        await RunWithCatalogRaceRetryAsync(connection, async token =>
+                        {
+                            await using var stamp = new NpgsqlCommand(stampSql, connection);
+                            stamp.Parameters.AddWithValue(postmasterEpoch);
+                            await stamp.ExecuteNonQueryAsync(token);
+                        }, _logger, relation, stoppingToken);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {

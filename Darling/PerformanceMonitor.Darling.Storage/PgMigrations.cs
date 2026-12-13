@@ -12236,7 +12236,7 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     /// #5773: the README section the newer-store warning sends the operator to. It lists, rung by rung, what a
     /// build older than that rung reads differently.
     /// </summary>
-    internal const string RollbackReadmeSection = "\"Rolling back to an older build\" in Darling/README.md";
+    internal const string RollbackReadmeSection = "\"Rolling back to an older build\" in docs/darling/admin.md";
 
     /// <summary>
     /// #5773: logs ONE warning when the store's stamped version is above the highest rung this build knows, and
