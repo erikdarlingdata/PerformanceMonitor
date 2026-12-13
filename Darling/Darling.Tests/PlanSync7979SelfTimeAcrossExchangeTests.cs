@@ -24,6 +24,9 @@ namespace Darling.Tests;
 /// it: the Sort (node 2) runs 17,111 ms on threads 1 to 8, the Nested Loops below its Repartition Streams runs
 /// 17,110 ms on thread 1 and 0 ms on threads 2 to 8, so threads 2 to 8 gave the Sort 17,111 ms of its own. The Sort did
 /// about 1 ms of work and was reported as the plan's most expensive operator.
+/// Since #11605 an exchange under a parent that did not spill comes off by its own per-thread elapsed on the same
+/// thread (see <see cref="PlanSync11605SelfTimeAboveExchangeTests"/>). The slowest-producer-thread rule these tests
+/// pin still holds for a parent with a spill warning, so the Sorts below carry one.
 /// </summary>
 public sealed class PlanSync7979SelfTimeAcrossExchangeTests
 {
@@ -45,17 +48,17 @@ public sealed class PlanSync7979SelfTimeAcrossExchangeTests
                 yield return descendant;
     }
 
-    /// <summary>The issue's own case. Per thread the Sort is 17,111 ms. The slowest producer thread below the
-    /// Repartition Streams is thread 1 of the Nested Loops, 17,110 ms, and no consumer can finish before the last
-    /// producer does. 17,111 - 17,110 = 1 ms. The unfixed code returns 17,111 ms (thread 2: 17,111 - 0).</summary>
+    /// <summary>The issue's own case. The Sort did not spill, so since #11605 it takes the Repartition Streams' own
+    /// elapsed off on the same thread: 17,111 - 17,111 = 0 ms. The #7986 rule (slowest producer thread, the Nested Loops
+    /// at 17,110 ms) gave 1 ms, and the unfixed code before it returned 17,111 ms (thread 2: 17,111 - 0).</summary>
     [Fact]
-    public void SortAboveASkewedRepartition_OwnsOneMillisecond()
+    public void SortAboveASkewedRepartition_OwnsNothing()
     {
         var sort = FixtureNode("serially-parallel.sqlplan", 2);
         Assert.Equal("Sort", sort.PhysicalOp);
         Assert.True(sort.PerThreadStats.Count > 1, "the Sort must take the per-thread path for this test to mean anything");
 
-        Assert.Equal(1, PlanAnalyzer.GetOperatorOwnElapsedMs(sort));
+        Assert.Equal(0, PlanAnalyzer.GetOperatorOwnElapsedMs(sort));
     }
 
     /// <summary>The exchange itself pairs threads across itself the same way: its consumer threads are 17,111 ms each,
@@ -93,6 +96,9 @@ public sealed class PlanSync7979SelfTimeAcrossExchangeTests
     private static PerThreadRuntimeInfo Thread(int id, long elapsedMs) =>
         new() { ThreadId = id, ActualElapsedMs = elapsedMs };
 
+    private static List<PlanWarning> SortSpill() =>
+        [new PlanWarning { WarningType = "Sort Spill", SpillDetails = new SpillDetail { SpillType = "Sort" } }];
+
     private static PlanNode SortOverRepartition(PerThreadRuntimeInfo[] sortThreads, PerThreadRuntimeInfo[] producerThreads)
     {
         var producer = new PlanNode
@@ -117,6 +123,7 @@ public sealed class PlanSync7979SelfTimeAcrossExchangeTests
             HasActualStats = true,
             ActualElapsedMs = sortThreads.Max(t => t.ActualElapsedMs),
             PerThreadStats = [.. sortThreads],
+            Warnings = SortSpill(),
             Children = [exchange],
         };
     }
@@ -177,6 +184,7 @@ public sealed class PlanSync7979SelfTimeAcrossExchangeTests
             HasActualStats = true,
             ActualElapsedMs = 100,
             PerThreadStats = [.. sortThreads],
+            Warnings = SortSpill(),
             Children = [Repartition(sortThreads, passThrough)],
         };
 
@@ -220,6 +228,7 @@ public sealed class PlanSync7979SelfTimeAcrossExchangeTests
             HasActualStats = true,
             ActualElapsedMs = 100,
             PerThreadStats = [.. sortThreads],
+            Warnings = SortSpill(),
             Children = [Repartition(sortThreads, hashMatch)],
         };
 
