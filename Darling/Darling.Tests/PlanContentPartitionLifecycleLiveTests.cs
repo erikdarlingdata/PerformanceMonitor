@@ -464,6 +464,35 @@ public sealed class PlanContentPartitionLifecycleLiveTests
     }
 
     /// <summary>
+    /// A writer commits a row for a window day into DEFAULT after the walk's DEFAULT scan and before that day's plain CREATE (#11554). The
+    /// CREATE fails with 23514, and the same pass builds the day again through the move path, so the day ends the pass with its own
+    /// partition holding the row, no failure is reported and DEFAULT is empty.
+    /// </summary>
+    [Fact]
+    public async Task ARowThatReachesDefaultAfterTheScan_IsMovedIntoItsDay_InTheSamePass()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        await using var writer = await OpenAsync(scratch, ct);
+        var clock = D(5, 4);
+        var inWindow = D(5, 6);
+        var a = Dg(450);
+        Assert.False(await PlanContentPartitions.DefaultHoldsRowsAsync(connection, ct));
+
+        var walk = await PlanContentPartitions.CreateAheadAsync(
+            connection, At(clock), NullLogger.Instance, ct, afterDefaultScan: () => SeedAsync(writer, a, "<L/>", inWindow, At(clock), ct));
+
+        Assert.Null(walk.Failure);
+        Assert.Equal(PlanContentPartitions.PartitionName(inWindow), await PartitionOfAsync(connection, a, ct));
+        Assert.Equal(inWindow, await StampDayAsync(connection, a, ct));
+        Assert.False(await PlanContentPartitions.DefaultHoldsRowsAsync(connection, ct));
+        var read = await RoutedReadAsync(connection, [a], ct);
+        Assert.Equal("<L/>", read[Convert.ToHexString(a)]);
+    }
+
+    /// <summary>
     /// The sweep deletes a stamp that routes to a dropped day (and counts it), keeps a stamp whose row is in DEFAULT, keeps a stamp that routes
     /// to an attached day even when its row is missing (the catalog-only rule), and keeps a stamp with no day. Batches of 2 walk by digest.
     /// </summary>
