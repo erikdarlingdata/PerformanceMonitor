@@ -284,7 +284,7 @@ The port serves HTTPS with the web certificate when `web.network.tls` is set, an
 
 | Key | Default | Notes |
 |---|---|---|
-| `perfCast.guardrailToleranceCpuPoints` | `2` | How far outside a saved PerfCast projection's 80% band, in CPU points, an actual CPU hour lands before the hourly check counts it a miss ([#10531](https://github.com/erikdarlingdata/PerformanceMonitor/issues/10531)). It must be from 0 to 100. A value outside that range is a configuration problem. When 3 or more of a server's last 5 checked CPU hours missed, `get_headroom_projection` answers low confidence and shows the 95% band only. A storage check has no tolerance. |
+| `perfCast.guardrailToleranceCpuPoints` | `5` | How far outside a saved PerfCast projection's 80% band, in CPU points, an actual CPU hour lands before the hourly check counts it a miss ([#10531](https://github.com/erikdarlingdata/PerformanceMonitor/issues/10531)). It must be from 0 to 100. A value outside that range is a configuration problem. When 3 or more of a server's last 5 checked CPU hours missed, `get_headroom_projection` answers low confidence and shows the 95% band only. A storage check has no tolerance. |
 
 The service checks every saved projection that has a decision once an hour: a CPU hour 2 hours after it ends, a storage day once it is over and a size collection came after it. An hour or day not checked within 3 days of its end is never checked. `"perfCast": null` means the defaults. A file-only block: the control plane never writes it, and a change needs a restart.
 

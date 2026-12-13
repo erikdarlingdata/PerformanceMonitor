@@ -77,8 +77,10 @@ public sealed record PerfCastOutcome(bool? CalledRight, int MeasuredHours, int W
 /// </summary>
 public static class PerfCastProjectionCheckRules
 {
-    /// <summary>The default tolerance in CPU points: how far outside the 80% band an actual hour lands before it is a miss.</summary>
-    public const double DefaultToleranceCpuPoints = 2.0;
+    /// <summary>The default tolerance in CPU points: how far outside the 80% band an actual hour lands before it is a miss. It is the best of the
+    /// tolerances 0, 1, 2, 3 and 5 in the out-of-sample check of #11551, the top of that range, so it is not a found optimum and nothing in that
+    /// check bounds it from above.</summary>
+    public const double DefaultToleranceCpuPoints = 5.0;
 
     /// <summary>The lowest tolerance a config may set.</summary>
     public const double MinToleranceCpuPoints = 0.0;

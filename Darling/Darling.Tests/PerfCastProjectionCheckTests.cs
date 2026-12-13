@@ -53,9 +53,9 @@ public sealed class PerfCastProjectionCheckRulesTests
     [Fact]
     public void TheTolerance_IsReadFromThePerfCastBlock_AndOutOfRangeIsAProblem()
     {
-        Assert.Equal(2.0, DarlingConfig.Parse("{}").PerfCast.GuardrailToleranceCpuPoints);
+        Assert.Equal(PerfCastProjectionCheckRules.DefaultToleranceCpuPoints, DarlingConfig.Parse("{}").PerfCast.GuardrailToleranceCpuPoints);
         Assert.Equal(1.0, DarlingConfig.Parse("{\"perfCast\":{\"guardrailToleranceCpuPoints\":1}}").PerfCast.GuardrailToleranceCpuPoints);
-        Assert.Equal(2.0, DarlingConfig.Parse("{\"perfCast\":null}").PerfCast.GuardrailToleranceCpuPoints);
+        Assert.Equal(PerfCastProjectionCheckRules.DefaultToleranceCpuPoints, DarlingConfig.Parse("{\"perfCast\":null}").PerfCast.GuardrailToleranceCpuPoints);
         Assert.Empty(PerfCastConfig.Validate(new PerfCastConfig { GuardrailToleranceCpuPoints = 0 }));
         Assert.Contains("perfCast.guardrailToleranceCpuPoints", Assert.Single(PerfCastConfig.Validate(new PerfCastConfig { GuardrailToleranceCpuPoints = 101 })), StringComparison.Ordinal);
         Assert.Single(PerfCastConfig.Validate(new PerfCastConfig { GuardrailToleranceCpuPoints = -1 }));
@@ -863,7 +863,7 @@ VALUES ($1, $2, $3, $4, NULL, 1, 'nameless_1', 'ROWS', 700, 800, -1, 'D:\', 1000
             var guardrail = cpu.GetProperty("guardrail");
             Assert.Equal(tripped, guardrail.GetProperty("tripped").GetBoolean());
             Assert.Equal(misses, guardrail.GetProperty("missed_of_last_5").GetInt32());
-            Assert.Equal(2.0, guardrail.GetProperty("tolerance_cpu_points").GetDouble());
+            Assert.Equal(PerfCastProjectionCheckRules.DefaultToleranceCpuPoints, guardrail.GetProperty("tolerance_cpu_points").GetDouble());
             var peak = cpu.GetProperty("days")[0].GetProperty("peak");
             Assert.Equal(JsonValueKind.Number, peak.GetProperty("lower_95").ValueKind);
             if (tripped)
