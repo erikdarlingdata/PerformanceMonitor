@@ -38,6 +38,7 @@ public sealed class QueryStoreRegressionsAsOfSplitLiveTests
 {
     private const int ServerId = QueryStoreIntervalWideBelowFloorLiveTests.ServerId;
     private const string Db = "qsAsOf";
+    private const string OtherDb = "qsOther";
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -55,7 +56,7 @@ public sealed class QueryStoreRegressionsAsOfSplitLiveTests
     /* #11340: <paramref name="lateFirstSnapshotAfter"/> (negative) collects the hour-10 interval's first snapshot, its as-of value, that long
        BEFORE its first_execution_time (the monitored clock ahead of the service's, or a later database of the cycle read after the stamp), and
        puts the as-of end 5 minutes after that snapshot, so the interval's first execution is after the end by the same distance less 5 minutes. */
-    private static async Task<Store> SeedAsync(string baseCs, CancellationToken ct, bool regularFromLatest = false, TimeSpan? lateFirstSnapshotAfter = null)
+    private static async Task<Store> SeedAsync(string baseCs, CancellationToken ct, bool regularFromLatest = false, TimeSpan? lateFirstSnapshotAfter = null, bool extraLate = false)
     {
         var scratch = await ScratchPostgres.CreateAsync(baseCs, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
@@ -85,9 +86,9 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         };
 
         long intervalId = 7000;
-        QueryStoreCollector.Row Row(long queryId, long planId, string outcome, DateTime first, long executions, long cpuUs, long durationUs) => new()
+        QueryStoreCollector.Row Row(long queryId, long planId, string outcome, DateTime first, long executions, long cpuUs, long durationUs, string database = Db) => new()
         {
-            DatabaseName = Db,
+            DatabaseName = database,
             QueryId = queryId,
             PlanId = planId,
             ExecutionTypeDesc = outcome,
@@ -134,6 +135,17 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
                 Row(10, 102, "Aborted", f, k, 40_000, 30_000_000),
                 Row(20, 201, "Regular", f, 4 * k, 3_000, 3_000),
             ], hour == 10 ? lateFirstSnapshotAfter : null);
+        }
+
+        if (extraLate)
+        {
+            /* #11358: three more late intervals around the newest first execution raw holds for Db (the hour-10 interval's, 10:00). Query 11
+               starts at exactly that first execution and has a snapshot before the end (10:20), so the late read must still find it. Query 12
+               starts after it (10:30) and has no snapshot before the end, as do query 13 in a second database with no raw row in the window
+               at all (its first snapshot is 10:40). The end is 10:35. */
+            await IntervalAsync(start.AddHours(10), (f, k) => [Row(11, 111, "Regular", f, 7 * k, 5_000, 5_000)]);
+            await IntervalAsync(start.AddHours(10).AddMinutes(30), (f, k) => [Row(12, 121, "Regular", f, 7 * k, 5_000, 5_000)]);
+            await IntervalAsync(start.AddHours(10), (f, k) => [Row(13, 131, "Regular", f, 8 * k, 5_000, 5_000, OtherDb)], TimeSpan.FromMinutes(40));
         }
 
         /* The seed's writer stamps applied_through with the real clock (#6374), so the coverage row ends at the real now: a literal end
@@ -369,6 +381,77 @@ FROM generate_series(@from::timestamp, @to::timestamp, interval '6 hours') AS c(
         Assert.Contains(
             DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(1),
             payload.GetProperty("truncation_note").GetString()!, StringComparison.Ordinal);
+    }
+
+    /// <summary>The late set at the as-of end over every database, as "database|query|outcome|runs|from_after_end", sorted.</summary>
+    private static async Task<List<string>> ReadLateSetAsync(Store store, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT late.database_name, late.query_id, late.execution_type_desc, late.execution_count, late.from_after_end FROM ("
+            + QueryStoreRegressionBaseline.AsOfLateSelectSql("$1", "$2", "$3") + ") AS late", store.Connection);
+        command.Parameters.AddWithValue("server_id", ServerId);
+        command.Parameters.AddWithValue("end", NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(store.AsOf, DateTimeKind.Unspecified));
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Value = DBNull.Value });
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add(string.Join("|", reader.GetString(0), reader.GetInt64(1), reader.GetString(2), reader.GetInt64(3), reader.GetBoolean(4)));
+        }
+
+        rows.Sort(StringComparer.Ordinal);
+        return rows;
+    }
+
+    /// <summary>
+    /// #11358: the late set probes raw only for a row that can match, one whose first execution is at or below the newest first execution
+    /// raw holds for its database in the probe's window. Raw covers the end here, so a late row raw has no snapshot for is left out. Query 11
+    /// starts at exactly that newest first execution and is found, at its first snapshot (7 runs, not the table row's 21). Query 12 starts
+    /// after it and query 13 sits in a database with no raw row in the window: neither can be found and both are left out, as before.
+    /// </summary>
+    [Fact]
+    public async Task TheLateSet_FindsARowAtTheNewestRawFirstExecution_AndLeavesOutRowsThatCannotBeFound()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11358 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeedAsync(baseCs!, ct, extraLate: true);
+
+        Assert.Equal(
+            [
+                "qsAsOf|10|Aborted|1|False",
+                "qsAsOf|10|Regular|6|False",
+                "qsAsOf|11|Regular|7|False",
+                "qsAsOf|20|Regular|4|False",
+            ],
+            await ReadLateSetAsync(store, ct));
+    }
+
+    /// <summary>
+    /// #11358: with raw empty up to the end, raw does not cover the end, so every late row stands on its table row, whether or not it
+    /// could have been found: the rows the gate skips (queries 12 and 13) are marked from_after_end exactly as the rows it would have probed.
+    /// </summary>
+    [Fact]
+    public async Task TheLateSet_WithRawEmptyUpToTheEnd_KeepsEveryRowOnItsTableRow()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11358 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeedAsync(baseCs!, ct, extraLate: true);
+
+        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(store.Connection,
+            "DELETE FROM collect.query_store_stats WHERE server_id = @server_id AND collection_time <= @cutoff", store.AsOf, ct);
+
+        Assert.Equal(
+            [
+                "qsAsOf|10|Aborted|3|True",
+                "qsAsOf|10|Regular|18|True",
+                "qsAsOf|11|Regular|21|True",
+                "qsAsOf|12|Regular|21|True",
+                "qsAsOf|20|Regular|12|True",
+                "qsOther|13|Regular|24|True",
+            ],
+            await ReadLateSetAsync(store, ct));
     }
 
     /// <summary>Two or more intervals take the plural form, with no "(s)".</summary>
