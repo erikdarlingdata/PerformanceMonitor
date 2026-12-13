@@ -234,6 +234,9 @@ public partial class DuckDbInitializer
         }
     }
 
+    /// <summary>One name pattern per table, built on first use: the bound is asked once per archive file per phase, and the tables are a short fixed set (#11623).</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, System.Text.RegularExpressions.Regex> ArchiveFileNameShapes = new();
+
     /// <summary>
     /// The instant after which a file of <paramref name="table"/> cannot hold a row, read from its name alone (#11246), or null when the
     /// name does not say. A file is named for the UTC day or month of the archive pass that wrote it, and a pass writes rows that are
@@ -246,9 +249,9 @@ public partial class DuckDbInitializer
     {
         try
         {
-            var shapes = new System.Text.RegularExpressions.Regex(
-                $@"^(?:(\d{{8}})(?:_\d{{4}})?|(\d{{6}}))_{System.Text.RegularExpressions.Regex.Escape(table)}(_pt\d{{3}})?\.parquet$",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+            var shapes = ArchiveFileNameShapes.GetOrAdd(table, static t => new System.Text.RegularExpressions.Regex(
+                $@"^(?:(\d{{8}})(?:_\d{{4}})?|(\d{{6}}))_{System.Text.RegularExpressions.Regex.Escape(t)}(_pt\d{{3}})?\.parquet$",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant));
             var match = shapes.Match(name);
             if (!match.Success)
             {

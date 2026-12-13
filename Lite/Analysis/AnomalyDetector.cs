@@ -376,35 +376,37 @@ public class AnomalyDetector
             : DuckDbInitializer.ArchiveFilesThatCanHoldAfter(files, ObjectStatsTable, time);
 
     /// <summary>
-    /// The newest two snapshot times through the hot table and a subset of the archive files, or null when the subset cannot be shown to
-    /// hold them (#11246). The subset starts as the files whose names allow the newest rows. A file left out can add a time to the two
-    /// only when its name allows a row after the second time found, so those files are added and the read repeated, twice at most.
+    /// The newest two snapshot times through the hot table and a subset of the archive files (#11246). The subset starts as the files
+    /// whose names allow the newest rows. A file left out can add a time to the two only when its name allows a row after the second
+    /// time found, so those files are added and the read repeated once.
+    ///
+    /// <para>#11623: the second read is the last. With fewer than two times found the widening adds every file, so nothing is left out.
+    /// With two, the second read is over a superset, so its second time is the same or newer, and the files that could add a time after
+    /// it are a subset of those the widening already added.</para>
     /// </summary>
-    private static async Task<List<DateTime>?> ReadSnapshotTimesFromFilesAsync(
+    private static async Task<List<DateTime>> ReadSnapshotTimesFromFilesAsync(
         DuckDBConnection connection, AnalysisContext context, List<ArchiveFileStamp> files)
     {
         var bounds = files.Select(f => DuckDbInitializer.ArchiveFileNewestPossibleRow(f.Name, ObjectStatsTable)).ToList();
         var newestBound = bounds.Max();
         var chosen = files.Where((f, i) => bounds[i] is not DateTime bound || bound == newestBound).ToList();
-        for (var attempt = 0; attempt < 3; attempt++)
-        {
-            var times = await ReadSnapshotTimesAsync(connection, context, ObjectStatsSource(chosen));
-            var missing = (times.Count == 2
-                    ? DuckDbInitializer.ArchiveFilesThatCanHoldAfter(files, ObjectStatsTable, times[1])
-                    : files.ToList())
-                .Where(f => !chosen.Contains(f)).ToList();
-            if (missing.Count == 0)
-                return times;
-            chosen.AddRange(missing);
-        }
+        var times = await ReadSnapshotTimesAsync(connection, context, ObjectStatsSource(chosen));
+        var missing = (times.Count == 2
+                ? DuckDbInitializer.ArchiveFilesThatCanHoldAfter(files, ObjectStatsTable, times[1])
+                : files.ToList())
+            .Where(f => !chosen.Contains(f)).ToList();
+        if (missing.Count == 0)
+            return times;
 
-        return null;
+        chosen.AddRange(missing);
+        return await ReadSnapshotTimesAsync(connection, context, ObjectStatsSource(chosen));
     }
 
     private static async Task<List<DateTime>> ReadSnapshotTimesAsync(DuckDBConnection connection, AnalysisContext context, string source)
     {
         using var cmd = connection.CreateCommand();
-        /* The source is one of this class's two constants, never input. */
+        /* The source is never input. It is one of this class's two constants (the hot table or its v_ view), or the file-list subquery
+           from ObjectStatsSource, whose paths go through EscapeSqlPath (#11623). */
         cmd.CommandText = "SELECT DISTINCT collection_time FROM " + source
             + " WHERE server_id = $1 AND collection_time < $2 ORDER BY collection_time DESC LIMIT 2";
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
