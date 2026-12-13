@@ -282,7 +282,7 @@ public static class DimensionTableExporter
                         // that digest resolved to real content or an empty Query Store shell (a shell
                         // still gets its one no_statements feature row, because features are keyed by content, not
                         // by whether plan_shape wrote a row for it).
-                        // A digest with no content in the store (its query_plan_dim row was purged, or never written) has
+                        // A digest with no content in the store (its content row was purged, or never written) has
                         // nothing to parse: it gets no feature row and is not recorded, so it is not mistaken for a plan
                         // that failed to parse.
                         if (content is not null && unknownDigests.Contains(hex))
@@ -1061,12 +1061,33 @@ public static class DimensionTableExporter
         }
     }
 
+    /// <summary>The connections already probed for the routed plan content layout, and the answer for each.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NpgsqlConnection, object> RoutedPlanContentByConnection = new();
+
+    /// <summary>
+    /// Whether the store behind <paramref name="connection"/> keeps plan content in the routed layout (<c>collect.plan_content</c> and the
+    /// stamp column <c>content_day</c>). Asked once per connection: the layout does not change inside a run.
+    /// </summary>
+    internal static async Task<bool> HasRoutedPlanContentAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        if (RoutedPlanContentByConnection.TryGetValue(connection, out var known))
+        {
+            return (bool)known;
+        }
+
+        await using var probe = new NpgsqlCommand(SqlBuilder.PlanContentRoutedProbeSql, connection);
+        var routed = await probe.ExecuteScalarAsync(ct).ConfigureAwait(false) is true;
+        RoutedPlanContentByConnection.AddOrUpdate(connection, routed);
+        return routed;
+    }
+
     internal static async Task<Dictionary<string, (string?, byte[]?)>> FetchPlanContentAsync(
         NpgsqlConnection connection, List<byte[]> digests, CancellationToken ct)
     {
         var result = new Dictionary<string, (string?, byte[]?)>();
 
-        await using var command = new NpgsqlCommand(SqlBuilder.PlanDimBatchSql, connection);
+        var sql = await HasRoutedPlanContentAsync(connection, ct).ConfigureAwait(false) ? SqlBuilder.PlanDimRoutedBatchSql : SqlBuilder.PlanDimBatchSql;
+        await using var command = new NpgsqlCommand(sql, connection);
         command.Parameters.Add(new NpgsqlParameter("digests", NpgsqlDbType.Array | NpgsqlDbType.Bytea) { Value = digests });
 
         await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
