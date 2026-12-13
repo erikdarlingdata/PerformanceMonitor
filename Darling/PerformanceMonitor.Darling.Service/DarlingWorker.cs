@@ -605,8 +605,10 @@ public sealed partial class DarlingWorker : BackgroundService
            background task's, because it samples the 91 GB legacy table too on PostgreSQL 16 and 17. Catalog-only, 5 s
            lock_timeout per DDL, no sleeping. Last in the Tuning segment, so on the start path it runs
            BEFORE the collectors and every hour after that, inside this pass's budget: one lock timeout costs an hour,
-           not the 24 h purge's day. One table's failure never stops the other; a failure is thrown after both ran so
-           the pass counts it. Counted as a delta: partitions created or dropped, and an arm, re-arm or promotion. */
+           not the 24 h purge's day. One table's failure never stops the others; a failure is thrown after all
+           of them ran so the pass counts it. The pass covers the two Query Store interval tables and the plan
+           regression daily table (#11522). Counted as a delta: partitions created or dropped, and an arm, re-arm
+           or promotion. */
         new("query store interval partitions", StoreObjectConvergenceStage.Tuning, StoreObjectChangeSignal.Delta,
             async (connection, logger, ct) =>
             {
@@ -614,7 +616,7 @@ public sealed partial class DarlingWorker : BackgroundService
                 if (pass.Failed > 0)
                 {
                     throw new InvalidOperationException(
-                        $"{CountText.Plural(pass.Failed, "Query Store interval table")} failed partition maintenance; each failure is logged above and the next pass retries.");
+                        $"{CountText.Plural(pass.Failed, "day-partitioned table")} failed partition maintenance; each failure is logged above and the next pass retries.");
                 }
 
                 return pass.Changed;
