@@ -156,16 +156,6 @@ SELECT
     private const string AnyNullRoutedSql =
         "SELECT EXISTS (SELECT 1 FROM collect.query_plan_dim_seen WHERE content_day IS NULL)";
 
-    /// <summary>
-    /// A legacy row with no stamp (#11554): the routed read's LEFT JOIN gives it a NULL <c>content_day</c> and reads the legacy copy, so a
-    /// truncate would erase its only copy. An older build writing beside this one, or a restore without the stamp trigger, leaves such a
-    /// row. The anti-join stops at the first row it finds (EXISTS, LIMIT 1 behaviour). Each legacy row probes the stamp table's primary
-    /// key on <c>digest</c> (<c>query_plan_dim_seen_pkey</c>) and never reads the plan bytes, so a table with none walks its rows once,
-    /// one index probe each, under the finish's lock.
-    /// </summary>
-    private const string AnyUnstampedLegacySql =
-        "SELECT EXISTS (SELECT 1 FROM collect.query_plan_dim AS d WHERE NOT EXISTS (SELECT 1 FROM collect.query_plan_dim_seen AS s WHERE s.digest = d.digest))";
-
     private const string LegacyHasRowsSql =
         "SELECT EXISTS (SELECT 1 FROM collect.query_plan_dim)";
 
@@ -181,7 +171,7 @@ SELECT
     /// <summary>How a finish attempt ended.</summary>
     public enum FinishOutcome
     {
-        /// <summary>A NULL-routed stamp exists, or a legacy row has no stamp, so the legacy table is still read.</summary>
+        /// <summary>A NULL-routed stamp exists, so the legacy table is still read.</summary>
         NotReady,
 
         /// <summary>The legacy table is already empty.</summary>
@@ -264,7 +254,7 @@ SELECT
 
     /// <summary>
     /// The finish: truncates <c>query_plan_dim</c> when no NULL-routed stamp is left. The lock is taken under
-    /// <paramref name="lockTimeout"/>, and the check repeats under it, with a look for a legacy row that has no stamp (#11554).
+    /// <paramref name="lockTimeout"/>, and the check repeats under it.
     /// </summary>
     public static async Task<FinishOutcome> FinishAsync(
         NpgsqlConnection connection, TimeSpan lockTimeout, CancellationToken cancellationToken)
@@ -296,15 +286,6 @@ SELECT
             await using (var recheck = new NpgsqlCommand(AnyNullRoutedSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
             {
                 if ((bool)(await recheck.ExecuteScalarAsync(cancellationToken))!)
-                {
-                    await transaction.RollbackAsync(cancellationToken);
-                    return FinishOutcome.NotReady;
-                }
-            }
-
-            await using (var unstamped = new NpgsqlCommand(AnyUnstampedLegacySql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
-            {
-                if ((bool)(await unstamped.ExecuteScalarAsync(cancellationToken))!)
                 {
                     await transaction.RollbackAsync(cancellationToken);
                     return FinishOutcome.NotReady;

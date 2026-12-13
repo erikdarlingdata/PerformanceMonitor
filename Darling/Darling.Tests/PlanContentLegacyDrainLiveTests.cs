@@ -564,42 +564,6 @@ public sealed class PlanContentLegacyDrainLiveTests
         Assert.Equal(0L, await CountAsync(connection, "SELECT count(*) FROM collect.query_plan_dim", ct));
     }
 
-    /// <summary>
-    /// A legacy row with no stamp is read from the legacy table (the routed read's LEFT JOIN gives it a NULL content_day), so the finish
-    /// leaves the table alone (#11554). Once the row has a routed stamp the same finish truncates.
-    /// </summary>
-    [Fact]
-    public async Task TheFinish_DoesNotTruncate_WhileALegacyRowHasNoStamp()
-    {
-        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
-        var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
-        await using var connection = await OpenAsync(scratch, ct);
-        var routed = new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Date, Value = Today };
-
-        await ExecAsync(connection, PlanContentPartitions.CreateDaySql(Today), ct);
-        await ExecAsync(
-            connection, "INSERT INTO collect.query_plan_dim (digest, query_plan_xml, last_seen) VALUES ($1, 'legacy', $2) ON CONFLICT DO NOTHING", ct, Bytea(Dg(1)), Ts(Now));
-        await ExecAsync(
-            connection, "INSERT INTO collect.query_plan_dim (digest, query_plan_xml, last_seen) VALUES ($1, 'unstamped', $2) ON CONFLICT DO NOTHING", ct, Bytea(Dg(2)), Ts(Now));
-        await ExecAsync(connection, "UPDATE collect.query_plan_dim_seen SET content_day = $1 WHERE digest = $2", ct, routed, Bytea(Dg(1)));
-        await ExecAsync(connection, "DELETE FROM collect.query_plan_dim_seen WHERE digest = $1", ct, Bytea(Dg(2)));
-        Assert.Equal(0L, await CountAsync(connection, "SELECT count(*) FROM collect.query_plan_dim_seen WHERE digest = $1 OR content_day IS NULL", ct, Bytea(Dg(2))));
-
-        var held = await PlanContentLegacyDrain.FinishAsync(connection, TimeSpan.FromSeconds(5), ct);
-
-        Assert.Equal(PlanContentLegacyDrain.FinishOutcome.NotReady, held);
-        Assert.Equal(2L, await CountAsync(connection, "SELECT count(*) FROM collect.query_plan_dim", ct));
-
-        await ExecAsync(
-            connection, "INSERT INTO collect.query_plan_dim_seen (digest, last_seen, content_day) VALUES ($1, $2, $3)", ct,
-            Bytea(Dg(2)), Ts(Now), new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Date, Value = Today });
-        var finished = await PlanContentLegacyDrain.FinishAsync(connection, TimeSpan.FromSeconds(5), ct);
-
-        Assert.Equal(PlanContentLegacyDrain.FinishOutcome.Truncated, finished);
-        Assert.Equal(0L, await CountAsync(connection, "SELECT count(*) FROM collect.query_plan_dim", ct));
-    }
-
     [Fact]
     public async Task TheLegacyIndex_IsBuiltWhenAbsent_AndAnInvalidLeftoverIsDroppedAndRebuilt()
     {
