@@ -1,0 +1,285 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading.Tasks;
+using DuckDB.NET.Data;
+using PerformanceMonitor.Analysis;
+using PerformanceMonitorLite.Database;
+
+namespace PerformanceMonitorLite.Analysis;
+
+/// <summary>
+/// The compare's failures read in slices of collection time (#9994). A database predicate cannot skip any part of the Parquet archive,
+/// so a read in slices of databases decodes the whole window once per slice, and a slow hold shrinks the next slice, which multiplies
+/// the scans. A collection time predicate skips the row groups outside the slice, so the slices of one read add up to one scan.
+/// </summary>
+public partial class DuckDbFactCollector
+{
+    /// <summary>The days the first slice of a compare's failures read spans, before a hold has said how long a day of rows takes.</summary>
+    private const double FailureSliceStartDays = 2.0;
+
+    /// <summary>The fewest days a slice spans: a slow hold shrinks the slices to this width and no further, so the statement count is bounded by the windows' days.</summary>
+    private const double FailureSliceMinDays = 1.0;
+
+    /// <summary>The most days a slice spans.</summary>
+    private const double FailureSliceMaxDays = 8.0;
+
+    /// <summary>The lower bound of the first slice: no row is collected before it, so the first slice has no lower edge.</summary>
+    private static readonly DateTime FailureSliceOpenBelow = new(1970, 1, 1);
+
+    /// <summary>The upper bound of the last slice: no row is collected after it, so the last slice has no upper edge.</summary>
+    private static readonly DateTime FailureSliceOpenAbove = new(9000, 1, 1);
+
+    /// <summary>
+    /// One slice of the compare's failure read: the interval-dedup winner of each interval, for each window, among the non-Regular rows
+    /// the slice holds. $1 server, $2 the earlier window start, $3 the later window end, $4 the slice's first collection time
+    /// (inclusive), $5 its end (exclusive), then for each window (the first from $6, the second from $8) its start and its end, then
+    /// the secondary-database names. The first column is <c>win</c> (0 the first window, 1 the second). A window's winners are the
+    /// rows <see cref="FailureChain"/>'s dedup keeps over the slice, whole, so a client that keeps the best winner of each interval
+    /// over the slices holds the rows the dedup keeps over every row, and runs the statement's own steps over them
+    /// (<see cref="FailuresThatRose"/>).
+    /// </summary>
+    internal static readonly string PlanRegressionFailureSliceSql = BuildPlanRegressionFailureSliceSql();
+
+    private static string BuildPlanRegressionFailureSliceSql()
+    {
+        static string Winners(int win, int firstParameter) => $@"winners_{win} AS
+(
+    SELECT {IntervalWinnerColumns},
+           ROW_NUMBER() OVER
+           (
+               PARTITION BY {IntervalKeyColumns}
+               ORDER BY {IntervalDedupOrder}
+           ) AS rn
+    FROM nr
+    WHERE last_execution_time >= ${firstParameter} AND collection_time <= ${firstParameter + 1}
+)";
+
+        return $@"
+WITH nr AS MATERIALIZED
+(
+    SELECT {IntervalWinnerColumns}
+    FROM v_query_store_stats
+    WHERE server_id = $1
+    AND   execution_type_desc <> 'Regular'
+    AND   last_execution_time >= $2
+    AND   collection_time <= $3
+    AND   collection_time >= $4
+    AND   collection_time < $5
+    /*SEC*/
+),
+{Winners(0, 6)},
+{Winners(1, 8)}
+SELECT 0 AS win, {IntervalWinnerColumns} FROM winners_0 WHERE rn = 1
+UNION ALL
+SELECT 1 AS win, {IntervalWinnerColumns} FROM winners_1 WHERE rn = 1";
+    }
+
+    /// <summary>The columns of one interval's key: a snapshot of an interval is a row with these values (<see cref="FailureInterval"/>).</summary>
+    private readonly record struct FailureInterval(
+        string DatabaseName, long QueryId, long? PlanId, string? ReplicaRole, long? RuntimeStatsIntervalId, DateTime? FirstExecutionTime,
+        string ExecutionType);
+
+    /// <summary>The snapshot of an interval that the dedup keeps, whole: the columns the rule reads and the three it ranks snapshots by.</summary>
+    private readonly record struct FailureWinner(
+        FailureInterval Interval, long? ExecutionCount, DateTime LastExecutionTime, DateTime CollectionTime, long? CollectionId);
+
+    /// <summary>
+    /// True when <paramref name="candidate"/> is ranked above <paramref name="kept"/> by the dedup's order: the later collection time,
+    /// then the larger execution count, then the larger collection id, a NULL below every number as the statement's descending order
+    /// puts it.
+    /// </summary>
+    private static bool OutranksInDedup(in FailureWinner candidate, in FailureWinner kept)
+    {
+        var byTime = candidate.CollectionTime.CompareTo(kept.CollectionTime);
+        if (byTime != 0) return byTime > 0;
+        var byCount = CompareNullLowest(candidate.ExecutionCount, kept.ExecutionCount);
+        if (byCount != 0) return byCount > 0;
+        return CompareNullLowest(candidate.CollectionId, kept.CollectionId) > 0;
+    }
+
+    private static int CompareNullLowest(long? x, long? y) =>
+        x is null ? (y is null ? 0 : -1) : (y is null ? 1 : x.Value.CompareTo(y.Value));
+
+    private sealed class FailureCounts
+    {
+        internal long RecentTimeouts;
+        internal long BaselineTimeouts;
+        internal long RecentErrors;
+        internal long BaselineErrors;
+    }
+
+    /// <summary>
+    /// The queries whose timeouts or errors rose in one window, from the dedup winners of its intervals: the statement's aggregate,
+    /// rise and high steps (<see cref="FailureChain"/>, <see cref="FailureResultSelect"/>) run over them. A winner counts toward the
+    /// recent figure when it was last executed in the recent window and toward the baseline otherwise, a NULL execution count counts
+    /// nothing, and a query with no timeout or error that rose is no row. The rows are in no order.
+    /// </summary>
+    private static List<PlanRegressionFailureRule.Failure> FailuresThatRose(IEnumerable<FailureWinner> winners, FailureWindowBounds window)
+    {
+        var byQuery = new Dictionary<(string DatabaseName, long QueryId), FailureCounts>();
+        foreach (var winner in winners)
+        {
+            var key = (winner.Interval.DatabaseName, winner.Interval.QueryId);
+            if (!byQuery.TryGetValue(key, out var counts)) byQuery[key] = counts = new FailureCounts();
+            var runs = winner.ExecutionCount ?? 0;
+            var recent = winner.LastExecutionTime >= window.RecentStart;
+            switch (winner.Interval.ExecutionType)
+            {
+                case "Aborted":
+                    if (recent) counts.RecentTimeouts += runs; else counts.BaselineTimeouts += runs;
+                    break;
+                case "Exception":
+                    if (recent) counts.RecentErrors += runs; else counts.BaselineErrors += runs;
+                    break;
+            }
+        }
+
+        var rows = new List<PlanRegressionFailureRule.Failure>();
+        foreach (var ((databaseName, queryId), counts) in byQuery)
+        {
+            var timeoutsRise = Rises(counts.RecentTimeouts, counts.BaselineTimeouts, PlanRegressionFailureRule.RateMultiple, window);
+            var errorsRise = Rises(counts.RecentErrors, counts.BaselineErrors, PlanRegressionFailureRule.RateMultiple, window);
+            if (!timeoutsRise && !errorsRise) continue;
+            var timeoutsHigh = timeoutsRise && RatesAtLeast(counts.RecentTimeouts, counts.BaselineTimeouts, PlanRegressionFailureRule.HighMultiple, window);
+            var errorsHigh = errorsRise && RatesAtLeast(counts.RecentErrors, counts.BaselineErrors, PlanRegressionFailureRule.HighMultiple, window);
+            rows.Add(new PlanRegressionFailureRule.Failure(
+                databaseName, queryId, counts.RecentTimeouts, counts.BaselineTimeouts, counts.RecentErrors, counts.BaselineErrors,
+                timeoutsRise, errorsRise, timeoutsHigh, errorsHigh));
+        }
+
+        return rows;
+    }
+
+    /// <summary>A rise: at least <see cref="PlanRegressionFailureRule.MinRecentRuns"/> recent runs, and a recent rate at least <paramref name="multiple"/> times the baseline's, or no baseline run.</summary>
+    private static bool Rises(long recent, long baseline, int multiple, FailureWindowBounds window) =>
+        recent >= PlanRegressionFailureRule.MinRecentRuns && RatesAtLeast(recent, baseline, multiple, window);
+
+    /// <summary>No baseline run, or a recent per-hour rate at least <paramref name="multiple"/> times the baseline's.</summary>
+    private static bool RatesAtLeast(long recent, long baseline, int multiple, FailureWindowBounds window) =>
+        baseline == 0 || (double)recent / window.RecentHours >= multiple * (double)baseline / window.BaselineHours;
+
+    /// <summary>
+    /// Reads the failures of two windows of one server for a compare (#9994, #11484) in slices of collection time: day-aligned slices
+    /// over the windows' union, the first open below and the last open above, each under a hold of the store's read lock of its own,
+    /// so no hold lasts as long as the scan and a writer waiting for the lock gets in between two slices. A slice's statement reads the
+    /// non-Regular rows collected in it, with no database predicate, and returns each window's dedup winner of each interval
+    /// (<see cref="PlanRegressionFailureSliceSql"/>). The read keeps, for each window and interval, the winner ranked highest across the
+    /// slices (<see cref="OutranksInDedup"/>), and runs the statement's aggregate, rise and high steps and its order and limit over them
+    /// (<see cref="FailuresThatRose"/>, <see cref="InFailureOrder"/>), so each window's rows are the rows
+    /// <see cref="ReadPlanRegressionFailuresForBothAsync"/> returns for it, column for column and in its order.
+    /// <para>
+    /// The first slice spans <see cref="FailureSliceStartDays"/> days. Each next slice spans the days the last hold's time says
+    /// <paramref name="holdTarget"/> can read (the last width times the target over the hold's time), from
+    /// <see cref="FailureSliceMinDays"/> to <see cref="FailureSliceMaxDays"/>, so a slow hold shrinks a slice to one day and no
+    /// further: the read takes at most one hold for each day of the windows' union, however many databases the store has. The hold's
+    /// time is the test seams' when one is set (<see cref="SetHoldTimeForTests"/>, <see cref="SetHoldActualForTests"/>), else the
+    /// time it ran.
+    /// </para>
+    /// <paramref name="inFirstHold"/> runs inside the first hold before its statement, <paramref name="inSlice"/> inside each slice's
+    /// hold before its statement, and <paramref name="betweenSlices"/> before each hold after the first, holding no lock. The time
+    /// returned is the read's lock waits, its statements, its longest hold, and the rows its statements returned.
+    /// </summary>
+    internal static async Task<(List<PlanRegressionFailureRule.Failure> First, List<PlanRegressionFailureRule.Failure> Second, PlanRegressionStatementTime Time)>
+        ReadPlanRegressionFailuresForBothInSlicesAsync(
+            DuckDbInitializer duckDb, AnalysisContext first, AnalysisContext second, ArchiveReadPlan plan, TimeSpan? holdTarget,
+            Action? betweenSlices, Action? inFirstHold, Action? inSlice = null)
+    {
+        var a = FailureWindowBounds.For(first);
+        var b = FailureWindowBounds.For(second);
+        var unionStart = a.Start < b.Start ? a.Start : b.Start;
+        var unionEnd = a.End > b.End ? a.End : b.End;
+        var target = holdTarget ?? PlanRegressionComparePairHoldTarget;
+        var token = first.CancellationToken;
+
+        var time = default(PlanRegressionStatementTime);
+        var winners = new[] { new Dictionary<FailureInterval, FailureWinner>(), new Dictionary<FailureInterval, FailureWinner>() };
+        var width = FailureSliceStartDays;
+        var day = unionStart.Date;
+        var firstSlice = true;
+        var keptRows = 0L;
+
+        while (day <= unionEnd)
+        {
+            var next = day.AddDays(Math.Max(1, (int)Math.Round(width)));
+            var sliceFrom = firstSlice ? FailureSliceOpenBelow : day;
+            var sliceTo = next > unionEnd ? FailureSliceOpenAbove : next;
+
+            if (!firstSlice) betweenSlices?.Invoke();
+            var waitStarted = Stopwatch.GetTimestamp();
+            /* #10673: a writer that polls for the lock gets the gap between two holds before the read asks for the next. */
+            if (!firstSlice) await duckDb.YieldToPollingWriterAsync(token);
+
+            List<(int Win, FailureWinner Winner)> sliceRows;
+            TimeSpan held;
+            {
+                using var readLock = duckDb.AcquireReadLock(token);
+                var heldFrom = Stopwatch.GetTimestamp();
+                time.Wait += Stopwatch.GetElapsedTime(waitStarted, heldFrom);
+                using var connection = duckDb.CreateConnection();
+                await connection.OpenAsync(token);
+
+                var statementFrom = Stopwatch.GetTimestamp();
+                if (firstSlice) inFirstHold?.Invoke();
+                inSlice?.Invoke();
+                sliceRows = await ReadFailureSliceAsync(connection, first, plan, unionStart, unionEnd, sliceFrom, sliceTo, a, b);
+                time.Statement += Stopwatch.GetElapsedTime(statementFrom);
+                held = Stopwatch.GetElapsedTime(heldFrom);
+            }
+
+            if (held > time.Held) time.Held = held;
+            time.Rows += sliceRows.Count;
+            foreach (var (win, winner) in sliceRows)
+            {
+                var kept = winners[win];
+                if (!kept.TryGetValue(winner.Interval, out var best) || OutranksInDedup(winner, best)) kept[winner.Interval] = winner;
+            }
+
+            keptRows = winners[0].Count + winners[1].Count;
+            var counted = s_holdTime.Value?.Invoke(sliceRows.Count, keptRows) ?? s_holdActual.Value ?? held;
+            width = counted > TimeSpan.Zero
+                ? Math.Clamp(width * target.TotalMicroseconds / counted.TotalMicroseconds, FailureSliceMinDays, FailureSliceMaxDays)
+                : FailureSliceMaxDays;
+            firstSlice = false;
+            day = next;
+        }
+
+        return (InFailureOrder(FailuresThatRose(winners[0].Values, a)), InFailureOrder(FailuresThatRose(winners[1].Values, b)), time);
+    }
+
+    /// <summary>Runs <see cref="PlanRegressionFailureSliceSql"/> for the slice [<paramref name="sliceFrom"/>, <paramref name="sliceTo"/>) on the caller's open connection.</summary>
+    private static async Task<List<(int Win, FailureWinner Winner)>> ReadFailureSliceAsync(
+        DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, DateTime unionStart, DateTime unionEnd,
+        DateTime sliceFrom, DateTime sliceTo, FailureWindowBounds a, FailureWindowBounds b)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = unionStart });
+        cmd.Parameters.Add(new DuckDBParameter { Value = unionEnd });
+        cmd.Parameters.Add(new DuckDBParameter { Value = sliceFrom });
+        cmd.Parameters.Add(new DuckDBParameter { Value = sliceTo });
+        cmd.Parameters.Add(new DuckDBParameter { Value = a.Start });
+        cmd.Parameters.Add(new DuckDBParameter { Value = a.End });
+        cmd.Parameters.Add(new DuckDBParameter { Value = b.Start });
+        cmd.Parameters.Add(new DuckDBParameter { Value = b.End });
+        /* #7256: the plan is the cost read's (query_store_stats from the window start less 14 days, the same lower bound). */
+        cmd.CommandText = plan.Apply(SecondaryReplicaScope.Apply(PlanRegressionFailureSliceSql, cmd, context, "PLAN_REGRESSION", "database_name", 10));
+
+        var rows = new List<(int Win, FailureWinner Winner)>();
+        using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-failures", context.CancellationToken);
+        while (await reader.ReadAsync(context.CancellationToken))
+        {
+            var interval = new FailureInterval(
+                reader.GetString(1), ToInt64(reader.GetValue(2)), NullableInt64(reader, 3),
+                reader.IsDBNull(4) ? null : reader.GetString(4), NullableInt64(reader, 5),
+                reader.IsDBNull(6) ? null : reader.GetDateTime(6), reader.GetString(7));
+            rows.Add((Convert.ToInt32(reader.GetValue(0)),
+                new FailureWinner(interval, NullableInt64(reader, 8), reader.GetDateTime(9), reader.GetDateTime(10), NullableInt64(reader, 11))));
+        }
+
+        return rows;
+    }
+
+    private static long? NullableInt64(System.Data.Common.DbDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? null : ToInt64(reader.GetValue(ordinal));
+}
