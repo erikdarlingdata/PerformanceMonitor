@@ -204,9 +204,23 @@ WITH merged AS
         rowcount_sum = t.rowcount_sum + EXCLUDED.rowcount_sum,
         -- #10262: the statement hash only when both sides hold the same one, as the whole build's pick over the union of their rows.
         query_hash = CASE WHEN t.query_hash = EXCLUDED.query_hash THEN t.query_hash END
-    RETURNING (t.xmax = 0) AS inserted
+    -- #11220: the table is partitioned by day, and RETURNING a system column (the old (t.xmax = 0)) is refused on a partitioned table. The new
+    -- plans are the written rows whose key the table did not hold before: the main query reads the table as it was before the INSERT, so
+    -- the rows it matches are the ones the upsert updated.
+    RETURNING t.server_id, t.day, t.database_name, t.query_id, t.plan_id, t.replica_role, t.query_plan_hash
 )
-SELECT count(*)::bigint, (count(*) FILTER (WHERE inserted))::bigint FROM merged;";
+SELECT count(*)::bigint,
+       (count(*) - (SELECT count(*)
+                    FROM merged AS m
+                    JOIN collect.plan_regression_daily AS p
+                      ON  p.server_id = m.server_id
+                      AND p.day = m.day
+                      AND p.database_name IS NOT DISTINCT FROM m.database_name
+                      AND p.query_id IS NOT DISTINCT FROM m.query_id
+                      AND p.plan_id IS NOT DISTINCT FROM m.plan_id
+                      AND p.replica_role IS NOT DISTINCT FROM m.replica_role
+                      AND p.query_plan_hash IS NOT DISTINCT FROM m.query_plan_hash))::bigint
+FROM merged;";
 
     /// <summary>The most builds of the plan's first queue (days never built, or whose <c>late_seq</c> moved) one tick runs. The
     /// first fill of a store is 15 builds per server (T-14 through today), so a store with many servers takes several ticks;
