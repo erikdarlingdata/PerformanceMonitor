@@ -1428,7 +1428,7 @@ public sealed class QueryStoreReadBudgetLiveTests
                     /* #11365 follow-up: the real statement ships the plans that exist, in ascending plan_id order, as the prefix whose running
                        total before each plan is still under the budget it was given. */
                     var budgetBytes = long.Parse(
-                        System.Text.RegularExpressions.Regex.Match(query.Text, @"running_bytes - plan_bytes < (\d+)").Groups[1].Value,
+                        System.Text.RegularExpressions.Regex.Match(query.Text, @"running_bytes - b\.plan_bytes < (\d+)").Groups[1].Value,
                         System.Globalization.CultureInfo.InvariantCulture);
                     var shipped = new List<long>();
                     var running = 0L;
