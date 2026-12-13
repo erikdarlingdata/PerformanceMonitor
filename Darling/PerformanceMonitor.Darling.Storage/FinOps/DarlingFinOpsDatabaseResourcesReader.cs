@@ -401,9 +401,10 @@ ORDER BY lower(c.database_name), c.database_name";
 
         /* #11563: a window the router sends to raw reads its whole hours from the io hourly rollup and raw rows only at the edges, on the
            route High Impact reads (FinOpsIoHourlyRoute.ResolveAsync: rollup present, a measured floor and ceiling, a whole hour, no hole for
-           this server). A null route is the raw statement, unchanged. */
+           this server). A null route is the raw statement, unchanged. #11584: the route is resolved over the caller's rollups and coverage,
+           the snapshot the tier came from, so one probe decides both and the store's probe is not run a second time. */
         var route = tier == RetentionTier.Raw
-            ? await FinOpsIoHourlyRoute.ResolveAsync(dataSource, serverId, cutoffUtc, cancellationToken)
+            ? await FinOpsIoHourlyRoute.ResolveAsync(dataSource, serverId, rollups, coverage, cutoffUtc, cancellationToken)
             : null;
 
         return await ReadTopResourceConsumersWithRouteAsync(dataSource, serverId, tier, coverage, cutoffUtc, route, commandTimeoutSeconds, topN, cancellationToken);

@@ -25,9 +25,9 @@ namespace Darling.Tests;
 /// <summary>
 /// #11404 over a real store: the order <c>get_headroom_projection</c> starts its reads in. One box server has 14 days of minute CPU, an
 /// hourly CPU count, two properties captures (the newer one with no UTC offset, so the clock seed read runs), one load hour, two queries
-/// of hourly query CPU and one data file. Each test holds the CPU hours read at a seam until the read it checks has started (or a 20 s
-/// bound passes, which turns a read that never starts into a failure instead of a hang), so the order is the test's own and nothing
-/// waits on a clock.
+/// of hourly query CPU and one data file. Each test holds a statement at a seam (the CPU hours read, or every statement for the parallelism
+/// test) until the read it checks has started (or a 20 s bound passes, which turns a read that never starts into a failure instead of
+/// a hang), so the order is the test's own and nothing waits on a clock.
 /// </summary>
 public sealed class HeadroomCallStartOrderLiveTests
 {
@@ -418,11 +418,14 @@ FROM generate_series(0, 19) AS g",
     [InlineData(DarlingHeadroomReader.FullParallelism)]
     public async Task TheCpuRead_HoldsAtMostItsParallelismStatementsOpen_AndAnswersTheSameRows(int parallelism)
     {
-        /* #11404: a caller that counts the connections it opens passes the number it reserved. The CPU hours read is held at its seam
-           until the hours, counts, properties and load reads have each asked for a slot and as many statements as the parallelism
-           allows are open. Every statement asks at the start of the call, so the hold needs no clock. At that moment exactly the
-           parallelism's worth are open, and at no point in the whole read are more. At the full width the four start together. The
-           rows are what a read at the full width answers. */
+        /* #11404, #11585: a caller that counts the connections it opens passes the number it reserved. Every statement is held at its
+           seam until the hours, counts, properties and load reads have each asked for a slot and as many statements as the parallelism
+           allows are open. A held statement keeps its slot, so the open count cannot drop before the fourth read asks: the counts and
+           properties statements end on thread-pool continuations, and one that closed before the load read asked would leave that ask
+           with fewer than the parallelism's worth open and nothing waiting behind it to refill a slot. Every statement asks at the
+           start of the call, so the hold needs no clock. The statements that reach their seam after the signal (the properties series
+           and the clock seed) pass straight through. At that moment exactly the parallelism's worth are open, and at no point in the
+           whole read are more. At the full width the four start together. The rows are what a read at the full width answers. */
         await WithStoreAsync(null, async (postgres, ct) =>
         {
             var start = AsOf.AddDays(-14);
@@ -431,11 +434,11 @@ FROM generate_series(0, 19) AS g",
             var counter = new HeadroomSlotCounter(asked: 4, open: parallelism);
             var gaveUp = false;
             DarlingHeadroomReader.TestOnlyStatementPhase.Value = counter.On;
-            DarlingHeadroomReader.TestOnlyBeforeRead.Value = async (sql, t) =>
+            DarlingHeadroomReader.TestOnlyBeforeRead.Value = async (_, t) =>
             {
-                if (IsCpuHours(sql))
+                if (!await CompletesAsync(counter.Reached.Task, t))
                 {
-                    gaveUp = !await CompletesAsync(counter.Reached.Task, t);
+                    gaveUp = true;
                 }
             };
             HeadroomCpuRead read;
@@ -449,7 +452,7 @@ FROM generate_series(0, 19) AS g",
                 DarlingHeadroomReader.TestOnlyBeforeRead.Value = null;
             }
 
-            Assert.False(gaveUp, "the four reads did not all ask for a slot while the CPU hours read was held");
+            Assert.False(gaveUp, "the four reads did not all ask for a slot while the statements were held");
             Assert.Equal(parallelism, counter.OpenAtReached);
             Assert.True(counter.MaxOpen <= parallelism, $"{counter.MaxOpen} statements were open at once with a parallelism of {parallelism}");
             Assert.Equal(0, counter.Open);
