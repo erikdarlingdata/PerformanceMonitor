@@ -2082,11 +2082,9 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
     /// <c>plan_hash</c> (#10260), the hash the map last stored for the plan_id, which the input check reads when the plan text carries none.
     /// $1 server_id, $2 database_name, $3 plan_ids.
     /// </summary>
-    internal const string PlanRegressionPlansSql = @"
-SELECT m.plan_id, d.query_plan_xml, d.query_plan_gz, m.plan_hash
-FROM collect.query_store_plan_map AS m
-LEFT JOIN query_plan_dim AS d
-  ON d.digest = m.digest
+    internal static readonly string PlanRegressionPlansSql = $@"
+SELECT m.plan_id, c.query_plan_xml, c.query_plan_gz, m.plan_hash
+FROM collect.query_store_plan_map AS m{PayloadDimensions.RoutedPlanContentLateral("s", "m.digest")}
 WHERE m.server_id = $1
 AND   m.database_name = $2
 AND   m.plan_id = ANY($3)";
@@ -2289,15 +2287,17 @@ FROM
         }
     }
 
-    public const string PlanAdvisorySql = @"
+    public static string PlanAdvisorySql => $@"
 /* #8570: the dimension is read only for the rows the fetch may return. query_stats holds one row per query per
    snapshot, so a four-hour window carries tens of thousands of rows and as many distinct plan digests, and a probe
-   of query_plan_dim's primary key per row or per digest is that many random reads of a table of tens of millions of
+   of the plan content's key per row or per digest is that many random reads of a table of tens of millions of
    rows on a cold cache (30,000 probes and 25 s of a 26 s read). The rank orders each plan's rows without the
    dimension; the probes then walk the plans' costliest rows in cost order and stop at the tenth that has a plan.
-   A row has a plan when its own column or its dimension row carries one (the dimension's text column or its gzip
-   bytes, #2069), and a digest whose dimension row is gone has none. Each plan is represented by its costliest row
-   that has a plan, so a plan whose costliest row has none is ranked again over all its rows (misses, demoted). */
+   A row has a plan when its own column is set or its digest's stamp routes to a content row that carries text or gzip
+   bytes (#2069, #11516: one stamp lookup and one partition probe, or the legacy dimension row of a NULL-routed
+   stamp), and a digest with no such row where its stamp routes it has none. Each plan is represented by its
+   costliest row that has a plan, so a plan whose costliest row has none is ranked again over all its rows (misses,
+   demoted). */
 WITH grp AS
 (
     /* #9495: the rows of the window are grouped before they are ranked. Every step below reads only a row's plan key,
@@ -2350,7 +2350,7 @@ hits AS MATERIALIZED
 (
     /* Each plan's costliest row, in cost order, probed one at a time until ten have a plan. The sorted, fenced
        subquery feeds the lateral lookup row by row, so the limit stops the probes at the tenth hit. The LIMIT 1
-       keeps each probe a primary-key lookup: without it the planner may hash the whole dimension. */
+       keeps each probe an index lookup: without it the planner may hash the whole dimension. */
     SELECT t.plan_id, t.query_plan_xml, t.query_plan_digest, t.delta_worker_time
     FROM
     (
@@ -2363,10 +2363,9 @@ hits AS MATERIALIZED
     LEFT JOIN LATERAL
     (
         SELECT 1 AS found
-        FROM query_plan_dim AS p
+        FROM (SELECT t.query_plan_digest AS digest) AS k{PayloadDimensions.RoutedPlanContentLateral("s", "k.digest", "e")}
         WHERE t.query_plan_xml IS NULL
-        AND   p.digest = t.query_plan_digest
-        AND   (p.query_plan_xml IS NOT NULL OR p.query_plan_gz IS NOT NULL)
+        AND   (e.query_plan_xml IS NOT NULL OR e.query_plan_gz IS NOT NULL)
         LIMIT 1
     ) AS has_plan ON true
     WHERE t.query_plan_xml IS NOT NULL OR has_plan.found IS NOT NULL
@@ -2405,16 +2404,15 @@ demoted AS
     LEFT JOIN LATERAL
     (
         SELECT 1 AS found
-        FROM query_plan_dim AS p
+        FROM (SELECT c.query_plan_digest AS digest) AS k{PayloadDimensions.RoutedPlanContentLateral("s", "k.digest", "e")}
         WHERE c.query_plan_xml IS NULL
-        AND   p.digest = c.query_plan_digest
-        AND   (p.query_plan_xml IS NOT NULL OR p.query_plan_gz IS NOT NULL)
+        AND   (e.query_plan_xml IS NOT NULL OR e.query_plan_gz IS NOT NULL)
         LIMIT 1
     ) AS has_plan ON true
     WHERE c.query_plan_xml IS NOT NULL OR has_plan.found IS NOT NULL
     ORDER BY c.plan_id, c.delta_worker_time DESC
 )
-SELECT COALESCE(r.query_plan_xml, d.query_plan_xml) AS query_plan_xml, d.query_plan_gz
+SELECT COALESCE(r.query_plan_xml, w.query_plan_xml) AS query_plan_xml, w.query_plan_gz
 FROM
 (
     SELECT u.query_plan_xml, u.query_plan_digest, u.delta_worker_time
@@ -2430,7 +2428,7 @@ FROM
 /* #2069: a plan in gzip bytes (query_plan_gz) has the text column NULL, so the projection carries BOTH forms and
    the C# side resolves text-else-gz (PayloadDimensions.ResolveContent). The ten winners' content is read here, by
    their digest, after the limit. */
-LEFT JOIN query_plan_dim AS d ON d.digest = r.query_plan_digest
+{PayloadDimensions.RoutedPlanContentLateral("s", "r.query_plan_digest", "w")}
 ORDER BY r.delta_worker_time DESC";
 
     /// <summary>
