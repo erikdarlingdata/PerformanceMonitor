@@ -15,6 +15,8 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. It reaches DARLING_TEST_PG only to CREATE and DROP its own database through
+   ScratchPostgres and works entirely inside it. It runs only with PM_TIMING_HARNESS=1. */
 [Collection("timing")]
 public sealed class QueryStoreComparisonLabHarness
 {
