@@ -466,6 +466,44 @@ public sealed class PlanContentLegacyDrainLiveTests
         Assert.Equal(Today, await StampDayAsync(connection, 3, ct));
     }
 
+    /// <summary>
+    /// A NULL-routed stamp whose digest today's day already holds content for (an earlier move put it there, the routed GC deleted its stamp,
+    /// and a touch adopted the legacy row again): plan_content holds one row per (digest, day), so the move inserts no second row and routes
+    /// the stamp to the row that is there.
+    /// </summary>
+    [Fact]
+    public async Task TheMove_OfADigestTodaysDayAlreadyHolds_RoutesTheStampToTheRowThatIsThere_AndInsertsNoSecondRow()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await ExecAsync(connection, PlanContentPartitions.CreateDaySql(Today), ct);
+        await SetAppliedAtAsync(connection, AppliedAt, ct);
+        await SeedLegacyAsync(connection, 1, AppliedAt, ct);
+        await SeedLegacyAsync(connection, 2, AppliedAt, ct);
+        var today = new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Date, Value = Today };
+        await ExecAsync(connection, "INSERT INTO collect.plan_content (digest, query_plan_xml, day) VALUES ($1, 'drained-1', $2)", ct, Bytea(Dg(1)), today);
+
+        var result = await DrainAsync(source, Now, ct);
+
+        Assert.False(result.Failed);
+        Assert.Equal(2, result.Moved);
+        Assert.Equal(PlanContentLegacyDrain.FinishOutcome.Truncated, result.Finish);
+        Assert.Equal(Today, await StampDayAsync(connection, 1, ct));
+        Assert.Equal(Today, await StampDayAsync(connection, 2, ct));
+        Assert.Equal(
+            1L,
+            await CountAsync(
+                connection, "SELECT count(*) FROM collect.plan_content WHERE digest = $1 AND day = $2", ct,
+                Bytea(Dg(1)), new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Date, Value = Today }));
+        Assert.Equal(0L, await RoutedWithoutContentAsync(connection, ct));
+        var read = await ReadAsync(connection, 2, ct);
+        Assert.Equal("drained-1", read[1]);
+        Assert.Equal("legacy-2", read[2]);
+    }
+
     [Fact]
     public async Task TheMove_IsNotDueBeforeTheAge_DueAfterIt_AndNotDueWhenTheRungsRowIsUnreadable()
     {

@@ -502,6 +502,12 @@ public static class PgSchemaGenerator
     /// The dimension-table alias each payload dimension gets in the resolving view — stable and
     /// readable, because this view is something a DBA will read in <c>\d+</c> output.
     /// </summary>
+    /// <summary>The alias of <c>collect.plan_content</c> in the view's routed plan read (<see cref="PayloadDimensions.RoutedPlanContentJoins"/>).</summary>
+    private const string RoutedContentAlias = "qpc";
+
+    private static bool IsPlanDimension(string dimTable)
+        => string.Equals(dimTable, PayloadDimensions.QueryPlanDimTable, StringComparison.Ordinal);
+
     private static string AliasFor(string dimTable)
         => dimTable switch
         {
@@ -641,9 +647,18 @@ public static class PgSchemaGenerator
 
         foreach (var column in schema.PayloadColumns)
         {
-            columns.Add(byColumn.TryGetValue(column.Name, out var dimension)
-                ? $"    COALESCE({Fact}.{column.Name}, {AliasFor(dimension.DimTable)}.{column.Name}) AS {column.Name}"
-                : $"    {Fact}.{column.Name}");
+            if (!byColumn.TryGetValue(column.Name, out var dimension))
+            {
+                columns.Add($"    {Fact}.{column.Name}");
+            }
+            else if (routedPlanContent && IsPlanDimension(dimension.DimTable))
+            {
+                columns.Add($"    COALESCE({Fact}.{column.Name}, {RoutedContentAlias}.{column.Name}, {AliasFor(dimension.DimTable)}.{column.Name}) AS {column.Name}");
+            }
+            else
+            {
+                columns.Add($"    COALESCE({Fact}.{column.Name}, {AliasFor(dimension.DimTable)}.{column.Name}) AS {column.Name}");
+            }
         }
 
         /* Appended last: additions at the end are the only alteration CREATE OR REPLACE VIEW permits. */
@@ -656,7 +671,9 @@ public static class PgSchemaGenerator
            New rows carry bytes here and NULL query_plan_xml; readers take gz-else-text and inflate
            in C# — PostgreSQL cannot gunzip in SQL, so the view exposes the bytes rather than
            pretending to resolve them. */
-        columns.Add($"    {AliasFor(PayloadDimensions.CompressedContentDimTable)}.{PayloadDimensions.CompressedContentColumn}");
+        columns.Add(routedPlanContent
+            ? $"    COALESCE({RoutedContentAlias}.{PayloadDimensions.CompressedContentColumn}, {AliasFor(PayloadDimensions.CompressedContentDimTable)}.{PayloadDimensions.CompressedContentColumn}) AS {PayloadDimensions.CompressedContentColumn}"
+            : $"    {AliasFor(PayloadDimensions.CompressedContentDimTable)}.{PayloadDimensions.CompressedContentColumn}");
 
         sb.Append(string.Join(",\n", columns)).Append('\n');
         sb.Append("FROM ").Append(schema.TargetTable).Append(" AS ").Append(Fact).Append('\n');
@@ -665,12 +682,13 @@ public static class PgSchemaGenerator
         {
             var alias = AliasFor(dimension.DimTable);
 
-            /* #11516: with the routed read the plan dimension joins through the plan's stamp, and the content comes from the table the stamp
-               names (PayloadDimensions.RoutedPlanContentLateral). The lateral's alias is the plan dimension's alias, so the column list above
-               reads it unchanged and the view keeps its columns and their types. */
-            if (routedPlanContent && string.Equals(dimension.DimTable, PayloadDimensions.QueryPlanDimTable, StringComparison.Ordinal))
+            /* #11516: with the routed read the plan content joins as the stamp, the routed content on (digest, the stamp's day) and the legacy
+               table on digest while the stamp names no day (PayloadDimensions.RoutedPlanContentJoins). All three are plain left joins on a unique
+               key, which the planner removes for a reader that selects no plan column, and the column list above takes the content from the
+               side the stamp names, so the view keeps its columns and their types. A lateral join is never removed. */
+            if (routedPlanContent && IsPlanDimension(dimension.DimTable))
             {
-                sb.Append(PayloadDimensions.RoutedPlanContentLateral("qps", $"{Fact}.{dimension.DigestColumn}", alias)).Append('\n');
+                sb.Append(PayloadDimensions.RoutedPlanContentJoins("qps", $"{Fact}.{dimension.DigestColumn}", RoutedContentAlias, alias)).Append('\n');
                 continue;
             }
 

@@ -24,10 +24,15 @@ namespace PerformanceMonitor.Darling.Storage;
 /// content is still in <c>collect.query_plan_dim</c>, the plain table every store holds until its plans age out of it.
 ///
 /// <para><b>What the rung does.</b> Catalog only: it adds the nullable column (no default, so no row is rewritten), creates the empty
-/// partitioned parent, its digest index, a DEFAULT partition and the day partitions for yesterday through three days ahead (UTC), and
-/// re-emits the generated resolving view (<c>v_query_stats</c>) with the routed read (<see cref="PayloadDimensions.RoutedPlanContentLateral"/>).
-/// No existing table is scanned. Every stamp keeps a NULL <c>content_day</c> until a writer routes it, so every read still finds its
-/// content in <c>query_plan_dim</c>.</para>
+/// partitioned parent, its unique index on (digest, day), a DEFAULT partition and the day partitions for yesterday through three days ahead (UTC),
+/// and re-emits the generated resolving view (<c>v_query_stats</c>) with the routed read as plain left joins
+/// (<see cref="PayloadDimensions.RoutedPlanContentJoins"/>). No existing table is scanned. Every stamp keeps a NULL <c>content_day</c> until a
+/// writer routes it, so every read still finds its content in <c>query_plan_dim</c>.</para>
+///
+/// <para><b>One row per (digest, day).</b> The unique index is what lets the planner remove the view's join to <c>plan_content</c> for a reader that
+/// selects no plan column, and every write into the table is safe under it: the new-plan writer, the expiry's copy-forward and the legacy
+/// drain's move insert with <c>ON CONFLICT (digest, day) DO NOTHING</c> and route the stamp to the row that is there, and the create-ahead
+/// drain of DEFAULT moves rows that are already unique into a table that starts empty.</para>
 ///
 /// <para><b>The partitions.</b> Each one is named <c>plan_content_pYYYYMMDD</c> for its day, the DEFAULT one <c>plan_content_default</c>, and each
 /// carries <see cref="PartitionOptions"/> from its CREATE: a partition is written once and never updated, so vacuum visits it for
@@ -114,7 +119,7 @@ CREATE TABLE IF NOT EXISTS collect.plan_content (
     query_plan_gz bytea NULL,
     day date NOT NULL
 ) PARTITION BY RANGE (day);
-CREATE INDEX IF NOT EXISTS ix_plan_content_digest ON collect.plan_content (digest);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_plan_content_digest_day ON collect.plan_content (digest, day);
 
 " + CreateDefaultSql + @"
 " + CreateDaysSql("(now() AT TIME ZONE 'UTC')::date", RungDaysBack, RungDaysAhead) + @"
@@ -409,6 +414,8 @@ CREATE INDEX IF NOT EXISTS ix_plan_content_digest ON collect.plan_content (diges
                 .ConfigureAwait(false);
             await ExecAsync(
                 connection, transaction, $"LOCK TABLE collect.{DefaultPartitionName} IN ACCESS EXCLUSIVE MODE;", timeout, cancellationToken).ConfigureAwait(false);
+            /* DEFAULT holds one row per (digest, day) (the parent's unique index covers it) and the new table starts empty, so the move cannot
+               insert a second row for a digest and day, and the attach builds the table's unique index over rows that are already unique. */
             moved = await ExecAsync(
                 connection,
                 transaction,
@@ -434,7 +441,9 @@ CREATE INDEX IF NOT EXISTS ix_plan_content_digest ON collect.plan_content (diges
     /// <summary>
     /// The copy-forward of one expired day (one statement, one transaction): every content row of <paramref name="source"/> whose digest's
     /// stamp still routes to <paramref name="day"/> is inserted into <paramref name="target"/>'s day and its stamp re-routed there. No staleness
-    /// filter: a stamp the GC has not reached is copied, never left routing to a partition that is about to be dropped. Returns the rows moved.
+    /// filter: a stamp the GC has not reached is copied, never left routing to a partition that is about to be dropped. The target holds one
+    /// row per (digest, day), so a digest whose content the target day already holds (<c>held</c>) is not inserted again
+    /// (<c>ON CONFLICT (digest, day) DO NOTHING</c>) and its stamp is re-routed to the row that is there. Returns the stamps re-routed.
     /// </summary>
     internal static async Task<long> CopyForwardAsync(
         NpgsqlConnection connection, string source, DateOnly day, DateOnly target, CancellationToken cancellationToken)
@@ -446,13 +455,19 @@ CREATE INDEX IF NOT EXISTS ix_plan_content_digest ON collect.plan_content (diges
             $"    FROM {source} AS p\n" +
             $"    JOIN collect.query_plan_dim_seen AS s ON s.digest = p.digest AND s.{ContentDayColumn} = $1\n" +
             $"    ORDER BY p.digest\n" +
+            $"    ON CONFLICT (digest, day) DO NOTHING\n" +
             $"    RETURNING digest),\n" +
+            $"held AS (\n" +
+            $"    SELECT p.digest\n" +
+            $"    FROM {source} AS p\n" +
+            $"    JOIN collect.query_plan_dim_seen AS s ON s.digest = p.digest AND s.{ContentDayColumn} = $1\n" +
+            $"    WHERE EXISTS (SELECT 1 FROM {ParentTable} AS t WHERE t.digest = p.digest AND t.day = $2)),\n" +
             $"rerouted AS (\n" +
             $"    UPDATE collect.query_plan_dim_seen AS s SET {ContentDayColumn} = $2\n" +
-            $"    FROM moved AS m\n" +
+            $"    FROM (SELECT digest FROM moved UNION SELECT digest FROM held) AS m\n" +
             $"    WHERE s.digest = m.digest AND s.{ContentDayColumn} = $1\n" +
             $"    RETURNING 1)\n" +
-            $"SELECT count(*) FROM moved;";
+            $"SELECT count(*) FROM rerouted;";
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = QueryStoreIntervalPartitions.DrainTimeoutSeconds };
         command.Parameters.Add(DateParameter(day));

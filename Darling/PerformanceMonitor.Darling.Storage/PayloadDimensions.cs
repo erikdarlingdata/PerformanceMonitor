@@ -348,6 +348,31 @@ public static class PayloadDimensions
     }
 
     /// <summary>
+    /// The routed read of a plan's content as three plain left joins (#11516), for a view whose readers mostly select no plan column:
+    /// the stamp on <paramref name="digestExpr"/>, <c>collect.plan_content</c> on (digest, the stamp's <c>content_day</c>) and
+    /// <c>collect.query_plan_dim</c> on digest when the stamp's <c>content_day</c> is NULL (a digest with no stamp counts as NULL). Each
+    /// joined side is unique on its join columns (the stamp's and the legacy table's primary keys, <c>plan_content</c>'s unique index on
+    /// (digest, day)), so the planner removes all three joins from a read that selects none of their columns, and a read that selects a
+    /// plan column probes each by its key. A routed stamp reads <paramref name="routedAlias"/>, any other stamp or none reads
+    /// <paramref name="legacyAlias"/>, and the one that is not read is all NULL, so <c>COALESCE(routed.col, legacy.col)</c> is the content
+    /// <see cref="RoutedPlanContentLateral"/> returns. The text starts with a newline and ends without one.
+    /// </summary>
+    public static string RoutedPlanContentJoins(string stampAlias, string digestExpr, string routedAlias, string legacyAlias)
+    {
+        CheckRoutedReadAliases(stampAlias, digestExpr, routedAlias);
+        if (string.IsNullOrWhiteSpace(legacyAlias))
+        {
+            throw new ArgumentException("The routed plan content joins need an alias for the legacy table.", nameof(legacyAlias));
+        }
+
+        var seen = PayloadDimensionSeen.TableName(QueryPlanDimTable);
+        return
+            $"\nLEFT JOIN {seen} AS {stampAlias} ON {stampAlias}.{DigestColumn} = {digestExpr}\n" +
+            $"LEFT JOIN {PlanContentPartitions.ParentTable} AS {routedAlias} ON {routedAlias}.{DigestColumn} = {digestExpr} AND {routedAlias}.day = {stampAlias}.{PlanContentPartitions.ContentDayColumn}\n" +
+            $"LEFT JOIN collect.{QueryPlanDimTable} AS {legacyAlias} ON {legacyAlias}.{DigestColumn} = {digestExpr} AND {stampAlias}.{PlanContentPartitions.ContentDayColumn} IS NULL";
+    }
+
+    /// <summary>
     /// The existence probe (#11516), joined as <see cref="RoutedPlanContentLateral"/> is and projecting <c>1 AS present</c> with <c>LIMIT 1</c>:
     /// <c>{contentAlias}.present IS NOT NULL</c> says the plan has content. A stamp with a <c>content_day</c> reads as present without a probe of
     /// the partition. A NULL-routed stamp, and a digest with no stamp, still probe <c>collect.query_plan_dim</c> by its key.
@@ -489,6 +514,10 @@ public static class PayloadDimensions
     /// A day with no partition lands in the DEFAULT partition, and the stamp still names that day. The text branch
     /// (<paramref name="compressContent"/> false, <c>plan_xml_compression = 'none'</c>) writes <c>query_plan_xml</c> and leaves the gzip column NULL.</para>
     ///
+    /// <para><c>collect.plan_content</c> holds one row per (digest, day). A digest whose stamp the routed GC deleted can arrive again on the
+    /// day its content was copied forward to, so the content insert is <c>ON CONFLICT (digest, day) DO NOTHING</c>: the row that is there is
+    /// the same plan, and the new stamp names its day.</para>
+    ///
     /// <para>The stamp insert's unique check waits for a transaction that is deleting the same stamp (the GC) and, once it commits,
     /// inserts and wins, so a re-sighting of a digest the GC is retiring writes its content again. Callers pass the digest-deduplicated,
     /// digest-ordered arrays <c>PayloadDimensionBatch.ToArrays</c> returns, as for the other dimension.</para>
@@ -514,7 +543,8 @@ public static class PayloadDimensions
             $"SELECT u.digest, u.payload, $3::date\n" +
             $"FROM unnest($1::bytea[], $2::{payloadType}[]) AS u(digest, payload)\n" +
             $"JOIN stamped w ON w.{DigestColumn} = u.digest\n" +
-            $"ORDER BY u.digest";
+            $"ORDER BY u.digest\n" +
+            $"ON CONFLICT ({DigestColumn}, day) DO NOTHING";
     }
 
     /// <summary>

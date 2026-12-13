@@ -32,12 +32,9 @@ public sealed class PlanContentRoutingLiveTests
 {
     private const int ServerId = 11516;
 
-    private static readonly DateOnly Superseded = new(2026, 3, 9);
-    private static readonly DateOnly Current = new(2026, 3, 10);
-    private static readonly DateOnly Next = new(2026, 3, 11);
-    private static readonly DateOnly Last = new(2026, 3, 12);
-    private static readonly DateOnly NoPartition = new(2026, 3, 20);
-    private static readonly DateOnly InDefault = new(2026, 3, 25);
+    private static readonly DateOnly Current = PlanContentViewJoinsLiveTests.Current;
+    private static readonly DateOnly Next = PlanContentViewJoinsLiveTests.Next;
+    private static readonly DateOnly Last = PlanContentViewJoinsLiveTests.Last;
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -143,7 +140,7 @@ public sealed class PlanContentRoutingLiveTests
 
             /* The parent is partitioned by day, with its digest index, its DEFAULT and the day partitions around today. */
             Assert.Equal("p", await TextAsync(connection, "SELECT relkind::text FROM pg_class WHERE oid = to_regclass('collect.plan_content')", ct));
-            Assert.Equal("1", await TextAsync(connection, "SELECT count(*) FROM pg_indexes WHERE schemaname = 'collect' AND tablename = 'plan_content' AND indexname = 'ix_plan_content_digest'", ct));
+            Assert.Equal("1", await TextAsync(connection, "SELECT count(*) FROM pg_index AS i JOIN pg_class AS c ON c.oid = i.indexrelid WHERE i.indrelid = to_regclass('collect.plan_content') AND c.relname = 'ux_plan_content_digest_day' AND i.indisunique", ct));
             const string Partitions = "SELECT string_agg(c.relname, ',' ORDER BY c.relname COLLATE \"C\") FROM pg_inherits AS i JOIN pg_class AS c ON c.oid = i.inhrelid WHERE i.inhparent = to_regclass('collect.plan_content')";
             var expected = new[] { before, after }.Distinct()
                 .Select(today => string.Join(',', Enumerable.Range(-PlanContentPartitions.RungDaysBack, PlanContentPartitions.RungDaysBack + PlanContentPartitions.RungDaysAhead + 1)
@@ -179,43 +176,9 @@ public sealed class PlanContentRoutingLiveTests
         }
     }
 
-    /* One row per read case: a stamp with no day, a stamp whose day holds a newer copy than an older partition, a stamp whose day has
-       no partition (the legacy table holds a copy that must not be read), a row in DEFAULT, a digest with no stamp and one with nothing. */
-    private static async Task SeedRoutedCasesAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        foreach (var day in new[] { Superseded, Current, Next, Last })
-        {
-            await ExecAsync(connection, PlanContentPartitions.CreateDaySql(day), ct);
-        }
-
-        await ExecAsync(
-            connection,
-            $@"INSERT INTO collect.query_plan_dim (digest, query_plan_xml, last_seen) VALUES
-                   ({Dg(1)}, 'legacy-1', timestamp '2026-03-10 00:00:00'),
-                   ({Dg(2)}, 'legacy-2', timestamp '2026-03-10 00:00:00'),
-                   ({Dg(3)}, 'legacy-3', timestamp '2026-03-10 00:00:00'),
-                   ({Dg(4)}, 'legacy-4', timestamp '2026-03-10 00:00:00');
-               DELETE FROM collect.query_plan_dim_seen WHERE digest = {Dg(4)};
-               UPDATE collect.query_plan_dim_seen SET content_day = DATE '{D(Current)}' WHERE digest = {Dg(2)};
-               UPDATE collect.query_plan_dim_seen SET content_day = DATE '{D(NoPartition)}' WHERE digest = {Dg(3)};
-               INSERT INTO collect.query_plan_dim_seen (digest, last_seen, content_day) VALUES
-                   ({Dg(5)}, timestamp '2026-03-10 00:00:00', DATE '{D(Current)}'),
-                   ({Dg(6)}, timestamp '2026-03-10 00:00:00', DATE '{D(InDefault)}');
-               INSERT INTO collect.plan_content (digest, query_plan_gz, day) VALUES
-                   ({Dg(2)}, decode('0a0a', 'hex'), DATE '{D(Superseded)}'),
-                   ({Dg(2)}, decode('0b0b', 'hex'), DATE '{D(Current)}'),
-                   ({Dg(5)}, decode('0c0c', 'hex'), DATE '{D(Current)}'),
-                   ({Dg(6)}, decode('0d0d', 'hex'), DATE '{D(InDefault)}');
-               {QueryStatsInsert(1, "1-legacy-null", 1)}
-               {QueryStatsInsert(2, "2-routed-superseded", 2)}
-               {QueryStatsInsert(3, "3-no-partition", 3)}
-               {QueryStatsInsert(4, "4-no-stamp", 4)}
-               {QueryStatsInsert(5, "5-routed-plain", 5)}
-               {QueryStatsInsert(6, "6-in-default", 6)}
-               {QueryStatsInsert(7, "7-unknown", 7)}
-               {QueryStatsInsert(8, "8-no-digest", null)}",
-            ct);
-    }
+    /* One row per read case (see PlanContentViewJoinsLiveTests, which holds the seed so the build without the Viewer runs it too). */
+    private static Task SeedRoutedCasesAsync(NpgsqlConnection connection, CancellationToken ct) =>
+        PlanContentViewJoinsLiveTests.SeedRoutedCasesAsync(connection, ct);
 
     [Fact]
     public async Task TheRoutedRead_ReadsTheTableTheStampNames_ForEveryKindOfStamp()

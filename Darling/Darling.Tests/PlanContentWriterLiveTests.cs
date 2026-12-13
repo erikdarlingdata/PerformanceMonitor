@@ -250,6 +250,34 @@ public sealed class PlanContentWriterLiveTests
         Assert.Equal(T.AddDays(2), await StampLastSeenAsync(connection, digest, ct));
     }
 
+    /// <summary>
+    /// The routed GC deletes a stamp and leaves its content row, which stays until its day's partition expires. The digest arrives again on that
+    /// day: the new stamp names the day, and plan_content, which holds one row per (digest, day), keeps the row that is there.
+    /// </summary>
+    [Fact]
+    public async Task AReSighting_AfterTheStampWasDeleted_OnTheDayItsContentRowIsOn_WritesTheStamp_AndNoSecondContentRow()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        await ExecAsync(connection, PlanContentPartitions.CreateDaySql(TDay), ct);
+
+        var xml = "<ShowPlanXML a=\"again\"/>";
+        var digest = PayloadDimensions.Digest(xml);
+        await FlushAsync(connection, T, [(digest, xml)], compress: true, ct);
+        await ExecAsync(connection, "DELETE FROM collect.query_plan_dim_seen WHERE digest = $1", ct, Bytea(digest));
+        Assert.Equal(0L, await StampCountAsync(connection, digest, ct));
+
+        await FlushAsync(connection, T.AddHours(1), [(digest, xml)], compress: true, ct);
+
+        Assert.Equal(1L, await StampCountAsync(connection, digest, ct));
+        Assert.Equal(TDay, await StampDayAsync(connection, digest, ct));
+        Assert.Equal(T.AddHours(1), await StampLastSeenAsync(connection, digest, ct));
+        Assert.Equal(1L, await ContentCountAsync(connection, digest, ct));
+        Assert.Equal(xml, (await RoutedReadAsync(connection, [digest], ct))[Convert.ToHexString(digest)]);
+    }
+
     [Fact]
     public async Task AReSighting_OfANullRoutedDigestWithALegacyRow_WritesNothing_AndKeepsReadingTheLegacyRow()
     {

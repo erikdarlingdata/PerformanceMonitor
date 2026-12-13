@@ -24,7 +24,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <para><b>The move.</b> One statement per batch of <see cref="BatchCap"/> stamps, in its own transaction, keyset-ordered by digest on the
 /// partial index <c>ix_query_plan_dim_seen_legacy</c>. The statement locks each legacy row (<c>FOR SHARE</c>) and its stamp (<c>FOR UPDATE</c>)
 /// before it copies, so a legacy GC delete that committed first removes the row from the batch and one that is still open makes the statement
-/// wait and then skip it. A stamp moves only together with a content row, so no stamp is ever routed to a day without content. A NULL-routed
+/// wait and then skip it. A stamp moves only together with a content row, so no stamp is ever routed to a day without content: <c>plan_content</c>
+/// holds one row per (digest, day), so a digest whose content today's day already holds is not inserted again (<c>ON CONFLICT (digest, day) DO
+/// NOTHING</c>) and its stamp routes to the row that is there. A NULL-routed
 /// stamp with no legacy row holds no content: the same statement deletes it (locked <c>FOR UPDATE</c>, with the missing legacy row and the NULL
 /// route checked again in the delete), because a touch keeps its <c>last_seen</c> fresh, the legacy GC would never retire it and the finish would
 /// never find the table free of NULL-routed stamps. Its next sighting reports the digest absent and writes the content under a routed stamp.</para>
@@ -126,13 +128,21 @@ moved AS
     SELECT src.digest, src.query_plan_xml, src.query_plan_gz, $3::date
     FROM src
     JOIN locked ON locked.digest = src.digest
+    ON CONFLICT (digest, day) DO NOTHING
     RETURNING digest
+),
+held AS
+(
+    SELECT src.digest
+    FROM src
+    JOIN locked ON locked.digest = src.digest
+    WHERE EXISTS (SELECT 1 FROM collect.plan_content AS t WHERE t.digest = src.digest AND t.day = $3::date)
 ),
 rerouted AS
 (
     UPDATE collect.query_plan_dim_seen AS s
     SET content_day = $3::date
-    FROM moved AS m
+    FROM (SELECT digest FROM moved UNION SELECT digest FROM held) AS m
     WHERE s.digest = m.digest
     AND   s.content_day IS NULL
     RETURNING s.digest

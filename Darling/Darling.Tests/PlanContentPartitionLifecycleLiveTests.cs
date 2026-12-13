@@ -178,6 +178,46 @@ public sealed class PlanContentPartitionLifecycleLiveTests
         Assert.Equal(0L, await StampsWithoutContentAsync(connection, ct));
     }
 
+    /// <summary>
+    /// The target day already holds A's content (a row a re-sighting wrote after the GC deleted A's stamp, or an earlier copy-forward left):
+    /// plan_content holds one row per (digest, day), so the copy-forward inserts no second row for A, re-routes A's stamp to the row that is
+    /// there, copies B as before, and the DROP leaves no stamp routing to a missing day.
+    /// </summary>
+    [Fact]
+    public async Task TheCopyForward_IntoADayThatAlreadyHoldsTheDigest_ReRoutesTheStampToTheRowThatIsThere()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        var clock = D(5, 4);
+        await CreateAheadAsync(connection, clock, ct);
+        var expiring = D(4, 20);
+        await ExecAsync(connection, PlanContentPartitions.CreateDaySql(expiring), ct);
+        byte[] a = Dg(1), b = Dg(2);
+        await SeedAsync(connection, a, "<A/>", expiring, At(D(4, 1)), ct);
+        await SeedAsync(connection, b, "<B/>", expiring, At(D(4, 2)), ct);
+        await ExecAsync(
+            connection, "INSERT INTO collect.plan_content (digest, query_plan_xml, day) VALUES ($1, '<A-target/>', $2)", ct, Bytea(a), Day(clock));
+
+        var result = await ExpireAsync(connection, clock, RetentionDays, gcFinished: true, ct);
+
+        Assert.Equal(1, result.Dropped);
+        Assert.Equal(2, result.CopiedRows);
+        Assert.False(await PartitionExistsAsync(connection, expiring, ct));
+        Assert.Equal(clock, await StampDayAsync(connection, a, ct));
+        Assert.Equal(clock, await StampDayAsync(connection, b, ct));
+        Assert.Equal(
+            1L, await CountAsync(connection, "SELECT count(*) FROM collect.plan_content WHERE digest = $1 AND day = $2", ct, Bytea(a), Day(clock)));
+        var read = await RoutedReadAsync(connection, [a, b], ct);
+        Assert.Equal("<A-target/>", read[Convert.ToHexString(a)]);
+        Assert.Equal("<B/>", read[Convert.ToHexString(b)]);
+        Assert.Equal(0L, await StampsWithoutContentAsync(connection, ct));
+
+        /* A second pass has nothing left to move. */
+        Assert.Equal(0, (await ExpireAsync(connection, clock, RetentionDays, gcFinished: true, ct)).CopiedRows);
+    }
+
     /// <summary>A second session holds A's stamp row lock while the copy-forward runs: the re-route waits, then still re-routes A, and a second run moves 0.</summary>
     [Fact]
     public async Task AStampRowLockedByASecondSession_IsStillReRouted_WhenTheLockIsReleased()
