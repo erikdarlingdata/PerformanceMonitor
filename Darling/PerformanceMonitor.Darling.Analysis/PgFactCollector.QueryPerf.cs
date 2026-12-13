@@ -2434,6 +2434,12 @@ LEFT JOIN query_plan_dim AS d ON d.digest = r.query_plan_digest
 ORDER BY r.delta_worker_time DESC";
 
     /// <summary>
+    /// #11356: the two parallel-plan costs at zero for the rest of the transaction that runs <see cref="PlanAdvisorySql"/>, the
+    /// pair <see cref="ParameterSensitivityParallelCostsSql"/> sets for the read over the same rows.
+    /// </summary>
+    public const string PlanAdvisoryParallelCostsSql = ParameterSensitivityParallelCostsSql;
+
+    /// <summary>
     /// WS4: plan-XML advisories. Parses the already-collected query plans of the top queries by
     /// cost with the shared ShowPlanParser/PlanAnalyzer and emits two advise-only facts —
     /// MISSING_INDEX (Value = distinct suggested indexes) and PLAN_WARNING (Value = actionable
@@ -2453,6 +2459,14 @@ ORDER BY r.delta_worker_time DESC";
             {
                 /* #11406: this family reads raw alone, so its first covered instant is the first raw row of the window. The transaction carries the stamp's savepoint. */
                 await using var transaction = await connection.BeginTransactionAsync(context.CancellationToken);
+
+                /* #11356: the statement groups every raw query_stats row of the window, and under the planner's default parallel
+                   costs it ran serial, on the CPU of one backend (the parameter sensitivity read, over the same rows, was
+                   moved to workers by #8570). The same two costs at zero, for this transaction only, let the planner give the
+                   group workers. The statement is unchanged, so the rows are too (PlanAdvisoryParallelPlanLiveTests). */
+                await using (var set = new NpgsqlCommand(PlanAdvisoryParallelCostsSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds })
+                    await set.ExecuteNonQueryAsync(context.CancellationToken);
+
                 await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.PlanAdvisoryFamily, QueryStatsFirstRowSql, null);
 
                 using var command = new NpgsqlCommand(PlanAdvisorySql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
