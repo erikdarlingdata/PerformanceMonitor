@@ -109,8 +109,54 @@ public sealed class StoreIndexRebuildLiveTests
         }
     }
 
+    /* #11499: REINDEX CONCURRENTLY waits for older transactions (a lock on the table, then an older snapshot) before and after its build. A
+       lock_timeout shorter than such a transaction fails the statement with 55P03 after the new index is built, so the rebuild never swaps on a store
+       that always has a transaction a few seconds old. The holder here keeps both waits busy for longer than the old five second bound, and the rebuild
+       has to wait it out and finish. */
     [Fact]
-    public async Task AnInvalidCcnewIndexOnAListedTable_IsDroppedByTheNextPass_AndAnotherInvalidIndexIsNot()
+    public async Task ABloatedListedIndex_IsRebuilt_WhenAnOlderTransactionHoldsTheTableForLongerThanFiveSeconds()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the index rebuild live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var holder = new NpgsqlConnection(scratch.ConnectionString);
+        await holder.OpenAsync(ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+            await BloatTheIndexAsync(connection, ct);
+            var oidBefore = await ScalarAsync(connection, $"SELECT '{Index}'::regclass::oid::bigint", ct);
+
+            await using var older = await holder.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+            await ExecAsync(holder, $"LOCK TABLE {Table} IN ROW EXCLUSIVE MODE", ct);
+            await ExecAsync(holder, $"SELECT count(*) FROM {Table}", ct);
+
+            var rebuild = Task.Run(() => StoreIndexRebuild.RunAsync(dataSource, NullLogger.Instance, TestThresholdBytes, ct), ct);
+            await Task.Delay(TimeSpan.FromSeconds(8), ct);
+            Assert.False(rebuild.IsCompleted, "the rebuild should still be waiting for the older transaction");
+            await older.CommitAsync(ct);
+            var result = await rebuild;
+
+            Assert.Equal(1, result.Rebuilt);
+            Assert.Equal(0, result.Failed);
+            Assert.NotEqual(oidBefore, await ScalarAsync(connection, $"SELECT '{Index}'::regclass::oid::bigint", ct));
+            Assert.Equal("0", await ScalarAsync(connection, $"SELECT count(*) FROM pg_index WHERE indrelid = '{Table}'::regclass AND NOT indisvalid", ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task AnInvalidCcnewOrCcoldIndexOnAListedTable_IsDroppedByTheNextPass_AndAnotherInvalidIndexIsNot()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the index rebuild live tests (they mint their own scratch database).");
         var ct = TestContext.Current.CancellationToken;
@@ -129,13 +175,17 @@ public sealed class StoreIndexRebuildLiveTests
 
             /* A unique concurrent build over a column that repeats fails, and the failed build leaves its index behind, invalid. */
             await LeaveAnInvalidIndexAsync(connection, "ux_query_stats_host_hourly_ccnew", ct);
+            /* A rebuild that fails after the swap leaves the original index behind under this name, invalid. */
+            await LeaveAnInvalidIndexAsync(connection, "ux_query_stats_host_hourly_ccold", ct);
             await LeaveAnInvalidIndexAsync(connection, "ux_query_stats_host_hourly_wide", ct);
             Assert.Equal("1", await ScalarAsync(connection, "SELECT count(*) FROM pg_index WHERE NOT indisvalid AND indexrelid = 'collect.ux_query_stats_host_hourly_ccnew'::regclass", ct));
+            Assert.Equal("1", await ScalarAsync(connection, "SELECT count(*) FROM pg_index WHERE NOT indisvalid AND indexrelid = 'collect.ux_query_stats_host_hourly_ccold'::regclass", ct));
 
             var result = await StoreIndexRebuild.RunAsync(dataSource, NullLogger.Instance, StoreIndexRebuild.RebuildThresholdBytes, ct);
 
-            Assert.Equal(1, result.Dropped);
+            Assert.Equal(2, result.Dropped);
             Assert.Null(await ScalarOrNullAsync(connection, "SELECT to_regclass('collect.ux_query_stats_host_hourly_ccnew')::text", ct));
+            Assert.Null(await ScalarOrNullAsync(connection, "SELECT to_regclass('collect.ux_query_stats_host_hourly_ccold')::text", ct));
             Assert.NotNull(await ScalarOrNullAsync(connection, "SELECT to_regclass('collect.ux_query_stats_host_hourly_wide')::text", ct));
             Assert.Equal("1", await ScalarAsync(connection, $"SELECT count(*) FROM pg_index WHERE indexrelid = '{Index}'::regclass AND indisvalid", ct));
             bodySucceeded = true;
