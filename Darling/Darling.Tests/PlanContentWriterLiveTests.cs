@@ -665,7 +665,6 @@ public sealed class PlanContentWriterLiveTests
         var legacy = Dg(1);
         var routed = Dg(2);
         await SeedLegacyAsync(connection, legacy, "legacy-content", fresh, ct);
-        await SeedNullStampAsync(connection, legacy, fresh, ct);
         await SeedRoutedStampAsync(connection, routed, fresh, DateOnly.FromDateTime(fresh), ct);
 
         Assert.Empty(await TouchAsync(connection, [legacy, routed], T, ct));
