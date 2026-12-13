@@ -209,6 +209,31 @@ internal sealed class HourlyBuilderCatchUp
         return new CatchUpResult(ticks, CatchUpEnd.CaughtUp, Array.Empty<string>());
     }
 
+    /// <summary>
+    /// #11499: runs <paramref name="work"/> under the gate, so it never overlaps a builder's tick or a catch-up run. Returns false without running it
+    /// when a tick holds the gate. Nothing waits.
+    /// </summary>
+    internal async Task<bool> TryRunExclusiveAsync(Func<Task> work, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!TryTakeGate())
+        {
+            return false;
+        }
+
+        try
+        {
+            await work().ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            ReleaseGate();
+        }
+    }
+
     private bool TryTakeGate() => Interlocked.CompareExchange(ref _tickRunning, 1, 0) == 0;
 
     private void ReleaseGate() => Volatile.Write(ref _tickRunning, 0);
