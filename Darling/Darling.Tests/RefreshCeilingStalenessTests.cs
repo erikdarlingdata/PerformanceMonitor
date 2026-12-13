@@ -45,7 +45,7 @@ public sealed class RefreshCeilingStalenessTests
 {
     private static int Ceiling => TimescaleSupport.HeaviestHourlyRefreshObservedCeilingSeconds;
 
-    private static int WatchLine => TimescaleSupport.RefreshSlotWarningSeconds;
+    private static int WatchLine => TimescaleSupport.HeaviestRefreshWatchLineSeconds;
 
     private static int Slot => TimescaleSupport.RefreshPhaseSlotSeconds;
 
@@ -60,7 +60,7 @@ public sealed class RefreshCeilingStalenessTests
     ///
     /// <para><b>The vacuity guard is the first assertion and it is not decoration.</b> This case only tests
     /// anything while a falsifying reading can EXIST inside the routine band, which needs
-    /// <c>Ceiling + 1 &lt; RefreshSlotWarningSeconds</c>. If a re-derivation ever put the ceiling at or past
+    /// <c>Ceiling + 1 &lt; HeaviestRefreshWatchLineSeconds</c>. If a re-derivation ever put the ceiling at or past
     /// the watch line, every falsifying reading would be a warning or a breach anyway, the finding's whole
     /// premise would have changed, and this case would go red rather than quietly stop covering the band it
     /// names.</para>
@@ -443,18 +443,12 @@ public sealed class RefreshCeilingStalenessTests
     /// existence is the concrete demonstration that the recorded ceiling was overtaken from inside the
     /// routine band (#3182).
     ///
-    /// <para><b>This case was written to EXPIRE, expired at #3653 (Q12), was RESTORED at #3653 (A6), and
-    /// expires AGAIN at #5329.</b>
-    /// At Q12 the watch line fell from 1,050 s to 900 s, below this 952 s run, so the run classified
-    /// <see cref="TimescaleSupport.RefreshSlotHeadroom.ApproachingSlot"/>. The A6 freeze raised the line back to
-    /// 1,050 s and the run went back to <see cref="TimescaleSupport.RefreshSlotHeadroom.InsideSlot"/>. The two io
-    /// hourlies (#5329) joined the phase grid as light members, which re-derived the heaviest window from 21 to
-    /// 19 minutes and the five-sixths line from 1,050 s to 950 s. The #10226 freeze takes the query and procedure
-    /// interval hourlies off the grid, which re-derives the window back to 21 minutes and the line to 1,050 s, so
-    /// the 952 s run is 98 s BELOW the watch line and 308 s inside the 1,260 s wall: the slot watch stays at Debug
-    /// for it while the staleness line fires on it. The band in which a run can overtake the constant while the
-    /// slot watch stays at Debug is <c>[896, 1050)</c>, 154 seconds wide, and this run sits in it: the mechanism
-    /// this file guards, shown by a measured run.</para>
+    /// <para><b>The run sits past the watch line.</b> The watch line is the io hourly's start, 900 s after the
+    /// heaviest refresh's (#11477), so the 952 s run classifies
+    /// <see cref="TimescaleSupport.RefreshSlotHeadroom.ApproachingSlot"/>, 52 s past the line and 308 s inside the
+    /// 1,260 s wall: the slot watch logs a Warning for it and the staleness line fires on it as well. The band in
+    /// which a run can overtake the constant while the slot watch stays at Debug is <c>[896, 900)</c>, 4 seconds
+    /// wide, and a derived reading one second above the ceiling sits in it: the mechanism this file guards.</para>
     /// </summary>
     [Fact]
     public void TheMeasuredRunThatDemonstratedTheDefect_StillFalsifiesTheRecordedCeiling()
@@ -469,18 +463,15 @@ public sealed class RefreshCeilingStalenessTests
             + "still outside it, or drop this case and keep the derived ones — or the reading is being "
             + "cited against a constant it was not measured against (#3182)");
 
-        /* #10226: the freeze takes the query and procedure interval hourlies off the grid, which re-derives the
-           heaviest window from 19 to 21 minutes and the watch line from 950 s to 1,050 s, so the 952 s run is 98 s
-           BELOW it and the slot watch stays at Debug for it: the A6 state, the InsideSlot case. Pinned in this
-           direction with the margin; a grid that moves the line back to or below 952 s (a narrower window) has to
-           re-read this case for the ApproachingSlot band. */
+        /* The watch line is the io hourly's start (#11477), so the 952 s run is 52 s PAST it and the slot watch
+           speaks for it: the ApproachingSlot case. Pinned in this direction with the margin; a grid that moves the
+           line past 952 s has to re-read this case for the InsideSlot band. */
         Assert.True(
-            MeasuredCleanRunSeconds < WatchLine,
-            $"the quoted {MeasuredCleanRunSeconds} s run is at or above the {WatchLine} s watch line, so the "
-            + "slot watch sees it again; re-read this case for the ApproachingSlot band");
-        Assert.Equal(98, WatchLine - MeasuredCleanRunSeconds);
+            MeasuredCleanRunSeconds >= WatchLine,
+            $"the quoted {MeasuredCleanRunSeconds} s run is below the {WatchLine} s watch line, so the "
+            + "slot watch is silent on it again; re-read this case for the InsideSlot band");
         Assert.Equal(
-            TimescaleSupport.RefreshSlotHeadroom.InsideSlot,
+            TimescaleSupport.RefreshSlotHeadroom.ApproachingSlot,
             TimescaleSupport.ClassifyRefreshSlotHeadroom(MeasuredCleanRunSeconds));
         Assert.True(
             MeasuredCleanRunSeconds < TimescaleSupport.RefreshPhaseSlotSeconds,
@@ -501,13 +492,13 @@ public sealed class RefreshCeilingStalenessTests
         Assert.StartsWith("Warning:", log.Joined, StringComparison.Ordinal);
 
         /* THE BAND THAT IS LEFT for #3182's mechanism — overtaking the constant while the slot watch logs at
-           Debug — is the gap between the two constants: 1050 - 896 = 154 s at the #10226 grid (54 s at #5329's, 154 s at A6, 4 s at Q12).
+           Debug — is the gap between the constant and the watch line: 900 - 896 = 4 s, the rounding of the
+           ceiling up to the io hourly's whole minute.
            A DERIVED reading one second above the ceiling still sits inside it, still classifies InsideSlot,
            and still falsifies the constant, so the mechanism this file guards is reachable and not vacuous;
            a grid that closed the band entirely (watch line at or below the ceiling) is red in
            TimescaleSupportTests, not here. */
         var invisibleBandSeconds = WatchLine - Ceiling;
-        Assert.Equal(154, invisibleBandSeconds);
         Assert.True(invisibleBandSeconds > 0, "the watch line is at or below the recorded ceiling (#3653)");
 
         var insideTheBand = Ceiling + 1d;
@@ -551,7 +542,7 @@ public sealed class RefreshCeilingStalenessTests
             TimescaleSupport.GuardAndWindowSharedMinutes - TimescaleSupport.CompressionPhaseGuardMinutes);
 
         Assert.Equal(
-            WatchLine,
+            TimescaleSupport.RefreshSlotWarningSeconds,
             TimescaleSupport.RefreshSlotWarningSecondsForGuardMinutes(
                 TimescaleSupport.CompressionPhaseGuardMinutes));
     }

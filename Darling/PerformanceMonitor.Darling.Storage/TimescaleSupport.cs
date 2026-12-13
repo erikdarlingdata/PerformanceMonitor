@@ -5091,7 +5091,7 @@ WITH NO DATA";
     /// the hour is the one that waits behind it. Opening with the light band puts that wait on a policy whose
     /// whole recorded ceiling is <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> and which has no
     /// window to fit inside, and leaves the heaviest refresh — the one whose runtime has to stay under
-    /// <see cref="RefreshSlotWarningSeconds"/> — starting a full light band clear of the previous hour's
+    /// <see cref="HeaviestRefreshWatchLineSeconds"/> — starting a full light band clear of the previous hour's
     /// compression.</para>
     /// </summary>
     public static int HeaviestRefreshStartMinute =>
@@ -5137,6 +5137,12 @@ WITH NO DATA";
     /// overlaps no other refresh. It sits inside the window, which the compression grid already excludes whole, and its own
     /// <see cref="CompressionPhaseGuardMinutes"/> ends before the compression band opens, so the band keeps its minutes and the
     /// tiling of the hour is unchanged.</para>
+    ///
+    /// <para><b>The margin is 4 s, and the live watch is placed on it.</b> The recorded run is 896 s and the minute is 900 s past
+    /// the heaviest refresh's start (<see cref="QueryStatsIoHourlyStartOffsetSeconds"/>), so a run of 900 s or more is still going
+    /// when the io hourly starts. <see cref="HeaviestRefreshWatchLineSeconds"/> is that offset, so such a run classifies
+    /// <see cref="RefreshSlotHeadroom.ApproachingSlot"/> and logs a Warning that names the io hourly, while the wall
+    /// (<see cref="RefreshPhaseSlotSeconds"/>) stays where the compression grid's precondition is false.</para>
     ///
     /// <para><b>The light band keeps the position the io hourly would have taken.</b> The band is laid out as if the io hourly
     /// were a member of it, so every other aggregate keeps its minute, and the position it leaves is a gap
@@ -5184,7 +5190,7 @@ WITH NO DATA";
     /// clamped [5, 100] and a value above this one fires later — deliberately, because the knob judges
     /// families that have no window, and silently retuning a live fleet's setting would be a worse trade than
     /// the alert arriving late for one family. The heaviest refresh's window is watched independently of this
-    /// knob, on the grid's own terms, by #3044's <see cref="RefreshSlotWarningSeconds"/> line — so raising
+    /// knob, on the grid's own terms, by #3044's <see cref="HeaviestRefreshWatchLineSeconds"/> line — so raising
     /// the knob cannot leave the grid's precondition unattended, which is what makes leaving the clamp alone
     /// the cheaper trade.</para>
     /// </summary>
@@ -6210,9 +6216,17 @@ WITH NO DATA";
     public const int WindowWatchLeadDenominator = 6;
 
     /// <summary>
-    /// The line at which the heaviest hourly refresh's LIVE runtime is worth a warning — five sixths of
-    /// <see cref="RefreshPhaseSlotSeconds"/>, so 950 s against today's 1,140 s window (1,050 s against
-    /// the 1,260 s of #3174 and #3653's A6 freeze, before #5329's two io hourlies re-derived it).
+    /// The lead-time line of the heaviest hourly refresh's slot — five sixths of
+    /// <see cref="RefreshPhaseSlotSeconds"/>, so 1,050 s against today's 1,260 s window.
+    ///
+    /// <para><b>The live watch does not speak at this line alone.</b> <see cref="ClassifyRefreshSlotHeadroom"/> reads
+    /// <see cref="HeaviestRefreshWatchLineSeconds"/>, the smaller of this line and
+    /// <see cref="QueryStatsIoHourlyStartOffsetSeconds"/>, because the io hourly's refresh starts 900 s after the
+    /// heaviest one's and a run of 900 s or more overlaps it (#11477). This line stays the five-sixths expression
+    /// because the slot geometry is stated over it: <see cref="RefreshSlotWarningSecondsForGuardMinutes"/> and
+    /// <see cref="RefreshSlotWarningSecondsForLightBandAndGuard"/> evaluate it at a hypothetical guard or band, the
+    /// compression watch shares its fraction (<see cref="WindowWatchLeadNumerator"/>), and the io hourly's start
+    /// does not depend on either.</para>
     ///
     /// <para><b>Why this exists at all, which is the whole of #3044.</b> The assertion on
     /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> bounds a CONSTANT, and the thing it bounds is
@@ -6227,7 +6241,7 @@ WITH NO DATA";
     /// 293 s — 26.6% to 47.1% of the window — so a line at 83.3% leaves the peak of THAT set more than a
     /// third of the window below it, which is what keeps it off the load those five represent. And it must
     /// leave usable lead
-    /// time: the remaining sixth is 190 s here, while the walk that carries this job through the hour advances
+    /// time: the remaining sixth is 210 s here, while the walk that carries this job through the hour advances
     /// by its own runtime each cycle (see the finish-to-start note on
     /// <see cref="SetCompressionSchedulePhaseSql"/>), so the warning lands while the job still finishes inside
     /// its slot and the grid's stated precondition is still TRUE.</para>
@@ -6254,29 +6268,51 @@ WITH NO DATA";
     /// <c>step / 2</c> and both lines were functions of the same step, which is exactly why the argument had
     /// to be about ordering back then and can be about coupling now.</para>
     ///
-    /// <para><b>This line sits ABOVE <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/>, and that is
+    /// <para><b>The watch line sits ABOVE <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/>, and that is
     /// what makes a crossing mean something.</b> The census re-derivation (#3166) put that constant at
     /// <b>896 s</b>, which INVERTED the ordering against the 750 s line a 15-minute slot produced — and
-    /// restoring it is one of the two things the re-derived grid is for. Against the window the hour can
-    /// spare, this line is 950 s and the ceiling is 54 s below it (#3653's 18-minute window had it at 900 s
-    /// and 4 s; #3653's A6 freeze restored #3174's 21-minute window, 1,050 s and 154 s; #5329's two io
-    /// hourlies took it to the 19-minute window), so a
-    /// reading in this band is again past the whole of the record the compression grid is sized against: a
-    /// different signal calling for a different response, rather than a restatement of the grid's own
-    /// sizing. <b>The relationship is what is pinned, not the two numbers</b> — a ceiling that rose past
-    /// this line would put the grid's own sizing figure inside the warning band, and TimescaleSupportTests
-    /// says so by going RED rather than leaving a reader to notice. That pin has now fired once and been
-    /// answered by re-deriving the geometry instead of by renumbering the band, which is the only answer
-    /// that changes anything — and at four seconds of margin the next re-derivation has no geometry left to
-    /// give and has to take a member OFF the grid or a minute off the compression band.</para>
+    /// restoring it is one of the two things the re-derived grid is for. Against the 1,260 s window this lead-time
+    /// line is 1,050 s and the ceiling is 154 s below it. The live watch line,
+    /// <see cref="HeaviestRefreshWatchLineSeconds"/>, is the io hourly's start at 900 s, and the ceiling is
+    /// <b>4 s</b> below that: the rounding of 896 s up to a whole minute is the whole of the margin the io hourly's
+    /// minute leaves. So a reading in the warning band is past the whole of the record the compression grid is
+    /// sized against, and past the point where the io hourly's refresh starts beside it: a different signal
+    /// calling for a different response, rather than a restatement of the grid's own sizing. <b>The relationship
+    /// is what is pinned, not the numbers</b> — a ceiling that rose past the watch line would put the grid's own
+    /// sizing figure inside the warning band, and TimescaleSupportTests says so by going RED rather than leaving a
+    /// reader to notice. A ceiling re-derived past a whole minute moves the io hourly's minute one minute later with it
+    /// (<see cref="QueryStatsIoHourlyRefreshMinute"/>), and the watch line follows.</para>
     ///
-    /// <para><b>The alternative's ordering is ABOVE the ceiling at #5329</b>: 1,140 - 240 = 900 s
-    /// sits only 4 s above the 896 s constant (124 s at the 21-minute window), so coupling stands as the
-    /// reason for the rejection and the ordering argument is available again only by a hair. TimescaleSupportTests pins both
-    /// reasons and says which one remains if a narrower window re-takes the ordering.</para>
+    /// <para><b>The alternative's ordering is ABOVE the ceiling</b>: 1,260 - 240 = 1,020 s sits 124 s above the
+    /// 896 s constant, so coupling stands as the reason for the rejection and the ordering argument is not
+    /// available. TimescaleSupportTests pins both reasons and says which one remains if a narrower window
+    /// re-takes the ordering.</para>
     /// </summary>
     public static int RefreshSlotWarningSeconds =>
         RefreshPhaseSlotSeconds * WindowWatchLeadNumerator / WindowWatchLeadDenominator;
+
+    /// <summary>
+    /// Seconds from <see cref="HeaviestRefreshStartMinute"/> to <see cref="QueryStatsIoHourlyRefreshMinute"/> (#11477): how long
+    /// the heaviest refresh can run before <see cref="QueryStatsIoHourlyView"/>'s refresh starts beside it.
+    ///
+    /// <para>The io hourly's minute is the first whole minute past <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/>, so this
+    /// offset is that ceiling rounded up to a whole minute: 900 s for the 896 s ceiling, a margin of 4 s. A heaviest run of 900 s or
+    /// more is running when the io hourly starts, which is the overlap the io hourly's minute exists to avoid (#3185), and
+    /// <see cref="HeaviestRefreshWatchLineSeconds"/> speaks from here.</para>
+    /// </summary>
+    public static int QueryStatsIoHourlyStartOffsetSeconds =>
+        (QueryStatsIoHourlyRefreshMinute - HeaviestRefreshStartMinute) * 60;
+
+    /// <summary>
+    /// The line at which the heaviest hourly refresh's LIVE runtime is worth a warning (#3044): the smaller of
+    /// <see cref="RefreshSlotWarningSeconds"/> and <see cref="QueryStatsIoHourlyStartOffsetSeconds"/>. A run that has
+    /// reached the io hourly's start has no lead time left on it, whatever the five-sixths line says, so the watch speaks
+    /// from there. <see cref="ClassifyRefreshSlotHeadroom"/> and the watch's log lines read this line; the wall
+    /// (<see cref="RefreshPhaseSlotSeconds"/>) stays where the grid's precondition is false, because a run past the io hourly's
+    /// start does not make that precondition false.
+    /// </summary>
+    public static int HeaviestRefreshWatchLineSeconds =>
+        Math.Min(RefreshSlotWarningSeconds, QueryStatsIoHourlyStartOffsetSeconds);
 
     /// <summary>
     /// Where one live reading of <see cref="HeaviestHourlyRefreshView"/>'s runtime sits against the slot it
@@ -6285,13 +6321,16 @@ WITH NO DATA";
     /// </summary>
     public enum RefreshSlotHeadroom
     {
-        /// <summary>Under <see cref="RefreshSlotWarningSeconds"/> — the routine band, and therefore inside
-        /// the slot the refresh has to fit in. Not worth a line above Debug.</summary>
+        /// <summary>Under <see cref="HeaviestRefreshWatchLineSeconds"/> — the routine band, and therefore inside
+        /// the slot the refresh has to fit in and finished before the io hourly's refresh starts. Not worth a
+        /// line above Debug.</summary>
         InsideSlot,
 
-        /// <summary>At or past <see cref="RefreshSlotWarningSeconds"/> but still inside
+        /// <summary>At or past <see cref="HeaviestRefreshWatchLineSeconds"/> but still inside
         /// <see cref="RefreshPhaseSlotSeconds"/>: the grid's precondition still holds, and there is still
-        /// time to re-derive it deliberately.</summary>
+        /// time to re-derive it deliberately. The run has either used up the slot's lead time
+        /// (<see cref="RefreshSlotWarningSeconds"/>) or reached the io hourly's start
+        /// (<see cref="QueryStatsIoHourlyStartOffsetSeconds"/>), whichever comes first.</summary>
         ApproachingSlot,
 
         /// <summary>At or past <see cref="RefreshPhaseSlotSeconds"/>. The refresh no longer fits inside its
@@ -6322,6 +6361,13 @@ WITH NO DATA";
     /// <c>&gt;=</c> the same width: the runtime watch and the constant's assertion agree on where the wall is
     /// by construction, which is the property a second hand-written comparison could not offer.</para>
     ///
+    /// <para><b>The wall and the watch line answer different questions (#11477).</b> The wall is where the
+    /// compression grid's precondition is false, and a run past the io hourly's start does not make it false, so the wall
+    /// stays at <see cref="RefreshPhaseSlotSeconds"/>. The watch line is <see cref="HeaviestRefreshWatchLineSeconds"/>:
+    /// the smaller of the five-sixths lead line and the io hourly's start, so a run that is still going when the io hourly's
+    /// refresh starts is <see cref="RefreshSlotHeadroom.ApproachingSlot"/> and logs a Warning. The recorded ceiling sits 4 s
+    /// under that line (896 s against 900 s), and TimescaleSupportTests holds that ordering.</para>
+    ///
     /// <para>Negative and NaN readings classify as <see cref="RefreshSlotHeadroom.InsideSlot"/> rather than
     /// throwing: this feeds a log line on an observability sweep, and a catalog that hands back something
     /// impossible must cost the line, never the sweep.</para>
@@ -6333,7 +6379,7 @@ WITH NO DATA";
             return RefreshSlotHeadroom.SlotExceeded;
         }
 
-        return observedSeconds >= RefreshSlotWarningSeconds
+        return observedSeconds >= HeaviestRefreshWatchLineSeconds
             ? RefreshSlotHeadroom.ApproachingSlot
             : RefreshSlotHeadroom.InsideSlot;
     }
@@ -19323,6 +19369,12 @@ AND   js.last_run_status = 'Success'";
     /// because a documented precondition of the shipped compression grid is now FALSE — the highest level a
     /// log line has, and still not an alert, because the action it calls for is re-deriving #3035's grid
     /// rather than anything an operator does tonight.</para>
+    ///
+    /// <para><b>The Warning names the line the run crossed (#11477).</b> The watch line is the smaller of the
+    /// slot's lead line and the io hourly's start (<see cref="HeaviestRefreshWatchLineSeconds"/>). When the io hourly's
+    /// start is the lower one the line says the run reached it and names the io hourly, so an operator reading
+    /// it knows which refresh the run now overlaps; when the lead line is the lower one the line says the run is past
+    /// that line.</para>
     /// </summary>
     public static void LogHeaviestRefreshSlotHeadroom(HeaviestRefreshSlotReading? reading, ILogger? logger)
     {
@@ -19340,20 +19392,37 @@ AND   js.last_run_status = 'Success'";
                 break;
 
             case RefreshSlotHeadroom.ApproachingSlot:
-                logger.LogWarning(
-                    "TimescaleDB: {View}'s hourly refresh last ran {Seconds:F0}s against the {Slot}s refresh slot it has to fit inside ({Percent:F1}% of it, {Clear:F0}s clear) — past the {Warn}s watch line. These runtimes scale with raw data volume, and at the slot width the compression phase grid has to be re-derived rather than renumbered (#3035). Its per-run history is timescaledb_information.job_history, one row per run, but only where timescaledb.enable_job_execution_logging is on — it is off by default, and with it off only FAILED runs are written (a failure is logged regardless of the GUC; a success needs it) — so a store provisioned before that GUC gained its own conf marker shows this job's successes there only once it heals, and a result holding no successful runs is that gap and not a quiet hour (#3175/#3177). The hourly collect.store_metrics series (object_kind = 'background_job') samples one reading an hour and serves a daily point that is the day's LAST, so neither answers a maximum question on its own (#3044, #3119).",
-                    reading.View, reading.LastRunSeconds, RefreshPhaseSlotSeconds, reading.PercentOfSlot,
-                    reading.ClearOfSlotSeconds, RefreshSlotWarningSeconds);
+                if (QueryStatsIoHourlyStartOffsetSeconds <= RefreshSlotWarningSeconds)
+                {
+                    /* #11477: the io hourly's start is the lower of the two lines, so the run is past the point where that refresh
+                       starts beside it, and the line names which refresh it now overlaps. */
+                    logger.LogWarning(
+                        "TimescaleDB: {View}'s hourly refresh last ran {Seconds:F0}s against the {Slot}s refresh slot it has to fit inside ({Percent:F1}% of it, {Clear:F0}s clear) — it reached {IoStart}s, where {IoView}'s own refresh starts (minute :{IoMinute}), so the two refreshes now overlap. " + ApproachingSlotAdvice,
+                        reading.View, reading.LastRunSeconds, RefreshPhaseSlotSeconds, reading.PercentOfSlot,
+                        reading.ClearOfSlotSeconds, QueryStatsIoHourlyStartOffsetSeconds, QueryStatsIoHourlyView,
+                        QueryStatsIoHourlyRefreshMinute.ToString("00", CultureInfo.InvariantCulture));
+                }
+                else
+                {
+                    logger.LogWarning(
+                        "TimescaleDB: {View}'s hourly refresh last ran {Seconds:F0}s against the {Slot}s refresh slot it has to fit inside ({Percent:F1}% of it, {Clear:F0}s clear) — past the {Warn}s watch line. " + ApproachingSlotAdvice,
+                        reading.View, reading.LastRunSeconds, RefreshPhaseSlotSeconds, reading.PercentOfSlot,
+                        reading.ClearOfSlotSeconds, RefreshSlotWarningSeconds);
+                }
+
                 break;
 
             default:
                 logger.LogDebug(
                     "TimescaleDB: {View}'s hourly refresh last ran {Seconds:F0}s, {Percent:F1}% of its {Slot}s slot ({Clear:F0}s clear, watch line {Warn}s).",
                     reading.View, reading.LastRunSeconds, reading.PercentOfSlot, RefreshPhaseSlotSeconds,
-                    reading.ClearOfSlotSeconds, RefreshSlotWarningSeconds);
+                    reading.ClearOfSlotSeconds, HeaviestRefreshWatchLineSeconds);
                 break;
         }
     }
+
+    /// <summary>What follows the line-specific clause of <see cref="LogHeaviestRefreshSlotHeadroom"/>'s Warning, whichever line the run crossed.</summary>
+    private const string ApproachingSlotAdvice = "These runtimes scale with raw data volume, and at the slot width the compression phase grid has to be re-derived rather than renumbered (#3035). Its per-run history is timescaledb_information.job_history, one row per run, but only where timescaledb.enable_job_execution_logging is on — it is off by default, and with it off only FAILED runs are written (a failure is logged regardless of the GUC; a success needs it) — so a store provisioned before that GUC gained its own conf marker shows this job's successes there only once it heals, and a result holding no successful runs is that gap and not a quiet hour (#3175/#3177). The hourly collect.store_metrics series (object_kind = 'background_job') samples one reading an hour and serves a daily point that is the day's LAST, so neither answers a maximum question on its own (#3044, #3119).";
 
     /// <summary>
     /// The steady-state deadline for the hourly job-catalog reads (#2813 review). Deliberately NOT

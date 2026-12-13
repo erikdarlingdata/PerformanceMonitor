@@ -2855,6 +2855,15 @@ LIMIT 1", connection))
             + "line, so the figure the grid is sized against classifies as a warning and the watch reports the "
             + "grid's own sizing rather than anything new");
 
+        /* The line the live watch speaks at is the lower of the lead-time line and the io hourly's start, so
+           the ordering the watch rests on is held against THAT line too: a ceiling at or past the io hourly's
+           start would classify the grid's own sizing figure as a warning (#11477). */
+        Assert.True(
+            ceiling < TimescaleSupport.HeaviestRefreshWatchLineSeconds,
+            $"the recorded ceiling is {ceiling}s against a {TimescaleSupport.HeaviestRefreshWatchLineSeconds}s "
+            + "live watch line, so the figure the grid is sized against classifies as a warning and the watch "
+            + "reports the grid's own sizing rather than anything new");
+
         /* #3653's LC freeze restores the 21-minute window: the line is 1,260 * 5 / 6 = 1,050 s, and the
            ceiling sits 154 s under it — 17% of itself (where Q12's briefly-narrowed 18-minute window had left
            only 4 s, 0%). The ordering the pin holds still holds, by the ceiling essay's own arithmetic; the
@@ -2961,17 +2970,18 @@ LIMIT 1", connection))
             TimescaleSupport.ClassifyRefreshSlotHeadroom(
                 TimescaleSupport.HeaviestHourlyRefreshObservedCeilingSeconds));
         Assert.True(
-            TimescaleSupport.HeaviestHourlyRefreshObservedCeilingSeconds < TimescaleSupport.RefreshSlotWarningSeconds,
+            TimescaleSupport.HeaviestHourlyRefreshObservedCeilingSeconds < TimescaleSupport.HeaviestRefreshWatchLineSeconds,
             "the recorded ceiling classifies as a warning again, so the watch line no longer reports anything "
             + "the grid's own sizing figure does not already say");
 
-        /* Boundaries, inclusive both times. */
+        /* Boundaries, inclusive both times. The watch line is the one the classifier reads: the lower of the
+           lead-time line and the io hourly's start (#11477). */
         Assert.Equal(
             TimescaleSupport.RefreshSlotHeadroom.InsideSlot,
-            TimescaleSupport.ClassifyRefreshSlotHeadroom(TimescaleSupport.RefreshSlotWarningSeconds - 1));
+            TimescaleSupport.ClassifyRefreshSlotHeadroom(TimescaleSupport.HeaviestRefreshWatchLineSeconds - 1));
         Assert.Equal(
             TimescaleSupport.RefreshSlotHeadroom.ApproachingSlot,
-            TimescaleSupport.ClassifyRefreshSlotHeadroom(TimescaleSupport.RefreshSlotWarningSeconds));
+            TimescaleSupport.ClassifyRefreshSlotHeadroom(TimescaleSupport.HeaviestRefreshWatchLineSeconds));
         Assert.Equal(
             TimescaleSupport.RefreshSlotHeadroom.ApproachingSlot,
             TimescaleSupport.ClassifyRefreshSlotHeadroom(TimescaleSupport.RefreshPhaseSlotSeconds - 1));
@@ -3101,13 +3111,14 @@ LIMIT 1", connection))
             TimescaleSupport.RefreshPhaseSlotSeconds);
 
         /* The rule the inequalities above are read through: at or past the line warns, one second
-           below it does not. Without this the ordering would be arithmetic with no stated consequence. */
+           below it does not. Without this the ordering would be arithmetic with no stated consequence. The
+           line the classifier reads is the lower of the lead-time line and the io hourly's start (#11477). */
         Assert.Equal(
             TimescaleSupport.RefreshSlotHeadroom.ApproachingSlot,
-            TimescaleSupport.ClassifyRefreshSlotHeadroom(TimescaleSupport.RefreshSlotWarningSeconds));
+            TimescaleSupport.ClassifyRefreshSlotHeadroom(TimescaleSupport.HeaviestRefreshWatchLineSeconds));
         Assert.Equal(
             TimescaleSupport.RefreshSlotHeadroom.InsideSlot,
-            TimescaleSupport.ClassifyRefreshSlotHeadroom(TimescaleSupport.RefreshSlotWarningSeconds - 1));
+            TimescaleSupport.ClassifyRefreshSlotHeadroom(TimescaleSupport.HeaviestRefreshWatchLineSeconds - 1));
 
         /* And the lead time each line leaves, as the two figures rather than as the inequality between them
            — which is the same inequality asserted above and would add nothing on its own. The lower line
@@ -3149,16 +3160,24 @@ LIMIT 1", connection))
         Assert.Equal(364, atTheCeiling.ClearOfSlotSeconds);
         Assert.Equal(71.1, atTheCeiling.PercentOfSlot, 1);
 
-        /* The watch line, which is where APPROACHING starts: 83.3% of the window, 1,260 / 6 = 210 s clear
-           (was 180 s of Q12's 1,080 s window; the percentage is the same five-sixths fraction at any window
-           width). */
-        var atTheWatchLine = new HeaviestRefreshSlotReading(
+        /* The lead-time line, five sixths of the window: 83.3% of it, 1,260 / 6 = 210 s clear (the percentage
+           is the same five-sixths fraction at any window width). The run is past the watch line too, which is
+           the lower of the two (#11477), so it is APPROACHING. */
+        var atTheLeadLine = new HeaviestRefreshSlotReading(
             TimescaleSupport.HeaviestHourlyRefreshView, TimescaleSupport.RefreshSlotWarningSeconds);
-        Assert.Equal(TimescaleSupport.RefreshSlotHeadroom.ApproachingSlot, atTheWatchLine.Headroom);
-        /* #5329: the window is 1,140 s, so the sixth is 190 s clear. */
+        Assert.Equal(TimescaleSupport.RefreshSlotHeadroom.ApproachingSlot, atTheLeadLine.Headroom);
         /* #10226: the window is 1,260 s, so the sixth is 210 s clear. */
-        Assert.Equal(210, atTheWatchLine.ClearOfSlotSeconds);
-        Assert.Equal(83.3, atTheWatchLine.PercentOfSlot, 1);
+        Assert.Equal(210, atTheLeadLine.ClearOfSlotSeconds);
+        Assert.Equal(83.3, atTheLeadLine.PercentOfSlot, 1);
+
+        /* The watch line, which is where APPROACHING starts: the slot less the line is the clearance a run
+           has left at that point, derived from the two named values. */
+        var atTheWatchLine = new HeaviestRefreshSlotReading(
+            TimescaleSupport.HeaviestHourlyRefreshView, TimescaleSupport.HeaviestRefreshWatchLineSeconds);
+        Assert.Equal(TimescaleSupport.RefreshSlotHeadroom.ApproachingSlot, atTheWatchLine.Headroom);
+        Assert.Equal(
+            TimescaleSupport.RefreshPhaseSlotSeconds - TimescaleSupport.HeaviestRefreshWatchLineSeconds,
+            atTheWatchLine.ClearOfSlotSeconds);
 
         /* OVERRUN, derived: a run one sixth of the window past the wall. The sixth is the same fraction the
            watch line is expressed over, so this needs no second chosen number, and it is asserted positive
@@ -3193,8 +3212,8 @@ LIMIT 1", connection))
         Assert.Equal("(no log lines captured)", quiet.Joined);
 
         /* THE ROUTINE-BAND CASE IS FED THE GRID'S OWN SIZING FIGURE, which is what makes asserting Debug
-           here worth anything. The recorded ceiling is 896 s, 71.1% of the 1,260 s slot and 154 s below the
-           1,050 s watch line — ceiling, slot and watch line are all #3178's — so
+           here worth anything. The recorded ceiling is 896 s, 71.1% of the 1,260 s slot and 4 s below the
+           900 s watch line (the io hourly's start, #11477) — so
            ClassifyRefreshSlotHeadroom bands it InsideSlot and the line comes out at Debug. A lower literal
            would cover the level table just as well while dropping the claim this case exists to hold: that
            the figure the grid is SIZED AROUND is a routine reading, not a warning. Because both sides are
@@ -3214,7 +3233,7 @@ LIMIT 1", connection))
         var approaching = new CapturingTestLogger();
         TimescaleSupport.LogHeaviestRefreshSlotHeadroom(
             new HeaviestRefreshSlotReading(
-                TimescaleSupport.HeaviestHourlyRefreshView, TimescaleSupport.RefreshSlotWarningSeconds),
+                TimescaleSupport.HeaviestHourlyRefreshView, TimescaleSupport.HeaviestRefreshWatchLineSeconds),
             approaching);
         Assert.StartsWith("Warning:", approaching.Joined, StringComparison.Ordinal);
 
@@ -3245,6 +3264,88 @@ LIMIT 1", connection))
            slot. */
         Assert.Contains("#3035", exceeded.Joined, StringComparison.Ordinal);
         Assert.DoesNotContain("schedule_interval", exceeded.Joined, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A heaviest run that is still going when the io hourly's refresh starts is APPROACHING the slot, and the wall stays
+    /// where the compression grid's precondition is false (#11477).
+    ///
+    /// <para><b>The probes are derived from the two views' own minutes on the shipped phase map.</b> The io hourly starts a
+    /// whole number of minutes after the heaviest refresh, and a run longer than that overlaps it while still under the
+    /// five-sixths lead-time line. The vacuity guard says so first: the io hourly's start has to be the LOWER of the two
+    /// lines, or the probe between them covers nothing and the case is not about this finding.</para>
+    /// </summary>
+    [Fact]
+    public void ARunThatReachesTheIoHourlysStart_IsApproachingTheSlot_AndTheWallStaysAtTheSlot()
+    {
+        var ioStart =
+            (TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.QueryStatsIoHourlyView)
+                - TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.HeaviestHourlyRefreshView)) * 60;
+        Assert.Equal(ioStart, TimescaleSupport.QueryStatsIoHourlyStartOffsetSeconds);
+
+        var overlapping = ioStart + 60;
+        Assert.True(
+            ioStart > 0 && overlapping < TimescaleSupport.RefreshSlotWarningSeconds,
+            $"a {overlapping}s run is not between the io hourly's {ioStart}s start and the "
+            + $"{TimescaleSupport.RefreshSlotWarningSeconds}s lead-time line, so the io hourly's start is no longer "
+            + "the lower of the two lines and this case no longer covers the band it names");
+
+        /* The recorded ceiling is inside the routine band, so the grid's own sizing figure stays a Debug line. */
+        Assert.True(TimescaleSupport.HeaviestHourlyRefreshObservedCeilingSeconds < ioStart);
+        Assert.Equal(
+            TimescaleSupport.RefreshSlotHeadroom.InsideSlot,
+            TimescaleSupport.ClassifyRefreshSlotHeadroom(ioStart - 1));
+        Assert.Equal(
+            TimescaleSupport.RefreshSlotHeadroom.ApproachingSlot,
+            TimescaleSupport.ClassifyRefreshSlotHeadroom(ioStart));
+        Assert.Equal(
+            TimescaleSupport.RefreshSlotHeadroom.ApproachingSlot,
+            TimescaleSupport.ClassifyRefreshSlotHeadroom(overlapping));
+
+        /* The wall is the slot, not the io hourly's start: a run under it keeps the grid's precondition true. */
+        Assert.Equal(
+            TimescaleSupport.RefreshSlotHeadroom.ApproachingSlot,
+            TimescaleSupport.ClassifyRefreshSlotHeadroom(TimescaleSupport.RefreshPhaseSlotSeconds - 1));
+        Assert.Equal(
+            TimescaleSupport.RefreshSlotHeadroom.SlotExceeded,
+            TimescaleSupport.ClassifyRefreshSlotHeadroom(TimescaleSupport.RefreshPhaseSlotSeconds));
+
+        /* The watch's log line follows the band: Warning for the overlapping run, and it names the io hourly so an
+           operator knows which refresh the run now overlaps; Debug one second before the io hourly's start. */
+        var overlappingLog = new CapturingTestLogger();
+        TimescaleSupport.LogHeaviestRefreshSlotHeadroom(
+            new HeaviestRefreshSlotReading(TimescaleSupport.HeaviestHourlyRefreshView, overlapping), overlappingLog);
+        Assert.StartsWith("Warning:", overlappingLog.Joined, StringComparison.Ordinal);
+        Assert.Contains(TimescaleSupport.QueryStatsIoHourlyView, overlappingLog.Joined, StringComparison.Ordinal);
+
+        var routineLog = new CapturingTestLogger();
+        TimescaleSupport.LogHeaviestRefreshSlotHeadroom(
+            new HeaviestRefreshSlotReading(TimescaleSupport.HeaviestHourlyRefreshView, ioStart - 1), routineLog);
+        Assert.StartsWith("Debug:", routineLog.Joined, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The io hourly's minute is at or after the whole minutes of its own end offset (#11477): a refresh that starts earlier
+    /// in the hour than its end offset reaches materializes only to the hour before the one just closed, so every run would
+    /// stop one hour short. A relation between the two named values, not a pin of either.
+    /// </summary>
+    [Fact]
+    public void TheIoHourlysMinute_IsAtOrAfterTheWholeMinutesOfItsEndOffset()
+    {
+        var parts = TimescaleSupport.QueryStatsIoHourlyEndOffset.Split(' ');
+        Assert.True(
+            parts.Length == 2 && parts[1] == "minutes",
+            $"the io hourly's end offset '{TimescaleSupport.QueryStatsIoHourlyEndOffset}' is no longer a whole number of "
+            + "minutes, so the minute-of-hour comparison below has to be restated for its unit");
+
+        var endOffsetMinutes = int.Parse(parts[0], CultureInfo.InvariantCulture);
+        Assert.True(
+            endOffsetMinutes > 0 && endOffsetMinutes < TimescaleSupport.MinutesInHourlyCadence,
+            $"the io hourly's {endOffsetMinutes}-minute end offset is not inside the hour, so a minute-of-hour cannot be compared to it");
+        Assert.True(
+            TimescaleSupport.QueryStatsIoHourlyRefreshMinute >= endOffsetMinutes,
+            $"the io hourly refreshes at :{TimescaleSupport.QueryStatsIoHourlyRefreshMinute}, before the {endOffsetMinutes} "
+            + "minutes its end offset reaches back, so each run would stop an hour short of the hour just closed");
     }
 
     /// <summary>
@@ -3369,7 +3470,9 @@ LIMIT 1", connection))
            re-deriving the window back to 21 minutes and the watch line back to 1,050 s — AFTER the knob
            again, by the same 150 s #3174 originally measured. The gap is pinned as an inequality rather than
            an equality now that the coincidence is gone; a window of 18 minutes exactly would restore it, and
-           the assertion below says so by failing on that width. */
+           the assertion below says so by failing on that width. What is asserted here is the five-sixths
+           LEAD-TIME line (RefreshSlotWarningSeconds). The line the live watch speaks at is the lower of that
+           and the io hourly's start (HeaviestRefreshWatchLineSeconds, #11477), which lands on the knob's 900 s. */
         Assert.True(
             hourlyCadenceSeconds * ShippedWarnPercent / 100 < TimescaleSupport.RefreshSlotWarningSeconds,
             $"the knob's {hourlyCadenceSeconds * ShippedWarnPercent / 100} s line no longer fires strictly "
