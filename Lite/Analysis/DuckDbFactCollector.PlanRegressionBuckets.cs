@@ -39,7 +39,9 @@ namespace PerformanceMonitorLite.Analysis;
 /// build reads more raw rows than the compare's hold target allows at the measured rate: a day of more rows is built as its hours, which
 /// pack across holds by the same budget (an hour over the budget on its own is read alone), and the counts that price a build or the
 /// final read stop once they pass their cap, and a compare whose edge count stopped at its cap (a floor, not an estimate) is answered through
-/// the keyed read. Every hold runs its statements in one read transaction on its own connection, and a hold after the first checks the store's
+/// the keyed read. A final read priced past one hold reads each window's edge as several items by time range, the hours of its
+/// intervals packed to what one hold has room for, so no hold of it is priced past the limit and an edge past that room is read in
+/// more holds and not through the keyed read (#11449). Every hold runs its statements in one read transaction on its own connection, and a hold after the first checks the store's
 /// generation (a reset or the archive restore bumps it) and the hot stamps of the pieces it merges before it merges them. A build runs under a
 /// token that the store's reset and close cancel, and each waits for it. A store keeps at most <see cref="BucketMaxRows"/> partial rows
 /// (least recently used days go first, across its servers, and a day whose rows alone pass the cap is not kept), a lookahead day is kept
@@ -157,6 +159,9 @@ public partial class DuckDbFactCollector
 
     /// <summary>Called with the rows a capped count read and the cap it stopped at (one more than the rows the count may pass).</summary>
     internal Action<long, long>? BucketCappedCountForTests { get; set; }
+
+    /// <summary>Called with the priced microseconds of each hold the final read of a compare packs (the hold's fixed cost and the prices of its items) and the one-hold limit the read is packed under (#11449): a test's look at the holds the edge read was split into.</summary>
+    internal Action<double, double>? BucketPackedHoldPricedForTests { get; set; }
 
     /// <summary>The raw rows a hold reads (a build's, a split day's grouped hour count) before the holds of the read have measured the time per row (#11429). It is also the floor of a compare's go/no-go budget for the missing buckets.</summary>
     internal const long BucketPreFitHoldBudgetRows = 600_000;
@@ -1139,12 +1144,24 @@ GROUP BY b";
         var closedRows = new List<BucketPartial>[2];
         var closedRanges = new List<(DateTime From, DateTime To)>[2];
 
-        /* The edge read of one window: everything its closed buckets do not hold, under the window's own filter. */
-        async Task<long> EdgeAsync(DuckDBConnection connection, int win)
+        /* The edge read of one window: everything its closed buckets do not hold, under the window's own filter. With a time range it
+           reads only the intervals whose first_execution_time lies in the range (#11449): from is inclusive and to exclusive, a null
+           from has no lower bound and takes the intervals with no first_execution_time, a null to has no upper bound. An interval is one
+           group of the edge read (first_execution_time is in its key), so ranges that follow one another read every interval once and
+           their partial rows merge by the plan_agg key to the one read's rows. */
+        async Task<long> EdgeAsync(DuckDBConnection connection, int win, DateTime? from = null, DateTime? to = null)
         {
             var edgeValues = new SqlParams();
             var closedPredicate = RangePredicate(closedRanges[win], edgeValues);
             var edgePredicate = closedRanges[win].Count == 0 ? "true" : $"(first_execution_time IS NULL OR NOT ({closedPredicate}))";
+            if (from is not null || to is not null)
+            {
+                var low = from is { } f ? $"first_execution_time >= {edgeValues.Add(f)}" : "first_execution_time IS NULL";
+                var high = to is { } t ? $"first_execution_time < {edgeValues.Add(t)}" : "";
+                var range = from is null ? $"({low} OR {high})" : high.Length == 0 ? low : $"{low} AND {high}";
+                edgePredicate = $"({edgePredicate}) AND ({range})";
+            }
+
             var filter = $"AND last_execution_time >= {edgeValues.Add(windows[win].ScanStart)} AND collection_time <= {edgeValues.Add(windows[win].ScanEnd)}";
             var (edgeCmd, edgeSql) = Prepare(connection, IvSql(edgePredicate, hours, filter), edgeValues);
             using (edgeCmd) { edgeCmd.CommandText = edgeSql; await edgeCmd.ExecuteNonQueryAsync(token); }
@@ -1201,41 +1218,100 @@ GROUP BY b";
         var holdTarget = PlanRegressionHoldTargetForTests ?? PlanRegressionComparePairHoldTarget;
         double LimitMicros() => PlanRegressionOneSampleHoldCeiling(holdTarget).TotalMicroseconds;
 
-        /* The raw rows an edge count reads before it stops: the final read's limit in intervals, never fewer than the floor. */
-        long EdgeCountCapRows() => Math.Max(BucketEdgeCountFloorRows, (long)Math.Min(int.MaxValue, LimitMicros() / MicrosPerInterval()));
+        /* The raw rows the two edge counts read between them before they stop (#11449): the compare's budget for the rows it reads, never
+           fewer than the floor and never fewer than the final read's own limit in intervals. The count of an edge does not depend on the
+           measured time per interval alone, so an edge near the final read's limit is counted on every run and the final read splits it
+           across holds by time range. The two windows share the one limit, so the hold that counts reads at most this many raw rows, and
+           it is the number of rows a count hold already reads before a read has measured one (BucketPreFitHoldBudgetRows). */
+        long EdgeCountLimitRows() => Math.Max(BucketEdgeCountFloorRows,
+            Math.Max((long)Math.Min(int.MaxValue, LimitMicros() / MicrosPerInterval()), BucketCompareBudgetFloorRowsForTests ?? BucketPreFitHoldBudgetRows));
 
-        /* True once an edge count stopped at its cap: that count is a floor, not an estimate, so its price says nothing of the rows the
+        /* True once an edge count stopped at its limit: that count is a floor, not an estimate, so its price says nothing of the rows the
            edge holds and the compare is answered through the keyed read. */
         var edgeCapped = false;
 
-        /* The count of the intervals window win's edge read returns: the edge statement's raw rows, read up to the cap and grouped by the
-           interval's key. An edge of more raw rows than the cap is counted as one interval past the cap and sets edgeCapped. */
-        async Task<long> CountEdgeAsync(DuckDBConnection connection, int win)
+        /* Each window's edge intervals by the hour of their first_execution_time (null for the intervals with none), in hour order. */
+        var edgeHours = new List<(long? Hour, long Intervals)>[2] { [], [] };
+
+        /* The intervals of both windows' edge reads, from the edge statement's raw rows read up to EdgeCountLimitRows() and grouped by
+           the interval's key and the hour of its first_execution_time. The count of a window is in exactEdge and edgeHours. More raw rows
+           than the limit between the two windows sets edgeCapped. */
+        async Task CountEdgesAsync(DuckDBConnection connection)
         {
-            var values = new SqlParams();
-            var closedPredicate = RangePredicate(closedRanges[win], values);
-            var edgePredicate = closedRanges[win].Count == 0 ? "true" : $"(first_execution_time IS NULL OR NOT ({closedPredicate}))";
-            var filter = $"AND last_execution_time >= {values.Add(windows[win].ScanStart)} AND collection_time <= {values.Add(windows[win].ScanEnd)}";
-            var cap = EdgeCountCapRows();
-            var (cmd, sql) = Prepare(connection, $@"SELECT count(*)::BIGINT, COALESCE(sum(n), 0)::BIGINT FROM (
-SELECT count(*) AS n FROM (
-SELECT database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time FROM v_query_store_stats
+            var limit = EdgeCountLimitRows();
+            long rowsSoFar = 0;
+            for (var win = 0; win < 2; win++)
+            {
+                var values = new SqlParams();
+                var closedPredicate = RangePredicate(closedRanges[win], values);
+                var edgePredicate = closedRanges[win].Count == 0 ? "true" : $"(first_execution_time IS NULL OR NOT ({closedPredicate}))";
+                var filter = $"AND last_execution_time >= {values.Add(windows[win].ScanStart)} AND collection_time <= {values.Add(windows[win].ScanEnd)}";
+                var cap = limit - rowsSoFar;
+                var (cmd, sql) = Prepare(connection, $@"SELECT h, count(*)::BIGINT, sum(n)::BIGINT FROM (
+SELECT h, count(*) AS n FROM (
+SELECT database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time,
+       CAST(floor(epoch(first_execution_time) / 3600.0) AS BIGINT) AS h
+FROM v_query_store_stats
 WHERE server_id = $1 AND execution_type_desc = 'Regular' AND database_name IS NOT NULL AND query_id IS NOT NULL AND ({edgePredicate})
 {filter}
 /*SEC*/
 LIMIT {cap + 1})
-GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time)", values);
-            using (cmd)
-            {
-                cmd.CommandText = sql;
-                using var reader = await cmd.ExecuteReaderAsync(token);
-                await reader.ReadAsync(token);
-                var intervals = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
-                var rowsRead = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
+GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time, h)
+GROUP BY h
+ORDER BY h NULLS FIRST", values);
+                var perHour = new List<(long? Hour, long Intervals)>();
+                long rowsRead = 0;
+                using (cmd)
+                {
+                    cmd.CommandText = sql;
+                    using var reader = await cmd.ExecuteReaderAsync(token);
+                    while (await reader.ReadAsync(token))
+                    {
+                        long? hour = reader.IsDBNull(0) ? null : Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
+                        perHour.Add((hour, Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture)));
+                        rowsRead += Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture);
+                    }
+                }
+
                 BucketCappedCountForTests?.Invoke(rowsRead, cap + 1);
-                if (rowsRead > cap) edgeCapped = true;
-                return rowsRead > cap ? cap + 1 : intervals;
+                if (rowsRead > cap)
+                {
+                    edgeCapped = true;
+                    return;
+                }
+
+                rowsSoFar += rowsRead;
+                edgeHours[win] = perHour;
+                exactEdge[win] = perHour.Sum(x => x.Intervals);
             }
+        }
+
+        /* The time ranges one window's edge read is split into, each priced at or under what one hold has room for beside the hold's fixed
+           cost (#11449): the hours of the edge's intervals in order, the next hour joining the range while the range's intervals stay
+           within that room. A range starts at the hour its first interval is in; the first has no lower bound (it takes the intervals
+           with no first_execution_time) and the last no upper bound, so the ranges cover every interval once. An hour is one range at
+           the least, as a bucket is a group at the least in a build: an hour priced past the room is read in a hold of its own. */
+        List<(DateTime? From, DateTime? To, long Intervals)> EdgeRangesOf(int win)
+        {
+            var room = Math.Max(0, LimitMicros() - FixedMicros());
+            var ranges = new List<(DateTime? From, DateTime? To, long Intervals)>();
+            DateTime? from = null;
+            long intervals = 0;
+            foreach (var (hour, n) in edgeHours[win])
+            {
+                if (intervals > 0 && hour is { } h && (intervals + n) * MicrosPerInterval() > room)
+                {
+                    var start = BucketStart(h, 1);
+                    ranges.Add((from, start, intervals));
+                    from = start;
+                    intervals = 0;
+                }
+
+                intervals += n;
+            }
+
+            ranges.Add((from, null, intervals));
+            return ranges;
         }
 
         /* The raw rows one build hold reads, the budget a group of buckets is packed to: what the compare's hold target allows at the
@@ -1378,7 +1454,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
                 return 0L;
             }
 
-            for (var wi = 0; wi < 2; wi++) exactEdge[wi] = await CountEdgeAsync(connection, wi);
+            await CountEdgesAsync(connection);
             if (edgeCapped)
             {
                 if (leftReason.Length == 0) leftReason = "edge cap: an edge count stopped at its cap";
@@ -1438,19 +1514,27 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
             return changed;
         }
 
-        /* The final read of a split: the two edge reads and the merge, packed into holds by their priced time under the limit. Each
-           hold checks the pieces it merges against its own snapshot first. */
+        /* The final read of a split: each window's edge read as one item for each time range of EdgeRangesOf (one range when the whole
+           edge is priced within one hold's room), and the merge, packed into holds by their priced time under the limit, so no edge past
+           one hold's room is one hold (#11449). Each hold checks the pieces it merges against its own snapshot first. A read that packs
+           into more holds than a compare takes (BucketCompareMaxHolds) is answered through the keyed read, as a build of that many holds is. */
         async Task RunPackedAsync()
         {
             var items = new List<(double Micros, Func<DuckDBConnection, Task<long>> Run)>();
             for (var wi = 0; wi < 2; wi++)
             {
                 var win = wi;
-                items.Add((exactEdge[wi] * MicrosPerInterval(), connection => EdgeAsync(connection, win)));
+                foreach (var (from, to, intervals) in EdgeRangesOf(win))
+                {
+                    var rangeFrom = from;
+                    var rangeTo = to;
+                    items.Add((intervals * MicrosPerInterval(), connection => EdgeAsync(connection, win, rangeFrom, rangeTo)));
+                }
             }
 
             items.Add((MergeRowsPriced() * MicrosPerInterval() * BucketMergeRowShare, connection => FinalAsync(connection, 0)));
             var groups = new List<List<Func<DuckDBConnection, Task<long>>>>();
+            var groupPrices = new List<double>();
             var current = new List<Func<DuckDBConnection, Task<long>>>();
             var sum = FixedMicros();
             foreach (var (micros, run) in items)
@@ -1458,6 +1542,7 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
                 if (current.Count > 0 && sum + micros > LimitMicros())
                 {
                     groups.Add(current);
+                    groupPrices.Add(sum);
                     current = [];
                     sum = FixedMicros();
                 }
@@ -1467,6 +1552,16 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
             }
 
             groups.Add(current);
+            groupPrices.Add(sum);
+            if (groups.Count > BucketCompareMaxHolds)
+            {
+                if (leftReason.Length == 0)
+                    leftReason = string.Create(CultureInfo.InvariantCulture, $"hold count: the final read packs into {groups.Count} holds at {LimitMicros() / 1000.0:0} ms of the one-hold ceiling, past a compare's {BucketCompareMaxHolds}");
+                abandoned = true;
+                return;
+            }
+
+            foreach (var price in groupPrices) BucketPackedHoldPricedForTests?.Invoke(price, LimitMicros());
             foreach (var group in groups)
             {
                 if (abandoned) return;
