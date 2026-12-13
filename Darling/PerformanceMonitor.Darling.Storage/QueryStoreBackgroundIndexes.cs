@@ -393,27 +393,32 @@ public static class QueryStoreBackgroundIndexes
     public const string HostHourlyUniqueWideIndexName = "collect.ux_query_stats_host_hourly_wide";
 
     /// <summary>
-    /// The columns the query facts statements read from <c>collect.query_stats_host_hourly</c> that the key does not hold (#11356):
-    /// <c>total_spills</c>, <c>max_dop</c>, <c>total_executions</c> and <c>total_cpu_us</c> are selected, and <c>raw_rows</c> is filtered on.
-    /// <c>database_name</c> and <c>query_hash</c> are selected too, but they are key columns, and PostgreSQL refuses an <c>INCLUDE</c> column that
-    /// the key already holds.
+    /// The columns that the three analysis statements reading <c>collect.query_stats_host_hourly</c> need and the key does not hold (#11356):
+    /// <c>PgFactCollector.QueryStatsHostHourlySql</c> and <c>QuerySpillsRankedHostHourlySql</c> select <c>total_spills</c>, <c>max_dop</c>,
+    /// <c>total_executions</c> and <c>total_cpu_us</c>, and <c>BadActorHostHourlySql</c> selects those four and also <c>total_elapsed_us</c> and
+    /// <c>total_reads</c>. All three filter on <c>raw_rows</c>. <c>database_name</c> and <c>query_hash</c> are selected too, but they are key columns,
+    /// and PostgreSQL refuses an <c>INCLUDE</c> column that the key already holds. The list is the union of the three statements' columns, so a
+    /// change to one of them that reads another column of the table needs the list changed with it, and every store then swaps the index again,
+    /// because <see cref="IsFinished"/> compares the list exactly.
     /// </summary>
     public static readonly IReadOnlyList<string> HostHourlyUniqueIncludeColumns =
-        ["total_spills", "max_dop", "total_executions", "total_cpu_us", "raw_rows"];
+        ["total_spills", "max_dop", "total_executions", "total_cpu_us", "total_elapsed_us", "total_reads", "raw_rows"];
 
     /// <summary>What follows <c>ON collect.query_stats_host_hourly</c> in <see cref="HostHourlyUnique"/>: V287's key, then the <c>INCLUDE</c> list, then the null rule.</summary>
     private const string HostHourlyUniqueDefinition =
         "(server_id, bucket, database_name, query_hash, host_object_name) "
-        + "INCLUDE (total_spills, max_dop, total_executions, total_cpu_us, raw_rows) NULLS NOT DISTINCT";
+        + "INCLUDE (total_spills, max_dop, total_executions, total_cpu_us, total_elapsed_us, total_reads, raw_rows) NULLS NOT DISTINCT";
 
     /// <summary>
     /// The unique index of the hourly host rollup, widened in place so the query facts read of the rollup's middle hours is an Index Only
     /// Scan (#11356), built <c>CONCURRENTLY</c> (the table is a plain heap) and swapped in under the same name.
     ///
-    /// <para><b>Why.</b> The statements read six value columns and the key's <c>server_id</c> and <c>bucket</c> for a window of whole hours.
-    /// The key was already in the index, but the value columns were not, so each hour's rows were read from the heap through a bitmap scan.
-    /// The same key with <c>INCLUDE</c> of those columns serves the read from the index alone. The index grows and the builder writes a little
-    /// more WAL, which the PR for #11356 measures.</para>
+    /// <para><b>Why.</b> <c>QueryStatsHostHourlySql</c>, <c>QuerySpillsRankedHostHourlySql</c> and <c>BadActorHostHourlySql</c> read value columns and
+    /// the key's <c>server_id</c> and <c>bucket</c> for a window of whole hours. The key was already in the index, but the value columns were not,
+    /// so each hour's rows were read from the heap through a bitmap scan. The same key with <c>INCLUDE</c> of
+    /// <see cref="HostHourlyUniqueIncludeColumns"/> serves all three from the index alone. The index grows and the builder writes a little
+    /// more WAL, which the PR for #11356 measures. The top queries read of the MCP service (#9164) selects every column of
+    /// <see cref="QueryStatsHostHourly.ValueColumns"/>, including the text keys and digests, so it stays on the heap and the list does not try to cover it.</para>
     ///
     /// <para><b>The swap.</b> V287 created the narrow index under this name and a rung never changes, so the wider one is built beside it under
     /// <see cref="HostHourlyUniqueWideIndexName"/>, checked valid, and then the narrow one is dropped (<c>DROP INDEX CONCURRENTLY</c>) and the wide one
@@ -831,7 +836,7 @@ WHERE i.indexrelid = to_regclass($1);";
 
         logger.LogInformation(
             "Query Store index {Index} swap started: {State} under the final name.",
-            spec.IndexName, final is null ? "no index" : final.Value.Valid ? "the narrow index" : "an INVALID index");
+            spec.IndexName, final is null ? "no index" : final.Value.Valid ? "an index without the planned INCLUDE list" : "an INVALID index");
 
         var temporary = await ReadIndexShapeAsync(connection, swap.TemporaryIndexName, cancellationToken).ConfigureAwait(false);
         if (temporary is { } leftover && !IsFinished(leftover, swap))

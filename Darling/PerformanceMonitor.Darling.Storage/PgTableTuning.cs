@@ -1024,8 +1024,9 @@ public static class PgTableTuning
         "ALTER TABLE collect.query_store_self_keys SET (autovacuum_vacuum_scale_factor = 0.01, autovacuum_vacuum_insert_scale_factor = 0.01, autovacuum_vacuum_threshold = 1000)",
         /* #11356: the hourly host rollup is a plain table the builder writes an hour at a time: it deletes the hour and inserts it again
            (QueryStatsHostHourly.DeleteHourSql, BuildHourSql), and the prune deletes the oldest hours, so it follows the delete-and-rebuild
-           rollups above. The query facts read of the rollup's middle hours is an Index Only Scan on ux_query_stats_host_hourly (its INCLUDE list is
-           built in the background, QueryStoreBackgroundIndexes.HostHourlyUnique), and a page the visibility map does not cover yet costs a heap
+           rollups above. The analysis reads of the rollup's middle hours (PgFactCollector.QueryStatsHostHourlySql, QuerySpillsRankedHostHourlySql and
+           BadActorHostHourlySql) are Index Only Scans on ux_query_stats_host_hourly (its INCLUDE list is built in the background,
+           QueryStoreBackgroundIndexes.HostHourlyUnique, and holds the columns of those three statements), and a page the visibility map does not cover yet costs a heap
            fetch for each row the scan finds on it. An hour the builder wrote or rewrote since the last vacuum is such a page, and the newest hours are
            always inside the read's window. One hour is about 1/(24 x the retention days) of the table, so the stock 0.2 lets a fifth of the table
            (days of builds) sit unvacuumed. 0.02 starts a vacuum when about two percent of the rows are dead, a few hours of builds: the dead rows of
