@@ -183,7 +183,7 @@ public sealed class StatementScrubQueryStatsLiveTests
 
         foreach (var digest in planDigests)
         {
-            await using var dim = new NpgsqlCommand("WITH stamps AS (DELETE FROM query_plan_dim_seen WHERE digest = $1) DELETE FROM query_plan_dim WHERE digest = $1", cleanup);
+            await using var dim = new NpgsqlCommand("WITH stamps AS (DELETE FROM query_plan_dim_seen WHERE digest = $1), routed AS (DELETE FROM plan_content WHERE digest = $1) DELETE FROM query_plan_dim WHERE digest = $1", cleanup);
             dim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = digest });
             await dim.ExecuteNonQueryAsync(ct);
         }
