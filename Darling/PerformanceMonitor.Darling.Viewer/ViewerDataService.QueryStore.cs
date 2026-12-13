@@ -1701,74 +1701,93 @@ public sealed partial class ViewerDataService
                 SELECT * FROM top_baseline
             ) AS combined
         ),
-        /* #11493: each period first keeps ONLY the deduped rows of the (at most 200) hashes in top_hashes, then reads text for those rows.
-           The old form aggregated every group of the period with the text join inside, so on a store with hundreds of thousands of rows per
-           period the planner (which estimates the rn = 1 filter far too low) ran the join to query_store_text as a nested loop into its primary key
-           for EVERY row, a lookup and a detoast each, before the join to top_hashes threw almost all of it away. MATERIALIZED makes the cut a
-           barrier, so the text join only ever sees the kept rows.
-           The cut is the #5420 form: the top list joins the window's rows on the null-safe pair
-           COALESCE(x,'') = COALESCE(y,'') AND (x IS NULL) = (y IS NULL), never IS NOT DISTINCT FROM, which PostgreSQL can only run as a nested loop
-           that filters every window row against every hash. top_hashes is DISTINCT, so the join cannot repeat a row. */
-        current_kept AS MATERIALIZED (
-            SELECT qs.database_name, qs.query_id, qs.query_hash, qs.query_text,
-                   qs.execution_count, qs.avg_duration_us, qs.avg_cpu_time_us, qs.avg_logical_io_reads
-            FROM top_hashes th
-            INNER JOIN deduped_current qs
-              ON  COALESCE(qs.query_hash, '') = COALESCE(th.query_hash, '')
-              AND (qs.query_hash IS NULL) = (th.query_hash IS NULL)
-              AND COALESCE(qs.database_name, '') = COALESCE(th.database_name, '')
-              AND (qs.database_name IS NULL) = (th.database_name IS NULL)
+        /* #11493: the text comes AFTER the top-100 cut. Each period aggregates its deduped rows per (database, query_hash, query_id) with no
+           text join (_ids), keeps only the ids of the (at most 200) hashes in top_hashes (_kept), and reads query_store_text for those alone
+           (_period). The old form joined query_store_text to EVERY deduped row of the period before the join to top_hashes threw almost all
+           of it away, and on a store with hundreds of thousands of rows per period the planner (which estimates the rn = 1 filter far too low)
+           ran that join as a nested loop into the primary key, a lookup and a detoast per row. MATERIALIZED makes _kept a barrier, so the text
+           join only ever sees the kept ids. The per-id sums add up to the per-hash sums the old form took in one step.
+           The cut is the #5420 form on the small side: the top list joins the window's per-id aggregate, never its raw rows, on the null-safe
+           pair COALESCE(x,'') = COALESCE(y,'') AND (x IS NULL) = (y IS NULL), never IS NOT DISTINCT FROM, which PostgreSQL can only run as a
+           nested loop that filters every window row against every hash. top_hashes is DISTINCT, so the join cannot repeat an id. */
+        current_ids AS (
+            SELECT qs.database_name, qs.query_hash, qs.query_id,
+                   SUM(qs.execution_count) AS exec_count,
+                   SUM(qs.execution_count * qs.avg_duration_us::double precision) AS duration_weight,
+                   SUM(qs.execution_count * qs.avg_cpu_time_us::double precision) AS cpu_weight,
+                   SUM(qs.execution_count * qs.avg_logical_io_reads::double precision) AS reads_weight,
+                   MAX(qs.query_text) AS inline_text
+            FROM deduped_current qs
             WHERE qs.rn = 1
             AND   qs.execution_count > 0
+            GROUP BY qs.database_name, qs.query_hash, qs.query_id
         ),
-        baseline_kept AS MATERIALIZED (
-            SELECT qs.database_name, qs.query_id, qs.query_hash, qs.query_text,
-                   qs.execution_count, qs.avg_duration_us, qs.avg_cpu_time_us, qs.avg_logical_io_reads
+        current_kept AS MATERIALIZED (
+            SELECT i.*
             FROM top_hashes th
-            INNER JOIN deduped_baseline qs
-              ON  COALESCE(qs.query_hash, '') = COALESCE(th.query_hash, '')
-              AND (qs.query_hash IS NULL) = (th.query_hash IS NULL)
-              AND COALESCE(qs.database_name, '') = COALESCE(th.database_name, '')
-              AND (qs.database_name IS NULL) = (th.database_name IS NULL)
-            WHERE qs.rn = 1
-            AND   qs.execution_count > 0
+            INNER JOIN current_ids i
+              ON  COALESCE(i.query_hash, '') = COALESCE(th.query_hash, '')
+              AND (i.query_hash IS NULL) = (th.query_hash IS NULL)
+              AND COALESCE(i.database_name, '') = COALESCE(th.database_name, '')
+              AND (i.database_name IS NULL) = (th.database_name IS NULL)
         ),
         current_period AS (
-            SELECT qs.database_name, qs.query_hash,
-                   SUM(qs.execution_count) AS exec_count,
-                   SUM(qs.execution_count * qs.avg_duration_us::double precision) / NULLIF(SUM(qs.execution_count), 0) / 1000.0 AS avg_duration_ms,
-                   SUM(qs.execution_count * qs.avg_cpu_time_us::double precision) / NULLIF(SUM(qs.execution_count), 0) / 1000.0 AS avg_cpu_ms,
-                   SUM(qs.execution_count * qs.avg_logical_io_reads::double precision) / NULLIF(SUM(qs.execution_count), 0) AS avg_reads,
-                   /* #2150: this comparison groups by query_hash, but text is stored per query_id, so the
-                      side table is joined on the finer key and MAX still picks one member's text for the
-                      group, the same arbitrary-but-deterministic choice MAX(qs.query_text) made before.
-                      The join cannot fan out (query_store_text is one row per server/database/query_id, by
-                      primary key), so the execution-count SUMs above are unaffected. The COALESCE keeps
-                      pre-cutover rows, whose text is still inline, reading exactly as they used to. */
-                   MAX(COALESCE(x.query_sql_text, qs.query_text)) AS query_text
-            FROM current_kept qs
+            SELECT k.database_name, k.query_hash,
+                   SUM(k.exec_count) AS exec_count,
+                   SUM(k.duration_weight) / NULLIF(SUM(k.exec_count), 0) / 1000.0 AS avg_duration_ms,
+                   SUM(k.cpu_weight) / NULLIF(SUM(k.exec_count), 0) / 1000.0 AS avg_cpu_ms,
+                   SUM(k.reads_weight) / NULLIF(SUM(k.exec_count), 0) AS avg_reads,
+                   /* #2150: this comparison groups by query_hash, but text is stored per query_id, so the side table is joined on the
+                      finer key and MAX still picks one member's text for the group, the same arbitrary-but-deterministic choice
+                      MAX(qs.query_text) made before. The join cannot fan out (query_store_text is one row per server/database/query_id,
+                      by primary key). The COALESCE keeps pre-cutover rows, whose text is still inline, reading exactly as they used to:
+                      a query_id with a side-table text reads that text on every row, so COALESCE(side text, MAX of its inline texts)
+                      is the per-row COALESCE's MAX. */
+                   MAX(COALESCE(x.query_sql_text, k.inline_text)) AS query_text
+            FROM current_kept k
             LEFT JOIN query_store_text AS x
               ON  x.server_id = $1
-              AND x.database_name = qs.database_name
-              AND x.query_id = qs.query_id
-            GROUP BY qs.database_name, qs.query_hash
+              AND x.database_name = k.database_name
+              AND x.query_id = k.query_id
+            GROUP BY k.database_name, k.query_hash
+        ),
+        baseline_ids AS (
+            SELECT qs.database_name, qs.query_hash, qs.query_id,
+                   SUM(qs.execution_count) AS exec_count,
+                   SUM(qs.execution_count * qs.avg_duration_us::double precision) AS duration_weight,
+                   SUM(qs.execution_count * qs.avg_cpu_time_us::double precision) AS cpu_weight,
+                   SUM(qs.execution_count * qs.avg_logical_io_reads::double precision) AS reads_weight,
+                   MAX(qs.query_text) AS inline_text
+            FROM deduped_baseline qs
+            WHERE qs.rn = 1
+            AND   qs.execution_count > 0
+            GROUP BY qs.database_name, qs.query_hash, qs.query_id
+        ),
+        baseline_kept AS MATERIALIZED (
+            SELECT i.*
+            FROM top_hashes th
+            INNER JOIN baseline_ids i
+              ON  COALESCE(i.query_hash, '') = COALESCE(th.query_hash, '')
+              AND (i.query_hash IS NULL) = (th.query_hash IS NULL)
+              AND COALESCE(i.database_name, '') = COALESCE(th.database_name, '')
+              AND (i.database_name IS NULL) = (th.database_name IS NULL)
         ),
         baseline_period AS (
-            SELECT qs.database_name, qs.query_hash,
-                   SUM(qs.execution_count) AS exec_count,
-                   SUM(qs.execution_count * qs.avg_duration_us::double precision) / NULLIF(SUM(qs.execution_count), 0) / 1000.0 AS avg_duration_ms,
-                   SUM(qs.execution_count * qs.avg_cpu_time_us::double precision) / NULLIF(SUM(qs.execution_count), 0) / 1000.0 AS avg_cpu_ms,
-                   SUM(qs.execution_count * qs.avg_logical_io_reads::double precision) / NULLIF(SUM(qs.execution_count), 0) AS avg_reads,
-                   /* #2150: same resolution as current_period above. Both arms need it because the final
-                      projection takes COALESCE(c.query_text, b.query_text): converting only one arm would
-                      leave a GONE row (present in baseline only) with no text to fall back to. */
-                   MAX(COALESCE(x.query_sql_text, qs.query_text)) AS query_text
-            FROM baseline_kept qs
+            SELECT k.database_name, k.query_hash,
+                   SUM(k.exec_count) AS exec_count,
+                   SUM(k.duration_weight) / NULLIF(SUM(k.exec_count), 0) / 1000.0 AS avg_duration_ms,
+                   SUM(k.cpu_weight) / NULLIF(SUM(k.exec_count), 0) / 1000.0 AS avg_cpu_ms,
+                   SUM(k.reads_weight) / NULLIF(SUM(k.exec_count), 0) AS avg_reads,
+                   /* #2150: same resolution as current_period above. Both arms need it because the final projection takes
+                      COALESCE(c.query_text, b.query_text): converting only one arm would leave a GONE row (present in baseline only)
+                      with no text to fall back to. */
+                   MAX(COALESCE(x.query_sql_text, k.inline_text)) AS query_text
+            FROM baseline_kept k
             LEFT JOIN query_store_text AS x
               ON  x.server_id = $1
-              AND x.database_name = qs.database_name
-              AND x.query_id = qs.query_id
-            GROUP BY qs.database_name, qs.query_hash
+              AND x.database_name = k.database_name
+              AND x.query_id = k.query_id
+            GROUP BY k.database_name, k.query_hash
         )
         SELECT COALESCE(c.database_name, b.database_name) AS database_name,
                COALESCE(c.query_hash, b.query_hash) AS query_hash,
