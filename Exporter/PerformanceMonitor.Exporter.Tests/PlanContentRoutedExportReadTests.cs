@@ -273,13 +273,19 @@ public sealed class PlanContentRoutedExportReadTests : IClassFixture<PlanContent
     /// Runs <paramref name="body"/> on a connection of a new non-superuser login that holds SELECT on the legacy plan table (and on the
     /// tables named in <paramref name="grantedTables"/>) and USAGE on the collect schema, then drops the login.
     /// </summary>
-    private async Task WithLoginAsync(string[] grantedTables, Func<NpgsqlConnection, Task> body, CancellationToken ct)
+    private Task WithLoginAsync(string[] grantedTables, Func<NpgsqlConnection, Task> body, CancellationToken ct) =>
+        WithGrantsAsync(role => grantedTables.Length == 0 ? "" : $"GRANT SELECT ON {string.Join(", ", grantedTables)} TO {role};", body, ct);
+
+    /// <summary>
+    /// Runs <paramref name="body"/> on a connection of a new non-superuser login with USAGE on the collect schema, table-level SELECT on
+    /// the legacy plan table, and the grants <paramref name="grantSql"/> returns for the login (a column-level grant, for one).
+    /// </summary>
+    private async Task WithGrantsAsync(Func<string, string> grantSql, Func<NpgsqlConnection, Task> body, CancellationToken ct)
     {
         var role = "export_login_" + Guid.NewGuid().ToString("N")[..10];
-        var tables = string.Join(", ", new[] { "collect.query_plan_dim" }.Concat(grantedTables));
         await using var admin = await OpenRoutedAsync(ct);
         await using (var create = new NpgsqlCommand(
-            $"CREATE ROLE {role} LOGIN NOSUPERUSER PASSWORD 'pw'; GRANT USAGE ON SCHEMA collect TO {role}; GRANT SELECT ON {tables} TO {role};", admin))
+            $"CREATE ROLE {role} LOGIN NOSUPERUSER PASSWORD 'pw'; GRANT USAGE ON SCHEMA collect TO {role}; GRANT SELECT ON collect.query_plan_dim TO {role}; {grantSql(role)}", admin))
         {
             await create.ExecuteNonQueryAsync(ct);
         }
@@ -343,6 +349,57 @@ public sealed class PlanContentRoutedExportReadTests : IClassFixture<PlanContent
 
             Assert.Equal("-|0b0b", Show(content, 1));
             Assert.Equal("legacy-2|-", Show(content, 2));
+        }, ct);
+    }
+
+    private const string SeenColumns = "digest, content_day";
+
+    private const string ContentColumns = "digest, day, query_plan_xml, query_plan_gz";
+
+    [Fact]
+    public async Task ARoutedStore_ALoginWithColumnGrantsOnExactlyTheColumnsTheReadUses_ReadsTheContent()
+    {
+        if (_stores.Routed is null) { return; }
+        var ct = TestContext.Current.CancellationToken;
+
+        // #11571: no table-level SELECT on either routed table, only the columns the routed read touches.
+        await WithGrantsAsync(role =>
+            $"GRANT SELECT ({SeenColumns}) ON collect.query_plan_dim_seen TO {role}; GRANT SELECT ({ContentColumns}) ON collect.plan_content TO {role};",
+            async connection =>
+        {
+            var content = await DimensionTableExporter.FetchPlanContentAsync(connection, [Digest(1), Digest(2)], ct);
+
+            Assert.Equal("-|0b0b", Show(content, 1));
+            Assert.Equal("legacy-2|-", Show(content, 2));
+        }, ct);
+    }
+
+    [Theory]
+    [InlineData("collect.query_plan_dim_seen", "content_day")]
+    [InlineData("collect.query_plan_dim_seen", "digest")]
+    [InlineData("collect.plan_content", "digest")]
+    [InlineData("collect.plan_content", "day")]
+    [InlineData("collect.plan_content", "query_plan_xml")]
+    [InlineData("collect.plan_content", "query_plan_gz")]
+    public async Task ARoutedStore_ALoginMissingOneColumnTheReadUses_FailsTheFetchNamingThatTable(string table, string missingColumn)
+    {
+        if (_stores.Routed is null) { return; }
+        var ct = TestContext.Current.CancellationToken;
+
+        string Columns(string name, string all) =>
+            name != table ? all : string.Join(", ", all.Split(", ").Where(column => column != missingColumn));
+
+        await WithGrantsAsync(role =>
+            $"GRANT SELECT ({Columns("collect.query_plan_dim_seen", SeenColumns)}) ON collect.query_plan_dim_seen TO {role}; " +
+            $"GRANT SELECT ({Columns("collect.plan_content", ContentColumns)}) ON collect.plan_content TO {role};",
+            async connection =>
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => DimensionTableExporter.FetchPlanContentAsync(connection, [Digest(1)], ct));
+
+            Assert.Contains(table, error.Message);
+            var other = table == "collect.plan_content" ? "collect.query_plan_dim_seen" : "collect.plan_content";
+            Assert.DoesNotContain(other, error.Message);
         }, ct);
     }
 

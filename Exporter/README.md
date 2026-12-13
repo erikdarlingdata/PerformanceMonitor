@@ -115,7 +115,16 @@ A store that keeps plan content in the routed layout (schema 361 and later) hold
 GRANT SELECT ON collect.query_plan_dim_seen, collect.plan_content TO <export_login>;
 ```
 
-Without that grant the export stops with an error that names each table it cannot read. It does not fall back to `collect.query_plan_dim`, which would leave the routed plans' content out of the export without a word. A store that predates the routed layout reads `collect.query_plan_dim` only.
+Column grants are enough when they cover every column the read uses: `digest` and `content_day` on `collect.query_plan_dim_seen`, and `digest`, `day`, `query_plan_xml` and `query_plan_gz` on `collect.plan_content`:
+
+```sql
+GRANT SELECT (digest, content_day) ON collect.query_plan_dim_seen TO <export_login>;
+GRANT SELECT (digest, day, query_plan_xml, query_plan_gz) ON collect.plan_content TO <export_login>;
+```
+
+A login missing any one of those columns gets the error below.
+
+Without the grants the export stops with an error that names each table it cannot read. It does not fall back to `collect.query_plan_dim`, which would leave the routed plans' content out of the export without a word. A store that predates the routed layout reads `collect.query_plan_dim` only.
 
 The password comes from one place that the config names:
 
