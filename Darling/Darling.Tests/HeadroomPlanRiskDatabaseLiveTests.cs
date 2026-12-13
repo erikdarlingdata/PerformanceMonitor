@@ -323,6 +323,68 @@ FROM generate_series(0, 2) AS i",
     }
 
     /// <summary>
+    /// 0xD12: eight samples at one collection_time (11-28 14:30), written from the largest grant to the smallest so a walk that kept an
+    /// arbitrary few of them would keep small grants: App 50, 40, 30, 20 and 10 and Sales 45, 35 and 25. Four older samples, 11-26 in App
+    /// and Sales with grants of 9000 and 8000, which no walk of the newest four rows reads.
+    /// </summary>
+    private static async Task SeedTiesAtTheNewestTimeAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        await HeadroomCeilingsReadLiveTests.CpuAsync(c, ct, BoxId, BoxServer, 60);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, plan_handle, statement_start_offset, statement_end_offset, delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds, query_plan_xml, max_grant_kb)
+SELECT 100 + r.id, r.t, $1, $2, r.db, '0xD12', '0xD12_SQL', '0xD12_' || r.id::text, 0, 400, 1000, 1000, 1, 0, 60, '<plan g=""' || r.g::text || '""/>', r.g
+FROM (VALUES (1, $3::timestamp, 'App', 50), (2, $3::timestamp, 'Sales', 45), (3, $3::timestamp, 'App', 40), (4, $3::timestamp, 'Sales', 35),
+             (5, $3::timestamp, 'App', 30), (6, $3::timestamp, 'Sales', 25), (7, $3::timestamp, 'App', 20), (8, $3::timestamp, 'App', 10),
+             (9, $4::timestamp, 'App', 9000), (10, $4::timestamp, 'Sales', 8000), (11, $4::timestamp, 'App', 9000), (12, $4::timestamp, 'Sales', 8000)) AS r(id, t, db, g)",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(new DateTime(2026, 11, 28, 14, 30, 0, DateTimeKind.Utc)),
+            DarlingMcpTestData.Naive(new DateTime(2026, 11, 26, 14, 30, 0, DateTimeKind.Utc)));
+    }
+
+    /// <summary>The plan read of one hash in one database over the walk and recent limits given.</summary>
+    private static async Task<(bool Picked, string? Inline, string? Database, long? LargestGrant)> PlanReadAsync(
+        NpgsqlDataSource postgres, string hash, string database, int walkRows, int recentRows, CancellationToken ct)
+    {
+        var asOf = DateTime.SpecifyKind(LateAsOf, DateTimeKind.Unspecified);
+        await using var command = postgres.CreateCommand(DarlingHeadroomReader.PlanRiskPlanReadSql);
+        command.Parameters.AddWithValue(BoxId);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, new[] { hash });
+        command.Parameters.AddWithValue(asOf);
+        command.Parameters.AddWithValue(2_000_000L);
+        command.Parameters.AddWithValue(asOf.AddDays(-21));
+        command.Parameters.AddWithValue(recentRows);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bytea, Array.Empty<byte[]>());
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, new string?[] { database });
+        command.Parameters.AddWithValue(walkRows);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct));
+        var answer = (reader.GetBoolean(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(5) ? null : reader.GetString(5),
+            reader.IsDBNull(8) ? (long?)null : reader.GetInt64(8));
+        Assert.False(await reader.ReadAsync(ct));
+        return answer;
+    }
+
+    [Fact]
+    public async Task ThePlanRead_KeepsTheLargestGrants_AmongRowsTiedAtTheWalksBoundaryTime_AndReadsNoOlderRow()
+    {
+        /* #11404: the walk of the hash's newest four rows ends inside the eight rows tied at 11-28 14:30, so the rows it keeps are the four
+           that sort first on the tie keys: grants 50 (App), 45 (Sales), 40 (App) and 35 (Sales). The older rows (grants of 9000 and 8000)
+           and the smaller tied grants are not read, so each database's largest grant and picked plan are its own largest tied grant. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedTiesAtTheNewestTimeAsync, async (postgres, ct) =>
+        {
+            var app = await PlanReadAsync(postgres, "0xD12", "App", walkRows: 4, recentRows: 3, ct);
+            Assert.Equal((true, "<plan g=\"50\"/>", "App", (long?)50), app);
+            var sales = await PlanReadAsync(postgres, "0xD12", "Sales", walkRows: 4, recentRows: 3, ct);
+            Assert.Equal((true, "<plan g=\"45\"/>", "Sales", (long?)45), sales);
+            /* A walk of one row ends on the first of the tied rows alone, and still keeps its largest grant. */
+            var one = await PlanReadAsync(postgres, "0xD12", "App", walkRows: 1, recentRows: 3, ct);
+            Assert.Equal((true, "<plan g=\"50\"/>", "App", (long?)50), one);
+            /* Sales has no row among the newest one, so its walk reads no plan. */
+            var none = await PlanReadAsync(postgres, "0xD12", "Sales", walkRows: 1, recentRows: 3, ct);
+            Assert.Equal((false, null, null, (long?)null), none);
+        });
+    }
+
+    /// <summary>
     /// A store as the field runs it: query_stats a hypertable of one-day chunks with the service's compression settings and tuning indexes,
     /// and its chunks older than a day before as_of compressed. 0xD08: Sales holds 5 samples on 11-23 with the crossing plan, and App
     /// <see cref="NewestChunkRows"/> samples on 11-24 and as many on 11-29, one a minute, with no plan. Ten other hashes run at each of

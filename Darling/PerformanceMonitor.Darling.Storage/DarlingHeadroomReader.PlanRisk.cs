@@ -89,10 +89,12 @@ public static partial class DarlingHeadroomReader
     /// with no database name), $9 <see cref="PlanRiskWalkRows"/>.
     /// <list type="bullet">
     /// <item>recent: each hash's rows in its database among the hash's newest $9 rows in ($5, $3] (#11115), at most $6. The inner walk is
-    /// one LIMIT $9 read per hash over (server_id, query_hash, collection_time) across all its databases, on
-    /// idx_query_stats_server_hash_time where the store has it, so each candidate reads no further back than the hash's newest $9 rows
-    /// however few samples its database holds (on a hypertable, the hash's rows in each chunk the walk crosses, newest chunk first, until
-    /// it holds $9), and none from before the lookback start. The database is a filter on those rows, then LIMIT $6. A database with no sample
+    /// one read per hash over (server_id, query_hash, collection_time) across all its databases, on
+    /// idx_query_stats_server_hash_time where the store has it, ordered by collection_time alone with FETCH FIRST $9 ROWS WITH TIES, so
+    /// the index walk stops at the $9th row and the rows tied with it at its collection_time (#11404), and the other keys sort only that
+    /// set, whose first $9 rows are the same $9 a four-key sort would keep. Each candidate reads no further back than the hash's newest $9
+    /// rows however few samples its database holds (on a hypertable, the hash's rows in each chunk the walk crosses, newest chunk first,
+    /// until it holds $9), and none from before the lookback start. The database is a filter on those rows, then LIMIT $6. A database with no sample
     /// among them reads no plan, and the hash counts in plans_missing. No content test runs in the inner walk: the xml
     /// column passes through it unread, and the content test reads the first toast chunk of each kept row's inline xml (below), at most $6
     /// per hash. Rows at one collection_time keep picked's tie order (#10978), in both walks: one
@@ -145,24 +147,28 @@ WITH recent AS MATERIALIZED (
         FROM (
             SELECT w.*
             FROM (
-                SELECT
-                    s.collection_id,
-                    s.collection_time,
-                    s.query_plan_digest,
-                    s.query_plan_xml,
-                    s.query_plan_xml_bytes,
-                    s.max_grant_kb,
-                    s.plan_handle,
-                    s.sql_handle,
-                    s.statement_start_offset,
-                    s.statement_end_offset,
-                    s.database_name
-                FROM collect.query_stats AS s
-                WHERE s.server_id = $1
-                AND   s.query_hash = h.query_hash
-                AND   s.collection_time > $5
-                AND   s.collection_time <= $3
-                ORDER BY s.collection_time DESC, s.max_grant_kb DESC NULLS LAST, s.query_plan_digest DESC NULLS LAST, s.collection_id DESC
+                SELECT w0.*
+                FROM (
+                    SELECT
+                        s.collection_id,
+                        s.collection_time,
+                        s.query_plan_digest,
+                        s.query_plan_xml,
+                        s.query_plan_xml_bytes,
+                        s.max_grant_kb,
+                        s.plan_handle,
+                        s.sql_handle,
+                        s.statement_start_offset,
+                        s.statement_end_offset,
+                        s.database_name
+                    FROM collect.query_stats AS s
+                    WHERE s.server_id = $1
+                    AND   s.query_hash = h.query_hash
+                    AND   s.collection_time > $5
+                    AND   s.collection_time <= $3
+                    ORDER BY s.collection_time DESC FETCH FIRST $9 ROWS WITH TIES
+                ) AS w0
+                ORDER BY w0.collection_time DESC, w0.max_grant_kb DESC NULLS LAST, w0.query_plan_digest DESC NULLS LAST, w0.collection_id DESC
                 LIMIT $9
             ) AS w
             WHERE w.database_name IS NOT DISTINCT FROM h.database_name
