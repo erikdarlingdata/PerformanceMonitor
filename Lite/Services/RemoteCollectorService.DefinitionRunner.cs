@@ -1779,6 +1779,29 @@ public partial class RemoteCollectorService
             return rowsWritten;
         }
 
+        /* #11244, #11498: a system_health_events row carries its plain notification after the payload the definition shares with Darling. The
+           column is there on every store that finished its start; a store without it (an add that failed and retries next start) takes the
+           payload alone. The table's physical order is not the order the rows are built in (a payload column a later version adds through
+           AddedColumns sits after plain_notification on an upgraded store and before it on a fresh one), so this table is written by name:
+           the rows go to a stage whose columns are in the order AppendRows fills them, and one INSERT ... BY NAME moves them in. The batch
+           is stored whole or not at all. */
+        if (definition is SystemHealthEventsCollector)
+        {
+            try
+            {
+                var storePlainNotification = DuckDbInitializer.TableHasColumn(duckConnection, definition.TargetTable, DuckDbInitializer.StoredPlainNotificationColumn);
+                rowsWritten = WriteByNameThroughStage(duckConnection, definition, rows, serverId, serverName, collectionTime, context, storePlainNotification);
+            }
+            catch
+            {
+                (rows as IBaselineRollback)?.RollBackBaselines();
+                throw;
+            }
+
+            _queryTagSightings.Append(definition, rows, serverId, s_queryTagFlushDb);
+            return rowsWritten;
+        }
+
         try
         {
             /* #9994 part 2: this write never reaches TextDimensionWriter.Publish, so its Query Store rows skip the pending table the
@@ -1789,15 +1812,9 @@ public partial class RemoteCollectorService
                 PerformanceMonitorLite.Database.QueryStoreIntervalNewest.MarkNotReadyIfReady(duckConnection);
             }
 
-            /* #11244: a system_health_events row carries its plain notification as the last column, after the payload the definition shares with
-               Darling. The column is there on every store that finished its start; a store without it (an add that failed and retries next
-               start) takes the payload alone, because the appender wants exactly the table's columns. */
-            var storePlainNotification = definition is SystemHealthEventsCollector
-                && DuckDbInitializer.TableHasColumn(duckConnection, definition.TargetTable, DuckDbInitializer.StoredPlainNotificationColumn);
-
             using (var appender = duckConnection.CreateAppender(definition.TargetTable))
             {
-                AppendRows(appender, definition, rows, serverId, serverName, collectionTime, context, storePlainNotification, ref rowsWritten);
+                AppendRows(appender, definition, rows, serverId, serverName, collectionTime, context, false, ref rowsWritten);
             }
         }
         catch when (rowsWritten == 0)
@@ -1814,6 +1831,85 @@ public partial class RemoteCollectorService
         _queryTagSightings.Append(definition, rows, serverId, s_queryTagFlushDb);
 
         return rowsWritten;
+    }
+
+    /// <summary>
+    /// #11498: the column names <see cref="AppendRows"/> fills, in the order it fills them: the prefix id (when the definition has one), the
+    /// prefix time, server_id, server_name, the payload, then the stored plain notification when it is stored.
+    /// </summary>
+    internal static List<string> AppendOrderColumns(ICollectorSchemaInfo definition, bool storePlainNotification)
+    {
+        var names = new List<string>();
+
+        if (definition.IncludesCollectionId)
+        {
+            names.Add(definition.PrefixIdColumnName);
+        }
+
+        names.Add(definition.PrefixTimeColumnName);
+        names.Add("server_id");
+        names.Add("server_name");
+        names.AddRange(definition.PayloadColumns.Select(c => c.Name));
+
+        if (storePlainNotification)
+        {
+            names.Add(DuckDbInitializer.StoredPlainNotificationColumn);
+        }
+
+        return names;
+    }
+
+    /// <summary>
+    /// #11498: writes a batch independent of the table's physical column order. A TEMP stage takes the table's columns in
+    /// <see cref="AppendOrderColumns"/> order (types from the table), the appender fills the stage by position, and one
+    /// <c>INSERT ... BY NAME</c> moves the batch into the table, so a column the table has and the stage does not takes its default.
+    /// One statement, so the batch is stored whole or not at all. Returns the rows appended.
+    /// </summary>
+    private static int WriteByNameThroughStage<TRow>(
+        DuckDBConnection duckConnection,
+        ICollectorDefinition<TRow> definition,
+        List<TRow> rows,
+        int serverId,
+        string serverName,
+        DateTime collectionTime,
+        CollectorContext context,
+        bool storePlainNotification)
+    {
+        var table = definition.TargetTable;
+        var stage = "pm_named_stage_" + table;
+        var columns = string.Join(", ", AppendOrderColumns(definition, storePlainNotification));
+        var rowsWritten = 0;
+
+        ExecuteStatement(duckConnection, $"CREATE OR REPLACE TEMP TABLE {stage} AS SELECT {columns} FROM {table} LIMIT 0");
+        try
+        {
+            using (var appender = duckConnection.CreateAppender("temp", "main", stage))
+            {
+                AppendRows(appender, definition, rows, serverId, serverName, collectionTime, context, storePlainNotification, ref rowsWritten);
+            }
+
+            ExecuteStatement(duckConnection, $"INSERT INTO {table} BY NAME SELECT * FROM {stage}");
+        }
+        finally
+        {
+            try
+            {
+                ExecuteStatement(duckConnection, $"DROP TABLE IF EXISTS {stage}");
+            }
+            catch (DuckDBException)
+            {
+                /* The connection is unusable, and the stage dies with it. */
+            }
+        }
+
+        return rowsWritten;
+    }
+
+    private static void ExecuteStatement(DuckDBConnection duckConnection, string sql)
+    {
+        using var command = duckConnection.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
     }
 
     /// <summary>Appends a batch's rows, prefix columns first and then the definition's payload, counting each row as it is appended.</summary>
