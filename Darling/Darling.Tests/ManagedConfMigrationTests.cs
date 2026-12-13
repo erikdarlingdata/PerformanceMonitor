@@ -666,13 +666,13 @@ public sealed class ManagedConfMigrationTests
         Assert.Equal(ConfLineClassification.Ours, maintenance.Classification);
     }
 
-    /// <summary>A value NO v3 generation's formula could ever produce (#4336's off-image example: a
-    /// suspiciously specific hand-tuned figure) is a hand edit — the negative half of the union rule.</summary>
+    /// <summary>A value NO v3 generation's formula could ever produce (#4336's off-image example, now below the
+    /// 256 MB floor of the 1 GiB domain: 777 MB is a value a 3 GB host writes, #11613) is a hand edit — the negative half of the union rule.</summary>
     [Fact]
     public void ClassifyLines_V3OffImageSharedBuffers_IsHandEdit_RebuildMismatch()
     {
         var conf = "\n" + DarlingManagedPostgres.ConfMarkerV3 + "\n" +
-            "shared_buffers = 777MB\n" +
+            "shared_buffers = 200MB\n" +
             "effective_cache_size = 24576MB\n" +
             "maintenance_work_mem = 2047MB\n" +
             "work_mem = 64MB\n";
@@ -739,7 +739,7 @@ public sealed class ManagedConfMigrationTests
     public void ClassifyLines_V5OffImageSharedBuffers_IsHandEdit_RebuildMismatch()
     {
         var conf = "\n" + DarlingManagedPostgres.ConfMarkerV5 + "\n" +
-            "shared_buffers = 777MB\n";
+            "shared_buffers = 200MB\n";
 
         var lines = ClassifyLines(conf);
         var sharedBuffers = FindByText(lines, "shared_buffers");
