@@ -144,7 +144,7 @@ public sealed class QueryStatsClientCostBenchmarkTests : IClassFixture<RawWindow
     }
 
     /// <summary>Append only: the production AppendBatch over cycled prebuilt batches, then the appender close (flush + commit).</summary>
-    private static (double AppendMs, double CloseMs, long FileBytes) AppendOnly(List<RawWindowAppender.Batch> batches, RawWindowAppender.Kind[] kinds, int rows, bool inMemory, string? extraSql = null)
+    private static (double AppendMs, double CloseMs, long FileBytes) AppendOnly(List<RawWindowAppender.Batch> batches, RawWindowAppender.Kind[] kinds, int rows, bool inMemory, string? extraSql = null, bool transaction = false)
     {
         var path = Path.Combine(Path.GetTempPath(), $"darling-export-bench-{Guid.NewGuid():N}.duckdb");
         var spill = path + ".spill";
@@ -158,6 +158,7 @@ public sealed class QueryStatsClientCostBenchmarkTests : IClassFixture<RawWindow
             }
             var sw = Stopwatch.StartNew();
             double appendMs;
+            using var txn = transaction ? duck.BeginTransaction() : null;
             using (var appender = duck.CreateAppender("query_stats_raw"))
             {
                 for (var done = 0; done < rows; done += RawWindowAppender.BatchRows)
@@ -166,11 +167,95 @@ public sealed class QueryStatsClientCostBenchmarkTests : IClassFixture<RawWindow
                 }
                 appendMs = sw.Elapsed.TotalMilliseconds;
             }
+            txn?.Commit();
             var closeMs = sw.Elapsed.TotalMilliseconds - appendMs;
             duck.Close();
             return (appendMs, closeMs, inMemory ? 0 : new FileInfo(path).Length);
         }
         finally { DuckDbSession.DeleteTempDatabase(path); DuckDbSession.DeleteSpillDirectory(spill); }
+    }
+
+    /// <summary>Managed batches shaped like the realistic rows above (no store needed), so the append half can run on any box.</summary>
+    internal static (List<RawWindowAppender.Batch> Batches, RawWindowAppender.Kind[] Kinds) SyntheticBatches(int count)
+    {
+        var types = QueryStatsWindow.RawColumns.Select(QueryStatsWindow.DuckDbTypeFor).ToArray();
+        var kinds = types.Select(t => RawWindowAppender.Resolve(t, t switch
+        {
+            "BIGINT" => typeof(long), "INTEGER" => typeof(int), "VARCHAR" => typeof(string), "TIMESTAMP" => typeof(DateTime), _ => typeof(byte[]),
+        })).ToArray();
+        static string Hex(long seed, int chars)
+        {
+            var sb = new System.Text.StringBuilder("0x", chars + 2);
+            var x = (ulong)seed * 0x9E3779B97F4A7C15UL;
+            while (sb.Length < chars + 2) { x ^= x >> 29; x *= 0xBF58476D1CE4E5B9UL; sb.Append((x >> 32).ToString("X8", CultureInfo.InvariantCulture)); }
+            return sb.ToString(0, chars + 2);
+        }
+        var batches = new List<RawWindowAppender.Batch>();
+        long i = 0;
+        for (var bi = 0; bi < count; bi++)
+        {
+            var b = new RawWindowAppender.Batch(kinds) { Rows = RawWindowAppender.BatchRows };
+            for (var r = 0; r < b.Rows; r++, i++)
+            {
+                for (var c = 0; c < kinds.Length; c++)
+                {
+                    var col = QueryStatsWindow.RawColumns[c];
+                    b.Nulls[c][r] = (col == "database_name" && i % 50 == 0) || (col == "host_object_name" && i % 4 == 0);
+                    if (b.Nulls[c][r]) { continue; }
+                    switch (types[c])
+                    {
+                        case "BIGINT": b.Longs[c]![r] = i * (c + 7); break;
+                        case "INTEGER": b.Ints[c]![r] = (int)(i % 4000) + c; break;
+                        case "TIMESTAMP": b.Times[c]![r] = new DateTime(2026, 10, 22, 11, 0, 0).AddSeconds(i % 3500).AddTicks((i % 997) * 10 + c); break;
+                        case "BLOB": var blob = new byte[32]; new Random((int)(i * 31 + c)).NextBytes(blob); b.Blobs[c]![r] = blob; break;
+                        default:
+                            b.Strings[c]![r] = col switch
+                            {
+                                "server_name" => "sql-server-" + (i % 7),
+                                "database_name" => "database_" + (i % 40),
+                                "query_hash" => Hex(i, 16),
+                                "query_plan_hash" => Hex(i % 90000 + 1_000_000_007, 16),
+                                "host_object_name" => "dbo.usp_procedure_" + (i % 500),
+                                "sql_handle" => Hex(i + 2_000_000_011, 88),
+                                _ => Hex(i + 3_000_000_019, 88),
+                            };
+                            break;
+                    }
+                }
+            }
+            batches.Add(b);
+        }
+        return (batches, kinds);
+    }
+
+    [Fact]
+    public void Benchmark_query_stats_append_half()
+    {
+        if (Environment.GetEnvironmentVariable("DARLING_EXPORT_TEST_BENCH") != "1") { return; }
+        var rows = int.Parse(Environment.GetEnvironmentVariable("DARLING_EXPORT_TEST_BENCH_ROWS") ?? "1000000", CultureInfo.InvariantCulture);
+        var runs = int.Parse(Environment.GetEnvironmentVariable("DARLING_EXPORT_TEST_BENCH_RUNS") ?? "3", CultureInfo.InvariantCulture);
+        var (batches, kinds) = SyntheticBatches(16);
+        var variants = new (string Name, bool InMemory, string? Sql, bool Txn)[]
+        {
+            ("on-disk (current)", false, null, false),
+            ("on-disk, one explicit transaction", false, null, true),
+            ("on-disk, checkpoint_threshold 1GB", false, "SET checkpoint_threshold = '1GB'; ", false),
+            ("in-memory", true, null, false),
+        };
+        var results = new Dictionary<string, List<double>>();
+        void Add(string k, double v) { if (!results.TryGetValue(k, out var l)) { results[k] = l = []; } l.Add(v); }
+        for (var run = 0; run <= runs; run++)
+        {
+            foreach (var v in variants)
+            {
+                var res = AppendOnly(batches, kinds, rows, v.InMemory, v.Sql, v.Txn);
+                if (run == 0) { continue; }
+                Add($"append half, {v.Name}: AppendBatch", res.AppendMs); Add($"append half, {v.Name}: close+commit", res.CloseMs);
+                Add($"append half, {v.Name}: total", res.AppendMs + res.CloseMs);
+            }
+        }
+        output.WriteLine($"{Environment.OSVersion}; rows {rows}; runs {runs} after one warm-up; median ms");
+        foreach (var (k, v) in results) { v.Sort(); output.WriteLine($"BENCH | {k} | {v[v.Count / 2]:F0} | min {v[0]:F0} max {v[^1]:F0}"); }
     }
 
     [Fact]
