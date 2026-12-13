@@ -389,8 +389,8 @@ FROM generate_series(@from::timestamp, @to::timestamp, interval '6 hours') AS c(
         await using var command = new NpgsqlCommand(
             "SELECT late.database_name, late.query_id, late.execution_type_desc, late.execution_count, late.from_after_end FROM ("
             + QueryStoreRegressionBaseline.AsOfLateSelectSql("$1", "$2", "$3") + ") AS late", store.Connection);
-        command.Parameters.AddWithValue("server_id", ServerId);
-        command.Parameters.AddWithValue("end", NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(store.AsOf, DateTimeKind.Unspecified));
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(store.AsOf, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Value = DBNull.Value });
         var rows = new List<string>();
         await using var reader = await command.ExecuteReaderAsync(ct);
