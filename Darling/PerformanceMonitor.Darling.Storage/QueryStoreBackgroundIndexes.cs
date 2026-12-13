@@ -125,6 +125,11 @@ public static class QueryStoreBackgroundIndexes
     /// <c>USING brin (collection_time) WITH (autosummarize = off)</c>). The partitioned path (#5571) builds the parent
     /// <c>ON ONLY</c> and each leaf's child from it. Empty for a spec that is never aimed at a partitioned table.
     /// </param>
+    /// <param name="Swap">
+    /// Null for an index that is built under its own name. A spec that widens an index which already exists under the name
+    /// (#11356) carries the plan of the swap instead: <see cref="PlainCreateSql"/> and <see cref="PlainDropSql"/> then name the
+    /// temporary index, and <see cref="EnsureSwappedAsync"/> runs the build, the drop of the old index and the rename.
+    /// </param>
     public sealed record IndexSpec(
         string IndexName,
         string TableName,
@@ -132,7 +137,24 @@ public static class QueryStoreBackgroundIndexes
         string PlainDropSql,
         int MinimumServerVersionNum = 0,
         string BelowMinimumReason = "",
-        string IndexDefinition = "");
+        string IndexDefinition = "",
+        IndexSwap? Swap = null);
+
+    /// <summary>
+    /// How an index that exists under <see cref="IndexSpec.IndexName"/> is replaced by a wider one with the same key (#11356).
+    /// The name is the same before and after, so a swap is finished by the index's definition and never by its name: the index under
+    /// the name is the finished one when it is valid, unique, <c>NULLS NOT DISTINCT</c> and its <c>INCLUDE</c> list is
+    /// <paramref name="IncludeColumns"/>, in order.
+    /// </summary>
+    /// <param name="TemporaryIndexName">The schema-qualified name the wider index is built under while the old one is still in use.</param>
+    /// <param name="DropOldSql">Drops the old index; <c>CONCURRENTLY</c> and <c>IF EXISTS</c>, so a step that already ran is a no-op.</param>
+    /// <param name="RenameSql">Renames the temporary index to the final name.</param>
+    /// <param name="IncludeColumns">The <c>INCLUDE</c> columns of the finished index, in the order the definition lists them.</param>
+    public sealed record IndexSwap(
+        string TemporaryIndexName,
+        string DropOldSql,
+        string RenameSql,
+        IReadOnlyList<string> IncludeColumns);
 
     /// <summary>
     /// A btree on <c>collect.query_store_interval_wide (server_id, first_execution_time)</c> (#4952), built
@@ -364,6 +386,60 @@ public static class QueryStoreBackgroundIndexes
         "DROP INDEX CONCURRENTLY IF EXISTS collect.ix_query_store_grid_daily_ranking;",
         IndexDefinition: GridDailyRankingDefinition);
 
+    /// <summary>Name of the unique index of the hourly host rollup, which V287 creates narrow and the swap below widens (#11356).</summary>
+    public const string HostHourlyUniqueIndexName = "collect.ux_query_stats_host_hourly";
+
+    /// <summary>The name the wider index is built under while the narrow one is still in use (#11356).</summary>
+    public const string HostHourlyUniqueWideIndexName = "collect.ux_query_stats_host_hourly_wide";
+
+    /// <summary>
+    /// The columns the query facts statements read from <c>collect.query_stats_host_hourly</c> that the key does not hold (#11356):
+    /// <c>total_spills</c>, <c>max_dop</c>, <c>total_executions</c> and <c>total_cpu_us</c> are selected, and <c>raw_rows</c> is filtered on.
+    /// <c>database_name</c> and <c>query_hash</c> are selected too, but they are key columns, and PostgreSQL refuses an <c>INCLUDE</c> column that
+    /// the key already holds.
+    /// </summary>
+    public static readonly IReadOnlyList<string> HostHourlyUniqueIncludeColumns =
+        ["total_spills", "max_dop", "total_executions", "total_cpu_us", "raw_rows"];
+
+    /// <summary>What follows <c>ON collect.query_stats_host_hourly</c> in <see cref="HostHourlyUnique"/>: V287's key, then the <c>INCLUDE</c> list, then the null rule.</summary>
+    private const string HostHourlyUniqueDefinition =
+        "(server_id, bucket, database_name, query_hash, host_object_name) "
+        + "INCLUDE (total_spills, max_dop, total_executions, total_cpu_us, raw_rows) NULLS NOT DISTINCT";
+
+    /// <summary>
+    /// The unique index of the hourly host rollup, widened in place so the query facts read of the rollup's middle hours is an Index Only
+    /// Scan (#11356), built <c>CONCURRENTLY</c> (the table is a plain heap) and swapped in under the same name.
+    ///
+    /// <para><b>Why.</b> The statements read six value columns and the key's <c>server_id</c> and <c>bucket</c> for a window of whole hours.
+    /// The key was already in the index, but the value columns were not, so each hour's rows were read from the heap through a bitmap scan.
+    /// The same key with <c>INCLUDE</c> of those columns serves the read from the index alone. The index grows and the builder writes a little
+    /// more WAL, which the PR for #11356 measures.</para>
+    ///
+    /// <para><b>The swap.</b> V287 created the narrow index under this name and a rung never changes, so the wider one is built beside it under
+    /// <see cref="HostHourlyUniqueWideIndexName"/>, checked valid, and then the narrow one is dropped (<c>DROP INDEX CONCURRENTLY</c>) and the wide one
+    /// renamed. At every point one valid unique index on the key exists, so the builder's delete and insert of an hour never run unprotected.
+    /// <see cref="EnsureSwappedAsync"/> finishes or cleans up a swap that a stop left at any step.</para>
+    ///
+    /// <para><b>No arbiter.</b> The builder deletes an hour and inserts it again with no <c>ON CONFLICT</c>
+    /// (<see cref="QueryStatsHostHourly.BuildHourSql"/>), so no statement names the index as an arbiter. The only <c>ON CONFLICT</c> in the
+    /// file is on the build ledger, a different table.</para>
+    ///
+    /// <para><b>An older build</b> runs V287's <c>CREATE UNIQUE INDEX IF NOT EXISTS ux_query_stats_host_hourly</c> only when its ladder is below V287,
+    /// and where it does run, the statement finds the wide index under the name and keeps it. The key and the uniqueness are unchanged.</para>
+    /// </summary>
+    public static readonly IndexSpec HostHourlyUnique = new(
+        HostHourlyUniqueIndexName,
+        "collect.query_stats_host_hourly",
+        "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_query_stats_host_hourly_wide "
+        + "ON collect.query_stats_host_hourly " + HostHourlyUniqueDefinition + ";",
+        "DROP INDEX CONCURRENTLY IF EXISTS collect.ux_query_stats_host_hourly_wide;",
+        IndexDefinition: HostHourlyUniqueDefinition,
+        Swap: new IndexSwap(
+            HostHourlyUniqueWideIndexName,
+            "DROP INDEX CONCURRENTLY IF EXISTS collect.ux_query_stats_host_hourly;",
+            "ALTER INDEX collect.ux_query_stats_host_hourly_wide RENAME TO ux_query_stats_host_hourly;",
+            HostHourlyUniqueIncludeColumns));
+
     /// <summary>Every background index, in the order the one delayed task ensures them.</summary>
     public static readonly IReadOnlyList<IndexSpec> All = new[]
     {
@@ -376,6 +452,7 @@ public static class QueryStoreBackgroundIndexes
         LatestDatabaseQueryFirstExec,
         StatementTextServerLastSeen,
         GridDailyRanking,
+        HostHourlyUnique,
     };
 
     /* One read of everything the decision needs. The names are bound, never interpolated. */
@@ -649,6 +726,12 @@ SELECT EXISTS
             return;
         }
 
+        if (spec.Swap is not null)
+        {
+            await EnsureSwappedAsync(connection, spec, spec.Swap, logger, LockRetryPlan.Production, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         if (isPartitioned)
         {
             await EnsurePartitionedAsync(connection, spec, logger, cancellationToken).ConfigureAwait(false);
@@ -684,6 +767,130 @@ SELECT EXISTS
 
         logger.LogInformation(
             "Query Store index {Index} built in {Seconds:F1}s (valid).", spec.IndexName, started.Elapsed.TotalSeconds);
+    }
+
+    /* #11356: one index's shape, read by name: valid, unique, NULLS NOT DISTINCT (PostgreSQL 15 and later, which V287's key already needs),
+       and its INCLUDE columns, the ones after the first indnkeyatts, in index order. No row for a name that resolves to nothing. */
+    internal const string IndexShapeSql = @"
+SELECT i.indisvalid,
+       i.indisunique,
+       i.indnullsnotdistinct,
+       COALESCE((SELECT string_agg(a.attname, ',' ORDER BY k.ord)
+                 FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+                 JOIN pg_attribute AS a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                 WHERE k.ord > i.indnkeyatts), '') AS included
+FROM pg_index AS i
+WHERE i.indexrelid = to_regclass($1);";
+
+    /// <summary>What <see cref="IndexShapeSql"/> read for one index: the fields that tell a finished widening from an unfinished one.</summary>
+    internal readonly record struct IndexShape(bool Valid, bool Unique, bool NullsNotDistinct, string IncludedColumns);
+
+    /// <summary>The shape of <paramref name="indexName"/>, or null when no index has that name.</summary>
+    internal static async Task<IndexShape?> ReadIndexShapeAsync(NpgsqlConnection connection, string indexName, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(IndexShapeSql, connection) { CommandTimeout = CatalogReadTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = indexName });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        return new IndexShape(reader.GetBoolean(0), reader.GetBoolean(1), reader.GetBoolean(2), reader.GetString(3));
+    }
+
+    /// <summary>True when the index is the finished one of <paramref name="swap"/>: valid, unique, <c>NULLS NOT DISTINCT</c>, with the planned <c>INCLUDE</c> list.</summary>
+    internal static bool IsFinished(IndexShape shape, IndexSwap swap) =>
+        shape.Valid && shape.Unique && shape.NullsNotDistinct
+        && string.Equals(shape.IncludedColumns, string.Join(",", swap.IncludeColumns), StringComparison.Ordinal);
+
+    /// <summary>
+    /// #11356: the swap of <see cref="IndexSwap"/>, from whatever state a stop left it in. The index under the final name is the finished one
+    /// when its definition says so (<see cref="IsFinished"/>). Otherwise, in order:
+    /// <list type="number">
+    /// <item>an index under the temporary name that is not a finished one (an INVALID leftover of an interrupted build) is dropped;</item>
+    /// <item>with none under the temporary name, the wide index is built there <c>CONCURRENTLY</c> and read back valid, else the build's own failure path drops the
+    /// leftover and the swap throws, so the next start tries again;</item>
+    /// <item>the old index under the final name is dropped, <c>IF EXISTS</c> (a drop a stop interrupted leaves it INVALID, still under the name);</item>
+    /// <item>the temporary index is renamed, under the partitioned path's short <c>lock_timeout</c> retry, so the rename never queues behind a long read of the index.</item>
+    /// </list>
+    /// A valid wide index under the temporary name is never rebuilt: both indexes valid means the stop came after the build, and the swap goes on at step 3;
+    /// no old index and a valid wide one under the temporary name means it came after the drop, and the swap goes on at step 4. Each step and the whole swap are
+    /// logged with their durations.
+    /// </summary>
+    internal static async Task EnsureSwappedAsync(
+        NpgsqlConnection connection, IndexSpec spec, IndexSwap swap, ILogger logger, LockRetryPlan retryPlan, CancellationToken cancellationToken)
+    {
+        var total = System.Diagnostics.Stopwatch.StartNew();
+        var final = await ReadIndexShapeAsync(connection, spec.IndexName, cancellationToken).ConfigureAwait(false);
+        if (final is { } done && IsFinished(done, swap))
+        {
+            logger.LogDebug("Query Store index {Index} already has its INCLUDE list ({Columns}); nothing to swap.", spec.IndexName, done.IncludedColumns);
+            return;
+        }
+
+        logger.LogInformation(
+            "Query Store index {Index} swap started: {State} under the final name.",
+            spec.IndexName, final is null ? "no index" : final.Value.Valid ? "the narrow index" : "an INVALID index");
+
+        var temporary = await ReadIndexShapeAsync(connection, swap.TemporaryIndexName, cancellationToken).ConfigureAwait(false);
+        if (temporary is { } leftover && !IsFinished(leftover, swap))
+        {
+            logger.LogWarning(
+                "Query Store index {Index} swap: {Temporary} exists but is not a finished wide index ({State}, an interrupted build); dropping it and rebuilding.",
+                spec.IndexName, swap.TemporaryIndexName, leftover.Valid ? "valid, wrong definition" : "INVALID");
+            var drop = System.Diagnostics.Stopwatch.StartNew();
+            await using (var dropLeftover = new NpgsqlCommand(spec.PlainDropSql, connection) { CommandTimeout = BuildTimeoutSeconds })
+            {
+                await dropLeftover.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            logger.LogInformation("Query Store index {Index} swap: leftover dropped in {Seconds:F1}s.", spec.IndexName, drop.Elapsed.TotalSeconds);
+            temporary = null;
+        }
+
+        if (temporary is null)
+        {
+            var build = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                await using var create = new NpgsqlCommand(spec.PlainCreateSql, connection) { CommandTimeout = BuildTimeoutSeconds };
+                await create.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                var built = await ReadIndexShapeAsync(connection, swap.TemporaryIndexName, cancellationToken).ConfigureAwait(false);
+                if (built is not { } shape || !IsFinished(shape, swap))
+                {
+                    throw new InvalidOperationException($"{swap.TemporaryIndexName} was built but is not a valid index with the planned definition, so {spec.IndexName} is left as it is.");
+                }
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                await DropInvalidLeftoverOfFailedBuildAsync(connection, swap.TemporaryIndexName, spec.PlainDropSql, logger, cancellationToken).ConfigureAwait(false);
+                throw;
+            }
+
+            logger.LogInformation("Query Store index {Index} swap: built {Temporary} in {Seconds:F1}s (valid).", spec.IndexName, swap.TemporaryIndexName, build.Elapsed.TotalSeconds);
+        }
+        else
+        {
+            logger.LogInformation(
+                "Query Store index {Index} swap: {Temporary} is already built and valid (a swap a stop interrupted); finishing it.", spec.IndexName, swap.TemporaryIndexName);
+        }
+
+        var dropOld = System.Diagnostics.Stopwatch.StartNew();
+        await using (var dropOldCommand = new NpgsqlCommand(swap.DropOldSql, connection) { CommandTimeout = BuildTimeoutSeconds })
+        {
+            await dropOldCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        logger.LogInformation("Query Store index {Index} swap: old index dropped in {Seconds:F1}s.", spec.IndexName, dropOld.Elapsed.TotalSeconds);
+
+        var rename = System.Diagnostics.Stopwatch.StartNew();
+        await ExecuteWithLockRetryAsync(
+            connection, swap.RenameSql, new LockAttempt("ALTER INDEX RENAME", swap.TemporaryIndexName, 1, 1), spec.IndexName, logger, retryPlan,
+            [spec.TableName, swap.TemporaryIndexName], cancellationToken).ConfigureAwait(false);
+        logger.LogInformation("Query Store index {Index} swap: renamed in {Seconds:F1}s.", spec.IndexName, rename.Elapsed.TotalSeconds);
+
+        logger.LogInformation("Query Store index {Index} swapped in {Seconds:F1}s (valid, INCLUDE {Columns}).", spec.IndexName, total.Elapsed.TotalSeconds, string.Join(", ", swap.IncludeColumns));
     }
 
     /// <summary>Deadline, in seconds, of the drop that cleans up after a failed build (#11061), on a command and a token of its own.</summary>

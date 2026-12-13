@@ -219,6 +219,7 @@ public sealed class QueryStoreBackgroundIndexesTests
                 QueryStoreBackgroundIndexes.LatestDatabaseQueryFirstExecIndexName,
                 QueryStoreBackgroundIndexes.StatementTextServerLastSeenIndexName,
                 QueryStoreBackgroundIndexes.GridDailyRankingIndexName,
+                QueryStoreBackgroundIndexes.HostHourlyUniqueIndexName,
             },
             QueryStoreBackgroundIndexes.All.Select(spec => spec.IndexName).ToArray());
 
@@ -242,7 +243,8 @@ public sealed class QueryStoreBackgroundIndexesTests
             Assert.StartsWith("collect.", spec.TableName, StringComparison.Ordinal);
 
             /* Only the plain form exists: a hypertable takes no per-chunk build, it is skipped. */
-            Assert.Contains("CREATE INDEX CONCURRENTLY IF NOT EXISTS", spec.PlainCreateSql);
+            /* #11356: the swap spec builds the wide copy of a unique index. */
+            Assert.Matches("CREATE (UNIQUE )?INDEX CONCURRENTLY IF NOT EXISTS", spec.PlainCreateSql);
             Assert.DoesNotContain("transaction_per_chunk", spec.PlainCreateSql, StringComparison.Ordinal);
             Assert.Contains("DROP INDEX CONCURRENTLY IF EXISTS", spec.PlainDropSql);
         }
