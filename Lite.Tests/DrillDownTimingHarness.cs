@@ -57,6 +57,35 @@ public sealed class DrillDownTimingHarness : IDisposable
         public async Task<string?> FetchStatementPlanXmlAsync(int serverId, string planHandle, int s, int e, CancellationToken ct) { await Task.Delay(delayMs, ct); return plan; }
     }
 
+
+    [Fact]
+    public async Task Sweep()
+    {
+        if (Environment.GetEnvironmentVariable("PM_SWEEP_11246") is not { Length: > 0 }) return;
+        foreach (var n in new[] { 300, 3000, 9000 })
+        {
+            var plan = BigPlan(n);
+            var sw = Stopwatch.StartNew();
+            var filtered = PerformanceMonitor.Common.SensitiveStatements.Xml(plan)!;
+            var filterMs = sw.Elapsed.TotalMilliseconds;
+            sw.Restart();
+            var parsed = PerformanceMonitor.PlanAnalysis.ShowPlanParser.Parse(filtered, CancellationToken.None);
+            var parseMs = sw.Elapsed.TotalMilliseconds;
+            sw.Restart();
+            PerformanceMonitor.PlanAnalysis.PlanAnalysisPipeline.Run(parsed, PerformanceMonitorLite.App.AnalyzerConfig, null, CancellationToken.None);
+            var analyzeMs = sw.Elapsed.TotalMilliseconds;
+            sw.Restart();
+            await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => Task.Run(() =>
+            {
+                var f = PerformanceMonitor.Common.SensitiveStatements.Xml(plan)!;
+                var p = PerformanceMonitor.PlanAnalysis.ShowPlanParser.Parse(f, CancellationToken.None);
+                PerformanceMonitor.PlanAnalysis.PlanAnalysisPipeline.Run(p, PerformanceMonitorLite.App.AnalyzerConfig, null, CancellationToken.None);
+            })));
+            var threeMs = sw.Elapsed.TotalMilliseconds;
+            Console.WriteLine($"HARNESS sweep {plan.Length / 1024} KB filter {filterMs:F0} ms parse {parseMs:F0} ms analyze {analyzeMs:F0} ms three at once {threeMs:F0} ms cores {Environment.ProcessorCount}");
+        }
+    }
+
     [Fact]
     public async Task Harness()
     {
