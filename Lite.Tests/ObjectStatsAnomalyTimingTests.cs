@@ -36,7 +36,8 @@ public sealed class ObjectStatsAnomalyTimingTests : IDisposable
 {
     private const int ServerId = -112_461;
     private const string ServerName = "object-stats-timing";
-    private const int ArchivedDays = 28;
+    /* PM_OBJ_ARCHIVED_DAYS spreads the archive over more months, so each monthly file holds its own snapshots. */
+    private static readonly int ArchivedDays = Env("PM_OBJ_ARCHIVED_DAYS", 28);
     private const int HotDays = 7;
 
     private readonly string _tempDir;
@@ -75,8 +76,8 @@ public sealed class ObjectStatsAnomalyTimingTests : IDisposable
     user_lookups, user_updates, row_lock_wait_in_ms, index_lock_promotion_count, key_columns, included_columns)
 SELECT -3000000000 - k * 1000000 - (d * {objects} + o) * {indexes} - i, TIMESTAMP '{t0}' - to_days(k), {ServerId}, '{ServerName}', TIMESTAMP '{t0}' - to_days(60),
        'Db' || d, d + 5, 'dbo', 1000 + o, 'Table' || o, i + 1, 'IX' || i, 'NONCLUSTERED',
-       100.0 + o + (35 - k) * 0.5 + CASE WHEN d = 3 AND o = 7 AND k % 7 = 0 THEN 5000 ELSE 0 END, 90.0, 1000000 + o, 100, 10, 5, 200,
-       (35 - k) * 10 + CASE WHEN d = 2 AND o = 3 AND i = 0 AND k % 7 = 0 THEN 90000 ELSE 0 END, (35 - k),
+       100.0 + o + ({ArchivedDays + HotDays} - k) * 0.5 + CASE WHEN d = 3 AND o = 7 AND k % 7 = 0 THEN 5000 ELSE 0 END, 90.0, 1000000 + o, 100, 10, 5, 200,
+       ({ArchivedDays + HotDays} - k) * 10 + CASE WHEN d = 2 AND o = 3 AND i = 0 AND k % 7 = 0 THEN 90000 ELSE 0 END, ({ArchivedDays + HotDays} - k),
        'KeyColumnOne, KeyColumnTwo, KeyColumnThree' || o, 'IncludedColumnOne, IncludedColumnTwo, IncludedColumnThree, IncludedColumnFour' || o
 FROM range({fromK}, {toK}) AS kk(k) CROSS JOIN range(0, {dbs}) AS dd(d) CROSS JOIN range(0, {objects}) AS oo(o) CROSS JOIN range(0, {indexes}) AS ii(i)";
     }
