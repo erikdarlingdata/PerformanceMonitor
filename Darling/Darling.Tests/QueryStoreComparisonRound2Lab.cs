@@ -25,8 +25,8 @@ public sealed class QueryStoreComparisonRound2Lab
 {
     private const int ServerId = -11493;
     private const int Hours = 50;
-    private const int PerInterval = 4000;
-    private const int Pairs = 24000;
+    private const int PerInterval = 8000;
+    private const int Pairs = 36000;
     private const int Snaps = 5;
     private const int OtherServers = 9;
 
@@ -53,7 +53,7 @@ public sealed class QueryStoreComparisonRound2Lab
         await Exec(seed, "ANALYZE collect.query_store_stats; ANALYZE collect.query_store_interval_wide; ANALYZE collect.query_store_text", ct);
         Console.WriteLine("INDEXES wide: " + string.Join(" || ", await Texts(seed, "SELECT indexdef FROM pg_indexes WHERE schemaname = 'collect' AND tablename LIKE 'query_store_interval_wide%' AND tablename NOT LIKE '%coverage%' AND tablename NOT LIKE '%pending%'", ct)));
         Console.WriteLine("INDEXES raw: " + string.Join(" || ", await Texts(seed, "SELECT indexdef FROM pg_indexes WHERE schemaname = 'collect' AND tablename = 'query_store_stats'", ct)));
-        Console.WriteLine("PARTITIONS wide: " + string.Join(", ", await Texts(seed, "SELECT c.relname || ':' || c.relkind FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = 'collect.query_store_interval_wide'::regclass", ct)));
+        Console.WriteLine("PARTITIONS wide: " + string.Join(", ", await Texts(seed, "SELECT c.relname || ':' || c.relkind::text FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = 'collect.query_store_interval_wide'::regclass", ct)));
 
         var margin = QueryStoreIntervalWide.EdgeMarginFor(TimeSpan.FromMinutes(60));
         var table0 = ViewerDataService.QueryStoreComparisonTableSql(true, margin, true, margin);
@@ -64,6 +64,12 @@ public sealed class QueryStoreComparisonRound2Lab
         if (part == "table")
         {
             var baseRows = new List<string>();
+            /* The indexes a store builds in the background after the service is up: the BRIN on collection_time (QueryStoreIntervalWideBrinIndex)
+               and the (server_id, first_execution_time) btree (QueryStoreBackgroundIndexes.WideServerFirstExec). Built on the parent, not
+               CONCURRENTLY, which a partitioned table refuses. */
+            await Exec(seed, "CREATE INDEX ix_query_store_interval_wide_server_first_exec ON collect.query_store_interval_wide (server_id, first_execution_time); CREATE INDEX ix_query_store_interval_wide_collection_time_brin ON collect.query_store_interval_wide USING brin (collection_time) WITH (autosummarize = off); ANALYZE collect.query_store_interval_wide", ct);
+            K("field indexes built at " + sw.Elapsed.TotalSeconds.ToString("F0", CultureInfo.InvariantCulture) + "s");
+            await HotProbe(cs, "before the server_id, collection_time btree", ct);
             await Variant("T0 table baseline", table0, cs, baseCs!, window, baseRows, ct);
             await Variant("T2 table one pass", OnePass(table0), cs, baseCs!, window, baseRows, ct);
             await using (var indexConnection = await OpenAsync(cs, ct))
@@ -71,6 +77,7 @@ public sealed class QueryStoreComparisonRound2Lab
                 await Exec(indexConnection, "CREATE INDEX lab_wide_server_time ON collect.query_store_interval_wide (server_id, collection_time); ANALYZE collect.query_store_interval_wide", ct);
             }
 
+            await HotProbe(cs, "with the server_id, collection_time btree", ct);
             K("index built in " + sw.Elapsed.TotalSeconds.ToString("F0", CultureInfo.InvariantCulture) + "s total");
             await Variant("T1 table baseline + server index", table0, cs, baseCs!, window, baseRows, ct);
             await Variant("T12 table one pass + server index", OnePass(table0), cs, baseCs!, window, baseRows, ct);
@@ -85,6 +92,35 @@ public sealed class QueryStoreComparisonRound2Lab
             await Variant("R2a one pass + reordered", Reorder(OnePass(raw0)), cs, baseCs!, window, baseRows, ct);
             await Variant("R2b one pass + materialized", Materialize(OnePass(raw0)), cs, baseCs!, window, baseRows, ct);
         }
+    }
+
+    /// <summary>Prints the two statements the Viewer sends for a 24 hour current window with the key test applied, `$1` to `$6` left as placeholders: both windows on the table path (a 60 minute interval, so its edge margin) and both on the raw path.</summary>
+    [Fact]
+    public void PrintFinalStatements()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_PRINT_STATEMENTS") == "1", "Set PM_PRINT_STATEMENTS=1 to print the statements.");
+        var margin = QueryStoreIntervalWide.EdgeMarginFor(TimeSpan.FromMinutes(60));
+        var table = QueryStoreSelfStatement.WithComparisonKeyTest(ViewerDataService.QueryStoreComparisonTableSql(true, margin, true, margin));
+        var raw = QueryStoreSelfStatement.WithComparisonKeyTest(ViewerDataService.QueryStoreComparisonSql);
+        foreach (var (name, sql) in new[] { ("table", table), ("raw", raw) })
+        {
+            foreach (var line in sql.Split('\n'))
+            {
+                Console.WriteLine($"STMT [{name}] {line.TrimEnd()}");
+            }
+        }
+    }
+
+    /// <summary>The upsert rewrites collection_time and the counts of an open interval's row. Counts how many of 2000 such updates stay heap-only (HOT) in a rolled-back transaction.</summary>
+    private static async Task HotProbe(string cs, string label, CancellationToken ct)
+    {
+        await using var c = await OpenAsync(cs, ct);
+        await Exec(c, "BEGIN", ct);
+        await Exec(c, "UPDATE collect.query_store_interval_wide SET collection_time = collection_time + interval '1 minute', execution_count = execution_count + 1 WHERE server_id = " + ServerId + " AND runtime_stats_interval_id = 1010", ct);
+        var upd = await Scalar(c, "SELECT COALESCE(sum(n_tup_upd), 0) FROM pg_stat_xact_all_tables WHERE schemaname = 'collect' AND relname LIKE 'query_store_interval_wide%'", ct);
+        var hot = await Scalar(c, "SELECT COALESCE(sum(n_tup_hot_upd), 0) FROM pg_stat_xact_all_tables WHERE schemaname = 'collect' AND relname LIKE 'query_store_interval_wide%'", ct);
+        await Exec(c, "ROLLBACK", ct);
+        K($"HOT probe {label}: updates={upd} hot={hot}");
     }
 
     private static void K(string line)
