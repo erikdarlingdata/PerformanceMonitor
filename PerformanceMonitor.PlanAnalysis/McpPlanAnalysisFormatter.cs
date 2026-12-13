@@ -440,20 +440,21 @@ public static class McpPlanAnalysisFormatter
     /// One group of copies of the same finding in a statement's warnings (#11486): the first copy, which supplies
     /// the entry's fields, and how many copies there are.
     /// </summary>
-    private sealed record WarningGroup(PlanWarning First, int Count);
+    internal sealed record WarningGroup(PlanWarning First, int Count);
 
     /// <summary>
-    /// Groups copies of one finding: the same type, severity, message and set of origin nodes (#11486). A finding that
-    /// matches on type, severity and message but comes from other nodes is its own group. The groups keep the order of
-    /// each group's first copy in <paramref name="ordered"/>.
+    /// Groups copies of one finding: the same source, type, severity, message and set of origin nodes (#11486). A finding
+    /// that matches on type, severity and message but comes from other nodes, or from the other source (the engine's own
+    /// warning and the analyzer's), is its own group, so each entry keeps the one <c>source</c> it reports. The groups keep
+    /// the order of each group's first copy in <paramref name="ordered"/>.
     /// </summary>
-    private static List<WarningGroup> GroupWarnings(IReadOnlyList<PlanWarning> ordered)
+    internal static List<WarningGroup> GroupWarnings(IReadOnlyList<PlanWarning> ordered)
     {
         var groups = new List<WarningGroup>();
-        var at = new Dictionary<(PlanWarningSeverity Severity, string Type, string Message, string Nodes), int>();
+        var at = new Dictionary<(PlanWarningSource Source, PlanWarningSeverity Severity, string Type, string Message, string Nodes), int>();
         foreach (var w in ordered)
         {
-            var key = (w.Severity, w.WarningType, w.Message, string.Join(",", w.OriginNodeIds.Distinct().OrderBy(id => id)));
+            var key = (w.Source, w.Severity, w.WarningType, w.Message, string.Join(",", w.OriginNodeIds.Distinct().OrderBy(id => id)));
             if (at.TryGetValue(key, out var index))
             {
                 groups[index] = groups[index] with { Count = groups[index].Count + 1 };
@@ -475,9 +476,11 @@ public static class McpPlanAnalysisFormatter
     /// latest statement, then the latest group. The cut is found by bisection because the size only falls as more are
     /// left off.
     /// <c>top_operators</c> and <c>statement_text</c> are never cut for the warnings. Only when every warning group is
-    /// off and the reply is still over are trailing statements left off, down to one. <c>budget_truncated</c> and
-    /// <c>budget_note</c> say what was left off; <c>warning_count</c>, <c>warning_occurrences</c> and the totals keep
-    /// counting the whole plan.
+    /// off and the reply is still over are trailing statements left off, down to one. The statements that stay then get
+    /// their warning groups back: a second bisection over only the groups of the kept statements, in the same order,
+    /// leaves off as few as the budget allows. <c>budget_truncated</c> and <c>budget_note</c> say what was left off, the
+    /// statements and the warning groups of the kept statements still left off; <c>warning_count</c>,
+    /// <c>warning_occurrences</c> and the totals keep counting the whole plan.
     /// </summary>
     internal static string FitWarningsToBudget(JsonObject root, int budgetBytes = McpResponseBudget.DefaultBytes)
     {
@@ -501,11 +504,11 @@ public static class McpPlanAnalysisFormatter
         cuts = cuts.OrderBy(c => c.Rank).ThenBy(c => c.Benefit).ThenByDescending(c => c.Statement).ThenByDescending(c => c.Group).ToList();
         var statementTotal = statements.Count;
 
-        string Render(int groupsOff, int statementsKept)
+        string Render(IReadOnlyList<(int Statement, int Group, int Rank, double Benefit)> cutList, int groupsOff, int statementsKept)
         {
             var clone = (JsonObject)root.DeepClone();
             var cloneStatements = (JsonArray)clone["statements"]!;
-            foreach (var byStatement in cuts.Take(groupsOff).GroupBy(c => c.Statement))
+            foreach (var byStatement in cutList.Take(groupsOff).GroupBy(c => c.Statement))
             {
                 var warnings = (JsonArray)cloneStatements[byStatement.Key]!["warnings"]!;
                 foreach (var group in byStatement.Select(c => c.Group).OrderByDescending(g => g))
@@ -516,37 +519,54 @@ public static class McpPlanAnalysisFormatter
                 cloneStatements.RemoveAt(cloneStatements.Count - 1);
 
             clone["budget_truncated"] = groupsOff > 0 || statementsKept < statementTotal;
-            clone["budget_note"] = WarningBudgetNote(groupsOff, statementTotal - statementsKept, statementTotal);
+            clone["budget_note"] = WarningBudgetNote(groupsOff, cutList.Count, statementTotal - statementsKept, statementTotal);
             return clone.ToJsonString(McpHelpers.JsonOptions);
         }
 
-        var lo = 0;
-        var hi = cuts.Count;
-        while (lo < hi)
+        /* The fewest groups of cutList that must be left off for the reply, with statementsKept statements, to fit; cutList.Count when none does. */
+        int FewestGroupsOff(IReadOnlyList<(int Statement, int Group, int Rank, double Benefit)> cutList, int statementsKept)
         {
-            var mid = lo + ((hi - lo) / 2);
-            if (Bytes(Render(mid, statementTotal)) <= budgetBytes)
-                hi = mid;
-            else
-                lo = mid + 1;
+            var lo = 0;
+            var hi = cutList.Count;
+            while (lo < hi)
+            {
+                var mid = lo + ((hi - lo) / 2);
+                if (Bytes(Render(cutList, mid, statementsKept)) <= budgetBytes)
+                    hi = mid;
+                else
+                    lo = mid + 1;
+            }
+
+            return lo;
         }
 
-        if (lo < cuts.Count || Bytes(Render(cuts.Count, statementTotal)) <= budgetBytes)
-            return Render(lo, statementTotal);
+        var groupsOff = FewestGroupsOff(cuts, statementTotal);
+        if (groupsOff < cuts.Count || Bytes(Render(cuts, cuts.Count, statementTotal)) <= budgetBytes)
+            return Render(cuts, groupsOff, statementTotal);
 
-        var kept = McpResponseBudget.RowsThatFit(statementTotal, n => Bytes(Render(cuts.Count, n)), budgetBytes);
-        return Render(cuts.Count, kept);
+        /* Every warning group off and still over: trailing statements go. The statements that stay then take back their
+           own warning groups, in the order the first cut left them off, as far as the budget allows. */
+        var kept = McpResponseBudget.RowsThatFit(statementTotal, n => Bytes(Render(cuts, cuts.Count, n)), budgetBytes);
+        var keptCuts = cuts.Where(c => c.Statement < kept).ToList();
+        return Render(keptCuts, FewestGroupsOff(keptCuts, kept), kept);
     }
 
     private static int Bytes(string json) => System.Text.Encoding.UTF8.GetByteCount(json);
 
-    private static string? WarningBudgetNote(int groupsOff, int statementsOff, int statementTotal)
+    /// <summary>
+    /// The note for a cut reply (#11486). <paramref name="groupsAvailable"/> is the warning groups of the statements still in
+    /// the reply: when all of them are off the note says so in plain words, so a reader does not take the empty
+    /// <c>warnings</c> arrays for statements that have none.
+    /// </summary>
+    private static string? WarningBudgetNote(int groupsOff, int groupsAvailable, int statementsOff, int statementTotal)
     {
         if (groupsOff == 0 && statementsOff == 0)
             return null;
 
         var parts = new List<string>();
-        if (groupsOff > 0)
+        if (groupsOff > 0 && groupsOff == groupsAvailable)
+            parts.Add("every warning group was left off");
+        else if (groupsOff > 0)
             parts.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{groupsOff:#,0} warning groups were left off, lowest severity first and then lowest max_benefit_percent"));
         if (statementsOff > 0)
             parts.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{statementsOff:#,0} of {statementTotal:#,0} statements were left off the end of statements (statement_count and the total_ fields still count them)"));

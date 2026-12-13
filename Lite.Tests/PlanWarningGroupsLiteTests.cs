@@ -236,6 +236,99 @@ public sealed class PlanWarningGroupsLiteTests
     }
 
     [Fact]
+    public void WhenStatementsAreCut_TheKeptStatementsGetTheirWarningGroupsBack_InTheOrderTheCutLeavesThemOff()
+    {
+        /* Forty statements, each with one Critical warning (rule 6 overridden) and 2,000 characters of statement text: over budget even with no warning in it. */
+        var longText = new string('x', 2400);
+        var statements = Enumerable.Range(1, 40).Select(i => Statement(i, $"SELECT {i} {longText}", ComputeScalar(0, new[] { "fn_price" }, ConstantScan(1)))).ToArray();
+        var overridden = new AnalyzerConfig { Rules = new RulesConfig { SeverityOverrides = { [6] = "Critical" } } };
+
+        var reply = McpPlanAnalysisFormatter.BuildAnalysisResult(Plan(statements), null, "test", null, overridden);
+        using var doc = JsonDocument.Parse(reply);
+
+        Assert.True(Encoding.UTF8.GetByteCount(reply) <= McpResponseBudget.DefaultBytes, $"reply is {Encoding.UTF8.GetByteCount(reply):N0} bytes");
+        Assert.True(doc.RootElement.GetProperty("budget_truncated").GetBoolean());
+        var kept = doc.RootElement.GetProperty("statements").EnumerateArray().ToList();
+        Assert.InRange(kept.Count, 1, 39);
+        Assert.Equal(40, doc.RootElement.GetProperty("statement_count").GetInt32());
+        Assert.Contains($"{40 - kept.Count:#,0} of 40 statements were left off", doc.RootElement.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+
+        /* The first statement's Critical warning is back, and every statement that has one is ahead of every statement that does not. */
+        var first = kept[0].GetProperty("warnings").EnumerateArray().ToList();
+        Assert.Equal("Critical", Assert.Single(first).GetProperty("severity").GetString());
+        var withWarnings = kept.Select(s => s.GetProperty("warnings").GetArrayLength() > 0).ToList();
+        Assert.Equal(withWarnings.OrderByDescending(has => has).ToList(), withWarnings);
+        /* The counts keep counting the whole plan. */
+        Assert.All(kept, s => Assert.Equal(1, s.GetProperty("warning_count").GetInt32()));
+        Assert.Equal(40, doc.RootElement.GetProperty("total_warnings").GetInt32());
+        Assert.Equal(40, doc.RootElement.GetProperty("total_critical").GetInt32());
+    }
+
+    [Fact]
+    public void WhenNoWarningGroupFitsBesideTheKeptStatements_TheNoteSaysEveryWarningGroupWasLeftOff()
+    {
+        JsonObject BuildReply(int statementCount, int messageBytes)
+        {
+            var statements = new JsonArray();
+            for (var s = 0; s < statementCount; s++)
+            {
+                var warnings = new JsonArray();
+                if (messageBytes > 0)
+                {
+                    warnings.Add(new JsonObject
+                    {
+                        ["severity"] = "Critical",
+                        ["type"] = "Test Finding",
+                        ["message"] = new string('w', messageBytes),
+                        ["max_benefit_percent"] = 50.0,
+                        ["count"] = 1
+                    });
+                }
+
+                statements.Add(new JsonObject { ["statement_text"] = new string('x', 2000), ["warnings"] = warnings });
+            }
+
+            return new JsonObject { ["budget_truncated"] = false, ["budget_note"] = null, ["statements"] = statements };
+        }
+
+        /* Room for five statements and the note, with 900 bytes to spare: not for a sixth statement (2,000 bytes) and not for the 1,500-byte warning of the first. */
+        var budget = Encoding.UTF8.GetByteCount(McpPlanAnalysisFormatter.FitWarningsToBudget(BuildReply(5, 0), int.MaxValue)) + 900;
+
+        var reply = McpPlanAnalysisFormatter.FitWarningsToBudget(BuildReply(40, 1500), budget);
+
+        using var doc = JsonDocument.Parse(reply);
+        Assert.True(Encoding.UTF8.GetByteCount(reply) <= budget);
+        Assert.True(doc.RootElement.GetProperty("budget_truncated").GetBoolean());
+        var kept = doc.RootElement.GetProperty("statements").EnumerateArray().ToList();
+        Assert.Equal(5, kept.Count);
+        Assert.All(kept, s => Assert.Equal(0, s.GetProperty("warnings").GetArrayLength()));
+        var note = doc.RootElement.GetProperty("budget_note").GetString();
+        Assert.Contains("every warning group was left off", note, StringComparison.Ordinal);
+        Assert.Contains("35 of 40 statements were left off", note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnEngineWarningAndAnAnalyzerWarningWithTheSameTextAndNodes_AreTwoGroups_EachWithItsOwnSource()
+    {
+        PlanWarning Warning(PlanWarningSource source) => new()
+        {
+            WarningType = "Scalar UDF",
+            Message = "Scalar UDF fn_price is called once per row.",
+            Severity = PlanWarningSeverity.Warning,
+            Source = source,
+            OriginNodeIds = { 3 }
+        };
+
+        var groups = McpPlanAnalysisFormatter.GroupWarnings(new[] { Warning(PlanWarningSource.SqlServer), Warning(PlanWarningSource.Analyzer), Warning(PlanWarningSource.Analyzer) });
+
+        Assert.Equal(2, groups.Count);
+        Assert.Equal(PlanWarningSource.SqlServer, groups[0].First.Source);
+        Assert.Equal(1, groups[0].Count);
+        Assert.Equal(PlanWarningSource.Analyzer, groups[1].First.Source);
+        Assert.Equal(2, groups[1].Count);
+    }
+
+    [Fact]
     public void ASmallPlansReply_CarriesTheAnalyzersWarningsInOrder_AndOnlyTheNewKeysAreAdded()
     {
         var plan = OneStatementPlan(ComputeScalar(0, new[] { "fn_price", "fn_tax", "fn_discount" }, ConstantScan(1)));
