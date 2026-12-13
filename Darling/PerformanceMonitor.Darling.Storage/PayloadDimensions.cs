@@ -597,7 +597,6 @@ public static class PayloadDimensions
             $"       AND   NOT EXISTS (SELECT 1 FROM collect.{QueryPlanDimTable} d WHERE d.{DigestColumn} = w.digest))\n" +
             $"OR    EXISTS (SELECT 1 FROM {seen} s\n" +
             $"              WHERE s.{DigestColumn} = w.digest\n" +
-            $"              AND   s.{LastSeenColumn} < $2 - {LastSeenRefreshGuardInterval}\n" +
             $"              AND   NOT EXISTS (SELECT 1 FROM stamped t WHERE t.{DigestColumn} = w.digest))\n" +
             $"ORDER BY w.digest";
     }
