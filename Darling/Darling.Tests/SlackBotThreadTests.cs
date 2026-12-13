@@ -60,17 +60,25 @@ internal sealed class FakeSlackApi : IDisposable
             while (!_stop.IsCancellationRequested)
             {
                 using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
-                using var stream = client.GetStream();
-                var (path, authorization, body) = await ReadRequestAsync(stream);
-                _requests.Enqueue((path, authorization, body));
-                var index = Math.Min(Interlocked.Increment(ref _served), _responses.Length) - 1;
-                var (status, responseBody) = _responses[index];
-                var bytes = Encoding.UTF8.GetBytes(responseBody);
-                var head = Encoding.ASCII.GetBytes(
-                    $"HTTP/1.1 {status} {(status == 200 ? "OK" : "Error")}\r\nContent-Type: application/json\r\nContent-Length: {bytes.Length}\r\nConnection: close\r\n\r\n");
-                await stream.WriteAsync(head, _stop.Token);
-                await stream.WriteAsync(bytes, _stop.Token);
-                await stream.FlushAsync(_stop.Token);
+                try
+                {
+                    using var stream = client.GetStream();
+                    var (path, authorization, body) = await ReadRequestAsync(stream);
+                    _requests.Enqueue((path, authorization, body));
+                    var index = Math.Min(Interlocked.Increment(ref _served), _responses.Length) - 1;
+                    var (status, responseBody) = _responses[index];
+                    var bytes = Encoding.UTF8.GetBytes(responseBody);
+                    var head = Encoding.ASCII.GetBytes(
+                        $"HTTP/1.1 {status} {(status == 200 ? "OK" : "Error")}\r\nContent-Type: application/json\r\nContent-Length: {bytes.Length}\r\nConnection: close\r\n\r\n");
+                    await stream.WriteAsync(head, _stop.Token);
+                    await stream.WriteAsync(bytes, _stop.Token);
+                    await stream.FlushAsync(_stop.Token);
+                }
+                catch (System.IO.IOException)
+                {
+                    /* #11537: one client that resets or closes mid-exchange is that client's loss. The loop goes on to the next
+                       accept, as a real receiver does, so a later post to this endpoint is still answered. */
+                }
             }
         }
         catch (OperationCanceledException) { /* Dispose */ }
