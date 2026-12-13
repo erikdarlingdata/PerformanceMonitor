@@ -1853,10 +1853,12 @@ AND   collection_time > $3";
 
     /// <summary>
     /// #11356: set in the same round trip as the bounded probe, so the planner takes the bound values and drops the chunks outside
-    /// them at plan time (the pattern the procedure-stats guard uses). It is SET LOCAL, so it ends with the statement's transaction
-    /// and leaves the pooled session as it was.
+    /// them at plan time (the pattern the procedure-stats guard uses). The batch has no transaction block of its own, where a
+    /// <c>SET LOCAL</c> raises "SET LOCAL can only be used in transaction blocks" (#11568), so the setting goes through
+    /// <c>set_config(..., true)</c>: it holds to the end of the batch's implicit transaction and leaves the pooled session as it was.
+    /// The statement returns one row, which the reader steps past before it reads the probe.
     /// </summary>
-    public const string BoundedProbePlanModeSql = "SET LOCAL plan_cache_mode = force_custom_plan";
+    public const string BoundedProbePlanModeSql = "SELECT pg_catalog.set_config('plan_cache_mode', 'force_custom_plan', true)";
 
     /// <summary>
     /// The table that proves a SQL Server target is being collected: the one <see cref="TotalDataSpanSql"/> measures and
@@ -2575,6 +2577,22 @@ WHERE server_id = $1";
     }
 
     /// <summary>
+    /// The one-round-trip batch <see cref="GetRecentDataSpanHoursAsync"/> sends (#11568): the plan-mode statement
+    /// (<see cref="BoundedProbePlanModeSql"/>) and then the engine's bounded probe over <c>(</c><paramref name="lowerUtc"/><c>, </c><paramref name="windowEndUtc"/><c>]</c>.
+    /// </summary>
+    internal static NpgsqlBatch BuildBoundedProbeBatch(NpgsqlConnection connection, AnalysisEngineSet engine, int serverId, DateTime lowerUtc, DateTime windowEndUtc)
+    {
+        var batch = new NpgsqlBatch(connection) { Timeout = AnalysisCommandTimeoutSeconds };
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(BoundedProbePlanModeSql));
+        var probe = new NpgsqlBatchCommand(engine.BoundedDataSpanSql);
+        probe.Parameters.AddWithValue(serverId);
+        probe.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Unspecified));
+        probe.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(lowerUtc, DateTimeKind.Unspecified));
+        batch.BatchCommands.Add(probe);
+        return batch;
+    }
+
+    /// <summary>
     /// The span of data in <c>(</c><paramref name="lowerUtc"/><c>, </c><paramref name="windowEndUtc"/><c>]</c> (#11356). One round trip
     /// sets the plan mode and runs the bounded statement, so the planner binds both bounds and leaves out the chunks outside them. A
     /// failed probe reads as 0 and the caller goes on to the unbounded read, except on shutdown (#2299).
@@ -2585,17 +2603,11 @@ WHERE server_id = $1";
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFindings, cancellationToken);
 
-            await using var batch = new NpgsqlBatch(connection) { Timeout = AnalysisCommandTimeoutSeconds };
-            batch.BatchCommands.Add(new NpgsqlBatchCommand(BoundedProbePlanModeSql));
-            var probe = new NpgsqlBatchCommand(engine.BoundedDataSpanSql);
-            probe.Parameters.AddWithValue(serverId);
-            probe.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Unspecified));
-            probe.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(lowerUtc, DateTimeKind.Unspecified));
-            batch.BatchCommands.Add(probe);
+            await using var batch = BuildBoundedProbeBatch(connection, engine, serverId, lowerUtc, windowEndUtc);
 
             await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
-            /* The SET has no rows, and the reader may or may not still be on it. */
-            if (reader.FieldCount == 0 && !await reader.NextResultAsync(cancellationToken))
+            /* The reader starts on the plan-mode statement's one row: step past it to the probe's result. */
+            if (!await reader.NextResultAsync(cancellationToken))
                 return 0;
 
             if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0))
