@@ -18,18 +18,25 @@ public sealed class ProcedureStatsGuardBoundTimingTemp
     public Task Timing() =>
         ProcedureStatsGuardBoundLiveTests.WithStoreAsync(async (c, ct) =>
         {
-            await ProcedureStatsGuardBoundLiveTests.SeedCompressedHistoryAsync(c, ct, 700);
+            await ProcedureStatsGuardBoundLiveTests.SeedCompressedHistoryAsync(c, ct, 130);
             var probeLines = new List<string>();
             await using (var cols = new NpgsqlCommand("SELECT string_agg(column_name, chr(44)) FROM information_schema.columns WHERE table_schema = chr(95) || chr(116) || 'imescaledb_catalog' AND table_name = 'chunk'", c)) { probeLines.Add("columns: " + await cols.ExecuteScalarAsync(ct)); }
             await using (var cnt = new NpgsqlCommand("SELECT count(*) FROM show_chunks('collect.procedure_stats_io_hourly'::regclass)", c)) { probeLines.Add("chunks: " + await cnt.ExecuteScalarAsync(ct)); }
             var from = new DateTime(2026, 1, 5, 1, 0, 0, DateTimeKind.Unspecified);
+            var to8 = new DateTime(2026, 1, 5, 8, 0, 0, DateTimeKind.Unspecified);
+            var dump = new List<string>();
+            var osql = IntervalRollupCountGuard.SqlFor("procedure_stats", false, true, TimescaleSupport.ProcedureStatsIoHourlyView, byResolvedIds: true);
+            var (mk, pn) = await ProcedureStatsGuardBoundLiveTests.ReadGateAsync(c, from, to8, ct);
+            dump.Add("OLD " + string.Join(",", System.Text.RegularExpressions.Regex.Matches(await ProcedureStatsGuardBoundLiveTests.ExplainAsync(c, osql, from, to8, null, null, ct), "\"Relation Name\": ?\"([^\"]+)\"").Select(m => m.Groups[1].Value).Distinct()));
+            dump.Add("NEW " + string.Join(",", System.Text.RegularExpressions.Regex.Matches(await ProcedureStatsGuardBoundLiveTests.ExplainAsync(c, IntervalRollupCountGuard.SqlForBound("procedure_stats", false, TimescaleSupport.ProcedureStatsIoHourlyView, byResolvedIds: true), from, to8, mk, pn, ct), "\"Relation Name\": ?\"([^\"]+)\"").Select(m => m.Groups[1].Value).Distinct()));
+            File.WriteAllLines(Path.Combine(Path.GetTempPath(), "pm11356-dump.txt"), dump);
             var to = new DateTime(2026, 1, 5, 3, 0, 0, DateTimeKind.Unspecified);
             var oldSql = IntervalRollupCountGuard.SqlFor("procedure_stats", false, true, TimescaleSupport.ProcedureStatsIoHourlyView, byResolvedIds: true);
             var newSql = IntervalRollupCountGuard.SqlForBound("procedure_stats", false, TimescaleSupport.ProcedureStatsIoHourlyView, byResolvedIds: true);
             var cs = new NpgsqlConnectionStringBuilder(c.ConnectionString) { Pooling = false }.ConnectionString;
             var lines = probeLines;
             var rows = new List<(double OldFresh, double OldRepeat, double NewFresh, double NewRepeat, double OldFreshWall, double NewFreshWall)>();
-            for (var i = 0; i < 9; i++)
+            for (var i = 0; i < 1; i++)
             {
                 double oldFresh, oldRepeat, newFresh, newRepeat, oldWall, newWall;
                 await using (var a = new NpgsqlConnection(cs))
