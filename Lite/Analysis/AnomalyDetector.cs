@@ -301,42 +301,104 @@ public class AnomalyDetector
     }
 
     /// <summary>The newest two distinct <c>index_object_stats</c> collection times before the window's end for the server, and the relation
-    /// both reads of them go through: the hot table alone when the archive provably holds no row at or after the earlier time, else
-    /// <c>v_index_object_stats</c> (#11246).</summary>
-    private readonly record struct ObjectSnapshotPair(DateTime Latest, DateTime Prior, string Source);
+    /// each snapshot's rows are read from: the hot table alone, the hot table with the archive files that can hold the snapshot, or
+    /// <c>v_index_object_stats</c> (#11246). <c>Description</c> names them for the log.</summary>
+    private readonly record struct ObjectSnapshotPair(DateTime Latest, DateTime Prior, string LatestSource, string PriorSource, string Description);
+
+    private const string ObjectStatsTable = "index_object_stats";
+
+    /// <summary>
+    /// The relation that reads <paramref name="files"/> beside the hot table, the way <c>v_index_object_stats</c> does (#11246): the hot
+    /// table <c>UNION ALL BY NAME</c> a <c>read_parquet</c> of the listed files with <c>union_by_name</c>. No files read the hot table alone.
+    /// </summary>
+    private static string ObjectStatsSource(List<ArchiveFileStamp> files)
+    {
+        var hot = LiteTextDimensions.HotSource(ObjectStatsTable);
+        return files.Count == 0
+            ? hot
+            : $"(SELECT * FROM {hot} UNION ALL BY NAME SELECT * FROM read_parquet({DuckDbInitializer.ParquetSourceSql(files.Select(f => f.Path).ToList())}, union_by_name=true))";
+    }
 
     /// <summary>
     /// The newest two distinct snapshot times of the server before the window's end, however old they are (#9195): a server
     /// that stopped reporting still compares its last two. Null when there are fewer than two. The hot table answers alone
     /// when it holds two and the archive's newest time is no newer than the second of them, so the pair is the same one the
     /// <c>v_</c> view would give. Otherwise (the pair straddles the stores, or sits wholly in the archive right after a reset,
-    /// or the archive generation moved since its span was read) the view is probed for the same two times.
+    /// or the archive generation moved since its span was read) the pair is read through the archive.
     ///
-    /// <para>#11246: when the archive's newest time is OLDER than the second time (an archive that holds no row at either snapshot's
-    /// time), the pair is in the hot table and the growth and contention reads go to the hot table too. A statement over the view
-    /// binds the footer of every archive file, which DuckDB does again for each statement, and the equality on the time prunes
-    /// none of that. A newest time equal to the second time keeps the view: the archive may hold part of that snapshot. Call with
-    /// the read lock held.</para>
+    /// <para>#11246: a statement over the view binds the footer of every archive file, which DuckDB does again for each statement, and
+    /// no filter on the time prunes that. With the span and the file listing current (the generation has not moved), each statement
+    /// reads the hot table and only the files whose names allow rows at the time it filters on. A file's name bounds its newest row
+    /// but not its oldest, so the file list for a time is every file named after that time. Call with the read lock held.</para>
     /// </summary>
     private async Task<ObjectSnapshotPair?> FindObjectSnapshotsAsync(
-        DuckDBConnection connection, AnalysisContext context, long archiveGeneration, ArchiveSpan? archiveSpan)
+        DuckDBConnection connection, AnalysisContext context, long archiveGeneration, ArchiveSpan? archiveSpan,
+        List<ArchiveFileStamp>? archiveFiles)
     {
-        var times = await ReadSnapshotTimesAsync(connection, context, "index_object_stats");
-        var spanIsCurrent = times.Count == 2
-            && archiveGeneration == _duckDb.ArchiveViewGeneration
-            && archiveSpan is not null;
+        var times = await ReadSnapshotTimesAsync(connection, context, ObjectStatsTable);
+        var generationHolds = archiveGeneration == _duckDb.ArchiveViewGeneration;
+        var spanIsCurrent = times.Count == 2 && generationHolds && archiveSpan is not null;
         var archiveCannotBeNewer = spanIsCurrent
             && (archiveSpan!.Value.Newest is not DateTime newest || newest <= times[1]);
+        /* A null span is unknown, or a view that removes copies. A null listing could not be read. Either reads the view. */
+        var filesAreCurrent = generationHolds && archiveSpan is not null && archiveFiles is not null;
         if (!archiveCannotBeNewer)
-            times = await ReadSnapshotTimesAsync(connection, context, "v_index_object_stats");
+        {
+            List<DateTime>? fromFiles = filesAreCurrent
+                ? await ReadSnapshotTimesFromFilesAsync(connection, context, archiveFiles!)
+                : null;
+            times = fromFiles ?? await ReadSnapshotTimesAsync(connection, context, "v_" + ObjectStatsTable);
+        }
 
         if (times.Count < 2)
             return null;
 
-        /* #11246: the pair's rows are all in the hot table only when the archive holds none at the earlier time. */
-        var pairIsHotOnly = archiveCannotBeNewer
-            && (archiveSpan!.Value.Newest is not DateTime archived || archived < times[1]);
-        return new ObjectSnapshotPair(times[0], times[1], pairIsHotOnly ? "index_object_stats" : "v_index_object_stats");
+        if (!filesAreCurrent)
+        {
+            /* #11246: the pair's rows are all in the hot table only when the archive holds none at the earlier time. */
+            var pairIsHotOnly = archiveCannotBeNewer
+                && (archiveSpan!.Value.Newest is not DateTime archived || archived < times[1]);
+            var relation = pairIsHotOnly ? ObjectStatsTable : "v_" + ObjectStatsTable;
+            return new ObjectSnapshotPair(times[0], times[1], relation, relation, relation);
+        }
+
+        var latestFiles = FilesForSnapshot(archiveSpan!.Value, archiveFiles!, times[0]);
+        var priorFiles = FilesForSnapshot(archiveSpan.Value, archiveFiles!, times[1]);
+        return new ObjectSnapshotPair(times[0], times[1], ObjectStatsSource(latestFiles), ObjectStatsSource(priorFiles),
+            $"the hot table with {latestFiles.Count} archive files (latest) and {priorFiles.Count} (prior) of {archiveFiles!.Count}");
+    }
+
+    /// <summary>The archive files a statement reads for the snapshot at <paramref name="time"/>: none when the span shows the archive
+    /// holds no row at that time, else every file whose name allows one.</summary>
+    private static List<ArchiveFileStamp> FilesForSnapshot(ArchiveSpan span, List<ArchiveFileStamp> files, DateTime time) =>
+        span.Newest is not DateTime newest || time > newest || (span.Oldest is DateTime oldest && time < oldest)
+            ? []
+            : DuckDbInitializer.ArchiveFilesThatCanHoldAfter(files, ObjectStatsTable, time);
+
+    /// <summary>
+    /// The newest two snapshot times through the hot table and a subset of the archive files, or null when the subset cannot be shown to
+    /// hold them (#11246). The subset starts as the files whose names allow the newest rows. A file left out can add a time to the two
+    /// only when its name allows a row after the second time found, so those files are added and the read repeated, twice at most.
+    /// </summary>
+    private static async Task<List<DateTime>?> ReadSnapshotTimesFromFilesAsync(
+        DuckDBConnection connection, AnalysisContext context, List<ArchiveFileStamp> files)
+    {
+        var bounds = files.Select(f => DuckDbInitializer.ArchiveFileNewestPossibleRow(f.Name, ObjectStatsTable)).ToList();
+        var newestBound = bounds.Max();
+        var chosen = files.Where((f, i) => bounds[i] is not DateTime bound || bound == newestBound).ToList();
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var times = await ReadSnapshotTimesAsync(connection, context, ObjectStatsSource(chosen));
+            var missing = (times.Count == 2
+                    ? DuckDbInitializer.ArchiveFilesThatCanHoldAfter(files, ObjectStatsTable, times[1])
+                    : files.ToList())
+                .Where(f => !chosen.Contains(f)).ToList();
+            if (missing.Count == 0)
+                return times;
+            chosen.AddRange(missing);
+        }
+
+        return null;
     }
 
     private static async Task<List<DateTime>> ReadSnapshotTimesAsync(DuckDBConnection connection, AnalysisContext context, string source)
@@ -372,6 +434,18 @@ public class AnomalyDetector
             var archiveGeneration = _duckDb.ArchiveViewGeneration;
             var archiveSpan = await _duckDb.GetArchiveSpanAsync("index_object_stats", "collection_time", context.CancellationToken);
 
+            /* #11246: the archive files of the table, listed once for the phase (after the generation is sampled, so a move that
+               lands between the two is seen under the lock). Each statement below reads only the files that can hold its snapshot. */
+            List<ArchiveFileStamp>? archiveFiles = null;
+            try
+            {
+                archiveFiles = _duckDb.ArchiveParquetFiles(ObjectStatsTable);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                AppLogger.Warn("AnomalyDetector", $"Could not list the index_object_stats archive ({ex.GetType().Name}: {ex.Message}); reading the archive view instead");
+            }
+
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -380,17 +454,21 @@ public class AnomalyDetector
                into the statements as plain equalities a Parquet scan can push down (an equality against a subquery's result
                it cannot, so each statement read every row group of the server's archive). Fewer than two snapshots leave
                nothing to compare: no growth and no contention, as before. */
-            if (await FindObjectSnapshotsAsync(connection, context, archiveGeneration, archiveSpan) is not { } snapshots)
+            if (await FindObjectSnapshotsAsync(connection, context, archiveGeneration, archiveSpan, archiveFiles) is not { } snapshots)
                 return;
+
+            /* #11246: which relation the pair is read from, so a re-time on a real store can tell the hot-table path from the view path. */
+            AppLogger.Debug("AnomalyDetector",
+                $"Object stats anomaly pair {snapshots.Prior:O} and {snapshots.Latest:O} read from {snapshots.Description} for {context.ServerName} (server {context.ServerId})");
 
             // Growth: biggest day-over-day table grower (indexes rolled up) over threshold.
             using (var cmd = connection.CreateCommand())
             {
                 cmd.CommandText = @"
 WITH cur AS (SELECT database_name, object_id, MAX(schema_name) schema_name, MAX(table_name) table_name, SUM(reserved_mb) mb
-        FROM /*SRC*/ WHERE server_id = $1 AND collection_time = $4 GROUP BY database_name, object_id),
+        FROM /*SRC_CUR*/ WHERE server_id = $1 AND collection_time = $4 GROUP BY database_name, object_id),
 prv AS (SELECT database_name, object_id, SUM(reserved_mb) mb
-        FROM /*SRC*/ WHERE server_id = $1 AND collection_time = $5 GROUP BY database_name, object_id)
+        FROM /*SRC_PRV*/ WHERE server_id = $1 AND collection_time = $5 GROUP BY database_name, object_id)
 SELECT cur.database_name, cur.schema_name, cur.table_name, prv.mb AS prior_mb, cur.mb AS current_mb,
        cur.mb - prv.mb AS growth_mb,
        (cur.mb - prv.mb) * 100.0 / NULLIF(prv.mb, 0) AS growth_pct
@@ -398,7 +476,7 @@ FROM cur JOIN prv ON cur.database_name = prv.database_name AND cur.object_id = p
 WHERE cur.mb - prv.mb >= $2
 AND   (prv.mb <= 0 OR (cur.mb - prv.mb) * 100.0 / NULLIF(prv.mb, 0) >= $3)
 /*SEC*/
-ORDER BY growth_mb DESC LIMIT 1".Replace("/*SRC*/", snapshots.Source, StringComparison.Ordinal);
+ORDER BY growth_mb DESC LIMIT 1".Replace("/*SRC_CUR*/", snapshots.LatestSource, StringComparison.Ordinal).Replace("/*SRC_PRV*/", snapshots.PriorSource, StringComparison.Ordinal);
                 /* #7897: a table that held no pages in the earlier snapshot has no percent to clear (growth_pct is NULL), so
                    it passes the percent test and is held to the MB floor alone. */
                 cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
@@ -454,15 +532,15 @@ ORDER BY growth_mb DESC LIMIT 1".Replace("/*SRC*/", snapshots.Source, StringComp
                 cmd.CommandText = @"
 WITH cur AS (SELECT database_name, object_id, index_id, schema_name, table_name, index_name,
                COALESCE(row_lock_wait_in_ms,0) ms, COALESCE(index_lock_promotion_count,0) esc
-        FROM /*SRC*/ WHERE server_id = $1 AND collection_time = $3),
+        FROM /*SRC_CUR*/ WHERE server_id = $1 AND collection_time = $3),
 prv AS (SELECT database_name, object_id, index_id, COALESCE(row_lock_wait_in_ms,0) ms, COALESCE(index_lock_promotion_count,0) esc
-        FROM /*SRC*/ WHERE server_id = $1 AND collection_time = $4)
+        FROM /*SRC_PRV*/ WHERE server_id = $1 AND collection_time = $4)
 SELECT cur.database_name, cur.schema_name, cur.table_name, cur.index_name,
        cur.ms - prv.ms AS ms_delta, cur.esc - prv.esc AS esc_delta
 FROM cur JOIN prv ON cur.database_name = prv.database_name AND cur.object_id = prv.object_id AND cur.index_id = prv.index_id
 WHERE cur.ms >= prv.ms
 AND   cur.ms - prv.ms >= $2
-ORDER BY ms_delta DESC LIMIT 1".Replace("/*SRC*/", snapshots.Source, StringComparison.Ordinal);
+ORDER BY ms_delta DESC LIMIT 1".Replace("/*SRC_CUR*/", snapshots.LatestSource, StringComparison.Ordinal).Replace("/*SRC_PRV*/", snapshots.PriorSource, StringComparison.Ordinal);
                 cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = ObjectLockWaitMsDeltaThreshold });
                 cmd.Parameters.Add(new DuckDBParameter { Value = snapshots.Latest });
