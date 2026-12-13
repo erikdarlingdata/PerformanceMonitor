@@ -50,7 +50,8 @@ namespace PerformanceMonitor.Notifications;
 ///
 /// <para>The clock and the wait are seams (<see cref="PacingClock"/>, <see cref="Delay"/>), so a test can run a burst
 /// against a fixed clock and read the waits it asked for; the pooled HTTP clients are the same, through
-/// <see cref="HttpHandlerOverride"/>. Production construction sites set none of them.</para>
+/// <see cref="HttpHandlerOverride"/>, and so is the bound on one post (<see cref="PostTimeout"/>), so a test that holds
+/// a post open ends it by its own token and not by a clock. Production construction sites set none of them.</para>
 /// </summary>
 public partial class WebhookAlertService
 {
@@ -90,6 +91,11 @@ public partial class WebhookAlertService
 
     private HttpMessageHandler? _handlerOverride;
     private HttpClient? _clientOverride;
+
+    /// <summary>Test seam: how long ONE post of this instance may take before it is reported as timed out. Defaults to
+    /// <see cref="WebhookPostTimeout"/>. <see cref="Timeout.InfiniteTimeSpan"/> leaves a held post to end by the caller's
+    /// token or the HTTP client's own outer timeout.</summary>
+    internal TimeSpan PostTimeout { get; set; } = WebhookPostTimeout;
 
     /// <summary>One lock over both tables: a turn reads the hold and moves the slot as one step, so two concurrent posts to
     /// one place get two slots and see the same hold.</summary>
@@ -135,7 +141,7 @@ public partial class WebhookAlertService
         budget -= turn.Waited;
 
         var outcome = await PostOnceAsync(
-            _clientOverride, webhookUrl, jsonPayload, proxyAddress, headers, WebhookPostTimeout, signing, _logger, bodyInResult: false, cancellationToken,
+            _clientOverride, webhookUrl, jsonPayload, proxyAddress, headers, PostTimeout, signing, _logger, bodyInResult: false, cancellationToken,
             retryBound: budget, clock: PacingClock);
         if (!outcome.RateLimited)
         {
@@ -162,7 +168,7 @@ public partial class WebhookAlertService
         /* The retry's answer is final: a 429 here is read and logged like any failed post, and its Retry-After holds the
            destination so the posts that follow do not hammer it. */
         outcome = await PostOnceAsync(
-            _clientOverride, webhookUrl, jsonPayload, proxyAddress, headers, WebhookPostTimeout, signing, _logger, bodyInResult: false, cancellationToken,
+            _clientOverride, webhookUrl, jsonPayload, proxyAddress, headers, PostTimeout, signing, _logger, bodyInResult: false, cancellationToken,
             retryBound: null, clock: PacingClock);
         if (outcome.RateLimited)
         {
