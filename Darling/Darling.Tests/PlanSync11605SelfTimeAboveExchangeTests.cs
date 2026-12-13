@@ -140,6 +140,28 @@ public sealed class PlanSync11605SelfTimeAboveExchangeTests
         Assert.Equal(500, PlanAnalyzer.GetOperatorMaxThreadOwnCpuMs(hash));
     }
 
+    /// <summary>The external-wait benefit sums each operator's max per-thread self CPU. The Hash Match above the
+    /// exchange is 200 ms (thread 3: 500 - 300), the exchange 282 ms (thread 3: 300 - 18, the exchange node's own
+    /// pairing is not part of #11605) and the scan 20 ms, 502 ms in all. A 100 ms wait over 1,000 ms of CPU and a 600 ms
+    /// statement scores 0.1 * 502 / 600 = 8.37 %. The unfixed code gave the Hash Match 482 ms (500 - 18) and scored
+    /// 13.07 %.</summary>
+    [Fact]
+    public void ExternalWaitBenefit_UsesTheSelfCpuAboveTheExchange()
+    {
+        var stmt = new PlanStatement
+        {
+            RootNode = HashMatchAbove(Exchange(Scan())),
+            QueryTimeStats = new QueryTimeInfo { CpuTimeMs = 1000, ElapsedTimeMs = 600 },
+            WaitStats = [new WaitStatInfo { WaitType = "PREEMPTIVE_OS_WRITEFILEGATHER", WaitTimeMs = 100 }],
+        };
+        var plan = new ParsedPlan { Batches = [new PlanBatch { Statements = [stmt] }] };
+
+        BenefitScorer.Score(plan);
+
+        var benefit = Assert.Single(stmt.WaitBenefits);
+        Assert.Equal(8.37, benefit.MaxBenefitPercent, precision: 2);
+    }
+
     // ---- fixtures -------------------------------------------------------------------------------------------------
 
     private static IEnumerable<PlanNode> Nodes(PlanNode node)
