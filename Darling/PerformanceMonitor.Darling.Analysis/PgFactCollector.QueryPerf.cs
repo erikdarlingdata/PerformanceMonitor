@@ -251,9 +251,17 @@ AND   collection_time <= $3";
 
                 /* #11356: whole hours the host hourly rollup holds are read from it. A server whose max DOP setting is above the high-DOP floor
                    stays on raw, because the rollup's per-hour maximum can pass a reading the per-row test against that setting would not. */
-                statsMid = await MaxDopCapsAboveFloorAsync(connection, transaction, context)
-                    ? null
-                    : await UsableHostHourlyMidAsync(connection, transaction, context);
+                var queryStatsFamily = CollectionFailure.FamilyOf(nameof(CollectQueryStatsFactsAsync));
+                var maxDopCheckStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (await MaxDopCapsAboveFloorAsync(connection, transaction, context))
+                {
+                    statsMid = null;
+                    NoteRoute(context, queryStatsFamily, "totals", ReadRoute.Raw, ReadRoute.MaxDopAboveFloor, maxDopCheckStart);
+                }
+                else
+                {
+                    statsMid = await UsableHostHourlyMidAsync(connection, transaction, context, queryStatsFamily, "totals");
+                }
 
                 /* #11406: the stamp is read here, on this snapshot, for the span this read takes from raw. */
                 await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.QueryStatsFamily, QueryStatsFirstRowSql, statsMid?.MidStart);
@@ -289,7 +297,7 @@ AND   collection_time <= $3";
                 {
                     /* #11356: the ranking reads the same whole hours from the rollup, under its own coverage check on its own snapshot. */
                     await using var rankTransaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, context.CancellationToken);
-                    var rankMid = await UsableHostHourlyMidAsync(connection, rankTransaction, context);
+                    var rankMid = await UsableHostHourlyMidAsync(connection, rankTransaction, context, CollectionFailure.FamilyOf(nameof(CollectQueryStatsFactsAsync)), "spill ranking");
                     using var rankCmd = new NpgsqlCommand(rankMid is null ? QuerySpillsRankedSql : QuerySpillsRankedHostHourlySql, connection, rankTransaction) { CommandTimeout = FactCommandTimeoutSeconds };
                     rankCmd.Parameters.AddWithValue(context.ServerId);
                     rankCmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));

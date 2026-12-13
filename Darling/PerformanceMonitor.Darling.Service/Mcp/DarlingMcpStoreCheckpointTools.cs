@@ -36,14 +36,14 @@ public sealed class DarlingMcpStoreCheckpointTools
         "Gets the monitoring STORE's OWN PostgreSQL checkpoints, one row each, for a window; no server_name. Each row has the start and "
         + "end time, the reason (time, wal, requested, immediate, shutdown or end-of-recovery), buffers written, WAL files added, removed "
         + "and recycled, write, sync and total time, files synced, longest and average sync, and the WAL distance and estimate. Newest first, "
-        + "with a per-hour summary (count, max files synced, longest sync, total write and sync time). <<GUIDE>> "
+        + "with a rollup (count, max files synced, longest sync, total write and sync time) in hours, or UTC days past 72 hours: rollup_bucket says which. <<GUIDE>> "
         + "Reads what the store's own server log says about each checkpoint and restartpoint: the service reads that log hourly, so the newest "
         + "hour may not be read yet. Start-up and shutdown checkpoints are kept. started_by_wal in an hour is how many checkpoints WAL volume "
         + "started rather than the clock: a settings trial compares those, max_files_synced and longest_sync_ms across the same hours before and after. "
         + "A row with no reason is a checkpoint whose start line was never read (log_checkpoints was off, or the line was rotated out); "
         + "ended_at null is a checkpoint that had not finished when the log was last read: the newest one is usually still running. It means a crash or restart only when a later checkpoint of the same kind has started, and the hour summary counts only those in not_completed. unparsed = true is a complete line this build could not read, kept with no figures. "
         + "Times are UTC. status precondition means log_checkpoints is off or lc_messages is not English, so the log cannot give rows, and the "
-        + "message names the setting; not_collected means the store log has not been read in the window. truncated is true when limit or the response budget left checkpoints off the end of the window: checkpoints_returned is how many this answer holds and checkpoints_in_window how many the window holds. Page with offset when truncated is true.")]
+        + "message names the setting; not_collected means the store log has not been read in the window. truncated is true when limit or the response budget left checkpoints off the end of the window: checkpoints_returned is how many this answer holds and checkpoints_in_window how many the window holds. Page with offset when truncated is true. The rollup counts against the response budget first. When no checkpoint row fits beside it, budget_note names no offset and says to narrow hours_back.")]
     public static Task<string> GetStoreCheckpoints(
         NpgsqlDataSource postgres,
         [Description("Hours of history. Default 24; max 168.")] int hours_back = 24,
@@ -123,17 +123,25 @@ public sealed class DarlingMcpStoreCheckpointTools
             var note = logCheckpointsOff
                 ? "log_checkpoints is off on the store now. The checkpoints below ran while it was on, and none that run from now on are kept."
                 : null;
-            var hours = await DarlingStoreCheckpointReader.GetHoursAsync(postgres, windowStart, windowEnd, cancellationToken);
+            var rollupBucket = DarlingStoreCheckpointReader.RollupBucket(hours_back);
+            var hours = await DarlingStoreCheckpointReader.GetHoursAsync(postgres, windowStart, windowEnd, rollupBucket, cancellationToken);
             var rows = await DarlingStoreCheckpointReader.GetRowsAsync(postgres, windowStart, windowEnd, limit, offset, cancellationToken);
             if (rows.Count == 0)
             {
                 return McpHelpers.Status("empty", $"offset {offset} is past the {CountText.Plural((int)total, "checkpoint")} this window holds.");
             }
 
+            /* The rollup is part of every reply, so the budget fit counts it before it fits any checkpoint row: the rows get what the rollup leaves.
+               With no row kept, offset + 0 is the offset this call used, so the note names no offset and says to narrow the window instead. */
+            string CutRemedy(int kept) => kept > 0
+                ? $"Read on with offset {offset + kept}, or narrow the window."
+                : "No checkpoint row fits beside the rollup, so reading on from the same place returns this answer again. Narrow hours_back to a shorter window.";
+
             string Reply(int kept) => JsonSerializer.Serialize(new DarlingStoreCheckpointReader.Report
             {
                 WindowHours = hours_back,
                 AsOf = windowEnd.ToString("o", System.Globalization.CultureInfo.InvariantCulture),
+                RollupBucket = rollupBucket,
                 CheckpointsInWindow = total,
                 CheckpointsUnparsed = unparsed,
                 CheckpointsSkipped = offset,
@@ -142,8 +150,7 @@ public sealed class DarlingMcpStoreCheckpointTools
                 Checkpoints = kept < rows.Count ? rows.GetRange(0, kept) : rows,
                 BudgetTruncated = kept < rows.Count,
                 BudgetNote = kept < rows.Count
-                    ? McpResponseBudget.PageCutNote(rows.Count, kept, "newest first", "checkpoints",
-                        $"Read on with offset {offset + kept}, or narrow the window.")
+                    ? McpResponseBudget.PageCutNote(rows.Count, kept, "newest first", "checkpoints", CutRemedy(kept))
                     : null,
             }, McpHelpers.JsonOptions);
 

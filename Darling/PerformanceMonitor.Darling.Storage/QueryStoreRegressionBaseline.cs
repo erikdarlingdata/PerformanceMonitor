@@ -1410,10 +1410,26 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
     /// the end by more than that slack cannot have a snapshot collected by the end, so they are dropped before the probe. The probe also
     /// carries a per-row floor, <c>s.collection_time &gt;= w.first_execution_time - AsOfProbeClockSlack</c>, for the same reason. It is an
     /// outer-row parameter, so the planner excludes raw chunks at run time and each probe reads the newest chunk only, where the literal
-    /// floor alone still reached every chunk of the margin for a row raw holds nothing for. The three
-    /// arguments are the SQL text of the server, the end and the database filter.
+    /// floor alone still reached every chunk of the margin for a row raw holds nothing for.
+    /// <para>#11358: the probe matches <c>first_execution_time</c> exactly, inside the window above, so a late row can only be found when its
+    /// first execution is at or below the newest first execution that raw holds for its database in that same window. <c>m</c> reads that
+    /// newest value once per statement and per database (the window and the database filter are the probe's own), and the lateral is gated on
+    /// <c>w.first_execution_time &lt;= m.max_fet</c>. A row above it, or in a database with no raw row in the window (<c>max_fet</c> NULL), can
+    /// not be found, so the gate skips its index scan and it takes the same unfound branch as before: <c>from_after_end</c> where raw does not
+    /// cover the end, dropped where it does. On a large store most late rows start after the end, and one index probe per row was nearly all of
+    /// the late set's time.</para>
+    /// The three arguments are the SQL text of the server, the end and the database filter.
     /// </summary>
     internal static string AsOfLateSelectSql(string server, string end, string databases) => $$"""
+            WITH m AS MATERIALIZED (
+                SELECT d.database_name, MAX(d.first_execution_time) AS max_fet
+                FROM query_store_stats AS d
+                WHERE d.server_id = {{server}}
+                AND   d.collection_time >= {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}} - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
+                AND   d.collection_time <= {{end}}
+                AND   ({{databases}}::text[] IS NULL OR d.database_name = ANY({{databases}}))
+                GROUP BY d.database_name
+            )
             SELECT w.database_name, w.runtime_stats_interval_id, w.query_id, w.plan_id, w.execution_type_desc,
                    CASE WHEN r.found THEN r.query_text ELSE w.query_text END AS query_text,
                    CASE WHEN r.found THEN r.execution_count ELSE w.execution_count END AS execution_count,
@@ -1431,10 +1447,12 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                     AND   h.collection_time > {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
                 ) AS covers
             ) AS c
+            LEFT JOIN m ON m.database_name = w.database_name
             LEFT JOIN LATERAL (
                 SELECT TRUE AS found, s.query_text, s.execution_count, s.avg_duration_us, s.avg_cpu_time_us, s.last_execution_time
                 FROM query_store_stats AS s
-                WHERE s.server_id = w.server_id
+                WHERE w.first_execution_time <= m.max_fet
+                AND   s.server_id = w.server_id
                 AND   s.database_name = w.database_name
                 AND   s.query_id = w.query_id
                 AND   s.plan_id = w.plan_id

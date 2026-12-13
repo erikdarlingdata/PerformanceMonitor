@@ -91,17 +91,36 @@ public partial class DrillDownCollector
     {
         var stopStarting = 0;
         using var gate = new System.Threading.SemaphoreSlim(width);
+        using var planGate = new System.Threading.SemaphoreSlim(MaxPlanReadParallelism);
         var tasks = new Task[findings.Count];
+
+        /* #11246: a bad actor's plan (its handle lookup, the live fetch, the parse and the analysis) is the longest single step of a drill-down,
+           and nothing the finding's other enrichers read or write is on its path. Each starts here, before any enricher runs, so it overlaps
+           the bad actor's own read and the other findings instead of following them. Each finding attaches its block at the end of its own
+           enrichers, where the serial pass puts it. A finding that never gets there (below the display gate, or one whose earlier enricher
+           failed) discards the block it did not use. */
+        var planReads = new Task<object?>?[findings.Count];
+        if (FindingEnrichmentForTests is null)
+        {
+            for (var i = 0; i < findings.Count; i++)
+            {
+                var finding = findings[i];
+                if (finding.Severity >= 0.5 && ReadsAPlan(finding))
+                    planReads[i] = StartPlanReadAsync(finding, context, timer, planGate);
+            }
+        }
+
         for (var i = 0; i < findings.Count; i++)
         {
             var finding = findings[i];
+            var planRead = planReads[i];
             tasks[i] = Task.Run(async () =>
             {
                 await gate.WaitAsync(System.Threading.CancellationToken.None);
                 try
                 {
                     if (System.Threading.Volatile.Read(ref stopStarting) != 0) return;
-                    await EnrichFindingAsync(finding, context, timer);
+                    await EnrichFindingAsync(finding, context, timer, planRead);
                 }
                 catch
                 {
@@ -118,12 +137,35 @@ public partial class DrillDownCollector
         /* The WhenAll task's own exception is looked at here: left alone it reaches the unobserved task handler and logs the fault a second time. */
         await Task.WhenAll(tasks).ContinueWith(static settled => { _ = settled.Exception; }, TaskScheduler.Default);
 
+        /* No plan read is left running when the pass ends, and a read nobody awaited (its finding stopped first) is looked at here for the same reason. */
+        await Task.WhenAll(planReads.Where(t => t is not null).Select(t => t!)).ContinueWith(static settled => { _ = settled.Exception; }, TaskScheduler.Default);
+
         var firstFailed = Array.FindIndex(tasks, t => t.IsFaulted || t.IsCanceled);
         if (firstFailed >= 0)
             await tasks[firstFailed];
     }
 
-    private async Task EnrichFindingAsync(AnalysisFinding finding, AnalysisContext context, DrillDownPassTimer timer)
+    /// <summary>The most plans an on-demand drill-down reads at once (#11246). Each is a live fetch from the monitored server and a parse, so the bound is the fetches the server sees, not the store's.</summary>
+    internal const int MaxPlanReadParallelism = 3;
+
+    private Task<object?> StartPlanReadAsync(AnalysisFinding finding, AnalysisContext context, DrillDownPassTimer timer, System.Threading.SemaphoreSlim planGate) =>
+        Task.Run<object?>(async () =>
+        {
+            await planGate.WaitAsync(System.Threading.CancellationToken.None);
+            try
+            {
+                context.CancellationToken.ThrowIfCancellationRequested();
+                object? block = null;
+                await timer.RunAsync($"CollectPlanAnalysis [{finding.RootFactKey}]", async () => block = await ReadPlanAnalysisAsync(finding, context));
+                return block;
+            }
+            finally
+            {
+                planGate.Release();
+            }
+        });
+
+    private async Task EnrichFindingAsync(AnalysisFinding finding, AnalysisContext context, DrillDownPassTimer timer, Task<object?>? planRead = null)
     {
         {
             Task Time(string enricher, Func<Task> enrich) => timer.RunAsync($"{enricher} [{finding.RootFactKey}]", enrich);
@@ -232,7 +274,16 @@ public partial class DrillDownCollector
                 }
 
                 // Plan analysis: for findings with top queries, analyze their cached plans
-                await Time("CollectPlanAnalysis", () => CollectPlanAnalysis(finding, context));
+                if (planRead is not null)
+                {
+                    /* #11246: the pass started this read before the enrichers above; its time is under its own name in the timer. */
+                    if (await planRead is { } block)
+                        finding.DrillDown!["plan_analysis"] = block;
+                }
+                else
+                {
+                    await Time("CollectPlanAnalysis", () => CollectPlanAnalysis(finding, context));
+                }
 
                 // Remove empty drill-down dictionaries
                 if (finding.DrillDown.Count == 0)

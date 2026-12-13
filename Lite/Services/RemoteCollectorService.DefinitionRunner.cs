@@ -19,6 +19,7 @@ using DuckDB.NET.Data;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
 
@@ -1759,7 +1760,7 @@ public partial class RemoteCollectorService
                 TextDimensionWriter.CreateStage(duckConnection, definition.TargetTable);
                 using (var appender = duckConnection.CreateAppender("temp", "main", TextDimensionWriter.StageName(definition.TargetTable)))
                 {
-                    AppendRows(appender, definition, rows, serverId, serverName, collectionTime, context, ref rowsWritten);
+                    AppendRows(appender, definition, rows, serverId, serverName, collectionTime, context, false, ref rowsWritten);
                 }
 
                 TextDimensionWriter.Publish(duckConnection, definition.TargetTable, plan);
@@ -1788,9 +1789,15 @@ public partial class RemoteCollectorService
                 PerformanceMonitorLite.Database.QueryStoreIntervalNewest.MarkNotReadyIfReady(duckConnection);
             }
 
+            /* #11244: a system_health_events row carries its plain notification as the last column, after the payload the definition shares with
+               Darling. The column is there on every store that finished its start; a store without it (an add that failed and retries next
+               start) takes the payload alone, because the appender wants exactly the table's columns. */
+            var storePlainNotification = definition is SystemHealthEventsCollector
+                && DuckDbInitializer.TableHasColumn(duckConnection, definition.TargetTable, DuckDbInitializer.StoredPlainNotificationColumn);
+
             using (var appender = duckConnection.CreateAppender(definition.TargetTable))
             {
-                AppendRows(appender, definition, rows, serverId, serverName, collectionTime, context, ref rowsWritten);
+                AppendRows(appender, definition, rows, serverId, serverName, collectionTime, context, storePlainNotification, ref rowsWritten);
             }
         }
         catch when (rowsWritten == 0)
@@ -1810,7 +1817,7 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>Appends a batch's rows, prefix columns first and then the definition's payload, counting each row as it is appended.</summary>
-    private static void AppendRows<TRow>(
+    internal static void AppendRows<TRow>(
         DuckDBAppender appender,
         ICollectorDefinition<TRow> definition,
         List<TRow> rows,
@@ -1818,6 +1825,7 @@ public partial class RemoteCollectorService
         string serverName,
         DateTime collectionTime,
         CollectorContext context,
+        bool storePlainNotification,
         ref int rowsWritten)
     {
         var writer = new AppenderCollectorRowWriter();
@@ -1837,6 +1845,13 @@ public partial class RemoteCollectorService
 
             writer.CurrentRow = row;
             definition.WritePayload(item, writer, context);
+
+            /* plain_notification VARCHAR: read from the event XML as it is stored (the scrubbed text), never NULL. */
+            if (storePlainNotification && item is SystemHealthEventsCollector.Row healthEvent)
+            {
+                writer.Value(SystemHealthSignificance.StoredPlainNotification(healthEvent.EventXml));
+            }
+
             row.EndRow();
 
             rowsWritten++;

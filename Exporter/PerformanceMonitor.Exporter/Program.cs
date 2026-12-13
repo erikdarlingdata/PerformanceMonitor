@@ -1,6 +1,13 @@
 using System.Text.Json;
 using PerformanceMonitor.Exporter;
 
+// A box log shows where a run's time goes when every line carries its start time (UTC, HH:mm:ss.fff).
+if (args.Length > 0 && args[0] is "export" or "run")
+{
+    Console.SetOut(new TimestampedTextWriter(Console.Out));
+    Console.SetError(new TimestampedTextWriter(Console.Error));
+}
+
 if (args.Length > 0 && args[0] == "explain-gate")
 {
     return RunExplainGate(args);

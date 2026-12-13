@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
+using System.Threading.Tasks;
 
 namespace PerformanceMonitor.Analysis;
 
@@ -28,6 +29,12 @@ public sealed class ReadTimeline
 
     /// <summary>The stage word of an anomaly detector read.</summary>
     public const string DetectorStage = "detector";
+
+    /// <summary>
+    /// The stage word of the steps that run from the start of the call to the first family read (the scope reads, the engine and
+    /// history gate, the coverage stamp, the latest-value bounds). A call whose families start late shows which of them held it.
+    /// </summary>
+    public const string PrefixStage = "before the families";
 
     private readonly long _callStart;
     private readonly object _gate = new();
@@ -75,6 +82,35 @@ public sealed class ReadTimeline
         }
     }
 
+    /// <summary>
+    /// #11356: runs <paramref name="step"/> and records its start and end under <paramref name="stage"/> and <paramref name="name"/>. A step that
+    /// throws is recorded as ended, so the line a call logs still shows how long it held the call.
+    /// </summary>
+    public async Task RecordAsync(string stage, string name, Func<Task> step)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+        Started(stage, name);
+        try
+        {
+            await step();
+        }
+        finally
+        {
+            Finished(stage, name, stoppedAtDeadline: false);
+        }
+    }
+
+    /// <summary>
+    /// #11356: records the route one read of a family took: the rollup, or raw and why. A family can read more than once (a query
+    /// fact reads its totals and then its ranking), so each read names itself and a note is added, never replaced.
+    /// </summary>
+    public void NoteRoute(string stage, string name, RouteNote note)
+    {
+        ArgumentNullException.ThrowIfNull(note);
+        lock (_gate)
+            Find(stage, name, create: true)!.Routes.Add(note);
+    }
+
     /// <summary>True when the read started, false when it never did, and null for a name this timeline does not hold.</summary>
     public bool? WasStarted(string stage, string name)
     {
@@ -108,7 +144,9 @@ public sealed class ReadTimeline
         if (!familiesOver && !detectorsOver)
             return null;
 
-        var parts = new List<string>(2);
+        var parts = new List<string>(3);
+        if (timings.Any(t => t.Stage == PrefixStage))
+            parts.Add($"before the families: {Join(timings, PrefixStage)}");
         if (familiesOver)
             parts.Add(string.Create(CultureInfo.InvariantCulture,
                 $"family reads ran past {Ms(familyBudget)} ms ({familyWidth} at a time): {Join(timings, FamilyStage)}"));
@@ -132,21 +170,24 @@ public sealed class ReadTimeline
     private static string Join(IReadOnlyList<ReadTiming> timings, string stage) =>
         string.Join(", ", timings.Where(t => t.Stage == stage).Select(Describe));
 
-    private static string Describe(ReadTiming t) =>
-        !t.Started
+    private static string Describe(ReadTiming t)
+    {
+        var text = !t.Started
             ? string.Create(CultureInfo.InvariantCulture, $"{t.Name} not started")
             : t.StoppedAtDeadline
                 ? string.Create(CultureInfo.InvariantCulture, $"{t.Name} started at {t.StartOffsetMs} ms, stopped at the deadline after {t.ElapsedMs} ms")
                 : string.Create(CultureInfo.InvariantCulture, $"{t.Name} started at {t.StartOffsetMs} ms, took {t.ElapsedMs} ms");
+        return t.Routes is { Count: > 0 } routes ? $"{text} [{string.Join("; ", routes.Select(r => r.Describe()))}]" : text;
+    }
 
     private ReadTiming ToTiming(Entry e)
     {
         if (e.StartedAt is not { } started)
-            return new ReadTiming(e.Stage, e.Name, false, null, null, false);
+            return new ReadTiming(e.Stage, e.Name, false, null, null, false, [.. e.Routes]);
 
         var offset = (long)Stopwatch.GetElapsedTime(_callStart, started).TotalMilliseconds;
         var end = e.EndedAt ?? Stopwatch.GetTimestamp();
-        return new ReadTiming(e.Stage, e.Name, true, offset, (long)Stopwatch.GetElapsedTime(started, end).TotalMilliseconds, e.StoppedAtDeadline);
+        return new ReadTiming(e.Stage, e.Name, true, offset, (long)Stopwatch.GetElapsedTime(started, end).TotalMilliseconds, e.StoppedAtDeadline, [.. e.Routes]);
     }
 
     private Entry? Find(string stage, string name, bool create)
@@ -171,6 +212,7 @@ public sealed class ReadTimeline
         public long? StartedAt { get; set; }
         public long? EndedAt { get; set; }
         public bool StoppedAtDeadline { get; set; }
+        public List<RouteNote> Routes { get; } = [];
     }
 }
 
@@ -179,4 +221,63 @@ public sealed class ReadTimeline
 /// <see cref="ElapsedMs"/> from the read's own start. Both are null for a read that never started.
 /// </summary>
 public sealed record ReadTiming(
-    string Stage, string Name, bool Started, long? StartOffsetMs, long? ElapsedMs, bool StoppedAtDeadline);
+    string Stage, string Name, bool Started, long? StartOffsetMs, long? ElapsedMs, bool StoppedAtDeadline, IReadOnlyList<RouteNote>? Routes = null);
+
+/// <summary>
+/// #11356: the route one read of a family took. <see cref="Read"/> names which read of the family it was (null when the family has one),
+/// <see cref="Route"/> is <see cref="ReadRoute.Rollup"/> or <see cref="ReadRoute.Raw"/>, <see cref="RawReason"/> says why a read that could
+/// have used a rollup took raw (one of <see cref="ReadRoute"/>'s reason words, null when it took the rollup), <see cref="CheckMs"/> is the time
+/// the route decision took (the coverage check, or the count guard with its probes) and <see cref="GuardMs"/> is the count guard statement's own
+/// time when the route has one.
+/// </summary>
+public sealed record RouteNote(string? Read, string Route, string? RawReason, long CheckMs, long? GuardMs = null)
+{
+    /// <summary>"rollup, check 4 ms" or "raw (count guard timed out), check 3012 ms, guard 3009 ms", led by the read's name when it has one.</summary>
+    public string Describe()
+    {
+        var route = RawReason is null ? Route : $"{Route} ({RawReason})";
+        var guard = GuardMs is { } g ? string.Create(CultureInfo.InvariantCulture, $", guard {g} ms") : string.Empty;
+        var text = string.Create(CultureInfo.InvariantCulture, $"{route}, check {CheckMs} ms{guard}");
+        return Read is null ? text : $"{Read}: {text}";
+    }
+}
+
+/// <summary>#11356: the words a <see cref="RouteNote"/> uses.</summary>
+public static class ReadRoute
+{
+    /// <summary>The read came from a rollup for its whole hours.</summary>
+    public const string Rollup = "rollup";
+
+    /// <summary>The read came from the raw table alone.</summary>
+    public const string Raw = "raw";
+
+    /// <summary>The window holds too few whole hours for the rollup to pay.</summary>
+    public const string NoWholeHourSpan = "no whole-hour span";
+
+    /// <summary>The store has no rollup, or not the table the proof needs.</summary>
+    public const string RollupMissing = "rollup missing";
+
+    /// <summary>The rollup's sample-count child does not exist yet, so the proof cannot be made cheaply.</summary>
+    public const string ChildMissing = "sample-count child missing";
+
+    /// <summary>The store is below the rung that creates the rollup or its ledger.</summary>
+    public const string RungTooOld = "store below the rollup's rung";
+
+    /// <summary>The rollup has built none of the span, or the hours it holds leave under the minimum.</summary>
+    public const string Unbuilt = "span not built";
+
+    /// <summary>An hour inside the span is not whole in the rollup (a hole, a stale build or an hour before the ledger starts).</summary>
+    public const string HoleInSpan = "an hour inside the span is not whole";
+
+    /// <summary>The count guard found the rollup short of the raw rows.</summary>
+    public const string GuardFailed = "count guard found a mismatch";
+
+    /// <summary>The count guard did not answer inside its deadline.</summary>
+    public const string GuardTimedOut = "count guard timed out";
+
+    /// <summary>The count guard threw something other than a timeout.</summary>
+    public const string GuardFaulted = "count guard faulted";
+
+    /// <summary>The server's max degree of parallelism is above the floor, the one case where the rollup's per-hour maximum differs from the per-row test.</summary>
+    public const string MaxDopAboveFloor = "max degree of parallelism above the floor";
+}

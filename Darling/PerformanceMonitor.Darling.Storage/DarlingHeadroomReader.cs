@@ -176,10 +176,23 @@ AND   b.collection_time < $3
 GROUP BY b.bucket
 ORDER BY b.bucket";
 
+    /// <summary>Test seam (#11404): runs just before the load hours read, the last read of <see cref="ReadAsync"/>, with the token the
+    /// read takes, so a test can hold it. Unset in production.</summary>
+    internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeLoadHoursRead = new();
+
     /// <summary>Reads one server's CPU, CPU counts and load inside [<paramref name="start"/>, <paramref name="end"/>).</summary>
+    public static Task<HeadroomCpuRead> ReadAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int commandTimeoutSeconds,
+        CancellationToken cancellationToken = default) =>
+        ReadAsync(postgres, serverId, start, end, commandTimeoutSeconds, null, cancellationToken);
+
+    /// <summary>Reads one server's CPU, CPU counts and load inside [<paramref name="start"/>, <paramref name="end"/>).
+    /// <paramref name="afterCpuHours"/> (#11404) is called with the CPU hours the moment their read ends, before the counts and load
+    /// reads, so a caller whose work needs only those hours starts it then. It runs on the read's own flow, so it starts work and
+    /// returns.</summary>
     public static async Task<HeadroomCpuRead> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int commandTimeoutSeconds,
-        CancellationToken cancellationToken = default)
+        Action<IReadOnlyList<CpuHourSample>>? afterCpuHours, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         var hours = new List<CpuHourSample>();
@@ -195,6 +208,8 @@ ORDER BY b.bucket";
                     reader.GetDouble(3)));
             }
         }
+
+        afterCpuHours?.Invoke(hours);
 
         var (counts, source, engineEdition, clock) = await ReadCpuCountsAsync(postgres, serverId, start, end, commandTimeoutSeconds, cancellationToken);
 
@@ -218,6 +233,11 @@ ORDER BY b.bucket";
         bool loadMissing = false;
         try
         {
+            if (TestOnlyBeforeLoadHoursRead.Value is { } beforeLoadHours)
+            {
+                await beforeLoadHours(cancellationToken);
+            }
+
             await using var command = Command(postgres, LoadHoursSql, serverId, start, end, commandTimeoutSeconds);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))

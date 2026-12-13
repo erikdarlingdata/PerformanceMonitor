@@ -16,7 +16,38 @@ public sealed record ExportTimingSnapshot(
     double? ParseMs,
     long? ContentFetchCalls,
     long? ContentRowsFetched,
-    long? ContentBytesFetched);
+    long? ContentBytesFetched,
+    IReadOnlyDictionary<string, double>? PhaseMs = null);
+
+/// <summary>
+/// Manifest field names of the local phases an exporter times with <see cref="ExportTimings.Phase{T}(string, Func{T})"/>.
+/// Each name is written as is, as an optional key next to <c>store_read_ms</c> on the table entry. A phase's time can
+/// include the time of the others it contains (<see cref="ContentLoopMs"/> contains the content fetches, the pacing
+/// sleeps, <c>parse_ms</c> and <see cref="RowAppendMs"/>); the remainder is the loop's own local work.
+/// </summary>
+public static class ExportPhases
+{
+    /// <summary>Reading the key rows out of the DuckDB window file(s) and merging them, after the window cache is built.</summary>
+    public const string KeyMergeMs = "key_merge_ms";
+
+    /// <summary>The state-store filters for the table's keys and feature digests (one DuckDB anti-join per call).</summary>
+    public const string StateFilterMs = "state_filter_ms";
+
+    /// <summary>The plan-fetch gate over the surviving keys (plan_shape).</summary>
+    public const string PlanFetchGateMs = "plan_fetch_gate_ms";
+
+    /// <summary>Resolving Query Store keys to content digests or text (plan_map / query text store reads), wall time.</summary>
+    public const string ContentResolveMs = "content_resolve_ms";
+
+    /// <summary>The content fetch loop end to end, from the first batch to the last row appended.</summary>
+    public const string ContentLoopMs = "content_loop_ms";
+
+    /// <summary>Appending rows to the parquet writers inside the content loop, including each chunk's part-file write.</summary>
+    public const string RowAppendMs = "row_append_ms";
+
+    /// <summary>Hashing the written parquet file for the manifest.</summary>
+    public const string Sha256Ms = "sha256_ms";
+}
 
 /// <summary>
 /// Accumulates the pieces that <c>store_query_elapsed_ms</c> lumps together, for one exporter run:
@@ -34,6 +65,7 @@ public sealed class ExportTimings
     private long _contentFetchCalls;
     private long _contentRowsFetched;
     private long _contentBytesFetched;
+    private readonly Dictionary<string, long> _phaseTicks = new(StringComparer.Ordinal);
 
     /// <param name="pacer">The pacer whose <see cref="ContentFetchPacer.TotalSleepMs"/> is reported as <c>pace_sleep_ms</c>. Null when the exporter does not pace.</param>
     public ExportTimings(ContentFetchPacer? pacer = null)
@@ -85,6 +117,42 @@ public sealed class ExportTimings
             _parseTicks += Stopwatch.GetTimestamp() - start;
         }
     }
+
+    /// <summary>Runs one local step and adds its time to the phase <paramref name="phase"/> (an <see cref="ExportPhases"/> name).</summary>
+    public T Phase<T>(string phase, Func<T> work)
+    {
+        var start = Stopwatch.GetTimestamp();
+        try
+        {
+            return work();
+        }
+        finally
+        {
+            AddPhase(phase, Stopwatch.GetTimestamp() - start);
+        }
+    }
+
+    /// <summary>Runs one awaited step and adds its wall time to <paramref name="phase"/>.</summary>
+    public async Task PhaseAsync(string phase, Func<Task> work)
+    {
+        var start = Stopwatch.GetTimestamp();
+        try
+        {
+            await work().ConfigureAwait(false);
+        }
+        finally
+        {
+            AddPhase(phase, Stopwatch.GetTimestamp() - start);
+        }
+    }
+
+    /// <summary>Adds <paramref name="elapsedTicks"/> (<see cref="Stopwatch.GetTimestamp"/> units) to <paramref name="phase"/>.</summary>
+    public void AddPhase(string phase, long elapsedTicks) =>
+        _phaseTicks[phase] = _phaseTicks.GetValueOrDefault(phase) + elapsedTicks;
+
+    /// <summary>The phases recorded so far, in milliseconds. Null when none was recorded, so the entry keeps its old JSON shape.</summary>
+    public IReadOnlyDictionary<string, double>? PhaseSnapshot() =>
+        _phaseTicks.Count == 0 ? null : _phaseTicks.ToDictionary(kv => kv.Key, kv => ToMs(kv.Value), StringComparer.Ordinal);
 
     /// <summary>Adds the time a window cache's <c>GetOrBuildAsync</c> spent building (called by the cache only when this call built it).</summary>
     public void AddWindowCacheBuild(long elapsedTicks) => _windowCacheBuildTicks += elapsedTicks;
@@ -165,5 +233,6 @@ public sealed class ExportTimings
         ParseMs: includeParse ? ToMs(_parseTicks) : null,
         ContentFetchCalls: includeContent ? _contentFetchCalls : null,
         ContentRowsFetched: includeContent ? _contentRowsFetched : null,
-        ContentBytesFetched: includeContent ? _contentBytesFetched : null);
+        ContentBytesFetched: includeContent ? _contentBytesFetched : null,
+        PhaseMs: PhaseSnapshot());
 }
