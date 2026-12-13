@@ -58,6 +58,16 @@ public sealed class QueryStoreComparisonTableLiveTests
     internal static List<Item> Sorted(IEnumerable<QueryStatsComparisonItem> rows) =>
         rows.Select(Of).OrderBy(i => i.Db, StringComparer.Ordinal).ThenBy(i => i.Hash, StringComparer.Ordinal).ToList();
 
+    /// <summary>
+    /// #11559: the table read's statements carry <see cref="ViewerCommandDeadlines.CurrentInteractiveReadSeconds"/>, 15 s for an unscoped read,
+    /// about thirty times what the read takes on a quiet machine. On a loaded CI leg (the seed that takes seconds took over a minute) a stall
+    /// past 15 s made the read give up, swallow the timeout as <c>NpgsqlException: Exception while reading from stream</c> and fall to raw
+    /// history, and the test then failed on the null. The product's deadline stays as it is. The test declares the widest fan-out the
+    /// deadline family prices, the one existing way to give a read its longest interactive deadline, so a slow machine does not decide
+    /// whether the table read ran. What the test asserts is the rows, not how fast the machine is.
+    /// </summary>
+    private static ViewerReadFanOut.Scope LoadedLegDeadline() => ViewerReadFanOut.Of(ViewerReadFanOut.MaxConcurrentReads);
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -66,6 +76,7 @@ public sealed class QueryStoreComparisonTableLiveTests
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11493 live test.");
         var ct = TestContext.Current.CancellationToken;
+        using var loadedLegDeadline = LoadedLegDeadline();
 
         await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
@@ -151,6 +162,7 @@ CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 h
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11493 live test.");
         var ct = TestContext.Current.CancellationToken;
+        using var loadedLegDeadline = LoadedLegDeadline();
 
         await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
@@ -273,6 +285,8 @@ GROUP BY database_name, query_hash", connection);
     {
         var oldRows = new List<QueryStatsComparisonItem>();
         await using var command = new NpgsqlCommand(QueryStoreComparisonReferenceSql.Sql, connection);
+        /* #11559: the old statement scans raw, and a loaded CI leg stretches it toward Npgsql's default 30 s. */
+        command.CommandTimeout = 120;
         ViewerDataService.AddComparisonParameters(command, ServerId, currentStart, currentEnd, baselineStart, baselineEnd);
         command.Parameters.Add(ViewerDataService.DatabaseFilterParameter(databaseFilter));
         await using var reader = await command.ExecuteReaderAsync(ct);
