@@ -70,17 +70,27 @@ internal static class QueryStoreAsOfSplit
     /// </summary>
     internal static async Task<string> WithMeasuredLateFloorAsync(
         string sql, NpgsqlConnection connection, int serverId, DateTime end, DateTime utcNow, int commandTimeoutSeconds,
+        CancellationToken cancellationToken) =>
+        WithLateFloorMargin(sql, await MeasureLateFloorMarginAsync(connection, serverId, end, utcNow, commandTimeoutSeconds, cancellationToken));
+
+    /// <summary>
+    /// #11408: the margin <see cref="WithMeasuredLateFloorAsync"/> writes into the late set, measured once so a read can also cut its whole
+    /// days by it (<see cref="QueryStoreRegressionBaseline.WholeMarginFor"/>) and write the same value with <see cref="WithLateFloorMargin"/>.
+    /// A day that closed by <c>end - margin</c> holds no snapshot of an interval the late set holds, so the two uses must share one value.
+    /// It is <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> (equal to <see cref="PlanRegressionDaily.AsOfWholeMargin"/>) whenever the length cannot be trusted or the days reached are past the wide table's horizon.
+    /// </summary>
+    internal static async Task<TimeSpan> MeasureLateFloorMarginAsync(
+        NpgsqlConnection connection, int serverId, DateTime end, DateTime utcNow, int commandTimeoutSeconds,
         CancellationToken cancellationToken)
     {
         var readStart = end - QueryStoreIntervalWide.PurgeEdgeMargin;
         if (readStart < utcNow.AddDays(-QueryStoreIntervalPartitions.WideHorizonDays))
         {
-            return WithLateFloorMargin(sql, QueryStoreIntervalWide.PurgeEdgeMargin);
+            return QueryStoreIntervalWide.PurgeEdgeMargin;
         }
 
-        var margin = await QueryStoreIntervalWide.ResolveEdgeMarginAsync(
+        return await QueryStoreIntervalWide.ResolveEdgeMarginAsync(
             connection, serverId, readStart, end, commandTimeoutSeconds, cancellationToken);
-        return WithLateFloorMargin(sql, margin);
     }
 
     /// <summary>

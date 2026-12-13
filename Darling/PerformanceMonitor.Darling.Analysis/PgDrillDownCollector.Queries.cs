@@ -1588,6 +1588,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         var builtDays = new List<PlanRegressionDaily.BuiltDay>();
         /* A pass anchored at an instant reads nothing stored after its window's end, as the fact it follows does. */
         var anchored = context.AsOfUtc is not null;
+        TimeSpan? lateFloorMargin = null;
         if (snapshot is not null)
         {
             await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, snapshot) { CommandTimeout = DrillDownCommandTimeoutSeconds })
@@ -1595,14 +1596,22 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 await readOnly.ExecuteNonQueryAsync(context.CancellationToken);
             }
 
+            if (anchored)
+            {
+                /* #11408: the fact's own measurement, once, in this snapshot and before the built-days read (a failed built-days read
+                   aborts the transaction). It cuts the whole days below and floors the late set's table half further down. */
+                lateFloorMargin = await QueryStoreAsOfSplit.MeasureLateFloorMarginAsync(
+                    connection, context.ServerId, AsNaive(context.TimeRangeEnd), DateTime.UtcNow, DrillDownCommandTimeoutSeconds, context.CancellationToken);
+            }
+
             builtDays = await QueryStoreIntervalLatest.ReadBuiltDaysAsync(
                 connection, snapshot, context.ServerId, windowStart, DrillDownCommandTimeoutSeconds, _logger,
                 ex => AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken), context.CancellationToken);
-            if (anchored)
+            if (lateFloorMargin is { } measuredMargin)
             {
-                /* The fact's own rule: only the days that were whole by the window's end less PlanRegressionDaily.AsOfWholeMargin
-                   are read from their totals (#11416). */
-                var wholeBy = AsNaive(context.TimeRangeEnd) - PlanRegressionDaily.AsOfWholeMargin;
+                /* The fact's own rule: only the days that were whole by the window's end less the measured margin are read from
+                   their totals (#11416, #11408). */
+                var wholeBy = AsNaive(context.TimeRangeEnd) - QueryStoreRegressionBaseline.WholeMarginFor(measuredMargin);
                 builtDays = builtDays.Where(b => b.ThroughOrDayEnd <= wholeBy).ToList();
             }
         }
@@ -1628,9 +1637,11 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             regressedSql = EndingAtTheWindow(readsTable ? SplittingAtTheWindow(regressedSql, readsDays) : regressedSql);
             if (readsTable)
             {
-                /* #11358: the late set's table half starts at the measured edge margin below the end, as the fact's does. */
-                regressedSql = await QueryStoreAsOfSplit.WithMeasuredLateFloorAsync(
-                    regressedSql, connection, context.ServerId, AsNaive(context.TimeRangeEnd), DateTime.UtcNow, DrillDownCommandTimeoutSeconds, context.CancellationToken);
+                /* #11358: the late set's table half starts at the measured edge margin below the end, as the fact's does: the margin
+                   measured above when this read holds a snapshot, else measured here (no day is read from totals then). */
+                lateFloorMargin ??= await QueryStoreAsOfSplit.MeasureLateFloorMarginAsync(
+                    connection, context.ServerId, AsNaive(context.TimeRangeEnd), DateTime.UtcNow, DrillDownCommandTimeoutSeconds, context.CancellationToken);
+                regressedSql = QueryStoreAsOfSplit.WithLateFloorMargin(regressedSql, lateFloorMargin.Value);
             }
         }
 
