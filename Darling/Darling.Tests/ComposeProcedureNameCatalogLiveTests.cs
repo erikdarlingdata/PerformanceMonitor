@@ -98,6 +98,7 @@ ANALYZE collect.procedure_name_catalog;";
             /* #11583 round 2: the store as a TimescaleDB one keeps its past days, procedure_stats a hypertable segmented by server_id. */
             Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The compressed-chunk test needs TimescaleDB.");
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+            await ExecAsync(connection, TimescaleSupport.EnableCompressionSql("collect.procedure_stats"), ct);
             await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
         }
 

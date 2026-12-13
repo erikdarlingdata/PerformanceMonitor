@@ -66,6 +66,7 @@ WHERE k.last_seen < excluded.last_seen - interval '1 hour' OR k.first_seen > exc
         await ExecAsync(c, ProcedureNameCatalog.MigrationSql, ct);
         Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "needs TimescaleDB");
         await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
+        await ExecAsync(c, TimescaleSupport.EnableCompressionSql("collect.procedure_stats"), ct);
         await ExecAsync(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
         await ExecAsync(c, ProcedureStatsNameIndex.CreateSql, ct);
 
