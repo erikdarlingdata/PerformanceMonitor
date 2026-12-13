@@ -135,9 +135,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 4, 10, $12, 1000000, 1000,
 
     private sealed record PassResult(List<string> Details, List<string> Fetches, int DetailStatements, int HandleStatements);
 
-    private async Task<PassResult> RunAsync(int bad, bool perHash)
+    private async Task<PassResult> RunAsync(int bad, bool perHash, (string, string)[]? pairs = null)
     {
-        var all = new[] { ("0xA", "DbX"), ("0xB", "Db"), ("0xC", "Db"), ("0xA", ""), ("0xD", "Db"), ("0xE", "Db") };
+        var all = pairs ?? new[] { ("0xA", "DbX"), ("0xB", "Db"), ("0xC", "Db"), ("0xA", ""), ("0xD", "Db"), ("0xE", "Db") };
         var findings = all.Take(bad).Select(p => BadActor(p.Item1, p.Item2)).ToList();
         var fetcher = new RecordingFetcher();
         var statements = new List<string>();
@@ -177,5 +177,24 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 4, 10, $12, 1000000, 1000,
         Assert.Equal(three.DetailStatements, together.DetailStatements);
         Assert.Equal(three.HandleStatements, together.HandleStatements);
         Assert.True(alone.DetailStatements + alone.HandleStatements > together.DetailStatements + together.HandleStatements + 6);
+    }
+
+    [Fact]
+    public async Task ARowsTie_IsBrokenTheSameWayEveryRun_ByTheHandleWithinADatabase_AndByTheDatabaseAcrossThem()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+
+        /* One collection holds two plans of one hash in DbP and one in DbQ, all at the same time. The larger handle of DbP goes in first, so the
+           scan order alone would choose it. The pick is the smaller handle, and with no database named the database that sorts first. */
+        var tie = WindowEnd.AddMinutes(-40);
+        await SeedAsync("0xT", "DbP", "TP2", 3, 4, tie, 500_000);
+        await SeedAsync("0xT", "DbP", "TP1", 1, 2, tie, 500_000);
+        await SeedAsync("0xT", "DbQ", "TQ1", 5, 6, tie, 500_000);
+
+        var pairs = new[] { ("0xT", "DbP"), ("0xT", ""), ("0xT", "DbQ") };
+        var alone = await RunAsync(3, perHash: false, pairs);
+
+        Assert.Equal(["statement TP1 1 2", "statement TP1 1 2", "statement TQ1 5 6"], alone.Fetches);
+        Assert.Equal(1, alone.DetailStatements);
     }
 }
