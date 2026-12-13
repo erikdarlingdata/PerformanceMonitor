@@ -490,22 +490,60 @@ ORDER BY event_time DESC";
         return (answer.Shown.Select(r => new MemoryBrokerRow(r)).ToList(), answer.SignificantCount, answer.NotificationCounts, answer.RawEventCount);
     }
 
+    private const string BrokerWindowWhere = "server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL";
+
+    /// <summary>Test seam: runs between the copies probe and the statements that read the window, so a test can store a row at that point. Null in the shipped app.</summary>
+    internal Action? AfterBrokerCopiesProbeForTests { get; set; }
+
     /// <summary>
-    /// #11244: the broker events of a window as <see cref="GetMemoryBrokerWithCountsAsync"/> needs them, from one statement. The events are read
-    /// once, so an event is counted once: through the copies rule (<see cref="StoredEventCopies.SystemHealthEvents"/>) when any (server, event time)
-    /// of the window holds more than one row, and directly from the view when none does (the rule can then drop nothing). The notification of each
-    /// is read in the store. A materialized CTE keeps the XML only of an event that is not in the plain shape, has no notification node or is
-    /// SHRINK. The statement returns the count of every plain event by notification value (SHRINK too, grouped) and the XML, newest first, of
-    /// each event that is not plain and of the newest <paramref name="limit"/> plain SHRINK events (all of them when null), flagged as plain SHRINK.
+    /// #11244: the broker events of a window as <see cref="GetMemoryBrokerWithCountsAsync"/> needs them. Every statement of the read runs in one
+    /// transaction, so the copies probe and the statements that follow it read one snapshot: a collector run that stores a copy of an event of the
+    /// window between them cannot make the probe say no copy exists and the statements then read one. The transaction holds no lock of its own,
+    /// and the connection (with the store's read lock) is held for the same statements as without it. The answer is the notification count of
+    /// every plain event (SHRINK too) and the XML, newest first, of each event that is not plain and of the newest <paramref name="limit"/> plain
+    /// SHRINK events (all of them when null), flagged as plain SHRINK; see <see cref="ReadBrokerEventsInSnapshotAsync"/>.
     /// </summary>
     internal async Task<(List<(string Notification, int Events)> Counted, List<(string Xml, bool IsPlainShrink)> Xmls)> ReadBrokerEventsForCountingAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int? limit = null)
     {
         using var connection = await OpenConnectionAsync();
 
-        /* A no-XML probe asks whether any (server, event time) of the window holds two rows. An identity group of the copies rule is inside its
-           (server, event time) group, so when no such group holds two rows the rule can drop nothing and the statement reads the view directly.
-           When one does, the statement keeps the copies rule. */
+        using (var begin = connection.Connection.CreateCommand())
+        {
+            begin.CommandText = "BEGIN TRANSACTION";
+            await begin.ExecuteNonQueryAsync();
+        }
+
+        try
+        {
+            var answer = await ReadBrokerEventsInSnapshotAsync(connection, serverId, startUtc, endUtc, limit);
+            using var commit = connection.Connection.CreateCommand();
+            commit.CommandText = "COMMIT";
+            await commit.ExecuteNonQueryAsync();
+            return answer;
+        }
+        catch
+        {
+            try { using var rollback = connection.Connection.CreateCommand(); rollback.CommandText = "ROLLBACK"; rollback.ExecuteNonQuery(); }
+            catch (DuckDBException) { /* no transaction left to roll back */ }
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// The statements of <see cref="ReadBrokerEventsForCountingAsync"/>. A no-XML probe asks whether any (server, event time) of the window holds
+    /// two rows. An identity group of the copies rule is inside its (server, event time) group, so when none does the rule can drop nothing.
+    /// <para>With a possible copy, one statement reads the window through the copies rule (<see cref="StoredEventCopies.SystemHealthEvents"/>),
+    /// so a stored copy is counted once, and takes an event's notification from its stored column when the row has one.</para>
+    /// <para>With none, the rows are read by what they store. A row with a notification value in <c>plain_notification</c> is counted by it with no read
+    /// of its XML; the XML of the newest <paramref name="limit"/> of those that are SHRINK comes from a top-N. A row the collector marked with
+    /// <see cref="SystemHealthSignificance.NoStoredPlainNotification"/> has no plain notification, so its XML comes back to be shredded, as the
+    /// statement returns it for an event that is not plain. A row with a NULL column (written by a build that did not keep it, or an archived file
+    /// without the column) goes through that statement, which reads its XML.</para>
+    /// </summary>
+    private async Task<(List<(string Notification, int Events)> Counted, List<(string Xml, bool IsPlainShrink)> Xmls)> ReadBrokerEventsInSnapshotAsync(
+        LockedConnection connection, int serverId, DateTime startUtc, DateTime endUtc, int? limit)
+    {
         bool anyTimeHoldsTwoRows;
         using (var probe = connection.CreateCommand())
         {
@@ -522,29 +560,112 @@ FROM
     GROUP BY server_id, event_time
     HAVING COUNT(*) > 1
 )";
-            probe.Parameters.Add(new DuckDBParameter { Value = serverId });
-            probe.Parameters.Add(new DuckDBParameter { Value = startUtc });
-            probe.Parameters.Add(new DuckDBParameter { Value = endUtc });
-            probe.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
+            AddWindowParameters(probe, serverId, startUtc, endUtc);
             anyTimeHoldsTwoRows = Convert.ToInt64(await probe.ExecuteScalarAsync()) > 0;
         }
 
+        AfterBrokerCopiesProbeForTests?.Invoke();
+
+        if (anyTimeHoldsTwoRows)
+        {
+            var whole = await ReadBrokerStatementAsync(connection, StoredEventCopies.SystemHealthEvents(BrokerWindowWhere), serverId, startUtc, endUtc, limit);
+            return (whole.Counted, whole.Xmls.Select(x => (x.Xml, x.IsPlainShrink)).ToList());
+        }
+
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        void Add(string notification, int events) => counts[notification] = counts.GetValueOrDefault(notification) + events;
+
+        using (var counted = connection.CreateCommand())
+        {
+            counted.CommandText = $@"
+SELECT plain_notification, COUNT(*)
+FROM v_system_health_events
+WHERE {BrokerWindowWhere}
+AND   plain_notification IS NOT NULL
+AND   plain_notification <> $5
+GROUP BY plain_notification";
+            AddWindowParameters(counted, serverId, startUtc, endUtc);
+            counted.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.NoStoredPlainNotification });
+            using var reader = await counted.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                Add(reader.GetString(0), (int)reader.GetInt64(1));
+        }
+
+        var unkept = await ReadBrokerStatementAsync(
+            connection, $"(SELECT * FROM v_system_health_events WHERE {BrokerWindowWhere} AND plain_notification IS NULL)", serverId, startUtc, endUtc, limit);
+        foreach (var (notification, events) in unkept.Counted)
+            Add(notification, events);
+
+        var xmls = new List<(string Xml, bool IsPlainShrink, DateTime Time)>(unkept.Xmls);
+        using (var stored = connection.CreateCommand())
+        {
+            stored.CommandText = $@"
+(
+    SELECT event_xml, event_time, true AS is_plain_shrink
+    FROM v_system_health_events
+    WHERE {BrokerWindowWhere}
+    AND   plain_notification = $6
+    ORDER BY event_time DESC
+    LIMIT $7
+)
+UNION ALL
+SELECT event_xml, event_time, false
+FROM v_system_health_events
+WHERE {BrokerWindowWhere}
+AND   plain_notification = $5";
+            AddWindowParameters(stored, serverId, startUtc, endUtc);
+            stored.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.NoStoredPlainNotification });
+            stored.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.BrokerShrinkNotification });
+            stored.Parameters.Add(new DuckDBParameter { Value = (long)(limit ?? int.MaxValue) });
+            using var reader = await stored.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                xmls.Add((reader.GetString(0), reader.GetBoolean(2), reader.GetDateTime(1)));
+        }
+
+        /* The newest first, as the statement returns them. Of the plain SHRINK events, those past the newest `limit` are never shown. */
+        var kept = new List<(string Xml, bool IsPlainShrink)>();
+        var plainShrinks = 0;
+        foreach (var x in xmls.OrderByDescending(x => x.Time))
+        {
+            if (x.IsPlainShrink && limit is { } cap && ++plainShrinks > cap)
+                continue;
+
+            kept.Add((x.Xml, x.IsPlainShrink));
+        }
+
+        return (counts.Select(kv => (kv.Key, kv.Value)).ToList(), kept);
+    }
+
+    private static void AddWindowParameters(DuckDBCommand command, int serverId, DateTime startUtc, DateTime endUtc)
+    {
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = startUtc });
+        command.Parameters.Add(new DuckDBParameter { Value = endUtc });
+        command.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
+    }
+
+    /// <summary>
+    /// One statement over <paramref name="events"/>, a relation of the window's stored events (the copies rule's, or the view's rows). The notification
+    /// of each is its stored column when the row has one (a sentinel is no notification), and otherwise it is read in the store: with instr and substr
+    /// when the first notification node is directly followed by &lt;value&gt; (in a plain event the value holds no '&lt;', so it ends at the first '&lt;'
+    /// after it, which is the value the pattern's leftmost match captures), and through the pattern for any other first node (a type element before the
+    /// value, an empty value). The pattern still decides which events are plain. A materialized CTE keeps the XML only of an event that is not plain,
+    /// has no notification node or is SHRINK. The counted branch groups every event, so the group with no notification (NULL) is skipped: those events
+    /// come back as XML rows. Evaluating the notification once per event, over the unfiltered CTE, is what the grouping buys.
+    /// </summary>
+    private static async Task<(List<(string Notification, int Events)> Counted, List<(string Xml, bool IsPlainShrink, DateTime Time)> Xmls)> ReadBrokerStatementAsync(
+        LockedConnection connection, string events, int serverId, DateTime startUtc, DateTime endUtc, int? limit)
+    {
         using var command = connection.CreateCommand();
 
-        const string where = "server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL";
-        var events = anyTimeHoldsTwoRows
-            ? StoredEventCopies.SystemHealthEvents(where)
-            : $"(SELECT * FROM v_system_health_events WHERE {where})";
-
-        /* The notification is read with instr and substr when the first notification node is directly followed by <value>: in a plain event the
-           value holds no '<', so it ends at the first '<' after it, which is the value the pattern's leftmost match captures. Any other first
-           node (a type element before the value, an empty value) reads through the pattern. The pattern still decides which events are plain. */
         command.CommandText = $@"
 WITH c AS MATERIALIZED
 (
     SELECT
         ev.event_time,
-        CASE WHEN ev.p > 0 AND regexp_full_match(ev.event_xml, $5)
+        CASE WHEN ev.plain_notification IS NOT NULL
+             THEN NULLIF(ev.plain_notification, $8)
+             WHEN ev.p > 0 AND regexp_full_match(ev.event_xml, $5)
              THEN CASE WHEN substr(ev.event_xml, ev.p + 26, 7) = '<value>'
                        THEN substr(ev.event_xml, ev.p + 33, instr(substr(ev.event_xml, ev.p + 33), '<') - 1)
                        ELSE regexp_extract(ev.event_xml, $6, 1) END END AS n,
@@ -571,28 +692,24 @@ FROM s
 WHERE s.n IS NULL
 OR    s.rn <= $7
 ORDER BY event_time DESC NULLS LAST";
-        command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = startUtc });
-        command.Parameters.Add(new DuckDBParameter { Value = endUtc });
-        command.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
+        AddWindowParameters(command, serverId, startUtc, endUtc);
         command.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.PlainBrokerEventPattern });
         command.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.PlainBrokerNotificationPattern });
         command.Parameters.Add(new DuckDBParameter { Value = (long)(limit ?? int.MaxValue) });
+        command.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.NoStoredPlainNotification });
 
         var counted = new List<(string Notification, int Events)>();
-        var xmls = new List<(string Xml, bool IsPlainShrink)>();
+        var xmls = new List<(string Xml, bool IsPlainShrink, DateTime Time)>();
         using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
             if (reader.IsDBNull(2))
             {
-                /* The counted branch groups every event, so the group of events with no plain notification (NULL) is skipped: those events
-                   come back as XML rows. Evaluating the notification once per event, over the unfiltered CTE, is what the grouping buys. */
                 if (!reader.IsDBNull(0))
                     counted.Add((reader.GetString(0), (int)reader.GetInt64(1)));
             }
             else
-                xmls.Add((reader.GetString(2), reader.GetBoolean(4)));
+                xmls.Add((reader.GetString(2), reader.GetBoolean(4), reader.GetDateTime(3)));
         }
 
         return (counted, xmls);

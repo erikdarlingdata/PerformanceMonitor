@@ -898,7 +898,7 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>
     /// Current schema version. Increment this when schema changes require table rebuilds.
     /// </summary>
-    internal const int CurrentSchemaVersion = 93;
+    internal const int CurrentSchemaVersion = 94;
 
     /* #9425: what this instance's start did to the schema, for the build history row. The version stamp the file carried before
        the first open (0 for a fresh file), the stamp after the last one, and the milliseconds the migration steps took. A start
@@ -2000,6 +2000,10 @@ public partial class DuckDbInitializer : IDisposable
                them, and they sit outside AddedColumns (the payload order shared with Darling). A fresh file and an upgraded one end
                with the same columns in the same order, the digest last. */
             await AddMissingColumnsAsync(connection, LiteTextDimensions.DigestColumns(85));
+
+            /* #11244: the Lite-only stored columns, on EVERY start and a fresh file too, for the same reason as the digest columns: the generated
+               table statements do not carry them and they sit outside AddedColumns (the payload order shared with Darling). */
+            await AddMissingColumnsAsync(connection, LiteOnlyColumns);
 
             /* #9994 part 2: now that query_store_stats has its columns. A failure here is non-fatal on a store the v89 step has not stamped:
                the stamp stays at v88, the tables stay absent or not ready, and the next start retries (a store at v89 or later, or a fresh
@@ -4005,7 +4009,31 @@ public partial class DuckDbInitializer : IDisposable
             _logger?.LogInformation("Running migration to v93: adding query_snapshots.command");
             await AddMissingColumnsAsync(connection, AddedColumnsForVersion(93));
         }
+
+        if (fromVersion < 94)
+        {
+            /* v94 (#11244): system_health_events gains plain_notification, the notification value the collector reads from each event's XML as it
+               stores it (SystemHealthSignificance.StoredPlainNotification), so the memory broker read counts the events by that column without
+               reading their XML. Nullable VARCHAR, appended last. NULL means a row stored before v94 (and archived Parquet files without the
+               column read NULL through UNION ALL BY NAME), which the read counts from the XML as before. A build older than v94 refuses the
+               file (SchemaVersionTooNewException), and the column stays for the build that understands it. */
+            _logger?.LogInformation("Running migration to v94: adding system_health_events.plain_notification");
+            await AddMissingColumnsAsync(connection, LiteOnlyColumns.Where(c => c.Version == 94));
+        }
     }
+
+    /// <summary>
+    /// #11244: the columns only Lite stores. A collector's <c>PayloadColumns</c> is shared with Darling's PostgreSQL schema, so a Lite-only column is
+    /// not one of them: it is added to the table after the generated statement creates it (on every start, a fresh file too, and by its version's
+    /// migration step), and the collector run writes it after the payload.
+    /// </summary>
+    internal static readonly (int Version, string Table, string Column, string Type)[] LiteOnlyColumns =
+    {
+        (94, "system_health_events", StoredPlainNotificationColumn, "VARCHAR"),
+    };
+
+    /// <summary>The system_health_events column that holds an event's plain notification value, or the sentinel for an event with none.</summary>
+    internal const string StoredPlainNotificationColumn = "plain_notification";
 
     /* #5990: set when a migration step failed in a way that must be retried at the next start; the stamp then stops at this
        version instead of CurrentSchemaVersion. */
