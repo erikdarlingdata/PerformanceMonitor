@@ -218,7 +218,7 @@ WHERE cur.ms >= prv.ms ORDER BY ms_delta DESC LIMIT 1";
             using (var cmd = connection.CreateCommand())
             {
                 cmd.CommandText = @"CREATE OR REPLACE TEMP TABLE pair_rows AS
-SELECT collection_time, database_name, object_id, index_id, schema_name, table_name, reserved_mb, row_lock_wait_in_ms
+SELECT server_id, collection_time, database_name, object_id, index_id, schema_name, table_name, reserved_mb, row_lock_wait_in_ms
 FROM v_index_object_stats WHERE server_id = $1 AND collection_time IN ($2, $3)";
                 cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = latest });
