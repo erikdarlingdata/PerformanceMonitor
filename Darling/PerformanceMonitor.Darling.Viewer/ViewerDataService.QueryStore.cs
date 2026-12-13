@@ -1993,7 +1993,7 @@ public sealed partial class ViewerDataService
                     cancellationToken, splitAtLiteralEnd: true, inTransaction: true);
                 if (!plan.UseTable)
                 {
-                    return (false, start, TimeSpan.Zero, plan.DecisionFailed ? "the source decision failed" : "the gate says raw");
+                    return (false, start, TimeSpan.Zero, plan.DecisionFailed ? $"the source decision failed ({plan.DecisionFault})" : "the gate says raw");
                 }
 
                 var (margin, _) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(
@@ -2005,6 +2005,8 @@ public sealed partial class ViewerDataService
             var baseline = await ResolveWindowAsync(baselineStart, baselineEnd);
             if (!current.Wide && !baseline.Wide)
             {
+                /* #11559: a null with no exception is this return, so the test that sees it names the two gate answers. */
+                LastComparisonTableReadFailure = $"read raw: current window: {current.Why}; baseline window: {baseline.Why}";
                 ViewerLogger.Debug("QueryStore", $"Query Store comparison: reading raw history (current window: {current.Why}; baseline window: {baseline.Why}) (#11493)");
                 return null;
             }
@@ -2071,8 +2073,9 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// #11559: the exception <see cref="TryGetQueryStoreComparisonFromTableAsync"/> swallowed on its last call, or null when that call threw
-    /// nothing (it read the table, or the gate said raw). Cleared at the start of each table read. Read by tests so a fallback they did not
+    /// #11559: why <see cref="TryGetQueryStoreComparisonFromTableAsync"/> returned null on its last call: the exception it swallowed, or
+    /// "read raw: ..." naming each window's reason when both gates answered raw (a faulted decision names its exception and SqlState).
+    /// Null when that call read the table. Cleared at the start of each table read. Read by tests so a fallback they did not
     /// expect names its cause. Not read by the product.
     /// </summary>
     internal string? LastComparisonTableReadFailure { get; private set; }
