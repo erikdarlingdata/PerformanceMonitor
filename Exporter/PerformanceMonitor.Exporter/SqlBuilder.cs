@@ -517,8 +517,12 @@ public static class SqlBuilder
     /// True when the store holds plan content in the routed layout: <c>collect.plan_content</c> exists and the plan stamp table
     /// <c>collect.query_plan_dim_seen</c> carries its <c>content_day</c> column. Run once per connection, it picks
     /// <see cref="PlanDimRoutedBatchSql"/> over <see cref="PlanDimBatchSql"/>. The row has three columns: the layout answer, then
-    /// whether the current user can SELECT from <c>collect.query_plan_dim_seen</c> and from <c>collect.plan_content</c>. The routed read
-    /// needs both grants, so a routed store whose user lacks one is an error, never a reason to read the legacy table.
+    /// whether the current user can SELECT every column <see cref="PlanDimRoutedBatchSql"/> reads from <c>collect.query_plan_dim_seen</c>
+    /// (digest, content_day) and from <c>collect.plan_content</c> (digest, day, query_plan_xml, query_plan_gz). The routed read needs
+    /// those grants, so a routed store whose user lacks one is an error, never a reason to read the legacy table. The check is per column
+    /// (#11571): a table-level SELECT passes it and so do column grants on exactly those columns, but a login missing any one of them
+    /// fails, which <c>has_any_column_privilege</c> would not catch. The columns are looked up in pg_attribute by number, so a table that
+    /// lacks one of them (a store before the routed layout) answers false rather than raising an error.
     /// </summary>
     public const string PlanContentRoutedProbeSql = """
         /* darling-export:plan_shape.routed_probe */
@@ -526,8 +530,14 @@ public static class SqlBuilder
                AND EXISTS (SELECT 1 FROM pg_attribute a
                            WHERE a.attrelid = to_regclass('collect.query_plan_dim_seen')
                                  AND a.attname = 'content_day' AND NOT a.attisdropped) AS routed,
-               coalesce(has_table_privilege(to_regclass('collect.query_plan_dim_seen'), 'SELECT'), false) AS can_read_seen,
-               coalesce(has_table_privilege(to_regclass('collect.plan_content'), 'SELECT'), false) AS can_read_content
+               coalesce((SELECT count(*) = 2 AND bool_and(has_column_privilege(a.attrelid, a.attnum, 'SELECT'))
+                         FROM pg_attribute a
+                         WHERE a.attrelid = to_regclass('collect.query_plan_dim_seen')
+                               AND a.attname IN ('digest', 'content_day') AND NOT a.attisdropped), false) AS can_read_seen,
+               coalesce((SELECT count(*) = 4 AND bool_and(has_column_privilege(a.attrelid, a.attnum, 'SELECT'))
+                         FROM pg_attribute a
+                         WHERE a.attrelid = to_regclass('collect.plan_content')
+                               AND a.attname IN ('digest', 'day', 'query_plan_xml', 'query_plan_gz') AND NOT a.attisdropped), false) AS can_read_content
         """;
 
     /// <summary>
