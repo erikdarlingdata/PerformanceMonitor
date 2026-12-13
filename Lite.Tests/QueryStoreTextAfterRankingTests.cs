@@ -402,6 +402,39 @@ VALUES ({collectionId}, TIMESTAMP '{t}', {ServerId}, 'srv', 'db_odd', {queryId},
         FALSE, 0, {interval}, NULL)");
     }
 
+    /// <summary>
+    /// #11493: statements tied on the execution count at the comparison's cut of 100 keep one order on every read. 120 statements
+    /// with the same count (10) sit in the current window, so the cut falls inside the tie: the ones it keeps are the first by hash, and a
+    /// second read keeps the same ones.
+    /// </summary>
+    [Fact]
+    public async Task Comparison_KeepsTheSameTiedStatementsAtTheCut_EveryRead()
+    {
+        var duckDb = await BuildStoreAsync(textRepeat: 3);
+        using (var readLock = duckDb.AcquireReadLock())
+        using (var connection = duckDb.CreateConnection())
+        {
+            await connection.OpenAsync();
+            for (var i = 0; i < 120; i++)
+            {
+                await InsertExtraAsync(connection, 20000 + i, 2000 + i, "tie" + i.ToString("D3", CultureInfo.InvariantCulture), 20000 + i, _anchor.AddHours(-1), "tied " + i);
+            }
+        }
+
+        var (cs, ce, bs, be) = (_anchor.AddHours(-24), _anchor, _anchor.AddHours(-48), _anchor.AddHours(-24));
+        var first = await new LocalDataService(duckDb).GetQueryStoreComparisonAsync(ServerId, cs, ce, bs, be);
+        var second = await new LocalDataService(duckDb).GetQueryStoreComparisonAsync(ServerId, cs, ce, bs, be);
+
+        List<string> Kept(IEnumerable<PerformanceMonitor.Ui.QueryStatsComparisonItem> rows) =>
+            [.. rows.Where(r => r.QueryHash.StartsWith("tie", StringComparison.Ordinal)).Select(r => r.QueryHash).OrderBy(h => h, StringComparer.Ordinal)];
+
+        var keptFirst = Kept(first);
+        Assert.InRange(keptFirst.Count, 1, 119);
+        /* The cut keeps a prefix of the tie in hash order, and the same one on the second read. */
+        Assert.Equal(Enumerable.Range(0, keptFirst.Count).Select(i => "tie" + i.ToString("D3", CultureInfo.InvariantCulture)), keptFirst);
+        Assert.Equal(keptFirst, Kept(second));
+    }
+
     [Fact]
     public async Task Regressions_ReturnTheOldReadsRows_ColumnForColumn()
     {
