@@ -25,9 +25,13 @@ namespace PerformanceMonitor.Darling.Storage;
 /// scans nothing. A table that is already partitioned is left alone, so a re-run does nothing. The lock timeout is
 /// <see cref="PgMigrations.MigrationCommandTimeoutSeconds"/> less 20 s, as V171's. No collector writes during a rung.</para>
 ///
-/// <para><b>An older build</b> keeps working on the partitioned parent: its builder's insert, its ON CONFLICT upsert and its per-key
-/// deletes all run on the parent, a day with no partition lands in DEFAULT, and the newer build moves DEFAULT's rows into their own
-/// partition when it creates it. Nothing needs doing before rolling back. No Lite twin: Lite has no table of this name.</para>
+/// <para><b>An older build</b> reads and writes the partitioned parent as it did the table: its whole-day builds, ON CONFLICT upsert,
+/// per-key deletes and reads run on the parent, a day with no partition lands in DEFAULT, and the newer build moves DEFAULT's rows
+/// into their own partition when it creates it. One statement fails: the older BuildSliceSql, which adds an open day's new hours,
+/// ends in <c>RETURNING (t.xmax = 0)</c>, and PostgreSQL refuses a system column in the RETURNING of a partitioned table (0A000).
+/// So the older build's slice of an open day rolls back and the day keeps its last watermark, the tick logs one warning per open
+/// day, and the regressions read takes the rest of that day from raw rows. Whole-day builds and the closing build still work, so
+/// nothing is lost. No Lite twin: Lite has no table of this name.</para>
 /// </summary>
 public static class PlanRegressionDailyPartitions
 {
