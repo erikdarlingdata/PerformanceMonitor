@@ -146,6 +146,66 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
         Assert.Contains("714.0 hours of total collected history", service.WindowEmptyMessage, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A store fault on the window-empty answer's second read of the total must not turn a passed gate into "0.0 hours". An older chunk
+    /// is locked by another session and the service's sessions give up on a lock after half a second: the recent range never opens that
+    /// chunk, so the gate passes, and the unbounded total read has to open it, so it fails with a fault that is not a shutdown.
+    /// </summary>
+    [Fact]
+    public async Task AWindowEmptyAnswer_WhenTheSecondReadOfTheTotalFails_KeepsTheSpanTheGatePassedOn()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = await GateStore.BuildAsync(scratch, ct);
+
+        const int serverId = 11356030;
+        const string serverName = "history-gate-second-read-fault-11356";
+        await using (var register = new NpgsqlCommand(@"
+INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
+VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
+        {
+            register.Parameters.AddWithValue(serverId);
+            register.Parameters.AddWithValue(serverName);
+            register.Parameters.AddWithValue(NpgsqlDbType.Timestamp, LiveClock.Now());
+            await register.ExecuteNonQueryAsync(ct);
+        }
+
+        var now = LiveClock.Now();
+        await GateStore.SeedAsync(connection, "wait_stats", serverId, now.AddDays(-30), now.AddHours(-6), 30, ct);
+        await GateStore.CompressOlderThanAsync(connection, now.AddDays(-2), ct);
+
+        var chunks = await GateStore.ChunksAsync(connection, "wait_stats", ct);
+        var oldest = chunks.OrderBy(c => c.Start).First();
+        await using var holder = await connection.BeginTransactionAsync(ct);
+        await using (var hold = new NpgsqlCommand(
+            "SELECT format('LOCK TABLE %I.%I IN ACCESS EXCLUSIVE MODE', chunk_schema, chunk_name) FROM timescaledb_information.chunks WHERE hypertable_name = 'wait_stats' AND chunk_name = $1",
+            connection, holder))
+        {
+            hold.Parameters.AddWithValue(oldest.Name);
+            var lockSql = (string)(await hold.ExecuteScalarAsync(ct))!;
+            await using var lockIt = new NpgsqlCommand(lockSql, connection, holder);
+            await lockIt.ExecuteNonQueryAsync(ct);
+        }
+
+        var faulting = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Options = "-c lock_timeout=500ms" };
+        await using var postgres = NpgsqlDataSource.Create(faulting.ConnectionString);
+        var analysis = new DarlingAnalysisService(postgres).WithNoStageBudgets();
+        var findings = await analysis.AnalyzeAsync(serverId, serverName, hoursBack: 4, cancellationToken: ct, asOfUtc: now);
+
+        Assert.Empty(findings);
+        Assert.Null(analysis.InsufficientDataMessage);
+        Assert.NotNull(analysis.WindowEmptyMessage);
+        var named = System.Text.RegularExpressions.Regex.Match(analysis.WindowEmptyMessage!, @"(\d+(?:\.\d+)?) hours of total collected history");
+        Assert.True(named.Success, analysis.WindowEmptyMessage);
+        Assert.True(
+            double.Parse(named.Groups[1].Value, CultureInfo.InvariantCulture) >= analysis.MinimumDataHours,
+            $"the answer names {named.Groups[1].Value} hours, below the {analysis.MinimumDataHours} the gate passed on");
+        await holder.RollbackAsync(ct);
+    }
+
     [Fact]
     public async Task TheBoundedProbe_NamesOnlyTheChunksOfItsRange_WhereTheUnboundedStatementNamesEveryChunk()
     {
