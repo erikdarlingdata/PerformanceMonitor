@@ -1258,15 +1258,19 @@ public static class DailySummarySql
                 FROM {successorCeilingFrom}
                 """;
 
-        /* #11247: with the io daily above the interval daily the successor arm counts one day at a time: a day spine, and per day the DISTINCT
-           query_hash of that one midnight bucket, counted in place. No (day, query_hash) pair crosses a worker and no second aggregate runs.
-           The hourly tiers and the held daily keep the pair form (their buckets are not at midnight, or the pairs are the held daily's), and so
-           does the one-relation daily, which has not been timed against it. */
+        /* #11247: with the io daily above the interval daily the successor arm has one leg per relation, each reading its own relation once for the
+           whole window as (bucket, query_hash) pairs and counting them per day. The two relations are never merged into one pair set, and no leg
+           probes its relation once per day. The daily relations hold midnight buckets (time_bucket('1 day', bucket)), so the bucket is the day, and
+           the window ($2, $3) with each leg's range predicate keeps exactly the days whose midnight bucket lies in both, whether the window opens or
+           closes mid-day or straddles the cut. The io cut is a day start above the interval daily's floor (an io leg that starts at or below it is
+           dropped before this method), so it is never below the boundary day and its leg needs no bound of its own on it.
+           The hourly tiers and the held daily read their pairs through successorPairs (their buckets are not at midnight, or the pairs are the
+           held daily's), and so does the one-relation daily. */
         var successorArm = successorDaily is null && successorWidth == 86400 && ioDailyRelation is not null
             ? $"""
-                ({DailyCountLeg(successor, $"GREATEST($2::timestamp, {boundary})", $"LEAST($3::timestamp, {ioBoundaryLiteral})", $"s.bucket >= {boundary} AND s.bucket < {ioBoundaryLiteral}")}
+                ({DailyCountLeg(successor, $"s.bucket >= {boundary} AND s.bucket < {ioBoundaryLiteral}")}
                  UNION ALL
-                 {DailyCountLeg(ioDailyRelation, $"GREATEST($2::timestamp, {ioBoundaryLiteral}, {boundary})", "$3::timestamp", $"s.bucket >= {ioBoundaryLiteral}")})
+                 {DailyCountLeg(ioDailyRelation, $"s.bucket >= {ioBoundaryLiteral}")})
                 """
             : $"""
                 SELECT x.d, COUNT(x.query_hash) AS c
@@ -1362,21 +1366,19 @@ public static class DailySummarySql
             + $"(SELECT max(bucket) FROM collect.{ioRelation} WHERE server_id = $1 AND bucket >= {cut} AND bucket >= {boundary})) AS m) AS g";
 
     /// <summary>
-    /// #11247: one leg of the successor arm at daily width: per day of the spine from <paramref name="spineFrom"/> up to (not including)
-    /// <paramref name="spineTo"/>, the count of DISTINCT non-NULL <c>query_hash</c> in that day's one bucket. <c>count(u.query_hash)</c> skips a NULL
-    /// hash as the pair form's COUNT does, and <c>n &gt; 0</c> keeps a day that holds only NULL hashes (count 0) and drops a day with no rows.
-    /// The leg restates the window and its own range, so a window that opens or closes mid-day, or straddles the cut, returns the pair form's rows.
+    /// #11247: one leg of the successor arm at daily width: per day, the count of DISTINCT non-NULL <c>query_hash</c> read from
+    /// <paramref name="relation"/> alone as (bucket, <c>query_hash</c>) pairs over the window ($2, $3) and <paramref name="rangePredicate"/>. The daily
+    /// relations hold midnight buckets, so the bucket is the day, and a window that opens or closes mid-day, or straddles the cut, keeps the days whose
+    /// bucket lies in it. <c>COUNT(x.query_hash)</c> skips a NULL hash, so a day that holds only NULL hashes keeps its row with a count of 0, and a day
+    /// with no rows has no group.
     /// </summary>
-    private static string DailyCountLeg(string relation, string spineFrom, string spineTo, string rangePredicate)
+    private static string DailyCountLeg(string relation, string rangePredicate)
         => $"""
-            SELECT g.d, z.c
-             FROM generate_series(date_trunc('day', {spineFrom}), {spineTo} - INTERVAL '1 microsecond', INTERVAL '1 day') AS g(d)
-             CROSS JOIN LATERAL (
-                 SELECT count(u.query_hash) AS c, count(*) AS n
-                 FROM (SELECT DISTINCT s.query_hash FROM collect.{relation} AS s
-                       WHERE s.server_id = $1 AND s.bucket = g.d AND s.bucket >= $2 AND s.bucket < $3
-                         AND {rangePredicate}) AS u) AS z
-             WHERE z.n > 0
+            SELECT x.d, COUNT(x.query_hash) AS c
+             FROM (SELECT DISTINCT s.bucket AS d, s.query_hash FROM collect.{relation} AS s
+                   WHERE s.server_id = $1 AND s.bucket >= $2 AND s.bucket < $3
+                     AND {rangePredicate}) AS x
+             GROUP BY x.d
             """;
 
     /// <summary>
