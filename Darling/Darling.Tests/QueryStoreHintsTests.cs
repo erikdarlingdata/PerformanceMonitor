@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -328,6 +329,238 @@ LEFT JOIN absent AS a ON a.database_name = h.database_name AND a.query_id = h.qu
             Assert.Equal(Naive(0), after[("DbC", 200, 2)]);
             Assert.Equal(Naive(7), after[("DbC", 300, 3)]);
             Assert.DoesNotContain(after.Keys, k => k.Item3 == 4);
+            return 0;
+        });
+    }
+
+    /// <summary>
+    /// The hints statement with <c>absent</c> as a NOT EXISTS over every marker of the hint's database: each distinct hint against each marker, the
+    /// newest marker with no row of the hint at its time. The rank form that ships returns the same rows as this one, column for column.
+    /// </summary>
+    private static string ReferenceHintsSql(DatabaseFilter filter) => $@"
+WITH win AS (
+    SELECT database_name, collection_time, query_hint_id, query_id, query_hint_text, last_query_hint_failure_reason,
+           query_hint_failure_count, source_desc
+    FROM collect.query_store_hints
+    WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3{filter.Clause("database_name", 4)}),
+hints AS (
+    SELECT * FROM win WHERE query_hint_id IS NOT NULL AND ($5::bigint IS NULL OR query_id = $5)),
+absent AS (
+    SELECT p.database_name, p.query_id, p.query_hint_id, MAX(m.collection_time) AS last_absent
+    FROM (SELECT DISTINCT database_name, query_id, query_hint_id FROM hints) AS p
+    JOIN win AS m ON m.database_name = p.database_name AND m.query_hint_id IS NULL
+    WHERE NOT EXISTS (SELECT 1 FROM hints AS x
+                      WHERE x.database_name = p.database_name AND x.query_id = p.query_id AND x.query_hint_id = p.query_hint_id
+                      AND x.collection_time = m.collection_time)
+    GROUP BY p.database_name, p.query_id, p.query_hint_id),
+newest AS (
+    SELECT database_name, MAX(collection_time) AS newest_capture FROM win WHERE query_hint_id IS NULL GROUP BY database_name),
+firsts AS (
+    SELECT x.database_name, x.query_id, x.query_hint_id, MIN(x.collection_time) AS first_seen
+    FROM hints AS x
+    LEFT JOIN absent AS a ON a.database_name = x.database_name AND a.query_id = x.query_id AND a.query_hint_id = x.query_hint_id
+    WHERE a.last_absent IS NULL OR x.collection_time > a.last_absent
+    GROUP BY x.database_name, x.query_id, x.query_hint_id)
+SELECT h.database_name, h.query_id, h.query_hint_id, h.query_hint_text, h.last_query_hint_failure_reason, h.query_hint_failure_count,
+       h.source_desc, h.collection_time,
+       f.first_seen
+FROM hints AS h
+JOIN newest AS n ON n.database_name = h.database_name AND n.newest_capture = h.collection_time
+LEFT JOIN firsts AS f ON f.database_name = h.database_name AND f.query_id = h.query_id AND f.query_hint_id = h.query_hint_id
+ORDER BY CASE WHEN (COALESCE(h.last_query_hint_failure_reason, '') <> '' OR COALESCE(h.query_hint_failure_count, 0) > 0) THEN 0 ELSE 1 END, h.database_name, h.query_id, h.query_hint_id
+LIMIT {DarlingQueryStoreHintReader.MaxHints}";
+
+    /// <summary>
+    /// Every column of every row of <paramref name="sql"/> (a hints statement), run the way the product runs it: a read-only transaction with nested
+    /// loops off, under the command deadline of the MCP reads. Sorted, so two statements that return the same set compare equal.
+    /// </summary>
+    private static async Task<List<string>> HintRowsAsync(NpgsqlDataSource postgres, string sql, DateTime start, DateTime end, CancellationToken ct)
+    {
+        await using var connection = await postgres.OpenConnectionAsync(ct);
+        await using var transaction = await NoNestLoopRead.BeginAsync(connection, StorageCommandDeadlines.McpReadSeconds, ct);
+        await using var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds };
+        command.Parameters.AddWithValue(ServerId);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+        command.Parameters.Add(DatabaseFilter.All.Parameter());
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = DBNull.Value });
+
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var cells = new string[reader.FieldCount];
+            for (var i = 0; i < cells.Length; i++)
+                cells[i] = reader.IsDBNull(i) ? "<null>" : reader.GetValue(i) is DateTime d ? d.ToString("O", CultureInfo.InvariantCulture) : Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture)!;
+            rows.Add(string.Join(" | ", cells));
+        }
+
+        rows.Sort(StringComparer.Ordinal);
+        return rows;
+    }
+
+    /// <summary>The rows of the shipped statement, after the same rows came back from the reference statement.</summary>
+    private static async Task<List<string>> ShippedRowsEqualTheReferenceAsync(NpgsqlDataSource postgres, DateTime start, DateTime end, CancellationToken ct)
+    {
+        var reference = await HintRowsAsync(postgres, ReferenceHintsSql(DatabaseFilter.All), start, end, ct);
+        var shipped = await HintRowsAsync(postgres, DarlingQueryStoreHintReader.HintsSql(DatabaseFilter.All), start, end, ct);
+        Assert.NotEmpty(reference);
+        Assert.Equal(reference, shipped);
+        return shipped;
+    }
+
+    /// <summary>
+    /// The last absence by rank (#11471) over the shapes a hint's presence takes. Database A has ten captures ten minutes apart: hint 1 is present
+    /// at every capture, hint 2 is absent at captures 3 and 4 and back, hint 3 is absent at the newest capture (not listed), hint 4 is present at the
+    /// newest only, hint 5 is present at the oldest two and the newest, hint 6 misses only capture 8 (the newest marker below the newest: rank 2),
+    /// hint 7 misses only capture 0 (the oldest marker: the rank past its last present one). Database B has its own capture times between A's and
+    /// carries hint 1 too, so a marker of A is never an absence of B's hint. The shipped statement returns the reference's rows and the first seen
+    /// times are the first capture after the last absence.
+    /// </summary>
+    [Fact]
+    public async Task TheRankedLastAbsence_ReturnsTheRowsOfTheNotExistsForm_AcrossTheShapesOfPresence()
+    {
+        var now = DateTime.UtcNow; var t0 = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc).AddHours(-3); /* whole seconds: the store keeps microseconds */
+        const int captures = 10;
+        DateTime AtA(int c) => t0.AddMinutes(10 * c);
+        DateTime AtB(int c) => t0.AddMinutes((10 * c) + 5);
+
+        static bool PresentInA(int hint, int c) => hint switch
+        {
+            1 => true,
+            2 => c is not (3 or 4),
+            3 => c != 9,
+            4 => c == 9,
+            5 => c is 0 or 1 or 9,
+            6 => c != 8,
+            _ => c != 0
+        };
+
+        await WithStoreAsync(16, async (connection, ct) =>
+        {
+            for (var c = 0; c < captures; c++)
+            {
+                await InsertAsync(connection, ct, AtA(c), null, null, null, null, null, "RankA");
+                for (var hint = 1; hint <= 7; hint++)
+                    if (PresentInA(hint, c))
+                        await InsertAsync(connection, ct, AtA(c), hint, hint * 100, "OPTION (MAXDOP 1)", null, 0, "RankA");
+
+                await InsertAsync(connection, ct, AtB(c), null, null, null, null, null, "RankB");
+                await InsertAsync(connection, ct, AtB(c), 1, 100, "OPTION (MAXDOP 1)", null, 0, "RankB");
+            }
+        }, async (postgres, ct) =>
+        {
+            var start = t0.AddHours(-1);
+            var end = DateTime.UtcNow;
+
+            var rows = await ShippedRowsEqualTheReferenceAsync(postgres, start, end, ct);
+            /* Hints 1, 2, 4, 5, 6 and 7 in A, hint 1 in B. Hint 3 is absent at A's newest capture, so it is cleared. */
+            Assert.Equal(7, rows.Count);
+
+            var read = await DarlingQueryStoreHintReader.ReadAsync(postgres, ServerId, DatabaseFilter.All, null, start, end, cancellationToken: ct);
+            DateTime Naive(DateTime t) => DateTime.SpecifyKind(t, DateTimeKind.Unspecified);
+            var expected = new Dictionary<(string, long), DateTime>
+            {
+                [("RankA", 1)] = Naive(AtA(0)),
+                [("RankA", 2)] = Naive(AtA(5)),
+                [("RankA", 4)] = Naive(AtA(9)),
+                [("RankA", 5)] = Naive(AtA(9)),
+                [("RankA", 6)] = Naive(AtA(9)),
+                [("RankA", 7)] = Naive(AtA(1)),
+                [("RankB", 1)] = Naive(AtB(0)),
+            };
+            Assert.Equal(
+                expected.OrderBy(p => p.Key).ToList(),
+                read.Hints.ToDictionary(h => (h.DatabaseName, h.HintId), h => h.FirstSeen).OrderBy(p => p.Key).ToList());
+            return 0;
+        });
+    }
+
+    /// <summary>
+    /// The collector stamps a pass's hint rows with its marker row's time and the query id is never NULL, but the table allows both: a hint row at a
+    /// time with no marker row, and a hint with a NULL query id. Neither changes a listed hint, so the shipped statement returns the reference's rows
+    /// with them in the table (the NULL query id read raw here, because the reader's own column read expects a value).
+    /// </summary>
+    [Fact]
+    public async Task TheRankedLastAbsence_ReturnsTheRowsOfTheNotExistsForm_WithAHintRowAtNoMarkerAndAHintWithNoQueryId()
+    {
+        var now = DateTime.UtcNow; var t0 = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc).AddHours(-2);
+        const int captures = 6;
+        DateTime At(int c) => t0.AddMinutes(10 * c);
+
+        await WithStoreAsync(16, async (connection, ct) =>
+        {
+            for (var c = 0; c < captures; c++)
+            {
+                await InsertAsync(connection, ct, At(c), null, null, null, null, null, "OddA");
+                await InsertAsync(connection, ct, At(c), 1, 100, "OPTION (MAXDOP 1)", null, 0, "OddA");
+            }
+
+            /* Hint 8 is present at captures 0, 4 and 5 (absent at 1 to 3), with a row between captures 3 and 4 that no marker matches. */
+            foreach (var c in new[] { 0, 4, 5 })
+                await InsertAsync(connection, ct, At(c), 8, 800, "OPTION (MAXDOP 1)", null, 0, "OddA");
+            await InsertAsync(connection, ct, At(3).AddMinutes(1), 8, 800, "OPTION (MAXDOP 1)", null, 0, "OddA");
+
+            /* Hint 9 is present at the newest capture only, and has a row between captures 0 and 1 that no marker matches. */
+            await InsertAsync(connection, ct, At(5), 9, 900, "OPTION (MAXDOP 1)", null, 0, "OddA");
+            await InsertAsync(connection, ct, At(0).AddMinutes(1), 9, 900, "OPTION (MAXDOP 1)", null, 0, "OddA");
+
+            /* Hint 10 has no query id, at the last two captures. */
+            foreach (var c in new[] { 4, 5 })
+                await InsertAsync(connection, ct, At(c), 10, null, "OPTION (MAXDOP 1)", null, 0, "OddA");
+        }, async (postgres, ct) =>
+        {
+            var rows = await ShippedRowsEqualTheReferenceAsync(postgres, t0.AddHours(-1), DateTime.UtcNow, ct);
+
+            Assert.Equal(4, rows.Count);
+            Assert.Contains(rows, r => r.StartsWith("OddA | <null> | 10 |", StringComparison.Ordinal) && r.EndsWith("| <null>", StringComparison.Ordinal));
+            return 0;
+        });
+    }
+
+    /// <summary>
+    /// Four hundred captures of forty hints, each hint with its own period of absence and present at the newest capture. The shipped statement returns
+    /// the reference's rows inside the command deadline (a join of markers to hint rows grows with captures squared), and every first seen is the
+    /// capture after the hint's last absence, worked out here from the period.
+    /// </summary>
+    [Fact]
+    public async Task TheRankedLastAbsence_OverFourHundredCapturesOfFortyHints_ReturnsTheRowsOfTheNotExistsForm()
+    {
+        const int captures = 400;
+        const int hintCount = 40;
+        var now = DateTime.UtcNow; var t0 = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc).AddHours(-40);
+        DateTime At(int c) => t0.AddMinutes(5 * c);
+
+        await WithStoreAsync(16, async (connection, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collect.query_store_hints (collection_id, collection_time, server_id, server_name, database_name)
+SELECT -(1 + g), $1::timestamp + (g * interval '5 minutes'), $2, $3, 'Rank400' FROM generate_series(0, $4 - 1) AS g",
+                DarlingMcpTestData.Naive(t0), ServerId, ServerName, captures);
+            /* Hint h is absent at every capture whose number is a multiple of h + 2, except the newest. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collect.query_store_hints
+(collection_id, collection_time, server_id, server_name, database_name, query_hint_id, query_id, query_hint_text, query_hint_failure_count, source_desc)
+SELECT -(1000000 + (g * 100) + h), $1::timestamp + (g * interval '5 minutes'), $2, $3, 'Rank400', h, 1000 + h, 'OPTION (MAXDOP 1)', 0, 'USER'
+FROM generate_series(0, $4 - 1) AS g CROSS JOIN generate_series(1, $5) AS h
+WHERE g = $4 - 1 OR g % (h + 2) <> 0",
+                DarlingMcpTestData.Naive(t0), ServerId, ServerName, captures, hintCount);
+        }, async (postgres, ct) =>
+        {
+            var start = t0.AddHours(-1);
+            var end = DateTime.UtcNow;
+
+            var rows = await ShippedRowsEqualTheReferenceAsync(postgres, start, end, ct);
+            Assert.Equal(hintCount, rows.Count);
+
+            var read = await DarlingQueryStoreHintReader.ReadAsync(postgres, ServerId, DatabaseFilter.All, null, start, end, cancellationToken: ct);
+            var firstSeen = read.Hints.ToDictionary(h => h.HintId, h => h.FirstSeen);
+            for (var h = 1; h <= hintCount; h++)
+            {
+                var lastAbsent = Enumerable.Range(0, captures - 1).Last(c => c % (h + 2) == 0);
+                Assert.Equal(DateTime.SpecifyKind(At(lastAbsent + 1), DateTimeKind.Unspecified), firstSeen[h]);
+            }
+
             return 0;
         });
     }
