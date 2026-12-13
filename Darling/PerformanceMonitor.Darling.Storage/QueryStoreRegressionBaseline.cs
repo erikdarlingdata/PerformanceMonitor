@@ -1494,7 +1494,7 @@ SELECT s.database_name, s.query_id, s.plan_id, CAST(NULL AS text) AS query_text_
 
             UNION ALL
 
-            """;
+""";
 
     /// <summary>#11358: the first partial day's share of each baseline live sum (<c>base_live</c>): the rows whose last execution is at or after the day's midnight. The baseline's
     /// live ranges keep a row only when its last execution is before the window start, so these are the day's rows before it. NULL where a plan has none.</summary>
