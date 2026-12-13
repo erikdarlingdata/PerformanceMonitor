@@ -153,6 +153,10 @@ internal static class DarlingTriageEndpoint
         /* #5654: the external-alert delivery check's recovery. */
         (DarlingSelfAlertEvaluator.ExternalAlertsDeliveredAgainMetric, DarlingSelfAlertEvaluator.ExternalAlertsUndeliveredMetric),
         (DarlingSelfAlertEvaluator.ToastSlackClearedMetric, DarlingSelfAlertEvaluator.ToastSlackMetric),
+        /* #11516: the plan content partitions' three conditions. */
+        (DarlingSelfAlertEvaluator.PlanContentDefaultRowsClearedMetric, DarlingSelfAlertEvaluator.PlanContentDefaultRowsMetric),
+        (DarlingSelfAlertEvaluator.PlanContentExpiryHeldClearedMetric, DarlingSelfAlertEvaluator.PlanContentExpiryHeldMetric),
+        (DarlingSelfAlertEvaluator.PlanContentDanglingStampsClearedMetric, DarlingSelfAlertEvaluator.PlanContentDanglingStampsMetric),
         (DarlingSelfAlertEvaluator.CheckpointerPressureRecoveredMetric, DarlingSelfAlertEvaluator.CheckpointerPressureMetric),
         (DarlingSelfAlertEvaluator.StoreSettingsResolvedMetric, DarlingSelfAlertEvaluator.StoreSettingsMetric),
         (DarlingSelfAlertEvaluator.RawPurgeOverHorizonClearedMetric, DarlingSelfAlertEvaluator.RawPurgeOverHorizonMetric),

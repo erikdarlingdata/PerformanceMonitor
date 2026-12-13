@@ -107,6 +107,16 @@ If not, it counts from `pg_stat_activity` itself and prints one line:
 `straggler_guard: count function not available; counting from pg_stat_activity (other roles' sessions are hidden)`.
 A function that was dropped and re-created loses the grant, so grant it again.
 
+### Plan content
+
+A store that keeps plan content in the routed layout (schema 362 and later) holds it in `collect.plan_content`, with each plan's stamp in `collect.query_plan_dim_seen`. The `plan_shape` and procedure plan content read takes the plan's stamp from `collect.query_plan_dim_seen` and the content from `collect.plan_content`, or from `collect.query_plan_dim` where the stamp has no content day yet. The export login needs SELECT on both of the first two tables:
+
+```sql
+GRANT SELECT ON collect.query_plan_dim_seen, collect.plan_content TO <export_login>;
+```
+
+Without that grant the export stops with an error that names each table it cannot read. It does not fall back to `collect.query_plan_dim`, which would leave the routed plans' content out of the export without a word. A store that predates the routed layout reads `collect.query_plan_dim` only.
+
 The password comes from one place that the config names:
 
 | `store.password.source` | Meaning |

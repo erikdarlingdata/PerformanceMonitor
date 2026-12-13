@@ -185,7 +185,7 @@ ORDER BY 1, 5 DESC, 2, 3, 4";
     /// serves no whole hour of the window. Where the measured coverage gives one, <see cref="CeilingsNewestPlansRoutedSql"/> and
     /// <see cref="CeilingsOlderPlansSql"/> run in its place (#11191).
     /// </summary>
-    internal const string CeilingsNewestPlansSql = @"
+    internal static readonly string CeilingsNewestPlansSql = $@"
 SELECT n.query_hash, n.database_name, n.collection_time,
        COALESCE(n.query_plan_xml, d.query_plan_xml) AS query_plan_xml, d.query_plan_gz
 FROM
@@ -206,23 +206,24 @@ FROM
         ORDER BY s.query_hash, s.database_name, s.query_plan_digest, s.query_plan_xml IS NOT NULL, s.collection_time DESC
     ) AS c
     WHERE c.query_plan_xml IS NOT NULL
-    OR    EXISTS
-          (
-              SELECT 1
-              FROM collect.query_plan_dim AS p
-              WHERE p.digest = c.query_plan_digest
-              AND   (p.query_plan_xml IS NOT NULL OR p.query_plan_gz IS NOT NULL)
-          )
+    OR    {PlanContentExists("c.query_plan_digest")}
     ORDER BY c.query_hash, c.database_name, c.collection_time DESC
-) AS n
-LEFT JOIN collect.query_plan_dim AS d
-  ON  n.query_plan_xml IS NULL
-  AND d.digest = n.query_plan_digest
+) AS n{PayloadDimensions.RoutedPlanContentLateral("ns", "CASE WHEN n.query_plan_xml IS NULL THEN n.query_plan_digest END", "d")}
 ORDER BY n.query_hash, n.collection_time DESC, n.database_name";
 
     /* A row's plan resolves: its own text, or a dimension row of its digest that holds text or gz. */
-    private const string NewestPlanResolves = @"(s.query_plan_xml IS NOT NULL
-           OR EXISTS (SELECT 1 FROM collect.query_plan_dim AS pd WHERE pd.digest = s.query_plan_digest AND (pd.query_plan_xml IS NOT NULL OR pd.query_plan_gz IS NOT NULL)))";
+    private static readonly string NewestPlanResolves = $@"(s.query_plan_xml IS NOT NULL
+           OR {PlanContentExists("s.query_plan_digest")})";
+
+    /// <summary>
+    /// A plan's content exists where its stamp routes it (#11516): an EXISTS over the routed read
+    /// (<see cref="PayloadDimensions.RoutedPlanContentLateral"/>) for the digest <paramref name="digestExpr"/> that holds text or gz, so a
+    /// dimension row holding neither does not count. A digest with no stamp reads its <c>query_plan_dim</c> row.
+    /// </summary>
+    private static string PlanContentExists(string digestExpr) =>
+        "EXISTS (SELECT 1 FROM (SELECT 1 AS one) AS o"
+        + PayloadDimensions.RoutedPlanContentLateral("pes", digestExpr, "pec")
+        + "\n WHERE (pec.query_plan_xml IS NOT NULL OR pec.query_plan_gz IS NOT NULL))";
 
     /// <summary>
     /// #11191: the first of the two statements that answer <see cref="CeilingsNewestPlansSql"/>'s rows through the measured hourly rollup, for
@@ -299,10 +300,7 @@ a AS MATERIALIZED
 )
 SELECT a.query_hash, a.database_name, a.collection_time,
        COALESCE(a.query_plan_xml, d.query_plan_xml) AS query_plan_xml, d.query_plan_gz, a.newest
-FROM a
-LEFT JOIN collect.query_plan_dim AS d
-  ON  a.query_plan_xml IS NULL
-  AND d.digest = a.query_plan_digest
+FROM a{PayloadDimensions.RoutedPlanContentLateral("ns", "CASE WHEN a.query_plan_xml IS NULL THEN a.query_plan_digest END", "d")}
 ORDER BY a.query_hash, a.database_name";
 
     /// <summary>
@@ -315,7 +313,7 @@ ORDER BY a.query_hash, a.database_name";
     /// and their order are <see cref="CeilingsNewestPlansSql"/>'s. It runs only when the first statement returned such a pair, in the
     /// transaction <see cref="PrefetchingScanRead"/> opens: the pairs' rows are read in full, which is mostly disk reads.
     /// </summary>
-    internal const string CeilingsOlderPlansSql = @"
+    internal static readonly string CeilingsOlderPlansSql = $@"
 WITH missed AS MATERIALIZED
 (
     SELECT m.query_hash, m.database_name, m.newest
@@ -348,7 +346,7 @@ w2a AS
         c.query_hash, c.database_name, c.collection_time, c.query_plan_xml, c.query_plan_digest
     FROM w2ag AS c
     WHERE (c.query_plan_xml IS NOT NULL
-           OR EXISTS (SELECT 1 FROM collect.query_plan_dim AS pd WHERE pd.digest = c.query_plan_digest AND (pd.query_plan_xml IS NOT NULL OR pd.query_plan_gz IS NOT NULL)))
+           OR {PlanContentExists("c.query_plan_digest")})
     ORDER BY c.query_hash, c.database_name, c.collection_time DESC
 ),
 missed2 AS MATERIALIZED
@@ -378,7 +376,7 @@ w2b AS
         c.query_hash, c.database_name, c.collection_time, c.query_plan_xml, c.query_plan_digest
     FROM w2bg AS c
     WHERE (c.query_plan_xml IS NOT NULL
-           OR EXISTS (SELECT 1 FROM collect.query_plan_dim AS pd WHERE pd.digest = c.query_plan_digest AND (pd.query_plan_xml IS NOT NULL OR pd.query_plan_gz IS NOT NULL)))
+           OR {PlanContentExists("c.query_plan_digest")})
     ORDER BY c.query_hash, c.database_name, c.collection_time DESC
 ),
 w2 AS
@@ -389,10 +387,7 @@ w2 AS
 )
 SELECT w2.query_hash, w2.database_name, w2.collection_time,
        COALESCE(w2.query_plan_xml, d.query_plan_xml) AS query_plan_xml, d.query_plan_gz
-FROM w2
-LEFT JOIN collect.query_plan_dim AS d
-  ON  w2.query_plan_xml IS NULL
-  AND d.digest = w2.query_plan_digest
+FROM w2{PayloadDimensions.RoutedPlanContentLateral("ns", "CASE WHEN w2.query_plan_xml IS NULL THEN w2.query_plan_digest END", "d")}
 ORDER BY w2.query_hash, 3 DESC, w2.database_name";
 
     /// <summary>One hash's newest resolving stored plan in one database (#11191): the row's time and its plan text, gz resolved.</summary>

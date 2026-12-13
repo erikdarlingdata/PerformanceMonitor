@@ -289,6 +289,115 @@ public static class PayloadDimensions
     public static string? ResolveContent(string? inlineText, byte[]? compressed)
         => inlineText ?? DecompressContent(compressed);
 
+    /// <summary>The inner aliases of the routed read's subqueries. A caller's stamp alias must not be one of them.</summary>
+    private static readonly string[] RoutedReadInnerAliases = ["pc", "d", "x"];
+
+    private static void CheckRoutedReadAliases(string stampAlias, string digestExpr, string contentAlias)
+    {
+        if (string.IsNullOrWhiteSpace(stampAlias) || string.IsNullOrWhiteSpace(digestExpr) || string.IsNullOrWhiteSpace(contentAlias))
+        {
+            throw new ArgumentException("The routed plan content read needs a stamp alias, a digest expression and a content alias.");
+        }
+
+        if (RoutedReadInnerAliases.Contains(stampAlias, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                $"The stamp alias '{stampAlias}' is one the routed read's subqueries use for their own tables.", nameof(stampAlias));
+        }
+    }
+
+    /// <summary>
+    /// The routed read of a plan's content (#11516), written once so every reader takes the same form: the join to the plan's
+    /// stamp (<c>collect.query_plan_dim_seen</c>) on <paramref name="digestExpr"/>, then a <c>LEFT JOIN LATERAL</c> that reads the
+    /// content from where the stamp says it is. A stamp with a <c>content_day</c> probes the one partition of
+    /// <c>collect.plan_content</c> that holds that day (the parent's partition pruning at run time, on the digest and the day), and
+    /// a stamp with a NULL <c>content_day</c> probes <c>collect.query_plan_dim</c> by its primary key. Each branch is gated by a
+    /// one-time filter on the stamp row, so a stamp reads exactly one table and the other branch is never reached.
+    ///
+    /// <para>The result is the joined subquery <paramref name="contentAlias"/> with the two content columns
+    /// (<c>query_plan_xml</c>, <c>query_plan_gz</c>), resolved by <see cref="ResolveContent"/>. A digest with no stamp reads
+    /// like a stamp with a NULL <c>content_day</c>: its <c>query_plan_dim</c> row when it has one. A stamp whose day has no partition
+    /// and a stamp whose row is gone read NULL content, never an error. <c>LIMIT 1 OFFSET 0</c> keeps
+    /// the probe a nested loop that stops at the first row, and a superseded copy of a digest in an older partition is never read
+    /// because the stamp names the day.</para>
+    ///
+    /// <para><paramref name="stampAlias"/> is the alias the stamp join takes (and the caller may read its <c>content_day</c> and
+    /// <c>last_seen</c>); it must not be <c>pc</c>, <c>d</c> or <c>x</c>, which the subqueries use. The text starts with a newline and
+    /// ends without one, so a caller appends it to its <c>FROM</c> clause as it is.</para>
+    /// </summary>
+    public static string RoutedPlanContentLateral(string stampAlias, string digestExpr, string contentAlias = "c")
+    {
+        CheckRoutedReadAliases(stampAlias, digestExpr, contentAlias);
+        var seen = PayloadDimensionSeen.TableName(QueryPlanDimTable);
+        return
+            $"\nLEFT JOIN {seen} AS {stampAlias} ON {stampAlias}.{DigestColumn} = {digestExpr}\n" +
+            $"LEFT JOIN LATERAL\n" +
+            $"(\n" +
+            $"    SELECT x.query_plan_xml, x.{CompressedContentColumn}\n" +
+            $"    FROM\n" +
+            $"    (\n" +
+            $"        SELECT pc.query_plan_xml, pc.{CompressedContentColumn} FROM {PlanContentPartitions.ParentTable} AS pc\n" +
+            $"        WHERE {stampAlias}.{PlanContentPartitions.ContentDayColumn} IS NOT NULL AND pc.{DigestColumn} = {stampAlias}.{DigestColumn} AND pc.day = {stampAlias}.{PlanContentPartitions.ContentDayColumn}\n" +
+            $"        UNION ALL\n" +
+            $"        SELECT d.query_plan_xml, d.{CompressedContentColumn} FROM collect.{QueryPlanDimTable} AS d\n" +
+            $"        WHERE {stampAlias}.{PlanContentPartitions.ContentDayColumn} IS NULL AND d.{DigestColumn} = {digestExpr}\n" +
+            $"    ) AS x\n" +
+            $"    LIMIT 1\n" +
+            $"    OFFSET 0\n" +
+            $") AS {contentAlias} ON true";
+    }
+
+    /// <summary>
+    /// The routed read of a plan's content as three plain left joins (#11516), for a view whose readers mostly select no plan column:
+    /// the stamp on <paramref name="digestExpr"/>, <c>collect.plan_content</c> on (digest, the stamp's <c>content_day</c>) and
+    /// <c>collect.query_plan_dim</c> on digest when the stamp's <c>content_day</c> is NULL (a digest with no stamp counts as NULL). Each
+    /// joined side is unique on its join columns (the stamp's and the legacy table's primary keys, <c>plan_content</c>'s unique index on
+    /// (digest, day)), so the planner removes all three joins from a read that selects none of their columns, and a read that selects a
+    /// plan column probes each by its key. A routed stamp reads <paramref name="routedAlias"/>, any other stamp or none reads
+    /// <paramref name="legacyAlias"/>, and the one that is not read is all NULL, so <c>COALESCE(routed.col, legacy.col)</c> is the content
+    /// <see cref="RoutedPlanContentLateral"/> returns. The text starts with a newline and ends without one.
+    /// </summary>
+    public static string RoutedPlanContentJoins(string stampAlias, string digestExpr, string routedAlias, string legacyAlias)
+    {
+        CheckRoutedReadAliases(stampAlias, digestExpr, routedAlias);
+        if (string.IsNullOrWhiteSpace(legacyAlias))
+        {
+            throw new ArgumentException("The routed plan content joins need an alias for the legacy table.", nameof(legacyAlias));
+        }
+
+        var seen = PayloadDimensionSeen.TableName(QueryPlanDimTable);
+        return
+            $"\nLEFT JOIN {seen} AS {stampAlias} ON {stampAlias}.{DigestColumn} = {digestExpr}\n" +
+            $"LEFT JOIN {PlanContentPartitions.ParentTable} AS {routedAlias} ON {routedAlias}.{DigestColumn} = {digestExpr} AND {routedAlias}.day = {stampAlias}.{PlanContentPartitions.ContentDayColumn}\n" +
+            $"LEFT JOIN collect.{QueryPlanDimTable} AS {legacyAlias} ON {legacyAlias}.{DigestColumn} = {digestExpr} AND {stampAlias}.{PlanContentPartitions.ContentDayColumn} IS NULL";
+    }
+
+    /// <summary>
+    /// The existence probe (#11516), joined as <see cref="RoutedPlanContentLateral"/> is and projecting <c>1 AS present</c> with <c>LIMIT 1</c>:
+    /// <c>{contentAlias}.present IS NOT NULL</c> says the plan has content. A stamp with a <c>content_day</c> reads as present without a probe of
+    /// the partition. A NULL-routed stamp, and a digest with no stamp, still probe <c>collect.query_plan_dim</c> by its key.
+    /// A dangling stamp (its row gone after a restore or an operator's DROP) reads as present until the dangling-stamp sweep runs.
+    /// </summary>
+    public static string RoutedPlanContentExists(string stampAlias, string digestExpr, string contentAlias = "c")
+    {
+        CheckRoutedReadAliases(stampAlias, digestExpr, contentAlias);
+        var seen = PayloadDimensionSeen.TableName(QueryPlanDimTable);
+        return
+            $"\nLEFT JOIN {seen} AS {stampAlias} ON {stampAlias}.{DigestColumn} = {digestExpr}\n" +
+            $"LEFT JOIN LATERAL\n" +
+            $"(\n" +
+            $"    SELECT 1 AS present\n" +
+            $"    FROM\n" +
+            $"    (\n" +
+            $"        SELECT 1 WHERE {stampAlias}.{PlanContentPartitions.ContentDayColumn} IS NOT NULL\n" +
+            $"        UNION ALL\n" +
+            $"        SELECT 1 FROM collect.{QueryPlanDimTable} AS d\n" +
+            $"        WHERE {stampAlias}.{PlanContentPartitions.ContentDayColumn} IS NULL AND d.{DigestColumn} = {digestExpr}\n" +
+            $"    ) AS x\n" +
+            $"    LIMIT 1\n" +
+            $") AS {contentAlias} ON true";
+    }
+
     /// <summary>
     /// The CREATE TABLE for one dimension table. PLAIN PostgreSQL tables, deliberately NOT
     /// hypertables: they have no time axis to partition on, and a hypertable's unique constraint
@@ -361,6 +470,11 @@ public static class PayloadDimensions
     /// </summary>
     public static string UpsertSql(string dimTable, bool compressContent = true)
     {
+        if (string.Equals(dimTable, QueryPlanDimTable, StringComparison.Ordinal))
+        {
+            return RoutedPlanUpsertSql(compressContent);
+        }
+
         var seen = PayloadDimensionSeen.SeenName(dimTable);
         var freshStamp =
             $"WHERE NOT EXISTS (\n" +
@@ -386,6 +500,117 @@ public static class PayloadDimensions
             $"SELECT u.digest, u.payload, $3\n" +
             $"FROM unnest($1::bytea[], $2::text[]) AS u(digest, payload)\n" +
             freshStamp;
+    }
+
+    /// <summary>
+    /// The plan dimension's batch insert (#11516): ONE statement of two steps. <c>stamped</c> writes the stamp
+    /// (<c>collect.query_plan_dim_seen</c>) of every digest that has no stamp fresher than <see cref="LastSeenRefreshGuardHours"/>,
+    /// with <c>ON CONFLICT DO NOTHING RETURNING digest</c>, so only the digests whose stamp this statement wrote come back. The
+    /// content insert into <c>collect.plan_content</c> takes exactly those digests, so a digest that already has a stamp (routed or
+    /// not, fresh or stale) writes no content, and the stamp and its content commit or roll back together.
+    ///
+    /// <para><c>day</c> and <c>content_day</c> are the UTC date of <c>$3</c>, the collection timestamp the writer passes (a
+    /// <c>timestamp without time zone</c> that holds UTC, the stamp's own <c>last_seen</c>), never the store's clock or session time zone.
+    /// A day with no partition lands in the DEFAULT partition, and the stamp still names that day. The text branch
+    /// (<paramref name="compressContent"/> false, <c>plan_xml_compression = 'none'</c>) writes <c>query_plan_xml</c> and leaves the gzip column NULL.</para>
+    ///
+    /// <para><c>collect.plan_content</c> holds one row per (digest, day). A digest whose stamp the routed GC deleted can arrive again on the
+    /// day its content was copied forward to, so the content insert is <c>ON CONFLICT (digest, day) DO NOTHING</c>: the row that is there is
+    /// the same plan, and the new stamp names its day.</para>
+    ///
+    /// <para>The stamp insert's unique check waits for a transaction that is deleting the same stamp (the GC) and, once it commits,
+    /// inserts and wins, so a re-sighting of a digest the GC is retiring writes its content again. Callers pass the digest-deduplicated,
+    /// digest-ordered arrays <c>PayloadDimensionBatch.ToArrays</c> returns, as for the other dimension.</para>
+    /// </summary>
+    internal static string RoutedPlanUpsertSql(bool compressContent)
+    {
+        var seen = PayloadDimensionSeen.TableName(QueryPlanDimTable);
+        var payloadType = compressContent ? "bytea" : "text";
+        var contentColumn = compressContent ? CompressedContentColumn : PayloadColumnOf(QueryPlanDimTable);
+        return
+            $"WITH stamped AS (\n" +
+            $"    INSERT INTO {seen} ({DigestColumn}, {LastSeenColumn}, {PlanContentPartitions.ContentDayColumn})\n" +
+            $"    SELECT u.digest, $3, $3::date\n" +
+            $"    FROM unnest($1::bytea[], $2::{payloadType}[]) AS u(digest, payload)\n" +
+            $"    WHERE NOT EXISTS (\n" +
+            $"        SELECT 1 FROM {seen} s\n" +
+            $"        WHERE s.{DigestColumn} = u.digest\n" +
+            $"        AND   s.{LastSeenColumn} >= $3 - {LastSeenRefreshGuardInterval})\n" +
+            $"    ORDER BY u.digest\n" +
+            $"    ON CONFLICT ({DigestColumn}) DO NOTHING\n" +
+            $"    RETURNING {DigestColumn})\n" +
+            $"INSERT INTO {PlanContentPartitions.ParentTable} ({DigestColumn}, {contentColumn}, day)\n" +
+            $"SELECT u.digest, u.payload, $3::date\n" +
+            $"FROM unnest($1::bytea[], $2::{payloadType}[]) AS u(digest, payload)\n" +
+            $"JOIN stamped w ON w.{DigestColumn} = u.digest\n" +
+            $"ORDER BY u.digest\n" +
+            $"ON CONFLICT ({DigestColumn}, day) DO NOTHING";
+    }
+
+    /// <summary>
+    /// The plan dimension's keep-alive (#11516), as <see cref="TouchSql"/> for the text dimension minus the wide row: <c>stamped</c>
+    /// refreshes the stamp of every digest whose stamp is more than <see cref="LastSeenRefreshGuardHours"/> stale, routed or not, and never
+    /// writes <c>content_day</c>; <c>adopted</c> stamps a digest that has no stamp and a legacy row in <c>collect.query_plan_dim</c>,
+    /// with a NULL <c>content_day</c> (the row skips a legacy row a GC batch holds, <c>FOR KEY SHARE SKIP LOCKED</c>). The legacy row's own
+    /// <c>last_seen</c> is not refreshed: liveness lives on the stamp.
+    ///
+    /// <para>The result is the digests of the array that are absent: no stamp that names a day, and no legacy row. A stamp with a
+    /// <c>content_day</c> reads as present without a probe of the partition (a dangling stamp reads as present until the sweep that
+    /// deletes it runs), so absent means no stamp, or a NULL-routed stamp whose legacy row is gone.</para>
+    /// </summary>
+    internal static string RoutedPlanTouchSql()
+    {
+        var seen = PayloadDimensionSeen.TableName(QueryPlanDimTable);
+        return
+            $"WITH stamped AS (\n" +
+            $"    UPDATE {seen} SET {LastSeenColumn} = $2\n" +
+            $"    WHERE {DigestColumn} IN (\n" +
+            $"        SELECT s.{DigestColumn} FROM {seen} s\n" +
+            $"        WHERE s.{DigestColumn} = ANY($1::bytea[])\n" +
+            $"        AND   s.{LastSeenColumn} < $2 - {LastSeenRefreshGuardInterval}\n" +
+            $"        ORDER BY s.{DigestColumn}\n" +
+            $"        FOR UPDATE SKIP LOCKED)\n" +
+            $"    RETURNING 1),\n" +
+            $"adopted AS (\n" +
+            $"    INSERT INTO {seen} ({DigestColumn}, {LastSeenColumn})\n" +
+            $"    SELECT m.{DigestColumn}, $2\n" +
+            $"    FROM (SELECT w.{DigestColumn} FROM unnest($1::bytea[]) AS w({DigestColumn})\n" +
+            $"          WHERE NOT EXISTS (SELECT 1 FROM {seen} s WHERE s.{DigestColumn} = w.{DigestColumn})\n" +
+            $"          OFFSET 0) AS m\n" +
+            $"    WHERE EXISTS (SELECT 1 FROM collect.{QueryPlanDimTable} d WHERE d.{DigestColumn} = m.{DigestColumn} FOR KEY SHARE SKIP LOCKED)\n" +
+            $"    ORDER BY m.{DigestColumn}\n" +
+            $"    ON CONFLICT ({DigestColumn}) DO NOTHING\n" +
+            $"    RETURNING 1)\n" +
+            $"SELECT w.digest FROM unnest($1::bytea[]) AS w(digest)\n" +
+            $"WHERE NOT EXISTS (SELECT 1 FROM {seen} s WHERE s.{DigestColumn} = w.digest AND s.{PlanContentPartitions.ContentDayColumn} IS NOT NULL)\n" +
+            $"AND   NOT EXISTS (SELECT 1 FROM collect.{QueryPlanDimTable} d WHERE d.{DigestColumn} = w.digest)\n" +
+            $"ORDER BY w.digest";
+    }
+
+    /// <summary>
+    /// The routed stamp GC's batch (#11516): deletes up to <paramref name="cap"/> stamps that name a <c>content_day</c> and are behind the
+    /// cutoff (<c>$1</c>), oldest first by the stamp's <c>last_seen</c> index, and returns the deleted stamps' <c>last_seen</c> values so the
+    /// caller takes their maximum as the next batch's cursor (<paramref name="hasCursor"/> adds <c>AND last_seen &gt;= $2</c>). A stamp
+    /// with a NULL <c>content_day</c> is the legacy GC's (<see cref="CursoredDeleteSql"/>) and is never read here. Content rows are not
+    /// deleted: they leave with their day's partition. The delete is by heap position and re-checks <c>last_seen</c> and
+    /// <c>content_day</c>, so a stamp a writer refreshed meanwhile (a new position) is left alone.
+    /// </summary>
+    internal static string RoutedStampDeleteSql(int cap, bool hasCursor)
+    {
+        var seen = PayloadDimensionSeen.TableName(QueryPlanDimTable);
+        var capText = cap.ToString(CultureInfo.InvariantCulture);
+        return
+            $"WITH due AS MATERIALIZED (\n" +
+            $"    SELECT s.ctid AS seen_ctid FROM {seen} s\n" +
+            $"    WHERE s.{PlanContentPartitions.ContentDayColumn} IS NOT NULL\n" +
+            $"    AND   s.{LastSeenColumn} < $1\n" +
+            (hasCursor ? $"    AND   s.{LastSeenColumn} >= $2\n" : string.Empty) +
+            $"    ORDER BY s.{LastSeenColumn} LIMIT {capText})\n" +
+            $"DELETE FROM {seen} s\n" +
+            $"WHERE s.ctid = ANY (ARRAY(SELECT due.seen_ctid FROM due))\n" +
+            $"AND   s.{LastSeenColumn} < $1\n" +
+            $"AND   s.{PlanContentPartitions.ContentDayColumn} IS NOT NULL\n" +
+            $"RETURNING s.{LastSeenColumn}";
     }
 
     /// <summary>
@@ -424,6 +649,11 @@ public static class PayloadDimensions
     public static string TouchSql(string dimTable)
     {
         PayloadColumnOf(dimTable);
+        if (string.Equals(dimTable, QueryPlanDimTable, StringComparison.Ordinal))
+        {
+            return RoutedPlanTouchSql();
+        }
+
         var seen = PayloadDimensionSeen.SeenName(dimTable);
         return
             $"WITH want AS (\n" +
@@ -508,6 +738,16 @@ public static class PayloadDimensions
     /// deleted as many stamps as <c>gone</c> deleted rows, which is every batch that met no such refresh. The dimension row is
     /// locked before its stamp, the order of <see cref="UpsertSql"/>.</para>
     ///
+    /// <para><b>The plan dimension's stamps are locked where they are read (#11516).</b> A keep-alive of a legacy plan refreshes the
+    /// stamp only (<see cref="RoutedPlanTouchSql"/>), never the legacy row's <c>last_seen</c>, so the <c>DELETE</c> of <c>gone</c> cannot
+    /// tell that the plan was seen again. For that dimension <c>stale</c> and <c>more</c> read the stamps <c>FOR UPDATE SKIP LOCKED</c>.
+    /// A stamp under an uncommitted refresh is skipped: it is not judged, so neither it nor its legacy row is deleted, and the batch
+    /// reads on to the next stamp, so a skipped stamp does not shorten it. A refresh that committed after the statement's snapshot
+    /// is read by the lock as the stamp's newest version, which fails the <c>last_seen</c> test and drops the stamp from the batch. A
+    /// stamp the batch holds cannot move before <c>unstamped</c> deletes it, so <c>moved</c> finds nothing to delete by key on
+    /// this dimension. The refresh never waits on the lock (<c>SKIP LOCKED</c> in <see cref="RoutedPlanTouchSql"/>), so no
+    /// wait is added. A skipped stamp that sits behind the batch's cursor is read again by the next pass.</para>
+    ///
     /// <para><b>No join between the deletes' outputs.</b> The planner estimates a few rows for every <c>DELETE</c> of a
     /// position list, whatever the list holds, so a join of two of them plans as a nested loop that reads one output once per
     /// row of the other: a batch of 25,000 rows compares the two 625 million times. So no step joins two deletes' outputs.
@@ -533,12 +773,23 @@ public static class PayloadDimensions
         var capText = cap.ToString(CultureInfo.InvariantCulture);
         var windowPages = Math.Max(1, cap / 4).ToString(CultureInfo.InvariantCulture);
         var sampleEvery = GcPageSampleEvery.ToString(CultureInfo.InvariantCulture);
+        /* The plan dimension's stamps that name a content_day are the routed stamp GC's (RoutedStampDeleteSql): this statement reads
+           only the stamps whose content is in the legacy table (a NULL content_day). */
+        var isPlanDim = string.Equals(dimTable, QueryPlanDimTable, StringComparison.Ordinal);
+        var legacyOnly = isPlanDim
+            ? $"    AND   s.{PlanContentPartitions.ContentDayColumn} IS NULL\n"
+            : string.Empty;
+        /* A refresh of a legacy plan's stamp leaves the legacy row's own last_seen alone (RoutedPlanTouchSql), so the delete of the row
+           cannot see it. The stamps the batch judges are row-locked where they are read: a stamp under an uncommitted refresh is skipped,
+           and a refresh that committed after the statement's snapshot is read as its newest version, which fails the last_seen test. */
+        var lockStamps = isPlanDim ? " FOR UPDATE OF s SKIP LOCKED" : string.Empty;
         return
             $"WITH stale AS MATERIALIZED (\n" +
             $"    SELECT s.{DigestColumn}, s.{LastSeenColumn}, s.ctid AS seen_ctid FROM {seen} s\n" +
             $"    WHERE s.{LastSeenColumn} < $1\n" +
+            legacyOnly +
             (hasCursor ? $"    AND   s.{LastSeenColumn} >= $2\n" : string.Empty) +
-            $"    ORDER BY s.{LastSeenColumn} LIMIT {capText}),\n" +
+            $"    ORDER BY s.{LastSeenColumn} LIMIT {capText}{lockStamps}),\n" +
             $"sample AS MATERIALIZED (\n" +
             $"    SELECT (k.ctid::text::point)[0]::bigint AS page\n" +
             $"    FROM (SELECT f.{DigestColumn}, row_number() OVER (ORDER BY f.{LastSeenColumn}) AS rn FROM stale f) AS u\n" +
@@ -574,11 +825,12 @@ public static class PayloadDimensions
             $"        WHERE k.{DigestColumn} = s.{DigestColumn}\n" +
             $"        OFFSET 0) AS x ON true\n" +
             $"    WHERE s.{LastSeenColumn} < $1\n" +
+            legacyOnly +
             $"    AND   s.{LastSeenColumn} >= (SELECT max(f.{LastSeenColumn}) FROM stale f)\n" +
             $"    AND   NOT EXISTS (SELECT 1 FROM stale f WHERE f.{DigestColumn} = s.{DigestColumn})\n" +
             $"    AND   x.is_due IS NOT FALSE\n" +
             $"    ORDER BY s.{LastSeenColumn}\n" +
-            $"    LIMIT (SELECT {capText} - count(*) FROM judged j WHERE j.row_ctid IS NOT NULL) - (SELECT count(*) FROM orphan)),\n" +
+            $"    LIMIT (SELECT {capText} - count(*) FROM judged j WHERE j.row_ctid IS NOT NULL) - (SELECT count(*) FROM orphan){lockStamps}),\n" +
             $"due AS MATERIALIZED (\n" +
             $"    SELECT j.{DigestColumn}, j.{LastSeenColumn}, j.row_ctid, j.seen_ctid FROM judged j WHERE j.row_ctid IS NOT NULL\n" +
             $"    UNION ALL\n" +
@@ -604,6 +856,7 @@ public static class PayloadDimensions
             $"moved AS (\n" +
             $"    DELETE FROM {seen} s\n" +
             $"    WHERE (SELECT count(*) FROM unstamped) < (SELECT count(*) FROM gone)\n" +
+            legacyOnly +
             $"    AND   s.{DigestColumn} = ANY (ARRAY(\n" +
             $"        SELECT x.{DigestColumn} FROM (\n" +
             $"            SELECT g.{DigestColumn} FROM gone g\n" +

@@ -110,6 +110,7 @@ pg_wraparound_stats,collected,yes,
 pg_write_stats,collected,yes,
 pg_xmin_horizon,collected,yes,
 plan_cache_stats,collected,yes,
+plan_content,collected,yes,query plan content by day partition (the stamp's content_day names the day); the partitions are not listed
 plan_correction,collected,yes,
 plan_force_actions,internal,no,plan forcing audit trail
 plan_regression_block,derived,derived,per-block plan regression sums

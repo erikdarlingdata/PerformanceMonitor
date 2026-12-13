@@ -1149,6 +1149,44 @@ internal sealed class DarlingSelfAlertEvaluator
     /// <summary>Prefixes the fleet-level TOAST-slack alert serverKey so it never parses as a server_id.</summary>
     private const string ToastSlackKeyPrefix = "toastslack:";
 
+    /* -------- the plan content partitions' own conditions (#11516) -------- */
+
+    /* Three STANDING conditions in the Store TOAST Slack idiom: an active flag, a daily re-fire while the condition holds, one Cleared
+       resolution when it ends. FLEET-level (the partitions are the store's own tables), one key each. */
+    private readonly ConcurrentDictionary<string, bool> _activePlanContent = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTime> _lastPlanContentDefaultAlert = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTime> _lastPlanContentExpiryAlert = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTime> _lastPlanContentDanglingAlert = new(StringComparer.Ordinal);
+
+    /// <summary>The plan content DEFAULT-partition metric name. A WEBHOOK AUTOMATION KEY, a const, stable across releases. Fires Warning
+    /// when <c>collect.plan_content_default</c> still holds rows after the create-ahead step: a row there is outside every day partition,
+    /// and the next create-ahead pass moves it, so rows that stay mean the step is failing or its lock waits keep timing out.</summary>
+    internal const string PlanContentDefaultRowsMetric = "Store Plan Content Default Rows";
+
+    /// <summary>The resolution title <see cref="PlanContentDefaultRowsMetric"/> clears with, once DEFAULT is empty after a create-ahead step.</summary>
+    internal const string PlanContentDefaultRowsClearedMetric = "Store Plan Content Default Rows Cleared";
+
+    /// <summary>The plan content expiry-held metric name. Fires Warning when the gated expiry kept a partition past its edge this pass
+    /// because the routed stamp GC did not finish; a partition two days behind the edge expires anyway.</summary>
+    internal const string PlanContentExpiryHeldMetric = "Store Plan Content Expiry Held";
+
+    /// <summary>The resolution title <see cref="PlanContentExpiryHeldMetric"/> clears with, once a pass holds no partition.</summary>
+    internal const string PlanContentExpiryHeldClearedMetric = "Store Plan Content Expiry Held Cleared";
+
+    /// <summary>The plan content dangling-stamp metric name. Fires Info when the daily sweep deleted stamps that routed to a day with no
+    /// partition and no content row (a restore from a partial backup, or an operator's DROP).</summary>
+    internal const string PlanContentDanglingStampsMetric = "Store Plan Content Dangling Stamps";
+
+    /// <summary>The resolution title <see cref="PlanContentDanglingStampsMetric"/> clears with, once a sweep finds none.</summary>
+    internal const string PlanContentDanglingStampsClearedMetric = "Store Plan Content Dangling Stamps Cleared";
+
+    /// <summary>How long a standing plan content condition waits before it re-states itself.</summary>
+    internal static readonly TimeSpan PlanContentRefire = TimeSpan.FromDays(1);
+
+    private const string PlanContentDefaultKey = "plancontent:default";
+    private const string PlanContentExpiryKey = "plancontent:expiry";
+    private const string PlanContentDanglingKey = "plancontent:dangling";
+
     /// <summary>
     /// Under this utilisation a dimension's TOAST file is SLACK (#3783): 50 %. The measured case was 40 %
     /// (154 GB holding ~61 GB of live chunks on one production store class, ~93 GB of slack left by the V54
@@ -9799,6 +9837,152 @@ WHERE c.is_enabled";
                     /* Label rather than the constant for the #3500 reason the cadence recovery gives. */
                     $"{_storeLabel}: {key} {why}"), cancellationToken);
             }
+        }
+    }
+
+    /// <summary>
+    /// The plan content lifecycle's three self-alerts (#11516), read from <see cref="PlanContentLifecycleReadings"/> on the hourly store
+    /// self-metrics tick. A reading that was never taken (null) leaves the standing state as it found it. Master-gated inside.
+    /// </summary>
+    public async Task EvaluatePlanContentLifecycleAsync(CancellationToken cancellationToken)
+    {
+        await ApplyPlanContentDefaultRowsAsync(PlanContentLifecycleReadings.DefaultHoldsRows, cancellationToken);
+        await ApplyPlanContentExpiryHeldAsync(PlanContentLifecycleReadings.ExpiryHeld, cancellationToken);
+        await ApplyPlanContentDanglingStampsAsync(PlanContentLifecycleReadings.TakeDanglingDeleted(), cancellationToken);
+    }
+
+    /// <summary>
+    /// DEFAULT holds rows after the create-ahead step (Warning). STANDING like Store TOAST Slack: fires once, re-fires after
+    /// <see cref="PlanContentRefire"/> while it holds, one Cleared resolution when a create-ahead step leaves DEFAULT empty.
+    /// <paramref name="defaultHoldsRows"/> null is an unread DEFAULT: neither fires nor resolves.
+    /// </summary>
+    internal async Task ApplyPlanContentDefaultRowsAsync(bool? defaultHoldsRows, CancellationToken cancellationToken)
+    {
+        if (!_settings.AlertsEnabled || defaultHoldsRows is not bool holds)
+        {
+            return;
+        }
+
+        var now = _utcNow();
+        if (holds)
+        {
+            _activePlanContent[PlanContentDefaultKey] = true;
+            if (!LastFiredStamp.TryGet(_lastPlanContentDefaultAlert, PlanContentDefaultKey, now, out var last) || now - last >= PlanContentRefire)
+            {
+                _lastPlanContentDefaultAlert[PlanContentDefaultKey] = now;
+                var delivery = await FireAsync(
+                    StoreKey(PlanContentDefaultKey), _storeLabel, PlanContentDefaultRowsMetric,
+                    "rows in the DEFAULT partition",
+                    "none after a create-ahead step",
+                    detail: "collect.plan_content_default still holds rows after the create-ahead step ran. A plan content row lands there when its " +
+                        "collection timestamp falls on a day with no partition. The step creates that day, moves the rows into it and attaches it " +
+                        "in one transaction, so rows that remain mean the step failed or its lock waits keep timing out (5 s lock_timeout, retried " +
+                        "every hour). The plans stay readable from DEFAULT, and a stamp keeps its day when its row moves, so nothing is lost; " +
+                        "the day's partition cannot be dropped by expiry while rows sit outside it. Read the service log lines starting " +
+                        "'Plan content partitions'. The alert re-states itself once a day and clears when DEFAULT is empty after a pass.",
+                    severity: null,
+                    shortMessage: "plan content rows are in the DEFAULT partition after the create-ahead step",
+                    numericCurrentValue: 1,
+                    numericThresholdValue: 0,
+                    cancellationToken);
+                AfterSelfFire(PlanContentDefaultRowsMetric, _lastPlanContentDefaultAlert, PlanContentDefaultKey, now, PlanContentRefire, delivery);
+            }
+        }
+        else if (_activePlanContent.TryRemove(PlanContentDefaultKey, out var was) && was)
+        {
+            await RecordResolutionAsync(new AlertResolution(
+                StoreKey(PlanContentDefaultKey), _storeLabel, PlanContentDefaultRowsMetric,
+                PlanContentDefaultRowsClearedMetric,
+                $"{_storeLabel}: the plan content DEFAULT partition is empty after the create-ahead step"), cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// The gated expiry held a partition past its edge this pass (Warning): <paramref name="heldPartitions"/> above 0. STANDING like
+    /// Store TOAST Slack; a pass that holds none resolves it. Null (no expiry pass yet) leaves the standing state alone.
+    /// </summary>
+    internal async Task ApplyPlanContentExpiryHeldAsync(int? heldPartitions, CancellationToken cancellationToken)
+    {
+        if (!_settings.AlertsEnabled || heldPartitions is not int held)
+        {
+            return;
+        }
+
+        var now = _utcNow();
+        if (held > 0)
+        {
+            _activePlanContent[PlanContentExpiryKey] = true;
+            if (!LastFiredStamp.TryGet(_lastPlanContentExpiryAlert, PlanContentExpiryKey, now, out var last) || now - last >= PlanContentRefire)
+            {
+                _lastPlanContentExpiryAlert[PlanContentExpiryKey] = now;
+                var delivery = await FireAsync(
+                    StoreKey(PlanContentExpiryKey), _storeLabel, PlanContentExpiryHeldMetric,
+                    $"{held.ToString(CultureInfo.InvariantCulture)} partition(s) held past their edge",
+                    "0 held",
+                    detail: $"The plan content expiry kept {held.ToString(CultureInfo.InvariantCulture)} day partition(s) past their expiry edge " +
+                        "because the stamp GC of the retention pass did not finish (it stopped on its time budget or failed). A partition is " +
+                        "copied forward and dropped only after that GC has finished, so a plan whose stamp the GC deletes next is not copied for " +
+                        "nothing. The cost is disk: each held day stays on disk. A partition two days behind its edge is expired anyway, so " +
+                        "no day is held for more than two daily passes, and that count is read from the store, so a service restart does " +
+                        "not reset it. Read the retention pass lines starting 'Retention purge' for what stopped the GC. The alert " +
+                        "re-states itself once a day and clears when a pass holds no partition.",
+                    severity: null,
+                    shortMessage: $"plan content expiry held {held.ToString(CultureInfo.InvariantCulture)} partition(s): the stamp GC did not finish",
+                    numericCurrentValue: held,
+                    numericThresholdValue: 0,
+                    cancellationToken);
+                AfterSelfFire(PlanContentExpiryHeldMetric, _lastPlanContentExpiryAlert, PlanContentExpiryKey, now, PlanContentRefire, delivery);
+            }
+        }
+        else if (_activePlanContent.TryRemove(PlanContentExpiryKey, out var was) && was)
+        {
+            await RecordResolutionAsync(new AlertResolution(
+                StoreKey(PlanContentExpiryKey), _storeLabel, PlanContentExpiryHeldMetric,
+                PlanContentExpiryHeldClearedMetric,
+                $"{_storeLabel}: the plan content expiry held no partition this pass"), cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// The daily sweep deleted dangling stamps (Info): <paramref name="deletedStamps"/> above 0. A sweep that finds none resolves it.
+    /// Null (no sweep ran since the last read) leaves the standing state alone.
+    /// </summary>
+    internal async Task ApplyPlanContentDanglingStampsAsync(int? deletedStamps, CancellationToken cancellationToken)
+    {
+        if (!_settings.AlertsEnabled || deletedStamps is not int deleted)
+        {
+            return;
+        }
+
+        var now = _utcNow();
+        if (deleted > 0)
+        {
+            _activePlanContent[PlanContentDanglingKey] = true;
+            if (!LastFiredStamp.TryGet(_lastPlanContentDanglingAlert, PlanContentDanglingKey, now, out var last) || now - last >= PlanContentRefire)
+            {
+                _lastPlanContentDanglingAlert[PlanContentDanglingKey] = now;
+                var delivery = await FireAsync(
+                    StoreKey(PlanContentDanglingKey), _storeLabel, PlanContentDanglingStampsMetric,
+                    $"{deleted.ToString(CultureInfo.InvariantCulture)} stamp(s) deleted",
+                    "0 stamps",
+                    detail: $"The daily plan content sweep deleted {deleted.ToString(CultureInfo.InvariantCulture)} stamp(s) that routed to a day with no " +
+                        "partition and had no content row in collect.plan_content. Expiry never leaves such a stamp, so the cause is a store " +
+                        "restored from a partial backup or a partition dropped by hand. The next sighting of each plan writes its content " +
+                        "again, so nothing needs doing.",
+                    severity: null,
+                    shortMessage: $"plan content sweep deleted {deleted.ToString(CultureInfo.InvariantCulture)} dangling stamp(s)",
+                    numericCurrentValue: deleted,
+                    numericThresholdValue: 0,
+                    cancellationToken);
+                AfterSelfFire(PlanContentDanglingStampsMetric, _lastPlanContentDanglingAlert, PlanContentDanglingKey, now, PlanContentRefire, delivery);
+            }
+        }
+        else if (_activePlanContent.TryRemove(PlanContentDanglingKey, out var was) && was)
+        {
+            await RecordResolutionAsync(new AlertResolution(
+                StoreKey(PlanContentDanglingKey), _storeLabel, PlanContentDanglingStampsMetric,
+                PlanContentDanglingStampsClearedMetric,
+                $"{_storeLabel}: the plan content sweep found no dangling stamp"), cancellationToken);
         }
     }
 

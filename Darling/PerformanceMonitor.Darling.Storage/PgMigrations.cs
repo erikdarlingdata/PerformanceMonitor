@@ -4313,7 +4313,11 @@ END $$;";
            docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
         new Migration(QueryStoreComparisonHourly.Version, "query-store-comparison-hourly",
             "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreComparisonHourly.MigrationSql),
-        /* V362 (#11583): collect.procedure_name_catalog (one row per server, database, schema and procedure name the collector has written, with its first and last sighting) and
+        /* V362 (#11516): the routed plan content. Catalog-only: a nullable content_day on collect.query_plan_dim_seen, the empty collect.plan_content partitioned by day with its digest index, a DEFAULT partition
+           and the day partitions around today, and v_query_stats re-emitted with the routed read. Every stamp keeps a NULL content_day, so every read still finds its content in collect.query_plan_dim. An older
+           build reads and writes collect.query_plan_dim only: docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
+        new Migration(PlanContentPartitions.Version, "plan-content-routing", PlanContentPartitions.MigrationSql),
+        /* V363 (#11583): collect.procedure_name_catalog (one row per server, database, schema and procedure name the collector has written, with its first and last sighting) and
            collect.procedure_name_catalog_coverage (one row per server: the span of collection times whose rows all have a catalog row). Two new empty tables and nothing scanned. The collector's procedure_stats
            batch fills both on the COPY's transaction. An older build never reads or writes either table, so rows it writes after a rollback have no catalog row, and the next batch of this build moves the
            server's covered_from past them: docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
