@@ -10,6 +10,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -153,6 +154,49 @@ public static class PgTableTuning
     private static string Guarded(string lockTimeout, string statement) =>
         "BEGIN; SET LOCAL lock_timeout = '" + lockTimeout + "'; " + statement + "; COMMIT;";
 
+    /// <summary>
+    /// The direct partitions of <c>$1</c> (a <c>schema.table</c>) when it is a partitioned table, one row each; no row for any other
+    /// relation (#11220). PostgreSQL refuses a storage parameter on a partitioned table, so a tuning statement on one goes to its partitions.
+    /// </summary>
+    private const string PartitionLeavesSql =
+        "SELECT format('%I.%I', n.nspname, c.relname) FROM pg_class AS p "
+        + "JOIN pg_inherits AS i ON i.inhparent = p.oid "
+        + "JOIN pg_class AS c ON c.oid = i.inhrelid "
+        + "JOIN pg_namespace AS n ON n.oid = c.relnamespace "
+        + "WHERE p.oid = to_regclass($1) AND p.relkind = 'p' ORDER BY c.relname";
+
+    /// <summary>
+    /// <see cref="GuardedAlter"/> for an <c>ALTER TABLE &lt;table&gt; SET (...)</c> statement, with a partitioned table's partitions named
+    /// in place of the table itself (#11220: <c>collect.plan_regression_daily</c> is partitioned by day, and its storage parameters live on
+    /// each partition, never on the parent). Every other table, a plain one or a hypertable, gets the statement as written.
+    /// </summary>
+    private static async Task<string> GuardedAlterForPartitionsAsync(NpgsqlConnection connection, string statement, CancellationToken cancellationToken)
+    {
+        if (ParseAlterSet(statement) is not { } parsed)
+        {
+            return GuardedAlter(statement);
+        }
+
+        var leaves = new List<string>();
+        using (var command = new NpgsqlCommand(PartitionLeavesSql, connection) { CommandTimeout = ReloptionsReadTimeoutSeconds })
+        {
+            command.Parameters.AddWithValue(parsed.Table);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                leaves.Add(reader.GetString(0));
+            }
+        }
+
+        if (leaves.Count == 0)
+        {
+            return GuardedAlter(statement);
+        }
+
+        var setClause = statement.Substring(AlterTablePrefix.Length + parsed.Table.Length);
+        return GuardedAlter(string.Join("; ", leaves.Select(leaf => AlterTablePrefix + leaf + setClause)));
+    }
+
     /// <summary>The <c>schema.table</c> an <c>ALTER TABLE &lt;table&gt; SET (...)</c> statement tunes.</summary>
     private static string AlteredTable(string statement)
     {
@@ -259,7 +303,7 @@ public static class PgTableTuning
     /// relation, so the read never waits on a lock held on the table itself.
     /// </summary>
     private const string RelationAndChildOptionsSql =
-        "SELECT c.reloptions FROM pg_class AS c WHERE c.oid = to_regclass($1) "
+        "SELECT c.reloptions FROM pg_class AS c WHERE c.oid = to_regclass($1) AND c.relkind <> 'p' "
         + "UNION ALL "
         + "SELECT c.reloptions FROM pg_inherits AS i JOIN pg_class AS c ON c.oid = i.inhrelid WHERE i.inhparent = to_regclass($1)";
 
@@ -991,6 +1035,10 @@ public static class PgTableTuning
         "ALTER TABLE collect.query_store_hash_daily SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
         "ALTER TABLE collect.query_store_top_daily SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
         "ALTER TABLE collect.plan_regression_daily SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
+        /* #11220: the builder's stamp table, one row per (server, day) updated in place on every build and every idle advance, so each pass leaves dead
+           versions behind and it had no setting of its own. It takes the smaller trigger, as the other built-days tables below do. The totals table above is
+           partitioned by day from V360: the same statement tunes its partitions (GuardedAlterForPartitionsAsync) and every partition it creates is made with the setting. */
+        "ALTER TABLE collect.plan_regression_daily_built SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         /* #9111: the Query Store closed-day rollups. query_store_grid_daily, query_store_slicer_hourly and (#11061) query_store_slicer_hour_rollup clear a
            day and insert it again on every build and every rebuild of a marked day, and all three age out the days below the retention floor, so they follow
            query_store_top_daily. The built-days table and the tick heartbeat are one row per (server, day) and per server, updated in place; they take the
@@ -1376,7 +1424,7 @@ public static class PgTableTuning
                         continue;
                     }
 
-                    sql = GuardedAlter(statement);
+                    sql = await GuardedAlterForPartitionsAsync(connection, statement, cancellationToken);
                 }
 
                 using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = commandTimeout };
