@@ -1485,7 +1485,7 @@ SELECT s.database_name, s.query_id, s.plan_id, CAST(NULL AS text) AS query_text_
 
                 UNION ALL
 
-                SELECT b.database_name, b.query_id, b.plan_id, -b.d2_execs, -b.d2_cpu_us, -b.d2_dur_us, CAST(NULL AS timestamp)
+                SELECT b.database_name, b.query_id, b.plan_id, b.d2_execs, b.d2_cpu_us, b.d2_dur_us, CAST(NULL AS timestamp)
                 FROM base_live AS b
                 WHERE b.d2_execs IS NOT NULL OR b.d2_cpu_us IS NOT NULL OR b.d2_dur_us IS NOT NULL
             ) AS s
