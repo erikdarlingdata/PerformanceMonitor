@@ -4941,7 +4941,9 @@ public sealed class DarlingManagedPostgresTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), "The child is a Windows PowerShell command line.");
 
         var root = Directory.CreateTempSubdirectory("darling-detach-cancel-");
-        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var deadlineAfter = TimeSpan.FromMinutes(2);
+        var giveUpAt = DateTime.UtcNow + deadlineAfter;
+        using var deadline = new CancellationTokenSource(deadlineAfter);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
         Process? child = null;
         try
@@ -4974,7 +4976,7 @@ public sealed class DarlingManagedPostgresTests
                 await Task.Delay(10, deadline.Token);
             }
 
-            child = Process.GetProcessById(int.Parse(File.ReadAllText(pidFile).Trim(), CultureInfo.InvariantCulture));
+            child = Process.GetProcessById(await ReadChildIdAsync(pidFile, giveUpAt));
 
             /* GetProcessById keeps only the id. Holding a handle from here on means the exit wait and the cleanup
                below look at this child, never at another process that is given the same id once the child is gone
@@ -5141,6 +5143,86 @@ public sealed class DarlingManagedPostgresTests
         }
     }
 
+    /// <summary>
+    /// The pid read keeps trying while another handle holds the file (#11547): a handle that does not share reads
+    /// refuses the first open, and the read returns the id once that handle is released. The first attempt runs before
+    /// the helper's first await, so the helper is still pending after it fails on the held handle.
+    /// </summary>
+    [Fact]
+    public async Task ReadChildId_WhileAnotherHandleHoldsThePidFile_WaitsAndReturnsTheIdOnceItIsReleased()
+    {
+        var root = Directory.CreateTempSubdirectory("darling-pid-read-");
+        try
+        {
+            var pidFile = Path.Combine(root.FullName, "pid");
+            await File.WriteAllTextAsync(pidFile, "4242" + Environment.NewLine);
+
+            var holder = new FileStream(pidFile, FileMode.Open, FileAccess.Read, FileShare.None);
+            Task<int> read;
+            try
+            {
+                read = ReadChildIdAsync(pidFile, DateTime.UtcNow.AddMinutes(2));
+
+                Assert.False(read.IsCompleted, "the first open should have failed on the held handle");
+            }
+            finally
+            {
+                holder.Dispose();
+            }
+
+            Assert.Equal(4242, await read);
+        }
+        finally
+        {
+            try
+            {
+                root.Delete(recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                /* A leftover temp tree is not a test failure. */
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads the child's process id from its pid file (#11547). The file opens with read and write sharing and delete
+    /// sharing, so a holder that shares reads (a scanner that opened the new file after the rename) does not block it.
+    /// An open that another handle refuses, and a text that is not a number yet, are tried again after a short wait
+    /// until <paramref name="giveUpAt"/>, and past it the last failure is thrown. The first attempt runs before the
+    /// first await.
+    /// </summary>
+    private static async Task<int> ReadChildIdAsync(string pidFile, DateTime giveUpAt)
+    {
+        while (true)
+        {
+            Exception failure;
+            try
+            {
+                using var stream = new FileStream(pidFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream);
+                var text = reader.ReadToEnd().Trim();
+                if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id))
+                {
+                    return id;
+                }
+
+                failure = new FormatException($"The pid file holds '{text}', which is not a process id.");
+            }
+            catch (IOException ex)
+            {
+                failure = ex;
+            }
+
+            if (DateTime.UtcNow >= giveUpAt)
+            {
+                throw failure;
+            }
+
+            await Task.Delay(25);
+        }
+    }
+
     private static async Task<Process?> ChildFromPidFileAsync(string pidFile)
     {
         var giveUpAt = DateTime.UtcNow.AddSeconds(30);
@@ -5156,7 +5238,7 @@ public sealed class DarlingManagedPostgresTests
 
         try
         {
-            var byId = Process.GetProcessById(int.Parse(File.ReadAllText(pidFile).Trim(), CultureInfo.InvariantCulture));
+            var byId = Process.GetProcessById(await ReadChildIdAsync(pidFile, giveUpAt));
             _ = byId.SafeHandle;
             return byId;
         }
