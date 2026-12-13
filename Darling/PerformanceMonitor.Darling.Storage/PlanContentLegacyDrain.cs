@@ -220,17 +220,17 @@ SELECT
         try
         {
             var ms = Math.Max(1, (int)lockTimeout.TotalMilliseconds);
-            await using (var timeout = new NpgsqlCommand($"SET LOCAL lock_timeout = '{ms}ms'", connection, transaction { CommandTimeout = CommandTimeoutSeconds })
+            await using (var timeout = new NpgsqlCommand($"SET LOCAL lock_timeout = '{ms}ms'", connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
             {
                 await timeout.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            await using (var @lock = new NpgsqlCommand("LOCK collect.query_plan_dim IN ACCESS EXCLUSIVE MODE", connection, transaction { CommandTimeout = CommandTimeoutSeconds })
+            await using (var @lock = new NpgsqlCommand("LOCK collect.query_plan_dim IN ACCESS EXCLUSIVE MODE", connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
             {
                 await @lock.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            await using (var recheck = new NpgsqlCommand(AnyNullRoutedSql, connection, transaction { CommandTimeout = CommandTimeoutSeconds })
+            await using (var recheck = new NpgsqlCommand(AnyNullRoutedSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
             {
                 if ((bool)(await recheck.ExecuteScalarAsync(cancellationToken))!)
                 {
