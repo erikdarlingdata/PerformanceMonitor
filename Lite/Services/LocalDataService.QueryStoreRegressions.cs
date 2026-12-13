@@ -230,7 +230,7 @@ public partial class LocalDataService
         /* #5381: the text sample, read by key for the returned rows only. */
         var texts = await ReadQueryStoreTextByRowAsync(
             connection, serverId,
-            textKeys.Where(k => k.Id.HasValue && k.Time.HasValue).Select(k => (k.Id!.Value, k.Time!.Value)), relation);
+            textKeys.Where(k => k.Id.HasValue && k.Time.HasValue).Select(k => (k.Id!.Value, k.Time!.Value)), relation, _duckDb);
         for (var i = 0; i < rows.Count; i++)
         {
             string? text = null;
