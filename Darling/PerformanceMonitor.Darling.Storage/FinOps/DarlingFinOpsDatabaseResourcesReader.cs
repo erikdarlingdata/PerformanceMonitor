@@ -207,7 +207,7 @@ public static class DarlingFinOpsDatabaseResourcesReader
     /// $1 server_id, $2 cutoff, $3 the route's first rollup hour, $4 the route's ceiling. The I/O half, the combine and the final select are
     /// <see cref="TopResourceConsumersSql"/>'s own, so the columns, their order and the ranking are the same.
     ///
-    /// <para><b>What differs from the raw statement.</b> The rollup sums every sample of a bucket that has an interval, and it has no column for
+    /// <para><b>What differs from the raw statement.</b> The rollup sums every sample of a bucket whose interval is not zero, and it has no column for
     /// the samples that carry a worker time. A sample with an execution delta and no worker-time delta that shares its hour, database, hash
     /// and sql_handle with a sample that has one adds its executions in the rollup, where the raw statement leaves it out (it counts executions only on
     /// rows with a worker time). CPU is the same sum either way, and a database whose every sample in a bucket has no worker time is left out of both.
