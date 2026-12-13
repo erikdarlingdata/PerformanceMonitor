@@ -886,7 +886,6 @@ ins AS
         (hour, server_id, database_name, query_hash, query_id, exec_count, duration_weight, cpu_weight, reads_weight, inline_text)
     SELECT $1, g.server_id, g.database_name, g.query_hash, g.query_id, g.exec_count, g.duration_weight, g.cpu_weight, g.reads_weight, g.inline_text
     FROM g
-    WHERE false
     ORDER BY g.server_id
 )
 SELECT g.server_id, min(g.fe_min), max(g.fe_max)
