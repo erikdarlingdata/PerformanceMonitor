@@ -2731,10 +2731,12 @@ public sealed class DarlingManagedPostgres
     /// <para><b>Why.</b> PostgreSQL sleeps a vacuum cost delay on a timer that wakes at the Windows tick, so a delay below one tick
     /// sleeps about one tick. Measured on PostgreSQL 18.7 on Windows Server 2025, a 2 ms delay slept 15.1 ms per sleep, and a vacuum
     /// that took 7.2 s unthrottled took 404 s at the default 2 ms per 200 cost units. A delay of 20 ms with a limit of 2000 is the same
-    /// nominal 100,000 cost units a second, the rate a Linux store already gets, and sleeps what it says. The values are
-    /// <see cref="WindowsVacuumTick.CostDelayValue"/> and <see cref="WindowsVacuumTick.CostLimitValue"/>. The cost is the autovacuum
-    /// I/O of a worker that is no longer slept away: the same work in about a fifth of the time, at about five times the I/O a second
-    /// while it runs.</para>
+    /// nominal 100,000 cost units a second, the rate a Linux store already gets. A 20 ms delay slept 27.9 ms on the same kind of server,
+    /// so the pair runs at about three quarters of nominal, about five times the real rate of the default. The values are
+    /// <see cref="WindowsVacuumTick.CostDelayValue"/> and <see cref="WindowsVacuumTick.CostLimitValue"/>, and
+    /// <see cref="WindowsVacuumTick.CostLimitValue"/> says why the limit is not raised to make up the rest. The cost is the autovacuum
+    /// I/O of a worker that is no longer slept away: in the lab a vacuum beside a read load took 45.3 s at the pair against 140.8 s at
+    /// the default, so it did the same I/O about three times as fast while it ran.</para>
     ///
     /// <para><b>Context and precedence.</b> Both settings are <c>sighup</c>-context, so a reload applies them. A value set with
     /// <c>ALTER SYSTEM</c> lives in <c>postgresql.auto.conf</c>, which is read after this file and wins. Nothing here reads or writes

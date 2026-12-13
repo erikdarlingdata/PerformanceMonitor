@@ -12,7 +12,8 @@ namespace PerformanceMonitor.Common;
 /// The vacuum cost throttle on a PostgreSQL server that runs on Windows (#11520). The server sleeps a vacuum cost delay with a
 /// timer that wakes on the Windows tick, so a delay below one tick sleeps about one tick, 12 to 16 ms. A 2 ms delay per 200 cost
 /// units, the PostgreSQL default, then runs at a sixth to a seventh of its nominal 100,000 cost units a second. A delay of
-/// <see cref="CostDelayValue"/> with a limit of <see cref="CostLimitValue"/> is the same nominal rate and sleeps what it says.
+/// <see cref="CostDelayValue"/> with a limit of <see cref="CostLimitValue"/> is the same nominal rate. A 20 ms delay sleeps to the
+/// next tick, about 28 ms, so the pair runs at about three quarters of nominal, about five times the real rate of the default.
 /// The two values live here and nowhere else: the managed settings file writes them and every text that names the pair reads them.
 /// </summary>
 public static class WindowsVacuumTick
@@ -29,11 +30,12 @@ public static class WindowsVacuumTick
     /// <summary>The delay as a server setting takes it: <see cref="CostDelayMsText"/> with its unit.</summary>
     public const string CostDelayValue = CostDelayMsText + "ms";
 
-    /// <summary>The limit that keeps <see cref="CostDelayValue"/> at the same nominal rate as the 2 ms and 200 default.</summary>
+    /// <summary>The limit that keeps <see cref="CostDelayValue"/> at the same nominal rate as the 2 ms and 200 default. It is not raised
+    /// to make up the longer sleep: a server whose timer keeps a 20 ms sleep would then run faster than nominal.</summary>
     public const string CostLimitValue = "2000";
 
-    /// <summary>A delay below this many milliseconds sleeps one timer tick on Windows. A tick is 15.6 ms, and the sleeps measured on a
-    /// Windows server ran 11 to 15 ms, so the line is drawn at 16.</summary>
+    /// <summary>A delay below this many milliseconds sleeps one timer tick on Windows. A tick is 15.6 ms, and the 2 ms sleeps measured on
+    /// Windows servers ran 9 to 17 ms, most of them 12 to 16, so the line is drawn at 16.</summary>
     public const double TickMs = 16;
 
     /// <summary>The pair as the notes quote it, for an operator to paste.</summary>
