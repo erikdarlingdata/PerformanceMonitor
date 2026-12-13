@@ -34,10 +34,12 @@ namespace PerformanceMonitor.Darling.Storage;
 /// (<see cref="PgIndexBloatCollector.BuildQueryText"/>), cut to the listed indexes. An index is rebuilt when the estimate says at least
 /// <see cref="RebuildThresholdBytes"/> would come back.</para>
 ///
-/// <para><b>How.</b> One index at a time, <c>REINDEX INDEX CONCURRENTLY</c> under a short <c>lock_timeout</c>. The statement cannot run in
-/// a transaction block, so each statement here is its own command on its own implicit transaction, and the setting is set and reset by separate
-/// commands. A build that fails or times out leaves an invalid index whose name ends in <c>_ccnew</c>. The next pass drops it first
-/// (<c>DROP INDEX CONCURRENTLY</c>), and the old index serves reads throughout.</para>
+/// <para><b>How.</b> One index at a time, <c>REINDEX INDEX CONCURRENTLY</c>, bounded only by <see cref="RebuildCommandTimeoutSeconds"/>. It takes
+/// a lock that does not block the builders' writes, and it waits out older transactions before and after its build. A <c>lock_timeout</c> covers
+/// those waits too: a short one fails the statement after the whole new index is built, and on a store that always has a transaction a few seconds
+/// old it never swaps, so none is set. The statement cannot run in a transaction block, so it is its own command on its own implicit transaction.
+/// A build that fails or times out leaves an invalid index whose name ends in <c>_ccnew</c>, or, when it fails after the swap, the original index
+/// as <c>_ccold</c>. The next pass drops either first (<c>DROP INDEX CONCURRENTLY</c>), and the old index serves reads throughout.</para>
 ///
 /// <para><b>A hypertable is skipped.</b> TimescaleDB does not take <c>CONCURRENTLY</c> on a hypertable's own index. None of the listed tables is a
 /// hypertable (the host rollup's is asserted by its live test), so there is no chunk path: a listed table that became one is left alone and logged.</para>
@@ -53,10 +55,7 @@ public static class StoreIndexRebuild
     /// <summary>Rebuild an index when the estimate says at least this many bytes would come back: 256 MB.</summary>
     public const long RebuildThresholdBytes = 256L * 1024 * 1024;
 
-    /// <summary>How long a rebuild waits for a lock before it gives up and leaves the index for the next pass.</summary>
-    public const int LockTimeoutSeconds = 5;
-
-    /// <summary>The ceiling on one rebuild. The build reads the whole index and waits out older transactions twice.</summary>
+    /// <summary>The only bound on one rebuild. The build reads the whole index and waits out older transactions twice, and no lock_timeout cuts those waits (#11499).</summary>
     public const int RebuildCommandTimeoutSeconds = 1800;
 
     private const int CatalogCommandTimeoutSeconds = 60;
@@ -72,9 +71,10 @@ public static class StoreIndexRebuild
     ];
 
     /// <summary>What a pass did.</summary>
-    public readonly record struct Result(int Rebuilt, int Dropped, int LockSkipped, int Failed, long BytesBefore, long BytesAfter);
+    public readonly record struct Result(int Rebuilt, int Dropped, int Failed, long BytesBefore, long BytesAfter);
 
-    /* An invalid index a failed concurrent build left behind: REINDEX CONCURRENTLY names its new copy <index>_ccnew, with a number on a collision. */
+    /* An invalid index a failed concurrent build left behind: REINDEX CONCURRENTLY names its new copy <index>_ccnew, and a failure after the swap
+       leaves the original as <index>_ccold, each with a number on a collision. */
     private const string InvalidLeftoversSql = @"
 SELECT ic.relname
 FROM pg_catalog.pg_index AS x
@@ -84,7 +84,7 @@ JOIN pg_catalog.pg_namespace AS n ON n.oid = t.relnamespace
 WHERE NOT x.indisvalid
   AND n.nspname = $1
   AND t.relname = ANY($2::text[])
-  AND ic.relname ~ '_ccnew[0-9]*$'
+  AND ic.relname ~ '_cc(new|old)[0-9]*$'
 ORDER BY ic.relname;";
 
     /* The store's estimate, cut to the listed indexes and to the ones that clear the threshold. $1 index names, $2 the threshold. */
@@ -129,7 +129,6 @@ ORDER BY e.est_reclaimable_bytes DESC, e.index_name;";
         }
 
         var rebuilt = 0;
-        var lockSkipped = 0;
         var failed = 0;
         long bytesBefore = 0;
         long bytesAfter = 0;
@@ -150,15 +149,7 @@ ORDER BY e.est_reclaimable_bytes DESC, e.index_name;";
             var clock = Stopwatch.StartNew();
             try
             {
-                await ExecuteAsync(connection, $"SET lock_timeout = '{LockTimeoutSeconds.ToString(CultureInfo.InvariantCulture)}s'", CatalogCommandTimeoutSeconds, cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    await ExecuteAsync(connection, "REINDEX INDEX CONCURRENTLY " + PgIdentifier.Qualify(Schema, index), RebuildCommandTimeoutSeconds, cancellationToken).ConfigureAwait(false);
-                }
-                finally
-                {
-                    await ExecuteResetAsync(connection).ConfigureAwait(false);
-                }
+                await ExecuteAsync(connection, "REINDEX INDEX CONCURRENTLY " + PgIdentifier.Qualify(Schema, index), RebuildCommandTimeoutSeconds, cancellationToken).ConfigureAwait(false);
 
                 var after = await ReadSizeAsync(connection, index, cancellationToken).ConfigureAwait(false);
                 rebuilt++;
@@ -168,11 +159,6 @@ ORDER BY e.est_reclaimable_bytes DESC, e.index_name;";
                     "Store index rebuild: {Index} rebuilt from {Before} to {After} bytes (estimate said {Reclaimable} would come back) in {Seconds:F1} s",
                     index, before, after, reclaimable, clock.Elapsed.TotalSeconds);
             }
-            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable)
-            {
-                lockSkipped++;
-                logger.LogInformation("Store index rebuild: {Index} skipped, a lock was not available within {Seconds} s, and the next pass takes it", index, LockTimeoutSeconds);
-            }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 failed++;
@@ -180,7 +166,7 @@ ORDER BY e.est_reclaimable_bytes DESC, e.index_name;";
             }
         }
 
-        return new Result(rebuilt, dropped, lockSkipped, failed, bytesBefore, bytesAfter);
+        return new Result(rebuilt, dropped, failed, bytesBefore, bytesAfter);
     }
 
     private static async Task<int> DropLeftoversAsync(NpgsqlConnection connection, string[] tables, ILogger logger, CancellationToken cancellationToken)
@@ -227,19 +213,5 @@ ORDER BY e.est_reclaimable_bytes DESC, e.index_name;";
     {
         await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = timeoutSeconds };
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    /* Resets the setting after the rebuild, whatever its outcome. Not tied to the pass's token: a stop must not leave the setting on a pooled connection. */
-    private static async Task ExecuteResetAsync(NpgsqlConnection connection)
-    {
-        try
-        {
-            await ExecuteAsync(connection, "RESET lock_timeout", CatalogCommandTimeoutSeconds, CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException)
-        {
-            /* A broken connection is discarded by the pool, and its settings go with it. */
-            _ = ex;
-        }
     }
 }
