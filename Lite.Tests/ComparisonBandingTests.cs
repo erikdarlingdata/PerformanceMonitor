@@ -927,6 +927,37 @@ public sealed class ComparisonBandingTests
     }
 
     /// <summary>
+    /// #11569: the folded entry's <c>count</c> is the number of folded families and the reply's <c>facts_folded</c> (<see cref="ComparisonResult.FoldedFactRows"/>)
+    /// is the number of fact rows in them. A folded family with two keys makes the two differ, and the entry's note names both numbers.
+    /// Lite's and Darling's compare_analysis build the reply from FamiliesPayload and FoldedFactRows, so this one test covers both.
+    /// </summary>
+    [Fact]
+    public void TheFoldedEntryNote_NamesTheFamilyCountAndTheFactRowCount_WhichDifferForAMultiKeyFamily()
+    {
+        var (baseline, comparison) = NegligibleScenario();
+        foreach (var side in new[] { baseline, comparison })
+        {
+            side.Add(new Fact { Source = "waits", Key = "WRITELOG", Value = 0 });
+            side.Add(new Fact { Source = "waits", Key = "HADR_SYNC_COMMIT", Value = 0 });
+        }
+
+        var result = ComparisonBanding.Compare(baseline, comparison, NoDispersion, coverageCaveat: false);
+        var folded = Assert.Single(JsonSerializer.SerializeToElement(result.FamiliesPayload()).EnumerateArray(),
+            f => f.GetProperty("family").GetString() == "stable_negligible");
+
+        var count = folded.GetProperty("count").GetInt32();
+        Assert.Equal(result.Families.Count(f => f.ZeroSeverity), count);
+        Assert.Equal(101, count);
+        Assert.Equal(102, folded.GetProperty("keys").GetArrayLength());
+        Assert.Equal(102, result.FoldedFactRows);
+        Assert.NotEqual(count, result.FoldedFactRows);
+
+        var note = folded.GetProperty("note").GetString()!;
+        Assert.Contains(count.ToString(), note, StringComparison.Ordinal);
+        Assert.Contains(result.FoldedFactRows.ToString(), note, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// Rows a cut answer keeps are the head of the list. Every row with a severity on either side, a key seen in one window
     /// only included, comes before any zero-severity presence-only row.
     /// </summary>

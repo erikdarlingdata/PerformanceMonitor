@@ -182,7 +182,7 @@ ORDER BY total_worker_time DESC, query_hash";
             await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
 
             var cutoff = Now.AddHours(-168);
-            var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(), cutoff);
+            var route = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(), cutoff);
             Assert.NotNull(route);
 
             var rowCounts = new List<int>();
