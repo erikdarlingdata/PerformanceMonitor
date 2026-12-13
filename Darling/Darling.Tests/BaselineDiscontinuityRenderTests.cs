@@ -187,7 +187,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", CollectionIdGenerator.Next(), t, ServerId, Se
                 Assert.Equal(2, block.GetArrayLength());
                 var first = block[0];
                 Assert.Equal(BaselineDiscontinuities.RestartReason, first.GetProperty("reason").GetString());
-                Assert.Equal(epoch.ToString("o"), first.GetProperty("at").GetString());
+                Assert.Equal(DateTime.SpecifyKind(epoch, DateTimeKind.Utc).ToString("o"), first.GetProperty("at").GetString());
                 Assert.Equal(BaselineDiscontinuities.PayloadKey, doc.RootElement.EnumerateObject().Last().Name);
             }
 

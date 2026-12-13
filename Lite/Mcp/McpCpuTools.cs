@@ -10,7 +10,7 @@ namespace PerformanceMonitorLite.Mcp;
 [McpServerToolType]
 public sealed class McpCpuTools
 {
-    [McpServerTool(Name = "get_cpu_utilization"), Description("Gets CPU utilization over time in time buckets: SQL Server CPU %, other process CPU %, total CPU % and idle %, with each bucket's busiest sample. Use this to identify CPU pressure periods, then use get_top_queries_by_cpu to find the culprit queries. sample_time is on the monitored server's clock, not UTC (get_server_properties has its utc_offset_minutes).")]
+    [McpServerTool(Name = "get_cpu_utilization"), Description("Gets CPU utilization over time in time buckets: SQL Server CPU %, other process CPU %, total CPU % and idle %, with each bucket's busiest sample. Use this to identify CPU pressure periods, then use get_top_queries_by_cpu to find the culprit queries. sample_time is on the monitored server's clock, not UTC (get_server_properties has its utc_offset_minutes). The reply carries time_basis: server_local.")]
     public static async Task<string> GetCpuUtilization(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -56,7 +56,7 @@ public sealed class McpCpuTools
                ONE record per minute, the 15-second cadence belongs to Azure SQL DB's sys.dm_db_resource_stats, and
                samples_in_bucket on every bucket is the measured count. */
             return await McpQueryTools.WithDataWindowNoticeAsync(
-                TrendPayloads.CpuUtilization(resolved.DisplayName, hours_back, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints),
+                TrendPayloads.CpuUtilization(resolved.DisplayName, hours_back, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints, serverClock: true),
                 dataService, QueryWindowRelation.CpuUtilization, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "cpu_utilization_stats");
         }
         catch (Exception ex)

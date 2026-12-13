@@ -220,7 +220,7 @@ LIMIT 5";
         {
             items.Add(new
             {
-                time = reader.GetDateTime(0).ToString("o"),
+                time = McpHelpers.FormatUtcInstant(reader.GetDateTime(0)),
                 user_objects_mb = reader.IsDBNull(1) ? 0.0 : Convert.ToDouble(reader.GetValue(1)),
                 internal_objects_mb = reader.IsDBNull(2) ? 0.0 : Convert.ToDouble(reader.GetValue(2)),
                 version_store_mb = reader.IsDBNull(3) ? 0.0 : Convert.ToDouble(reader.GetValue(3)),

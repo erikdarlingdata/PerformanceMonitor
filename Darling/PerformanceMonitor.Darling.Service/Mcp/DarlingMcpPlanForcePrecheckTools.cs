@@ -517,7 +517,7 @@ public sealed class DarlingMcpPlanForcePrecheckTools
             ["note"] = "blocked means the force cannot work; the other checks were not run. not_blocked would not mean the force is safe or will help.",
         }, McpHelpers.JsonOptions), notice);
 
-    private static string? FormatTime(DateTime? t) => t?.ToString("o", CultureInfo.InvariantCulture);
+    private static string? FormatTime(DateTime? t) => McpHelpers.FormatUtcInstant(t);
 
     /// <summary>The per-hash folds of a plan as the read shows them: each collected <c>query_plan_hash</c> with its own executions, cost, rows and last run.</summary>
     private static List<object> ShownHashes(PlanFold p) =>

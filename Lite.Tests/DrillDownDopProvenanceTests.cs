@@ -191,6 +191,37 @@ public sealed class DrillDownDopProvenanceTests : IClassFixture<SharedDuckDbFixt
             System.Globalization.DateTimeStyles.RoundtripKind));
     }
 
+    /// <summary>
+    /// #11469, #11487: a drill-down point's <c>time</c> is a store collection time (naive UTC), so it is printed as UTC
+    /// with the trailing Z like the other times in the same reply.
+    /// </summary>
+    [Fact]
+    public async Task PendingGrantPoint_Time_EndsInZ()
+    {
+        var at = WindowEnd.AddMinutes(-30);
+        using (var readLock = _duckDb.AcquireReadLock())
+        {
+            var connection = await SeedConnectionAsync();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = @"
+INSERT INTO memory_grant_stats
+    (collection_id, collection_time, server_id, server_name, resource_semaphore_id, waiter_count, grantee_count,
+     timeout_error_count_delta, forced_grant_count_delta, granted_memory_mb, used_memory_mb)
+VALUES ($1, $2, $3, $4, 0, 2, 1, 0, 0, 100, 50)";
+            cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+            cmd.Parameters.Add(new DuckDBParameter { Value = at });
+            cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var rows = await CollectAsync("MEMORY_GRANT_PENDING", "pending_grants");
+        var stamp = rows[0].GetProperty("time").GetString()!;
+
+        Assert.EndsWith("Z", stamp, StringComparison.Ordinal);
+        Assert.Equal(at, DateTime.Parse(stamp, null, System.Globalization.DateTimeStyles.RoundtripKind).ToUniversalTime(), TimeSpan.FromSeconds(1));
+    }
+
     private async Task<JsonElement> CollectAsync(string factKey, string drillDownKey)
     {
         var finding = new AnalysisFinding

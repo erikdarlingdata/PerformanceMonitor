@@ -237,7 +237,7 @@ public sealed class PerformanceTrendsToolTests : IClassFixture<SharedDuckDbFixtu
         Assert.Equal("2 minutes", root.GetProperty("bucket").GetString());
         Assert.Contains("one 2-minute bucket", root.GetProperty("aggregate_note").GetString()!, StringComparison.Ordinal);
         Assert.False(root.TryGetProperty("routing", out _));
-        Assert.Equal(baseNow.AddMinutes(-20).ToString("o"), root.GetProperty("effective_start").GetString());
+        Assert.Equal(DateTime.SpecifyKind(baseNow.AddMinutes(-20), DateTimeKind.Utc).ToString("o"), root.GetProperty("effective_start").GetString());
         Assert.True(root.GetProperty("window_truncated").GetBoolean());
         Assert.InRange(root.GetProperty("effective_hours_back").GetDouble(), 0.2, 0.5);
     }
@@ -266,7 +266,7 @@ public sealed class PerformanceTrendsToolTests : IClassFixture<SharedDuckDbFixtu
         Assert.Equal(2, root.GetProperty("trend").GetArrayLength());
         Assert.Equal(JsonValueKind.Null, root.GetProperty("trend")[0].GetProperty("value").ValueKind);
         Assert.False(root.GetProperty("window_truncated").GetBoolean());
-        Assert.Equal(baseNow.AddMinutes(-55).ToString("o"), root.GetProperty("effective_start").GetString());
+        Assert.Equal(DateTime.SpecifyKind(baseNow.AddMinutes(-55), DateTimeKind.Utc).ToString("o"), root.GetProperty("effective_start").GetString());
         Assert.InRange(root.GetProperty("effective_hours_back").GetDouble(), 0.8, 1.0);
     }
 
@@ -333,7 +333,7 @@ public sealed class PerformanceTrendsToolTests : IClassFixture<SharedDuckDbFixtu
             .RootElement.GetProperty("trend");
 
         Assert.Equal(2, trend.GetArrayLength());
-        Assert.Equal(closedEnd.ToString("o"), trend[0].GetProperty("interval_end").GetString());
+        Assert.Equal(DateTime.SpecifyKind(closedEnd, DateTimeKind.Utc).ToString("o"), trend[0].GetProperty("interval_end").GetString());
         Assert.Equal(JsonValueKind.Null, trend[1].GetProperty("interval_end").ValueKind);
     }
 

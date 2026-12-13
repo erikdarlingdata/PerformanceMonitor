@@ -209,7 +209,7 @@ public sealed class DarlingPerformanceTrendsReadTests
             Assert.False(procs.TryGetProperty("routing", out _));
             /* effective_start is the first COLLECTION the store held, not the bucket boundary the point is stamped
                at: the point sits at the start of the two-minute bucket that collection fell in. */
-            Assert.Equal(DateTime.SpecifyKind(firstProcedureCollection, DateTimeKind.Unspecified).ToString("o"), procs.GetProperty("effective_start").GetString());
+            Assert.Equal(DateTime.SpecifyKind(firstProcedureCollection, DateTimeKind.Utc).ToString("o"), procs.GetProperty("effective_start").GetString());
             var firstPointTime = DateTime.Parse(procTrend[0].GetProperty("time").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
             Assert.InRange(firstProcedureCollection - firstPointTime, TimeSpan.Zero, TimeSpan.FromMinutes(2));
             Assert.True(procs.GetProperty("window_truncated").GetBoolean());

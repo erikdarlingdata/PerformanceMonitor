@@ -67,7 +67,7 @@ public sealed class McpPvsTools
                ServerTimeHelper — that surface has its own frame defect and its own issue, and folding the
                two together would fix one by breaking the other. */
             var serverClock = await McpServerLocalWindow.ClockForAsync(dataService, resolved.ServerId);
-            string? UtcOrNull(DateTime? serverLocal) => serverLocal is { } stamp ? serverClock.ToUtc(stamp).ToString("o") : null;
+            string? UtcOrNull(DateTime? serverLocal) => serverLocal is { } stamp ? McpHelpers.FormatUtcInstant(serverClock.ToUtc(stamp)) : null;
 
             /* #5244: database_name appended LAST (H1). A blank is "no filter"; any other value is kept exactly (no trim). The filter is on the
                newest snapshot's ROWS (as_of is the server's), and the trend's top five are the top five of the chosen database. */
@@ -155,7 +155,7 @@ public sealed class McpPvsTools
             {
                 server = resolved.DisplayName,
                 database_name = McpDatabaseSelection.Describe(names),
-                as_of = rows[0].CollectionTime.ToString("o"),
+                as_of = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 /* #7706: null when every secondary copy here has a row (or there is none); the empty replies carry the same key. Fails open like
                    every AG note. Darling's twin carries the same key and sentence. */
                 secondary_replica_note = secondaryNote,

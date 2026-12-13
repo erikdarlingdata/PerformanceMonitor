@@ -419,8 +419,8 @@ public sealed class DarlingMcpPgIndexUsageTools
                 droppability_finding = DroppabilityFinding(r, r.ScansInWindow, r.SampleCount),
                 cost_finding = CostFinding(r.IndexBytes, r.TableBytes, r.BlocksHit, r.BlocksRead, r.ScansInWindow),
                 sample_count = r.SampleCount,
-                first_seen_at = r.FirstSeenAt.ToString("o"),
-                measured_at = r.MeasuredAt.ToString("o"),
+                first_seen_at = McpHelpers.FormatUtcInstant(r.FirstSeenAt),
+                measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
             })
             .ToList();
 

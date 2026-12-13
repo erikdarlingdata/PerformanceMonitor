@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Analysis;
 
@@ -166,7 +167,7 @@ public static class TempDbFileSetup
                 is_percent_growth = f.IsPercentGrowth,
                 max_size_mb = f.MaxSizeMb,
                 autogrow_all_files = f.IsAutogrowAllFiles,
-                collected_at = f.CollectedAt
+                collected_at = McpHelpers.FormatUtcInstant(f.CollectedAt)
             })
             .ToList();
 }

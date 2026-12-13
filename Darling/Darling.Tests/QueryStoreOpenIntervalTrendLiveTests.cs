@@ -143,7 +143,7 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
         /* #11187: every point, the open one included, carries its interval's stored end (each was seeded an hour long). */
         foreach (var point in trend.EnumerateArray())
         {
-            var start = DateTime.Parse(point.GetProperty("time").GetString()!, System.Globalization.CultureInfo.InvariantCulture);
+            var start = DateTime.Parse(point.GetProperty("time").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
             Assert.Equal(start.AddHours(1).ToString("o"), point.GetProperty("interval_end").GetString());
         }
 

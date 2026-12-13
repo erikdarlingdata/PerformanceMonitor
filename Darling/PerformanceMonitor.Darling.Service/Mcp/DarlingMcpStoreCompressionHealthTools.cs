@@ -162,5 +162,5 @@ public sealed class DarlingMcpStoreCompressionHealthTools
 
     /// <summary>Naive UTC with no trailing Z, like every other timestamp on an MCP payload here.</summary>
     private static string? Iso(DateTime? value) =>
-        value is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Unspecified).ToString("O", CultureInfo.InvariantCulture) : null;
+        McpHelpers.FormatUtcInstant(value);
 }
