@@ -4375,6 +4375,9 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     /// <param name="Failed">True when a batch failed; the stamps of earlier batches stay deleted.</param>
     internal readonly record struct RoutedStampGcResult(int Deleted, bool Finished, bool Failed);
 
+    /// <summary>The name the retention pass's wall budget and logs give the routed stamp GC (the statement after the plan dimension's legacy GC).</summary>
+    internal const string RoutedStampGcName = "collect.query_plan_dim_seen (routed)";
+
     /// <summary>
     /// The routed stamp GC of the plan dimension (#11516): runs <see cref="PayloadDimensions.RoutedStampDeleteSql"/> in keyset batches of
     /// <paramref name="cap"/> stamps behind <paramref name="cutoff"/>, the way the legacy dimension GC drains, and reports whether the last
@@ -4391,7 +4394,7 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
         int cap = PlanDimDeleteRowCap,
         int maxBatches = int.MaxValue)
     {
-        const string name = "collect.query_plan_dim_seen (routed)";
+        const string name = RoutedStampGcName;
         if (pacer?.Yield is { } yieldGate && yieldGate.SkipTableOnBudget(name))
         {
             return new RoutedStampGcResult(0, false, false);

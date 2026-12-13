@@ -241,10 +241,10 @@ public sealed class StatementScrubQueryStatsLiveTests
             Assert.Equal(0L, await CountByDigestAsync(
                 connection, "query_text_dim", PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(StatementScrubCanary.CanaryStatement)), ct));
             Assert.Equal(0L, await CountByDigestAsync(
-                connection, "query_plan_dim", PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(rawPlan)), ct));
+                connection, "plan_content", PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(rawPlan)), ct));
             Assert.Equal(1L, await CountByDigestAsync(
                 connection, "query_text_dim", PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(SensitiveStatements.PlaceholderText)), ct));
-            Assert.Equal(1L, await CountByDigestAsync(connection, "query_plan_dim", digests[0], ct));
+            Assert.Equal(1L, await CountByDigestAsync(connection, "plan_content", digests[0], ct));
 
             bodySucceeded = true;
         }
