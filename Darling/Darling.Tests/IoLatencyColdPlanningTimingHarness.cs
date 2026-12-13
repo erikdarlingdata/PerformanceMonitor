@@ -76,6 +76,23 @@ public sealed class IoLatencyColdPlanningTimingHarness
             using var plan = await ExplainAsync(fresh, from, end, ct);
             var planned = PlannedChunks(plan.RootElement[0].GetProperty("Plan")).ToHashSet(StringComparer.Ordinal);
             var window = windowChunks.Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
+            if (hours == 168)
+            {
+                var root = plan.RootElement[0].GetProperty("Plan");
+                var nodeTypes = new List<string>();
+                CollectNodeTypes(root, nodeTypes);
+                Say("168h plan nodes: " + string.Join(" > ", nodeTypes.Distinct().Take(12)));
+                var outside = planned.Where(p => !window.Contains(p)).OrderBy(p => p, StringComparer.Ordinal).ToList();
+                Say("168h outside chunks: " + string.Join(", ", outside.Take(30)));
+                Say("168h window chunks: " + string.Join(", ", window.OrderBy(p => p, StringComparer.Ordinal)));
+                var skipped = new List<string>();
+                CollectNeverRun(root, skipped);
+                Say($"168h chunks the executor never ran: {skipped.Count} ({string.Join(", ", skipped.Take(8))})");
+                var rangeText = await Scalar(connection, "SELECT string_agg(chunk_name || ' ' || range_start::timestamp::text || ' ' || is_compressed::text, '; ' ORDER BY range_start) FROM timescaledb_information.chunks WHERE hypertable_name = 'file_io_stats' AND chunk_name = ANY($$1$$)".Replace("$$1$$", "ARRAY['" + string.Join("','", outside.Take(4)) + "']"), ct);
+                Say("168h first outside ranges: " + rangeText);
+                Say("168h window is " + from.ToString("o", CultureInfo.InvariantCulture) + " .. " + end.ToString("o", CultureInfo.InvariantCulture));
+            }
+
             Say($"{label}: store holds {allChunks.Count} chunks ({allChunks.Count(c => c.Compressed)} compressed), the window overlaps {window.Count} ({windowChunks.Count(c => c.Compressed)} compressed), the plan names {planned.Count}, of which {planned.Count(p => !window.Contains(p))} lie outside the window and {window.Count(w => !planned.Contains(w))} of the window's are not named");
         }
 
@@ -138,6 +155,39 @@ public sealed class IoLatencyColdPlanningTimingHarness
         explain.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, from);
         explain.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, to);
         return JsonDocument.Parse((string)(await explain.ExecuteScalarAsync(ct))!);
+    }
+
+    private static void CollectNodeTypes(JsonElement node, List<string> into)
+    {
+        if (node.TryGetProperty("Node Type", out var type))
+        {
+            into.Add(type.GetString()!);
+        }
+
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var child in children.EnumerateArray())
+            {
+                CollectNodeTypes(child, into);
+            }
+        }
+    }
+
+    private static void CollectNeverRun(JsonElement node, List<string> into)
+    {
+        if (node.TryGetProperty("Relation Name", out var name) && name.GetString() is { } relation && relation.StartsWith("_hyper_", StringComparison.Ordinal)
+            && node.TryGetProperty("Actual Loops", out var loops) && loops.GetDouble() == 0)
+        {
+            into.Add(relation);
+        }
+
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var child in children.EnumerateArray())
+            {
+                CollectNeverRun(child, into);
+            }
+        }
     }
 
     private static IEnumerable<string> PlannedChunks(JsonElement node)
