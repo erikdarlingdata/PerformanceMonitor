@@ -277,24 +277,24 @@ JOIN _timescaledb_catalog.chunk AS z ON z.id = a.compressed_chunk_id", c);
     }
 
     /// <summary>
-    /// Raw rows every four hours for 130 days before the window plus the seed hours, both rollups refreshed over all of it and every chunk of both compressed, so
+    /// Raw rows every four hours for <paramref name="days"/> days before the window plus the seed hours, both rollups refreshed over all of it and the rollup's chunks compressed, so
     /// each holds many chunks that lie outside a two-hour window, the rollup's compressed.
     /// </summary>
-    internal static async Task SeedCompressedHistoryAsync(NpgsqlConnection c, CancellationToken ct)
+    internal static async Task SeedCompressedHistoryAsync(NpgsqlConnection c, CancellationToken ct, int days = 130)
     {
         await using (var history = new NpgsqlCommand($@"
 INSERT INTO collect.procedure_stats
     (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle,
      delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, delta_physical_reads, delta_logical_writes, sample_interval_seconds)
 SELECT 9000000000 + g, $1::timestamp - make_interval(hours => g * 4), {ServerId}, '{ServerName}', 'SeedDb1', 'dbo', 'usp_History' || (g % 5), 'h1', 1, 100, 200, 10, 1, 1, 3600
-FROM generate_series(1, 780) AS g", c))
+FROM generate_series(1, {days * 6}) AS g", c))
         {
             history.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = WindowStart });
             await history.ExecuteNonQueryAsync(ct);
         }
 
         await SeedHoursAsync(c, ct);
-        var from = WindowStart.AddDays(-140);
+        var from = WindowStart.AddDays(-days - 10);
         await RefreshAsync(c, View, from, WindowStart.AddHours(5), ct);
         await RefreshAsync(c, ChildView, from, WindowStart.AddHours(5), ct);
         await RecountAsync(c, ct);
@@ -333,7 +333,7 @@ FROM generate_series(1, 780) AS g", c))
     private static async Task RecountAsync(NpgsqlConnection c, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(ProcedureStatsHourLedger.RecountSql, c) { CommandTimeout = 300 };
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = WindowStart.AddDays(-140) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = WindowStart.AddDays(-800) });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = WindowStart.AddHours(10) });
         await using var reader = await command.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);

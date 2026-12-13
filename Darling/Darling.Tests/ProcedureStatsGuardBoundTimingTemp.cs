@@ -18,13 +18,16 @@ public sealed class ProcedureStatsGuardBoundTimingTemp
     public Task Timing() =>
         ProcedureStatsGuardBoundLiveTests.WithStoreAsync(async (c, ct) =>
         {
-            await ProcedureStatsGuardBoundLiveTests.SeedCompressedHistoryAsync(c, ct);
+            await ProcedureStatsGuardBoundLiveTests.SeedCompressedHistoryAsync(c, ct, 700);
+            var probeLines = new List<string>();
+            await using (var cols = new NpgsqlCommand("SELECT string_agg(column_name, chr(44)) FROM information_schema.columns WHERE table_schema = chr(95) || chr(116) || 'imescaledb_catalog' AND table_name = 'chunk'", c)) { probeLines.Add("columns: " + await cols.ExecuteScalarAsync(ct)); }
+            await using (var cnt = new NpgsqlCommand("SELECT count(*) FROM show_chunks('collect.procedure_stats_io_hourly'::regclass)", c)) { probeLines.Add("chunks: " + await cnt.ExecuteScalarAsync(ct)); }
             var from = new DateTime(2026, 1, 5, 1, 0, 0, DateTimeKind.Unspecified);
             var to = new DateTime(2026, 1, 5, 3, 0, 0, DateTimeKind.Unspecified);
             var oldSql = IntervalRollupCountGuard.SqlFor("procedure_stats", false, true, TimescaleSupport.ProcedureStatsIoHourlyView, byResolvedIds: true);
             var newSql = IntervalRollupCountGuard.SqlForBound("procedure_stats", false, TimescaleSupport.ProcedureStatsIoHourlyView, byResolvedIds: true);
             var cs = new NpgsqlConnectionStringBuilder(c.ConnectionString) { Pooling = false }.ConnectionString;
-            var lines = new List<string>();
+            var lines = probeLines;
             var rows = new List<(double OldFresh, double OldRepeat, double NewFresh, double NewRepeat, double OldFreshWall, double NewFreshWall)>();
             for (var i = 0; i < 9; i++)
             {
