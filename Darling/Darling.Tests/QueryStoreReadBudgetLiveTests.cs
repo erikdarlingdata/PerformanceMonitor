@@ -968,8 +968,8 @@ public sealed class QueryStoreReadBudgetLiveTests
     }
 
     /// <summary>
-    /// #11562: the debt rule of #11560 judges each chunk by what that chunk shipped. One attempt spans two chunks of four ids: the carried plans 101 to 104
-    /// (101 is gone), then the new plans 5 to 8. The byte budget runs out inside the second chunk, which ships 5 and 6 and leaves 7 and 8. The gone id leaves
+    /// #11562: the debt rule of #11560 judges each chunk by what that chunk shipped. One attempt spans two chunks of about four ids (the second may come out three on a loaded machine, which
+    /// still holds 5, 6 and 7): the carried plans 101 to 104 (101 is gone), then the new plans 5 to 8. The byte budget runs out inside the second chunk, which ships 5 and 6 and leaves 7 and 8. The gone id leaves
     /// the debt, and 7 and 8 stay owed although both sit below the highest plan the FIRST chunk shipped (104): only the highest plan of their own chunk counts.
     /// </summary>
     [Fact]
@@ -1003,7 +1003,11 @@ public sealed class QueryStoreReadBudgetLiveTests
         target.Rows[Alpha].AddRange(Enumerable.Range(5, 4).Select(id => Row(id, now.AddMinutes(-8))));
         await PassAsync(rig, target, token, Alpha);
 
-        Assert.Equal([4, 4], target.WidthsFor(Alpha).TakeLast(2));
+        /* The first chunk's width is fixed by the check above. The second is sized from the time left after the first, so a loaded machine can make it 3.
+           Width 3 still holds 5, 6 and 7, so the outcome is the same (#11562). Width 2 would leave 7 out and stop testing the defect. */
+        var widths = target.WidthsFor(Alpha).TakeLast(2).ToList();
+        Assert.Equal(4, widths[0]);
+        Assert.InRange(widths[1], 3, 4);
         var owed = rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector);
         Assert.True(owed.SequenceEqual([7L, 8L]), $"carried [{string.Join(",", owed)}], 101 is gone and 7 and 8 were cut");
         Assert.Equal([5L, 6L, 100L, 102L, 103L, 104L], await StoredPlansAsync(rig, Alpha, token));
