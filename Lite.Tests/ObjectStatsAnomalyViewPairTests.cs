@@ -274,4 +274,51 @@ ORDER BY ms_delta DESC LIMIT 1".Replace("/*SRC*/", relation, StringComparison.Or
         var facts = DetectorFingerprint(await DetectAsync(_now));
         Assert.Equal(await ReferenceFingerprintAsync("v_index_object_stats", latest, prior), facts);
     }
+
+    /// <summary>#11246: a file whose name shows it was written before the pair's snapshots cannot hold them, so no statement opens it. The
+    /// decoys are not Parquet files: a read of the view, or of any list that names one, fails, and the detector then returns no facts.</summary>
+    [Fact]
+    public async Task ArchiveFilesNamedBeforeThePair_AreNeverOpened()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var prior = _now.AddDays(-9);
+        var latest = _now.AddHours(-2);
+        await SeedSnapshotAsync(prior, 2);
+        await ArchiveOldAsync();
+        await SeedSnapshotAsync(latest, 6);
+        await SeedCpuAsync();
+        var reference = await ReferenceFingerprintAsync("v_index_object_stats", latest, prior);
+
+        /* The span is read once per archive generation, before the decoys exist, as it is in the product between archive passes. */
+        Assert.NotNull(await _duckDb.GetArchiveSpanAsync("index_object_stats", "collection_time", TestContext.Current.CancellationToken));
+        foreach (var name in new[] { "202001_index_object_stats.parquet", "20200115_index_object_stats_pt001.parquet", "20200201_0300_index_object_stats.parquet" })
+        {
+            File.WriteAllText(Path.Combine(_archiveDir, name), "not a parquet file");
+        }
+
+        Assert.Equal(reference, DetectorFingerprint(await DetectAsync(_now)));
+    }
+
+    /// <summary>#11246: a name bounds a file's newest row, never its oldest, and a name that says nothing keeps the file.</summary>
+    [Fact]
+    public void ArchiveFilesThatCanHoldAfter_KeepsFilesNamedAfterTheTime_AndFilesWhoseNameSaysNothing()
+    {
+        static ArchiveFileStamp Listed(string name) => new(name, "/archive/" + name, 1, 1);
+        var files = new[]
+        {
+            Listed("202401_index_object_stats.parquet"),
+            Listed("202405_index_object_stats_pt002.parquet"),
+            Listed("20240531_index_object_stats.parquet"),
+            Listed("20240601_0100_index_object_stats.parquet"),
+            Listed("202407_index_object_stats.parquet"),
+            Listed("imported_202301_index_object_stats.parquet"),
+        };
+
+        var kept = DuckDbInitializer.ArchiveFilesThatCanHoldAfter(files, "index_object_stats", new DateTime(2024, 6, 3, 12, 0, 0));
+
+        /* 202405 ends 06-01 and keeps a day of margin, so it cannot hold 06-03 12:00. The 20240601 cycle file ends 06-03 with the margin: also out. */
+        Assert.Equal(
+            ["202407_index_object_stats.parquet", "imported_202301_index_object_stats.parquet"].Order(),
+            kept.Select(f => f.Name).Order());
+    }
 }
