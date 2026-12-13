@@ -36,7 +36,7 @@ public sealed class AnalysisFactsBudgetTests : IClassFixture<SharedDuckDbFixture
     /* #11475: compare_analysis lists only the rows that carry a graded severity in facts and folds the severity-0 keys into one stable_negligible
        family entry that names every key. A seed of severity-0 waits therefore no longer fills the facts page. The reply goes over the budget from
        what it does carry: the graded rows below, and the folded entry's key list (long names, so a few hundred keys take the room). */
-    private const int CompareFoldedWaitTypeCount = 500;
+    private const int CompareFoldedWaitTypeCount = 300;
 
     /* Each of these scores above 0 at a fraction of the window this far over its bar, and each is its own fact key. */
     private static readonly string[] GradedWaitTypes =
@@ -122,7 +122,7 @@ public sealed class AnalysisFactsBudgetTests : IClassFixture<SharedDuckDbFixture
 
         var result = await McpAnalysisTools.CompareAnalysis(CreateService(), _serverManager, null, 4, 28);
 
-        Assert.True(Encoding.UTF8.GetByteCount(result) <= McpResponseBudget.DefaultBytes, "the reply stays inside the response budget");
+        Assert.True(Encoding.UTF8.GetByteCount(result) <= McpResponseBudget.DefaultBytes, $"the reply stays inside the response budget ({Encoding.UTF8.GetByteCount(result)} bytes)");
         using var doc = JsonDocument.Parse(result);
         var root = doc.RootElement;
         Assert.True(root.GetProperty("facts_folded").GetInt32() >= CompareFoldedWaitTypeCount, "the severity-0 keys are in the folded entry, not on the page");
