@@ -410,4 +410,210 @@ FROM generate_series(0, 19) AS g",
             Assert.Equal(end.Date.AddHours(end.Hour), listed[^1]);
         });
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(DarlingHeadroomReader.FullParallelism)]
+    public async Task TheCpuRead_HoldsAtMostItsParallelismStatementsOpen_AndAnswersTheSameRows(int parallelism)
+    {
+        /* #11404: a caller that counts the connections it opens passes the number it reserved. The CPU hours read is held at its seam
+           until the hours, counts, properties and load reads have each asked for a slot and as many statements as the parallelism
+           allows are open. Every statement asks at the start of the call, so the hold needs no clock. At that moment exactly the
+           parallelism's worth are open, and at no point in the whole read are more. At the full width the four start together. The
+           rows are what a read at the full width answers. */
+        await WithStoreAsync(null, async (postgres, ct) =>
+        {
+            var start = AsOf.AddDays(-14);
+            var full = await DarlingHeadroomReader.ReadAsync(postgres, ServerId, start, AsOf, 30, ct);
+
+            var counter = new HeadroomSlotCounter(asked: 4, open: parallelism);
+            var gaveUp = false;
+            DarlingHeadroomReader.TestOnlyStatementPhase.Value = counter.On;
+            DarlingHeadroomReader.TestOnlyBeforeRead.Value = async (sql, t) =>
+            {
+                if (IsCpuHours(sql))
+                {
+                    gaveUp = !await CompletesAsync(counter.Reached.Task, t);
+                }
+            };
+            HeadroomCpuRead read;
+            try
+            {
+                read = await DarlingHeadroomReader.ReadAsync(postgres, ServerId, start, AsOf, 30, null, parallelism, ct);
+            }
+            finally
+            {
+                DarlingHeadroomReader.TestOnlyStatementPhase.Value = null;
+                DarlingHeadroomReader.TestOnlyBeforeRead.Value = null;
+            }
+
+            Assert.False(gaveUp, "the four reads did not all ask for a slot while the CPU hours read was held");
+            Assert.Equal(parallelism, counter.OpenAtReached);
+            Assert.True(counter.MaxOpen <= parallelism, $"{counter.MaxOpen} statements were open at once with a parallelism of {parallelism}");
+            Assert.Equal(0, counter.Open);
+            Assert.Equal(full.CpuHours, read.CpuHours);
+            Assert.Equal(full.CpuCounts, read.CpuCounts);
+            Assert.Equal(full.LoadHours, read.LoadHours);
+            Assert.Equal(full.CpuCountSource, read.CpuCountSource);
+            Assert.Equal(full.EngineEdition, read.EngineEdition);
+            Assert.Equal(full.LoadCollectionsWithoutInterval, read.LoadCollectionsWithoutInterval);
+            Assert.Equal(full.ClockCaptures, read.ClockCaptures);
+        });
+    }
+
+    [Fact]
+    public async Task TheCpuRead_AtParallelismOne_RunsItsStatementsOneAfterAnother_AndCallsAfterCpuHoursWithTheHours()
+    {
+        /* #11404: with one slot the statements run in the order they ask: the hours, the counts, the properties and the load reads
+           from the start of the call, then the series after the properties and the clock seed after the counts read. The hours read is
+           held until all four have asked, so the order is the queue's. The callback gets the hours once. */
+        await WithStoreAsync(null, async (postgres, ct) =>
+        {
+            var start = AsOf.AddDays(-14);
+            var counter = new HeadroomSlotCounter(asked: 4, open: 1);
+            var opened = new System.Collections.Generic.List<string>();
+            var gaveUp = false;
+            var calls = new System.Collections.Generic.List<int>();
+            DarlingHeadroomReader.TestOnlyStatementPhase.Value = (sql, phase) =>
+            {
+                counter.On(sql, phase);
+                if (phase == DarlingHeadroomReader.StatementPhase.Opened)
+                {
+                    lock (opened)
+                    {
+                        opened.Add(sql);
+                    }
+                }
+            };
+            DarlingHeadroomReader.TestOnlyBeforeRead.Value = async (sql, t) =>
+            {
+                if (IsCpuHours(sql))
+                {
+                    gaveUp = !await CompletesAsync(counter.Reached.Task, t);
+                }
+            };
+            try
+            {
+                await DarlingHeadroomReader.ReadAsync(postgres, ServerId, start, AsOf, 30, hours => calls.Add(hours.Count), 1, ct);
+            }
+            finally
+            {
+                DarlingHeadroomReader.TestOnlyStatementPhase.Value = null;
+                DarlingHeadroomReader.TestOnlyBeforeRead.Value = null;
+            }
+
+            Assert.False(gaveUp, "the four reads did not all ask for a slot while the CPU hours read was held");
+            Assert.Equal(1, counter.MaxOpen);
+            Assert.Equal(
+                [DarlingHeadroomReader.CpuHoursSql, DarlingHeadroomReader.CpuCountsSql, DarlingHeadroomReader.PropertiesSql, DarlingHeadroomReader.LoadHoursSql,
+                    DarlingHeadroomReader.PropertiesSeriesSql, DarlingHeadroomReader.ClockSeedSql],
+                opened);
+            Assert.Equal([14 * 24], calls);
+        });
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task TheCpuCountsRead_HoldsAtMostItsParallelismStatementsOpen_AndAnswersTheSameRows(int parallelism)
+    {
+        /* #11404: the counts read of the PerfCast resize and the applied-change pass runs the counts and properties statements together
+           and the series after the properties. The counts statement is held until both have asked, with the parallelism's worth open:
+           at 1 the properties statement waits for it, at 2 the two run together. The series statement follows the properties statement
+           at either width, and the rows are the full width's. */
+        await WithStoreAsync(null, async (postgres, ct) =>
+        {
+            var start = AsOf.AddDays(-14);
+            var full = await DarlingHeadroomReader.ReadCpuCountsAsync(postgres, ServerId, start, AsOf, 30, ct);
+
+            var counter = new HeadroomSlotCounter(asked: 2, open: parallelism);
+            var gaveUp = false;
+            var order = new System.Collections.Generic.List<string>();
+            DarlingHeadroomReader.TestOnlyStatementPhase.Value = (sql, phase) =>
+            {
+                counter.On(sql, phase);
+                if (phase == DarlingHeadroomReader.StatementPhase.Opened)
+                {
+                    lock (order)
+                    {
+                        order.Add(sql);
+                    }
+                }
+            };
+            DarlingHeadroomReader.TestOnlyBeforeRead.Value = async (sql, t) =>
+            {
+                if (string.Equals(sql, DarlingHeadroomReader.CpuCountsSql, StringComparison.Ordinal))
+                {
+                    gaveUp = !await CompletesAsync(counter.Reached.Task, t);
+                }
+            };
+            try
+            {
+                var read = await DarlingHeadroomReader.ReadCpuCountsAsync(postgres, ServerId, start, AsOf, 30, parallelism, ct);
+
+                Assert.False(gaveUp, "the counts and properties statements did not both ask for a slot while the counts statement was held");
+                Assert.Equal(parallelism, counter.OpenAtReached);
+                Assert.True(counter.MaxOpen <= parallelism, $"{counter.MaxOpen} statements were open at once with a parallelism of {parallelism}");
+                Assert.Equal(DarlingHeadroomReader.PropertiesSeriesSql, order[^1]);
+                Assert.Equal(3, order.Count);
+                Assert.Equal(full.Counts, read.Counts);
+                Assert.Equal(full.Source, read.Source);
+                Assert.Equal(full.EngineEdition, read.EngineEdition);
+                Assert.Equal(full.Clock, read.Clock);
+                Assert.NotEmpty(read.Counts);
+            }
+            finally
+            {
+                DarlingHeadroomReader.TestOnlyStatementPhase.Value = null;
+                DarlingHeadroomReader.TestOnlyBeforeRead.Value = null;
+            }
+        });
+    }
+}
+
+/// <summary>The statements of one read through their slots (<see cref="DarlingHeadroomReader.TestOnlyStatementPhase"/>): how many are
+/// open now, the most that were open at once, and a signal that completes once <c>asked</c> statements have asked for a slot and
+/// <c>open</c> are open, with the number open at that moment. Every statement of a read asks at its start, so the signal needs no
+/// clock.</summary>
+internal sealed class HeadroomSlotCounter(int asked, int open)
+{
+    private readonly object _lock = new();
+    private int _requested;
+
+    public int Open { get; private set; }
+
+    public int MaxOpen { get; private set; }
+
+    public TaskCompletionSource Reached { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>The statements open the first moment <see cref="Reached"/> held, -1 before it.</summary>
+    public int OpenAtReached { get; private set; } = -1;
+
+    public void On(string _, DarlingHeadroomReader.StatementPhase phase)
+    {
+        lock (_lock)
+        {
+            switch (phase)
+            {
+                case DarlingHeadroomReader.StatementPhase.Requested:
+                    _requested++;
+                    break;
+                case DarlingHeadroomReader.StatementPhase.Opened:
+                    Open++;
+                    MaxOpen = Math.Max(MaxOpen, Open);
+                    break;
+                default:
+                    Open--;
+                    break;
+            }
+
+            if (_requested >= asked && Open >= open && OpenAtReached < 0)
+            {
+                OpenAtReached = Open;
+                Reached.TrySetResult();
+            }
+        }
+    }
 }
