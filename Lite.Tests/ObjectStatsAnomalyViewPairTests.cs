@@ -22,10 +22,10 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #11246: a pair read through <c>v_index_object_stats</c> is read once into a temp table that feeds both the growth and the contention
-/// statement. Each test seeds several databases, tables and indexes (rolled-up growth, an empty schema, a NULL index name, a NULL lock
+/// #11246: guards the facts of a pair read through <c>v_index_object_stats</c> (the staged and single-statement reads measured in
+/// <see cref="ObjectStatsAnomalyTimingTests"/> were not faster, so none is built). Each test seeds several databases, tables and indexes (rolled-up growth, an empty schema, a NULL index name, a NULL lock
 /// wait), archives with the real archive service, runs the detector, and compares its two facts with the statements as dev ran them
-/// (copied below) over the relation dev would have read: the hot table for a hot-only pair, the view for every other pair.
+/// (copied below) over the relation the detector reads: the hot table for a hot-only pair, the view for every other pair.
 /// </summary>
 [Collection("CollectionResetGate")]
 public sealed class ObjectStatsAnomalyViewPairTests : IDisposable
@@ -132,7 +132,7 @@ FROM range(0, 48) AS hh(h)");
             + $" contention {contention.DatabaseName}|{contention.ObjectName}|{F(contention.Metadata["lock_wait_ms_delta"])}|{F(contention.Metadata["escalation_delta"])}";
     }
 
-    /// <summary>The growth and contention statements exactly as dev ran them (before the view pair was staged), over
+    /// <summary>The growth and contention statements exactly as dev ran them , over
     /// <paramref name="relation"/>.</summary>
     private async Task<string> ReferenceFingerprintAsync(string relation, DateTime latest, DateTime prior)
     {
@@ -223,7 +223,7 @@ ORDER BY ms_delta DESC LIMIT 1".Replace("/*SRC*/", relation, StringComparison.Or
         Assert.Equal(await ReferenceFingerprintAsync("index_object_stats", latest, prior), facts);
     }
 
-    /// <summary>The earlier snapshot is archived and the later one hot: the view is read, and the staged pair gives dev's facts.</summary>
+    /// <summary>The earlier snapshot is archived and the later one hot: the view is read.</summary>
     [Fact]
     public async Task StraddlingPair_ReturnsTheFactsOfDevsStatements()
     {

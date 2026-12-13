@@ -300,9 +300,6 @@ public class AnomalyDetector
         }
     }
 
-    private const string ViewSource = "v_index_object_stats";
-    private const string PairTable = "object_stats_pair";
-
     /// <summary>The newest two distinct <c>index_object_stats</c> collection times before the window's end for the server, and the relation
     /// both reads of them go through: the hot table alone when the archive provably holds no row at or after the earlier time, else
     /// <c>v_index_object_stats</c> (#11246).</summary>
@@ -331,7 +328,7 @@ public class AnomalyDetector
         var archiveCannotBeNewer = spanIsCurrent
             && (archiveSpan!.Value.Newest is not DateTime newest || newest <= times[1]);
         if (!archiveCannotBeNewer)
-            times = await ReadSnapshotTimesAsync(connection, context, ViewSource);
+            times = await ReadSnapshotTimesAsync(connection, context, "v_index_object_stats");
 
         if (times.Count < 2)
             return null;
@@ -339,7 +336,7 @@ public class AnomalyDetector
         /* #11246: the pair's rows are all in the hot table only when the archive holds none at the earlier time. */
         var pairIsHotOnly = archiveCannotBeNewer
             && (archiveSpan!.Value.Newest is not DateTime archived || archived < times[1]);
-        return new ObjectSnapshotPair(times[0], times[1], pairIsHotOnly ? "index_object_stats" : ViewSource);
+        return new ObjectSnapshotPair(times[0], times[1], pairIsHotOnly ? "index_object_stats" : "v_index_object_stats");
     }
 
     private static async Task<List<DateTime>> ReadSnapshotTimesAsync(DuckDBConnection connection, AnalysisContext context, string source)
@@ -386,27 +383,9 @@ public class AnomalyDetector
             if (await FindObjectSnapshotsAsync(connection, context, archiveGeneration, archiveSpan) is not { } snapshots)
                 return;
 
-            /* #11246: a pair read through the view (an as_of window older than the hot window, a pair that straddles the stores, a
-               snapshot split between them) read the archive's files once per statement, and each statement bound every file's footer
-               again. The pair's rows are read once into a temp table that carries the same columns, and growth and contention read it
-               under the same predicates. The hot-only pair reads the hot table directly: copying it was slower there. */
-            var viaView = snapshots.Source == ViewSource;
-            if (viaView)
-            {
-                using var stage = connection.CreateCommand();
-                stage.CommandText = @"
-CREATE TEMP TABLE " + PairTable + @" AS
-SELECT server_id, collection_time, database_name, object_id, index_id, schema_name, table_name, index_name, reserved_mb,
-       row_lock_wait_in_ms, index_lock_promotion_count
-FROM v_index_object_stats WHERE server_id = $1 AND collection_time IN ($2, $3)";
-                stage.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
-                stage.Parameters.Add(new DuckDBParameter { Value = snapshots.Latest });
-                stage.Parameters.Add(new DuckDBParameter { Value = snapshots.Prior });
-                await stage.ExecuteNonQueryAsync(context.CancellationToken);
-            }
-            var statementSource = viaView ? PairTable : snapshots.Source;
+            /* #11246: which relation the pair is read from, so a re-time on a real store can tell the hot-table path from the view path. */
             AppLogger.Debug("AnomalyDetector",
-                $"Object stats anomaly pair {snapshots.Prior:O} and {snapshots.Latest:O} read from {(viaView ? "v_index_object_stats (one read of the pair)" : "index_object_stats (hot table)")} for {context.ServerName} (server {context.ServerId})");
+                $"Object stats anomaly pair {snapshots.Prior:O} and {snapshots.Latest:O} read from {snapshots.Source} for {context.ServerName} (server {context.ServerId})");
 
             // Growth: biggest day-over-day table grower (indexes rolled up) over threshold.
             using (var cmd = connection.CreateCommand())
@@ -423,7 +402,7 @@ FROM cur JOIN prv ON cur.database_name = prv.database_name AND cur.object_id = p
 WHERE cur.mb - prv.mb >= $2
 AND   (prv.mb <= 0 OR (cur.mb - prv.mb) * 100.0 / NULLIF(prv.mb, 0) >= $3)
 /*SEC*/
-ORDER BY growth_mb DESC LIMIT 1".Replace("/*SRC*/", statementSource, StringComparison.Ordinal);
+ORDER BY growth_mb DESC LIMIT 1".Replace("/*SRC*/", snapshots.Source, StringComparison.Ordinal);
                 /* #7897: a table that held no pages in the earlier snapshot has no percent to clear (growth_pct is NULL), so
                    it passes the percent test and is held to the MB floor alone. */
                 cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
@@ -487,7 +466,7 @@ SELECT cur.database_name, cur.schema_name, cur.table_name, cur.index_name,
 FROM cur JOIN prv ON cur.database_name = prv.database_name AND cur.object_id = prv.object_id AND cur.index_id = prv.index_id
 WHERE cur.ms >= prv.ms
 AND   cur.ms - prv.ms >= $2
-ORDER BY ms_delta DESC LIMIT 1".Replace("/*SRC*/", statementSource, StringComparison.Ordinal);
+ORDER BY ms_delta DESC LIMIT 1".Replace("/*SRC*/", snapshots.Source, StringComparison.Ordinal);
                 cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = ObjectLockWaitMsDeltaThreshold });
                 cmd.Parameters.Add(new DuckDBParameter { Value = snapshots.Latest });
