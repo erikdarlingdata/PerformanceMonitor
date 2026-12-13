@@ -558,13 +558,14 @@ public static class PayloadDimensions
     /// <c>content_day</c> reads as present without a probe of the partition (a dangling stamp reads as present until the sweep that
     /// deletes it runs), so absent means no stamp, or a NULL-routed stamp whose legacy row is gone.</para>
     ///
-    /// <para><b>A legacy stamp the refresh skipped is absent too (#11570).</b> The legacy GC row-locks the stale NULL-routed stamps it is
-    /// about to delete (<see cref="CursoredDeleteSql"/>), and <c>stamped</c> skips a locked stamp. The touch's snapshot still sees the
-    /// legacy row, so without this it would report the plan present and the GC would then delete it, leaving the fact with no plan. A stale
-    /// NULL-routed stamp that <c>stamped</c> did not update is therefore returned as absent, and the collector fetches the plan again: its
-    /// stamp insert waits for the GC's delete, and once that commits it inserts the stamp and the content. A stamp that was only locked
-    /// briefly and survives costs one extra plan fetch at most: the re-fetch writes no content for a digest that has a stamp, and the next
-    /// touch refreshes it.</para>
+    /// <para><b>A stale stamp the refresh skipped is absent too, routed or legacy (#11570).</b> Both GCs row-lock the stale stamps they are
+    /// about to delete: the legacy GC's <see cref="CursoredDeleteSql"/> for NULL-routed stamps and the routed GC's
+    /// <see cref="RoutedStampDeleteSql"/> for stamps that name a day. <c>stamped</c> skips a locked stamp. Without this the touch would read
+    /// the digest as present (a stamp that names a day, or a legacy row its snapshot still sees) and the GC would then delete the stamp, leaving
+    /// the fact with no plan once that day's partition drops. Any stale stamp that <c>stamped</c> did not update is therefore returned as
+    /// absent, and the collector fetches the plan again: its stamp insert waits for the GC's delete, and once that commits it inserts the
+    /// stamp and the content. The only other holder of a stale stamp is a concurrent touch refreshing it. That, or a GC batch that rolls back,
+    /// costs one extra plan fetch at most: the re-fetch writes no content for a digest that has a stamp, and the next touch refreshes it.</para>
     /// </summary>
     internal static string RoutedPlanTouchSql()
     {
@@ -594,7 +595,6 @@ public static class PayloadDimensions
             $"       AND   NOT EXISTS (SELECT 1 FROM collect.{QueryPlanDimTable} d WHERE d.{DigestColumn} = w.digest))\n" +
             $"OR    EXISTS (SELECT 1 FROM {seen} s\n" +
             $"              WHERE s.{DigestColumn} = w.digest\n" +
-            $"              AND   s.{PlanContentPartitions.ContentDayColumn} IS NULL\n" +
             $"              AND   s.{LastSeenColumn} < $2 - {LastSeenRefreshGuardInterval}\n" +
             $"              AND   NOT EXISTS (SELECT 1 FROM stamped t WHERE t.{DigestColumn} = w.digest))\n" +
             $"ORDER BY w.digest";
