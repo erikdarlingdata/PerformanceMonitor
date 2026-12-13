@@ -286,7 +286,7 @@ FROM generate_series($1::timestamp, $2::timestamp, make_interval(mins => $5)) AS
 
         batch.BatchCommands.Add(explain);
         await using var reader = await batch.ExecuteReaderAsync(ct);
-        if (bind)
+        if (reader.FieldCount == 0)
         {
             await reader.NextResultAsync(ct);
         }

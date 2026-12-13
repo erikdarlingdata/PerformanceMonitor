@@ -2593,8 +2593,11 @@ WHERE server_id = $1";
             batch.BatchCommands.Add(probe);
 
             await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
-            /* The SET is the first result and has no rows. */
-            if (!await reader.NextResultAsync(cancellationToken) || !await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0))
+            /* The SET has no rows, and the reader may or may not still be on it. */
+            if (reader.FieldCount == 0 && !await reader.NextResultAsync(cancellationToken))
+                return 0;
+
+            if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0))
                 return 0;
 
             return Convert.ToDouble(reader.GetValue(0), System.Globalization.CultureInfo.InvariantCulture);
