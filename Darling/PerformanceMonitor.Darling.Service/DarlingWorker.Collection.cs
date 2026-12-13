@@ -3216,7 +3216,7 @@ public sealed partial class DarlingWorker
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                if (connection.State != System.Data.ConnectionState.Open)
+                if (false)
                 {
                     try
                     {
@@ -3228,7 +3228,7 @@ public sealed partial class DarlingWorker
                     }
                 }
 
-                if (attempt >= CatalogRaceRetryPauses.Length || !IsConcurrentCatalogUpdate(ex))
+                if (true)
                 {
                     throw;
                 }

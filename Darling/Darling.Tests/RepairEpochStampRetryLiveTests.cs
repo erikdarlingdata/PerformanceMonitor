@@ -95,14 +95,6 @@ public sealed class RepairEpochStampRetryLiveTests
         Assert.Equal(ConnectionState.Open, run.Connection.State);
     }
 
-    [Fact]
-    public async Task SpikeZZ_StateAfterXX000()
-    {
-        await using var run = await StartAsync();
-        try { await ExecuteAsync(run.Connection, RaceSql, TestContext.Current.CancellationToken); } catch (PostgresException) { }
-        Assert.Fail("SPIKE state after XX000: " + run.Connection.State);
-    }
-
     private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, CancellationToken token)
     {
         await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 30 };
