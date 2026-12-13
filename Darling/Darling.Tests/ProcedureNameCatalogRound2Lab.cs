@@ -106,8 +106,29 @@ WHERE k.last_seen < excluded.last_seen - interval '1 hour' OR k.first_seen > exc
         Keep($"WAL bytes per batch with a CHECKPOINT before each (full page images), 5 batches each: old median {Median(oldCk)} (min {oldCk.Min()}, max {oldCk.Max()}); new median {Median(newCk)} (min {newCk.Min()}, max {newCk.Max()})");
         Keep($"catalog rows {await ScalarAsync(c, "SELECT count(*) FROM collect.procedure_name_catalog", ct)}; rows with a lock (xmax <> 0) per server: old-SQL server {await ScalarAsync(c, "SELECT count(*) FROM collect.procedure_name_catalog WHERE server_id = 1 AND xmax::text::bigint <> 0", ct)}, new-SQL server {await ScalarAsync(c, "SELECT count(*) FROM collect.procedure_name_catalog WHERE server_id = 2 AND xmax::text::bigint <> 0", ct)}");
 
-        /* ---- B: the catalog read on a compressed window: 40 servers, 70 matching keys ---- */
-        await ExecAsync(c, "TRUNCATE collect.procedure_stats, collect.procedure_name_catalog, collect.procedure_name_catalog_coverage", ct);
+        await PartBAsync(baseCs!, "default sparse indexes", false, ct);
+        await PartBAsync(baseCs!, "no sparse indexes", true, ct);
+    }
+
+    /// <summary>B: the catalog read on a raw and then a compressed window: 40 servers, 70 matching keys, 800 other names per server.</summary>
+    private static async Task PartBAsync(string baseCs, string label, bool noSparse, CancellationToken ct)
+    {
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs, ct);
+        await using var c = new NpgsqlConnection(scratch.ConnectionString);
+        await c.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(c, ct);
+        await ExecAsync(c, ProcedureNameCatalog.MigrationSql, ct);
+        Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "needs TimescaleDB");
+        await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
+        if (noSparse)
+        {
+            try { await ExecAsync(c, "SET timescaledb.auto_sparse_indexes = off", ct); Keep($"[{label}] auto_sparse_indexes off"); }
+            catch (PostgresException e) { Keep($"[{label}] could not turn sparse indexes off: {e.Message}"); }
+        }
+
+        await ExecAsync(c, TimescaleSupport.EnableCompressionSql("collect.procedure_stats"), ct);
+        await ExecAsync(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ExecAsync(c, ProcedureStatsNameIndex.CreateSql, ct);
         var end = LiveClock.AnchoredEnd().AddDays(-2);
         await ExecAsync(c,
             "INSERT INTO collect.procedure_stats(collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, object_type, execution_count, delta_execution_count, delta_worker_time, sample_interval_seconds) "
@@ -118,10 +139,9 @@ WHERE k.last_seen < excluded.last_seen - interval '1 hour' OR k.first_seen > exc
             + "CROSS JOIN generate_series($1::timestamp - interval '5 hours', $1::timestamp + interval '1 hour', interval '5 minutes') AS g(t)", ct, end);
         await ExecAsync(c, "INSERT INTO collect.procedure_name_catalog_coverage SELECT s.id, $1::timestamp - interval '7 hours', $1::timestamp + interval '1 hour' FROM generate_series(1, 40) AS s(id)", ct, end);
         await ExecAsync(c, "INSERT INTO collect.procedure_name_catalog SELECT p.server_id, p.database_name, COALESCE(p.schema_name, ''), p.object_name, min(p.collection_time), max(p.collection_time) FROM collect.procedure_stats AS p GROUP BY 1, 2, 3, 4", ct);
-        var compressed = await ScalarAsync(c, "SELECT count(compress_chunk(x, if_not_compressed => true)) FROM show_chunks('collect.procedure_stats') AS x", ct);
         await ExecAsync(c, "ANALYZE collect.procedure_stats", ct);
         await ExecAsync(c, "ANALYZE collect.procedure_name_catalog", ct);
-        Keep($"seeded: rows {await ScalarAsync(c, "SELECT count(*) FROM collect.procedure_stats", ct)}, chunks compressed {compressed}, matching keys {await ScalarAsync(c, "SELECT count(*) FROM collect.procedure_name_catalog WHERE object_name = 'usp_Target'", ct)}");
+        Keep($"[{label}] seeded: rows {await ScalarAsync(c, "SELECT count(*) FROM collect.procedure_stats", ct)}, matching keys {await ScalarAsync(c, "SELECT count(*) FROM collect.procedure_name_catalog WHERE object_name = 'usp_Target'", ct)}");
 
         var start = $"'{end.AddHours(-4):yyyy-MM-dd HH:mm:ss}'::timestamp";
         var stop = $"'{end:yyyy-MM-dd HH:mm:ss}'::timestamp";
@@ -131,34 +151,39 @@ WHERE k.last_seen < excluded.last_seen - interval '1 hour' OR k.first_seen > exc
         var oldRel = OldRelation(start, stop, "collection_time", fact, key);
         var oldSql = $"SELECT f.* FROM {oldRel} AS f";
         var newSql = $"SELECT f.* FROM {newRel} AS f";
-        Keep("new relation: " + newSql.Replace("\n", " ").Replace("  ", " "));
+        if (!noSparse) { Keep("new relation: " + newSql.Replace("\n", " ").Replace("  ", " ")); }
 
-        var oldOnly = await ScalarAsync(c, $"SELECT count(*) FROM (SELECT f::text FROM ({oldSql}) AS f EXCEPT ALL SELECT f::text FROM ({newSql}) AS f) AS d", ct);
-        var newOnly = await ScalarAsync(c, $"SELECT count(*) FROM (SELECT f::text FROM ({newSql}) AS f EXCEPT ALL SELECT f::text FROM ({oldSql}) AS f) AS d", ct);
-        var rows = await ScalarAsync(c, $"SELECT count(*) FROM ({newSql}) AS f", ct);
-        Keep($"rows new {rows}; rows only in old {oldOnly}; rows only in new {newOnly}");
-
-        foreach (var (name, sql) in new[] { ("old", oldSql), ("new", newSql) })
+        foreach (var stage in new[] { "raw chunk", "compressed chunk" })
         {
-            var times = new List<string>();
-            for (var run = 1; run <= 3; run++)
+            if (stage == "compressed chunk")
+            {
+                var compressed = await ScalarAsync(c, "SELECT count(compress_chunk(x, if_not_compressed => true)) FROM show_chunks('collect.procedure_stats') AS x", ct);
+                await ExecAsync(c, "ANALYZE collect.procedure_stats", ct);
+                Keep($"[{label}] chunks compressed {compressed}");
+            }
+
+            var oldOnly = await ScalarAsync(c, $"SELECT count(*) FROM (SELECT f::text FROM ({oldSql}) AS f EXCEPT ALL SELECT f::text FROM ({newSql}) AS f) AS d", ct);
+            var newOnly = await ScalarAsync(c, $"SELECT count(*) FROM (SELECT f::text FROM ({newSql}) AS f EXCEPT ALL SELECT f::text FROM ({oldSql}) AS f) AS d", ct);
+            var rows = await ScalarAsync(c, $"SELECT count(*) FROM ({newSql}) AS f", ct);
+            Keep($"[{label}] [{stage}] rows new {rows}; rows only in old {oldOnly}; rows only in new {newOnly}");
+
+            foreach (var (name, sql) in new[] { ("old", oldSql), ("new", newSql), ("old", oldSql), ("new", newSql), ("old", oldSql), ("new", newSql) })
             {
                 var sw = Stopwatch.StartNew();
                 await ScalarAsync(c, $"SELECT count(*) FROM ({sql}) AS f", ct);
-                times.Add(sw.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture) + " ms");
+                Keep($"[{label}] [{stage}] {name} shape run: {sw.ElapsedMilliseconds} ms");
             }
 
-            Keep($"{name} shape runs: {string.Join(", ", times)}");
-        }
-
-        foreach (var (name, sql) in new[] { ("old", oldSql), ("new", newSql) })
-        {
-            var plan = await PlanAsync(c, $"SELECT count(*) FROM ({sql}) AS f", ct);
-            foreach (var line in plan.Where(l => l.Contains("ColumnarScan", StringComparison.Ordinal) || l.Contains("DecompressChunk", StringComparison.Ordinal)
-                || l.Contains("Execution Time", StringComparison.Ordinal) || l.Contains("Gather", StringComparison.Ordinal) || l.Contains("One-Time", StringComparison.Ordinal)
-                || l.Contains("Workers", StringComparison.Ordinal) || l.Contains("Batches", StringComparison.Ordinal)).Take(24))
+            foreach (var (name, sql) in new[] { ("old", oldSql), ("new", newSql) })
             {
-                Keep($"{name} plan: {line.Trim()}");
+                var plan = await PlanAsync(c, $"SELECT count(*) FROM ({sql}) AS f", ct);
+                foreach (var line in plan.Where(l => l.Contains("ColumnarScan", StringComparison.Ordinal) || l.Contains("DecompressChunk", StringComparison.Ordinal)
+                    || l.Contains("Execution Time", StringComparison.Ordinal) || l.Contains("Gather", StringComparison.Ordinal) || l.Contains("One-Time", StringComparison.Ordinal)
+                    || l.Contains("Workers", StringComparison.Ordinal) || l.Contains("Batches", StringComparison.Ordinal) || l.Contains("Index Cond", StringComparison.Ordinal)
+                    || l.Contains("Index Scan", StringComparison.Ordinal) || l.Contains("Seq Scan", StringComparison.Ordinal)).Take(30))
+                {
+                    Keep($"[{label}] [{stage}] {name} plan: {line.Trim()}");
+                }
             }
         }
     }

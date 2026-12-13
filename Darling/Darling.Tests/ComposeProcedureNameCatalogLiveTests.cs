@@ -24,6 +24,7 @@ namespace Darling.Tests;
 public sealed class ComposeProcedureNameCatalogLiveTests
 {
     private static readonly string[] s_scopedNames = ["srv1", "srv3"];
+    private static readonly string[] s_coveredNames = ["srv1", "srv2"];
 
     /// <summary>
     /// Servers 1 and 2 are covered over the whole window (2 stops covering 100 minutes before its end, 1 stops 30 minutes before), server 3
@@ -267,7 +268,7 @@ ANALYZE collect.procedure_name_catalog;";
 
             /* A compressed chunk has no name index and is segmented by server_id alone, so every probe of a server decompresses all of that server's
                batches in the chunk: a node that ran once per catalog key (8 here, 4 per covered server) decompressed each server's segment 4 times. */
-            var catalog = Compile(Field, end, catalogReady: true, null);
+            var catalog = Compile(Field, end, catalogReady: true, s_coveredNames);
             await using var command = Command(connection, "EXPLAIN (ANALYZE, FORMAT JSON) " + catalog.Sql, catalog);
             var plan = Convert.ToString(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture)!;
             using var document = JsonDocument.Parse(plan);
