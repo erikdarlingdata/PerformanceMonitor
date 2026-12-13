@@ -374,6 +374,15 @@ public sealed class DarlingSelfAlertTests
         /// resolver (wire, server key, database, global) replaces them for a scope.</summary>
         public bool IdentityCapacityEnabled { get; set; }
         public Func<string, string, string?, int, int>? ResolveThreshold { get; set; }
+        /// <summary>#1119: the Report Failure switch and lookback, read live. Default off with the shipped lookback.</summary>
+        public bool ReportFailureEnabled { get; set; }
+        public int ReportFailureLookbackMinutes { get; set; } = ReportFailureAlert.DefaultLookbackMinutes;
+
+        /// <summary>#1119: when set, the mute check answers per context (a rule that covers one report); otherwise <see cref="Muted"/> answers for all.</summary>
+        public Func<AlertMuteContext, bool>? MuteWhen { get; set; }
+
+        /// <summary>#1119: the digest rules' open window, per context (the reason it holds the fire, or null). Unset: no digest rule.</summary>
+        public Func<AlertMuteContext, string?>? DigestWhen { get; set; }
 
         public DateTime Now { get; set; } = new(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc);
 
@@ -397,7 +406,7 @@ public sealed class DarlingSelfAlertTests
 
         private DarlingSelfAlertEvaluator BuildCore() => new(
             Settings, Deliverer, History,
-            _ => MuteThrows ? throw new InvalidOperationException("mute check boom") : Muted,
+            c => MuteThrows ? throw new InvalidOperationException("mute check boom") : MuteWhen?.Invoke(c) ?? Muted,
             logger: Log, utcNow: () => Now,
             notifyConnectionChanges: () => NotifyConnectionChanges,
             notifyConnectionDownAtStartup: () => NotifyConnectionDownAtStartup,
@@ -418,6 +427,9 @@ public sealed class DarlingSelfAlertTests
             protectionThresholds: ProtectionThresholds,
             identityCapacityEnabled: () => IdentityCapacityEnabled,
             resolveThreshold: ResolveThreshold,
+            reportFailureEnabled: () => ReportFailureEnabled,
+            reportFailureLookbackMinutes: () => ReportFailureLookbackMinutes,
+            digestWindowReason: DigestWhen,
             storeGrowthSettings: () => StoreGrowth);
     }
 

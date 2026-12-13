@@ -194,7 +194,7 @@ CROSS JOIN generate_series(1, 40) AS s";
            as a batch of the two, so the message is matched on each statement. */
         var settings = log.Containing("SET LOCAL parallel_setup_cost TO 0").Where(m => m.Contains("SET LOCAL parallel_tuple_cost TO 0", StringComparison.Ordinal)).ToList();
         var statement = log.Containing(PgFactCollector.ParameterSensitivitySql.Trim());
-        Assert.Single(settings);
+        Assert.Equal(2, settings.Count); /* #11356: plan advisory sets the same two costs for its own statement. */
         Assert.Single(statement);
 
         /* The serial rows, columns as the statement lists them: 0 min_worker_time, 1 max_worker_time, 2 worker_ratio,

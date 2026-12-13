@@ -268,6 +268,12 @@
     "waitPileupWarningRequests": 10,
     "waitPileupCriticalRequests": 20,
     "waitPileupWindowMinutes": 5,
+    // Report Failure: alert on a report server (SSRS / Power BI Report Server) execution whose status is not rsSuccess, read from the ssrs_execution_log
+    // collector (off by default; switch it on for the server that holds the report server catalog). A failure that ended more than
+    // reportFailureLookbackMinutes ago (1 to 1440) when it is first seen is not announced: keep it above the collector's interval. Default false, 60.
+    // The file seeds a new store only.
+    "reportFailureEnabled": false,
+    "reportFailureLookbackMinutes": 60,
     "cpuThresholdPercent": 80,
     "cpuMode": "total", // "total" (SQL + other processes) or "sql" (SQL process only)
     // Blocking pages on blocked WAIT TIME, not on one event. "blockingCountThreshold" (default 3) pages when

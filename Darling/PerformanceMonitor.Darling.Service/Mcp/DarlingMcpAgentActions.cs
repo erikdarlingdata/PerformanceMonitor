@@ -79,7 +79,7 @@ internal static class DarlingMcpAgentActions
     internal const string SelfMonitorMetric = "self_monitor_metric";
     internal const string RuleScope = "rule_scope";
 
-    /// <summary>The self alerts an agent may still mute: the five availability group metrics, Agent Not Running, Agent Alert Gaps, the three database-protection overdue alerts (#6873), Identity Capacity (#6875) and the four scheduled report documents (the collector cost digest, the fleet sweep rollup, the analysis singles digest and the Daily Health Report).</summary>
+    /// <summary>The self alerts an agent may still mute: the five availability group metrics, Agent Not Running, Agent Alert Gaps, the three database-protection overdue alerts (#6873), Identity Capacity (#6875), Report Failure (#1119) and the four scheduled report documents (the collector cost digest, the fleet sweep rollup, the analysis singles digest and the Daily Health Report).</summary>
     private static readonly HashSet<string> UnprotectedConstantNames = new(StringComparer.Ordinal)
     {
         nameof(DarlingSelfAlertEvaluator.AgFailoverMetric),
@@ -93,6 +93,7 @@ internal static class DarlingMcpAgentActions
         nameof(DarlingSelfAlertEvaluator.CheckDbOverdueMetric),
         nameof(DarlingSelfAlertEvaluator.AgentAlertSetupMetric),
         nameof(DarlingSelfAlertEvaluator.IdentityCapacityMetric),
+        nameof(DarlingSelfAlertEvaluator.ReportFailureMetric),
         nameof(DarlingSelfAlertEvaluator.CollectorCostDigestMetric),
         nameof(DarlingSelfAlertEvaluator.FleetSweepRollupMetric),
         nameof(DarlingSelfAlertEvaluator.AnalysisSinglesDigestMetric),

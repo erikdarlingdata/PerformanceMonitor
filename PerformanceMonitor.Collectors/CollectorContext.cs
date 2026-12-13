@@ -56,7 +56,8 @@ public sealed class CollectorContext
     /// Null when the definition declares no watermark or nothing was collected yet.
     /// Settable (not init-only) for one host mutation: definitions with a
     /// <c>PerDatabaseWatermarkColumn</c> get this re-fetched per database inside the Azure
-    /// per-database loop, right before each per-database <c>BuildQuery</c> (see
+    /// per-database loop, right before each per-database <c>BuildQuery</c>, and per item inside the
+    /// enumeration loop, right before each <c>BuildPerItemQuery</c> (see
     /// <see cref="CurrentDatabaseName"/> and <see cref="EnumerationProbeResult"/> for the other
     /// mid-cycle mutations).
     /// </summary>

@@ -1201,6 +1201,9 @@ ALTER TABLE IF EXISTS collect.query_store_compose_stamp_built DROP COLUMN IF EXI
             "DROP VIEW IF EXISTS collect.v_query_stats;\n" +
             "DROP TABLE IF EXISTS collect.plan_content CASCADE;\n" +
             "ALTER TABLE IF EXISTS collect.query_plan_dim_seen DROP COLUMN IF EXISTS content_day;"),
+        // V363 (#1119): the Report Failure alert's two settings, the switch the probe's sentinel, and the ssrs_execution_log table. The rewind drops all three, so a re-run
+        // of V363 creates the table again, empty, and adds the settings again, off, at 60 minutes.
+        new(363, "hasSsrsExecutionLog", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS report_failure_enabled, DROP COLUMN IF EXISTS report_failure_lookback_minutes; DROP TABLE IF EXISTS collect.ssrs_execution_log;"),
         // V364 (#11583): the procedure name catalog and its coverage table, the probe's sentinel (the coverage table). The rewind drops both, so a re-run of V364 creates them again, empty.
         new(364, "hasProcedureNameCatalog",
             @"DROP TABLE IF EXISTS collect.procedure_name_catalog_coverage;

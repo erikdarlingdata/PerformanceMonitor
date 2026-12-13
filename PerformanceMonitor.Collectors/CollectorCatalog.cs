@@ -74,6 +74,7 @@ public static class CollectorCatalog
         ColumnStatsCollector.Instance,
         PvsStatsCollector.Instance,
         ResourceGovernorStatsCollector.Instance,
+        SsrsExecutionLogCollector.Instance,
         /* PostgreSQL definitions. They live in the same catalog as the T-SQL ones on purpose: the
            schema generator walks this list to create tables, and one store can hold data from both
            engines, so splitting the catalog per engine would fragment DDL generation. Dispatch is

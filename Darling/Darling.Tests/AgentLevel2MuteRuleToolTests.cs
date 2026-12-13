@@ -156,6 +156,8 @@ public sealed class AgentLevel2ToolPolicyTests
             DarlingSelfAlertEvaluator.CheckDbOverdueMetric,
             DarlingSelfAlertEvaluator.AgentAlertSetupMetric,
             DarlingSelfAlertEvaluator.IdentityCapacityMetric,
+            /* #1119: failed reports on a monitored server's report server. */
+            DarlingSelfAlertEvaluator.ReportFailureMetric,
             DarlingSelfAlertEvaluator.CollectorCostDigestMetric, DarlingSelfAlertEvaluator.FleetSweepRollupMetric,
             DarlingSelfAlertEvaluator.AnalysisSinglesDigestMetric, DarlingSelfAlertEvaluator.DailyHealthReportMetric,
         };
