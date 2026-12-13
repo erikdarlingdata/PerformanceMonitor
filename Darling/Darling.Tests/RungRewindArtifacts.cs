@@ -1201,8 +1201,8 @@ ALTER TABLE IF EXISTS collect.query_store_compose_stamp_built DROP COLUMN IF EXI
             "DROP VIEW IF EXISTS collect.v_query_stats;\n" +
             "DROP TABLE IF EXISTS collect.plan_content CASCADE;\n" +
             "ALTER TABLE IF EXISTS collect.query_plan_dim_seen DROP COLUMN IF EXISTS content_day;"),
-        // V363 (#11583): the procedure name catalog and its coverage table, the probe's sentinel (the coverage table). The rewind drops both, so a re-run of V363 creates them again, empty.
-        new(363, "hasProcedureNameCatalog",
+        // V364 (#11583): the procedure name catalog and its coverage table, the probe's sentinel (the coverage table). The rewind drops both, so a re-run of V364 creates them again, empty.
+        new(364, "hasProcedureNameCatalog",
             @"DROP TABLE IF EXISTS collect.procedure_name_catalog_coverage;
 DROP TABLE IF EXISTS collect.procedure_name_catalog;"),
     ];

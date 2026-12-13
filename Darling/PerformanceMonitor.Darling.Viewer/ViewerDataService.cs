@@ -1798,7 +1798,7 @@ SELECT
     /* V362 (#11516) adds collect.plan_content (partitioned by day) and the nullable content_day column on collect.query_plan_dim_seen, both never dropped. Found by catalog so the answer does not depend on
        the connecting role's privileges, and on every store, with or without TimescaleDB. */
     (to_regclass('collect.plan_content') IS NOT NULL AND EXISTS (SELECT 1 FROM pg_attribute AS a WHERE a.attrelid = to_regclass('collect.query_plan_dim_seen') AND a.attname = 'content_day' AND NOT a.attisdropped)),
-    /* V363 (#11583) adds collect.procedure_name_catalog and collect.procedure_name_catalog_coverage, plain tables never dropped. Found by catalog (the coverage table, the rung's last statement), so the answer does not depend on the connecting role's privileges, on every store, with or without TimescaleDB. */
+    /* V364 (#11583) adds collect.procedure_name_catalog and collect.procedure_name_catalog_coverage, plain tables never dropped. Found by catalog (the coverage table, the rung's last statement), so the answer does not depend on the connecting role's privileges, on every store, with or without TimescaleDB. */
     to_regclass('collect.procedure_name_catalog_coverage') IS NOT NULL";
 
     /// <summary>The store schema version this viewer build requires — the highest migration it knows
@@ -2091,8 +2091,8 @@ SELECT
            StorageVersion.SchemaVersion and shows no upgrade banner. A store from V298 to V325 whose keys were dropped by hand shows the same absence, so the arm needs V325's
            mark too (rungs apply in order, so a store that ran V326 has run V325), and V322's marks as V325's arm does. A store at V326 or later that holds a key again maps
            to V325 until the service starts, and the service drops the keys on each start, so a restart of the service clears the connect gate for it. */
-        /* V363 (#11583): the procedure name catalog and its coverage table, never dropped. Catalog sentinel (the coverage table). It is the top rung, so a fully migrated store maps to exactly
-           StorageVersion.SchemaVersion. The arm needs V362's mark and every mark below it (rungs apply in order, so a store that ran V363 has run V362). */
+        /* V364 (#11583): the procedure name catalog and its coverage table, never dropped. Catalog sentinel (the coverage table). It is the top rung, so a fully migrated store maps to exactly
+           StorageVersion.SchemaVersion. The arm needs V362's mark and every mark below it (rungs apply in order, so a store that ran V364 has run V362). */
         if (hasProcedureNameCatalog && hasRoutedPlanContent && hasQueryStoreComparisonHourly && hasPlanRegressionDailyPartitioned && hasCollectionLogDaily && hasQueryStatsIoDailyCount && hasPickHourlyRollup && hasPlanFetchPending && hasQueryStatsCollectionCoveringIndex && hasGrantHourlyRollup && hasIoHashBucketCoveringIndexes && hasLongRunningJobMaxMinutes && hasQueryStoreSlicerHourRollup && hasQuerySnapshotCommand && hasResourceGovernorGrantPercent && hasQueryStatsSpillsIndex && hasDatabaseGuidFacts && hasPerfCastAppliedChanges && hasQueryStoreTopStartHour && hasResourceGovernorStats && hasDatabaseSizeStatsObjective && hasWaitPileupAlertSettings && hasServerPropertiesHostFacts && hasPerfCastProjectionChecks && hasPerfCastMaintenanceJobs && hasPerfCastSavedProjections && hasCpuHourlyRollup && hasIdentityCapacityExclusions && hasProcedurePlanLocator && hasOverviewBaselineEntries && hasDatabaseStateLogReuseWait && hasInvestigationReportCorrections && hasIoHourlySampleCounts && hasPlanRegressionDailyQueryHash && hasDatabaseProtectionGroupDatabaseId && hasSevereErrorAlertSwitch && hasQueryTagSightingStamps && hasPayloadDimensionSeenForeignKeyDropped && hasQueryHeatmapHourly && hasHostHourlyHashIndexDropped && hasSlowReadConnectionOpens)
         {
             return ProcedureNameCatalog.Version;

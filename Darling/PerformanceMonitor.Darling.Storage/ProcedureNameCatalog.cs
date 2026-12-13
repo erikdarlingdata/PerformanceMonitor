@@ -15,7 +15,7 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #11583: the procedure name catalog (rung V363, filled by the collector's procedure_stats batch). A fleet Custom Views panel on
+/// #11583: the procedure name catalog (rung V364, filled by the collector's procedure_stats batch). A fleet Custom Views panel on
 /// <c>procedure_stats</c> filtered on <c>object_name</c> reads every row of its window because no index serves a bare
 /// <c>object_name</c>. The catalog lists each (server, database, schema, object) the collector has written, so the panel can read
 /// the matching keys first and then read <c>collect.procedure_stats</c> through <see cref="ProcedureStatsNameIndex"/>.
@@ -36,7 +36,7 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class ProcedureNameCatalog
 {
     /// <summary>The schema version of the rung that creates the two tables.</summary>
-    public const int Version = 363;
+    public const int Version = 364;
 
     /// <summary>The rung's script. An older build never reads either table and never writes them, which the coverage row detects on roll forward.</summary>
     public const string MigrationSql = @"
