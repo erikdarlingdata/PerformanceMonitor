@@ -136,7 +136,9 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
 
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         var service = new DarlingAnalysisService(postgres).WithNoStageBudgets();
-        var findings = await service.AnalyzeAsync(serverId, serverName, hoursBack: 4, cancellationToken: ct);
+        /* The window ends at the same instant the seed counts back from. Without asOfUtc the pass ends at the real clock, and with the test clock
+           pinned hours away from it the real clock sits inside the seeded rows, so the window is not empty (the pinned-hour job, #11356). */
+        var findings = await service.AnalyzeAsync(serverId, serverName, hoursBack: 4, cancellationToken: ct, asOfUtc: now);
 
         Assert.Empty(findings);
         Assert.Null(service.InsufficientDataMessage);
