@@ -66,7 +66,7 @@ ANALYZE collect.procedure_stats;
 ANALYZE collect.procedure_name_catalog;";
 
     private const string Field =
-        "{\"source\":\"procedure_stats\",\"measure\":\"proc_avg_cpu_us\",\"timeBucket\":\"minute\",\"viz\":\"line\","
+        "{\"source\":\"procedure_stats\",\"ratio\":\"proc_avg_cpu_us\",\"timeBucket\":\"minute\",\"viz\":\"line\","
         + "\"filters\":[{\"dimension\":\"object_name\",\"op\":\"eq\",\"value\":\"usp_Target\"}]}";
 
     private const string InListGrouped =
@@ -169,9 +169,9 @@ ANALYZE collect.procedure_name_catalog;";
     public void Panel_WithoutTheCatalogOrWithoutAnObjectFilter_CompilesDevsStatement()
     {
         var end = LiveClock.AnchoredEnd();
-        const string noFilter = "{\"source\":\"procedure_stats\",\"measure\":\"proc_avg_cpu_us\",\"timeBucket\":\"minute\",\"viz\":\"line\","
+        const string noFilter = "{\"source\":\"procedure_stats\",\"ratio\":\"proc_avg_cpu_us\",\"timeBucket\":\"minute\",\"viz\":\"line\","
             + "\"filters\":[{\"dimension\":\"database_name\",\"op\":\"eq\",\"value\":\"db1\"}]}";
-        const string neq = "{\"source\":\"procedure_stats\",\"measure\":\"proc_avg_cpu_us\",\"timeBucket\":\"minute\",\"viz\":\"line\","
+        const string neq = "{\"source\":\"procedure_stats\",\"ratio\":\"proc_avg_cpu_us\",\"timeBucket\":\"minute\",\"viz\":\"line\","
             + "\"filters\":[{\"dimension\":\"object_name\",\"op\":\"neq\",\"value\":\"usp_Target\"}]}";
         foreach (var panel in new[] { noFilter, neq })
         {
