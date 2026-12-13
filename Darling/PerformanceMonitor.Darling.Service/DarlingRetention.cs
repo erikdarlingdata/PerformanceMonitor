@@ -1985,6 +1985,32 @@ public static class DarlingRetention
                 }
             }
 
+            /* #11516: the legacy drain of the plan dimension moves the long-lived rows of query_plan_dim into plan_content once the store is old
+               enough, then truncates the empty table. It runs every pass (an older build rolled back writes NULL-routed stamps again), paced and
+               budgeted like the GCs above. */
+            if (walPacer?.Yield is not { } drainYield || !drainYield.SkipTableOnBudget(PlanContentLegacyDrain.LegacyIndexName))
+            {
+                var legacyDrain = await PlanContentLegacyDrain.RunAsync(
+                    postgres, utcNow, planContentRetentionDays, logger, cancellationToken,
+                    drainLoop: (drainBatch, drainCt) => DrainBatchesAsync(drainBatch, walPacer, drainCt),
+                    readWal: walPacer is null ? null : (drainConn, drainCt) => walPacer.ReadWalPositionAsync(drainConn, drainCt),
+                    walSince: walPacer is null ? null : (drainConn, drainBefore, drainCt) => walPacer.WalWrittenSinceAsync(drainConn, drainBefore, drainCt));
+                walPacer?.Yield?.FinishTable(PlanContentLegacyDrain.LegacyIndexName, legacyDrain.Moved);
+                if (legacyDrain.Failed)
+                {
+                    tablesFailed++;
+                }
+                else
+                {
+                    tablesPurged += legacyDrain.Moved > 0 || legacyDrain.Finish == PlanContentLegacyDrain.FinishOutcome.Truncated ? 1 : 0;
+                    totalRowsDeleted += legacyDrain.Moved;
+                }
+
+                logger?.LogInformation(
+                    "Plan content drain: due {Due}, {Moved} stamp(s) moved, legacy table {Finish}",
+                    legacyDrain.Due, legacyDrain.Moved, legacyDrain.Finish);
+            }
+
             /* #5592: a table the spent budget kept from starting came back as "0 rows, fine" from PurgeOneAsync and was
                counted above; it was not purged, so it comes back out. A table stopped part-way did delete rows and stays. */
             var yieldGate = walPacer?.Yield;
