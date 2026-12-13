@@ -56,6 +56,8 @@ public partial class DrillDownCollector
         /* #11246: each enricher call is timed under its own name and the result it served, so a slow drill-down names what it
            spent the time on (Debug per call, one Information line naming the three slowest when the phase passes 2 s). */
         var timer = new DrillDownPassTimer(context.ServerName, context.ServerId);
+        if (!OneBadActorReadPerHashForTests)
+            RegisterBadActors(findings, context);
 
         /* #11246: an on-demand read enriches its findings up to MaxEnricherParallelism at a time, the width the fact pass reads at. A
            finding's enrichers stay in their order inside one finding (the plan analysis reads what the ones before it put in the
@@ -78,6 +80,9 @@ public partial class DrillDownCollector
 
     /// <summary>The most findings an on-demand drill-down enriches at once (#11246): the fact pass's width (<see cref="DuckDbFactCollector.MaxFamilyParallelism"/>), since the enrichers' reads share the same DuckDB thread pool.</summary>
     internal const int MaxEnricherParallelism = DuckDbFactCollector.MaxFamilyParallelism;
+
+    /// <summary>A test seam: each bad actor reads its own detail and handle, as every pass did before the pass read them together (#11246), so a test compares the two. False in production.</summary>
+    internal bool OneBadActorReadPerHashForTests { get; init; }
 
     /// <summary>A test seam: stands in for one finding's enrichers, so a test can hold findings beside each other without a store. Null in production.</summary>
     internal Func<AnalysisFinding, AnalysisContext, Task>? FindingEnrichmentForTests { get; set; }
