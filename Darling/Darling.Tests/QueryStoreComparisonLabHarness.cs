@@ -158,28 +158,6 @@ WHERE server_id = " + ServerId, ct);
             return (t.Elapsed.TotalMilliseconds, rows.Count);
         }
 
-        if (Environment.GetEnvironmentVariable("PM_EXPLAIN") == "1")
-        {
-            var yesterday = picks[0];
-            foreach (var (name, sql) in new[] { ("tableOld", tableOld), ("tableNew", tableNew) })
-            {
-                await using var ex = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, COSTS ON) " + sql, connection);
-                ViewerDataService.AddComparisonParameters(ex, ServerId, yesterday.S, yesterday.E, yesterday.BS, yesterday.BE);
-                ex.Parameters.Add(ViewerDataService.DatabaseFilterParameter(null));
-                await using var rd = await ex.ExecuteReaderAsync(ct);
-                while (await rd.ReadAsync(ct))
-                {
-                    var line = rd.GetString(0);
-                    if (line.Contains("CTE ", StringComparison.Ordinal) || line.Contains("query_store_text", StringComparison.Ordinal)
-                        || line.Contains("Execution Time", StringComparison.Ordinal) || line.Contains("Join", StringComparison.Ordinal)
-                        || line.Contains("Nested Loop", StringComparison.Ordinal) || line.Contains("Aggregate", StringComparison.Ordinal))
-                    {
-                        L($"EXPLAIN {name}: {line.Trim()}");
-                    }
-                }
-            }
-        }
-
         /* Interleaved: dev, then the product's read, repeated. The first run of each is cold and is reported apart. */
         foreach (var p in picks)
         {
