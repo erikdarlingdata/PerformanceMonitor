@@ -258,66 +258,14 @@ public partial class LocalDataService
         string dbClause, int baselineParamIndex, string excludeClause, string baseHours, string recentHours, string baseEmpty, string limit)
     {
         return @"
-WITH source_rows AS MATERIALIZED (
-    SELECT
-        collection_id,
-        collection_time,
-        database_name,
-        query_id,
-        plan_id,
-        execution_type_desc,
-        execution_count,
-        avg_duration_us,
-        avg_cpu_time_us,
-        last_execution_time,
-        runtime_stats_interval_id,
-        first_execution_time,
-        replica_role
-    FROM /*QSS*/v_query_store_stats
-    WHERE server_id = $1
-    AND   collection_time >= $" + baselineParamIndex + @"
-    AND   collection_time <= $3" + dbClause + @"
-),
-/* #11245: the keys that more than one source row holds. Over the derived source almost every key has one row, and the window below
-   sorts every row of its input, so only the rows of these keys go through it. */
-repeated_keys AS (
-    SELECT database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
-    FROM source_rows
-    GROUP BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
-    HAVING COUNT(*) > 1
-),
-latest AS (
+WITH latest AS (
     /* LOAD-BEARING (correctness, not just perf) - #1841. Keep the LATEST cumulative snapshot per
        interval before aggregating; see the file header for why this read is the most exposed to it. Every outcome is
        kept (#6268): the Regular cost below and the Aborted and Exception counts are separate FILTERs over this set.
        #7875: ONE dedupe over the whole span, baseline start to window end. Two arms, each deduping inside its own
        collection_time range, kept an interval that has a snapshot on each side of the window start as the latest of the
        baseline AND the latest of the recent window, counting its executions in both. The interval's latest snapshot is
-       now assigned to one side by its last_execution_time, the line Darling's read splits on (#6750).
-       #11245: a key held once is its own latest row (rn 1). A key held more than once is ranked by the window, with the
-       original order. The join to the repeated keys treats NULL as equal (a key column can be NULL), as the PARTITION BY does. */
-    SELECT
-        s.collection_id,
-        s.collection_time,
-        s.database_name,
-        s.query_id,
-        s.plan_id,
-        s.execution_type_desc,
-        s.execution_count,
-        s.avg_duration_us,
-        s.avg_cpu_time_us,
-        s.last_execution_time,
-        CAST(1 AS BIGINT) AS rn
-    FROM source_rows AS s
-    ANTI JOIN repeated_keys AS r
-        ON  s.database_name IS NOT DISTINCT FROM r.database_name
-        AND s.query_id IS NOT DISTINCT FROM r.query_id
-        AND s.plan_id IS NOT DISTINCT FROM r.plan_id
-        AND s.runtime_stats_interval_id IS NOT DISTINCT FROM r.runtime_stats_interval_id
-        AND s.first_execution_time IS NOT DISTINCT FROM r.first_execution_time
-        AND s.execution_type_desc IS NOT DISTINCT FROM r.execution_type_desc
-        AND s.replica_role IS NOT DISTINCT FROM r.replica_role
-    UNION ALL
+       now assigned to one side by its last_execution_time, the line Darling's read splits on (#6750). */
     SELECT
         collection_id,
         collection_time,
@@ -334,19 +282,10 @@ latest AS (
             PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
             ORDER BY collection_time DESC, execution_count DESC
         ) AS rn
-    FROM
-    (
-        SELECT s.*
-        FROM source_rows AS s
-        SEMI JOIN repeated_keys AS r
-            ON  s.database_name IS NOT DISTINCT FROM r.database_name
-            AND s.query_id IS NOT DISTINCT FROM r.query_id
-            AND s.plan_id IS NOT DISTINCT FROM r.plan_id
-            AND s.runtime_stats_interval_id IS NOT DISTINCT FROM r.runtime_stats_interval_id
-            AND s.first_execution_time IS NOT DISTINCT FROM r.first_execution_time
-            AND s.execution_type_desc IS NOT DISTINCT FROM r.execution_type_desc
-            AND s.replica_role IS NOT DISTINCT FROM r.replica_role
-    ) AS repeated_rows
+    FROM /*QSS*/v_query_store_stats
+    WHERE server_id = $1
+    AND   collection_time >= $" + baselineParamIndex + @"
+    AND   collection_time <= $3" + dbClause + @"
 ),
 deduped_baseline AS (
     SELECT

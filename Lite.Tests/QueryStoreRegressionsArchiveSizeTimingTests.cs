@@ -896,6 +896,99 @@ SELECT count(*), sum(execution_count), sum(collection_id) FROM
             Keep($"{name}: {Spread(times[name])}; runs {string.Join(",", times[name])}; cpu ms {string.Join(",", cpus[name])}; answer {answers[name]}");
     }
 
+    /// <summary>The repeat-only variant of the regressions statement's leading CTEs (#11245): the window ranks only the rows of keys that more than one source row holds.</summary>
+    private const string RepeatOnlyLatestCte = @"WITH source_rows AS MATERIALIZED (
+    SELECT
+        collection_id,
+        collection_time,
+        database_name,
+        query_id,
+        plan_id,
+        execution_type_desc,
+        execution_count,
+        avg_duration_us,
+        avg_cpu_time_us,
+        last_execution_time,
+        runtime_stats_interval_id,
+        first_execution_time,
+        replica_role
+    FROM /*QSS*/v_query_store_stats
+    WHERE server_id = $1
+    AND   collection_time >= $4
+    AND   collection_time <= $3
+),
+/* #11245: the keys that more than one source row holds. Over the derived source almost every key has one row, and the window below
+   sorts every row of its input, so only the rows of these keys go through it. */
+repeated_keys AS (
+    SELECT database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+    FROM source_rows
+    GROUP BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+    HAVING COUNT(*) > 1
+),
+latest AS (
+    /* LOAD-BEARING (correctness, not just perf) - #1841. Keep the LATEST cumulative snapshot per
+       interval before aggregating; see the file header for why this read is the most exposed to it. Every outcome is
+       kept (#6268): the Regular cost below and the Aborted and Exception counts are separate FILTERs over this set.
+       #7875: ONE dedupe over the whole span, baseline start to window end. Two arms, each deduping inside its own
+       collection_time range, kept an interval that has a snapshot on each side of the window start as the latest of the
+       baseline AND the latest of the recent window, counting its executions in both. The interval's latest snapshot is
+       now assigned to one side by its last_execution_time, the line Darling's read splits on (#6750).
+       #11245: a key held once is its own latest row (rn 1). A key held more than once is ranked by the window, with the
+       original order. The join to the repeated keys treats NULL as equal (a key column can be NULL), as the PARTITION BY does. */
+    SELECT
+        s.collection_id,
+        s.collection_time,
+        s.database_name,
+        s.query_id,
+        s.plan_id,
+        s.execution_type_desc,
+        s.execution_count,
+        s.avg_duration_us,
+        s.avg_cpu_time_us,
+        s.last_execution_time,
+        CAST(1 AS BIGINT) AS rn
+    FROM source_rows AS s
+    ANTI JOIN repeated_keys AS r
+        ON  s.database_name IS NOT DISTINCT FROM r.database_name
+        AND s.query_id IS NOT DISTINCT FROM r.query_id
+        AND s.plan_id IS NOT DISTINCT FROM r.plan_id
+        AND s.runtime_stats_interval_id IS NOT DISTINCT FROM r.runtime_stats_interval_id
+        AND s.first_execution_time IS NOT DISTINCT FROM r.first_execution_time
+        AND s.execution_type_desc IS NOT DISTINCT FROM r.execution_type_desc
+        AND s.replica_role IS NOT DISTINCT FROM r.replica_role
+    UNION ALL
+    SELECT
+        collection_id,
+        collection_time,
+        database_name,
+        query_id,
+        plan_id,
+        execution_type_desc,
+        execution_count,
+        avg_duration_us,
+        avg_cpu_time_us,
+        last_execution_time,
+        ROW_NUMBER() OVER
+        (
+            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+            ORDER BY collection_time DESC, execution_count DESC
+        ) AS rn
+    FROM
+    (
+        SELECT s.*
+        FROM source_rows AS s
+        SEMI JOIN repeated_keys AS r
+            ON  s.database_name IS NOT DISTINCT FROM r.database_name
+            AND s.query_id IS NOT DISTINCT FROM r.query_id
+            AND s.plan_id IS NOT DISTINCT FROM r.plan_id
+            AND s.runtime_stats_interval_id IS NOT DISTINCT FROM r.runtime_stats_interval_id
+            AND s.first_execution_time IS NOT DISTINCT FROM r.first_execution_time
+            AND s.execution_type_desc IS NOT DISTINCT FROM r.execution_type_desc
+            AND s.replica_role IS NOT DISTINCT FROM r.replica_role
+    ) AS repeated_rows
+),
+";
+
     /// <summary>
     /// #11245: the regressions statement with the window over every row (today) against the window over the rows of repeated keys only, over the
     /// derived source, interleaved: the statement alone, <c>PM_RUNS</c> rounds (default 7), the order alternating each round, and which one runs first in the
@@ -957,8 +1050,11 @@ SELECT count(*), sum(execution_count), sum(collection_id) FROM
         var shape = await RunAsync($"SELECT count(*) AS rows_in_window, coalesce(sum(n) FILTER (WHERE n > 1), 0) AS rows_in_repeated_keys, count(*) FILTER (WHERE n = 2) AS keys_with_2, count(*) FILTER (WHERE n = 3) AS keys_with_3, count(*) FILTER (WHERE n > 3) AS keys_with_more FROM (SELECT count(*) AS n FROM /*QSS*/v_query_store_stats WHERE server_id = $1 AND $2 IS NOT NULL AND collection_time >= $4 AND collection_time <= $3 GROUP BY {keys}) WHERE $5 IS NOT NULL");
         Keep("source shape (keys: rows in keys with n copies): " + shape.Answer);
 
-        var oldSql = QueryStoreRegressionsRepeatOnlyWindowTests.OldSql();
-        var newSql = QueryStoreRegressionsRepeatOnlyWindowTests.NewSql();
+        /* Today's statement, and the same statement with its latest CTE replaced by the repeat-only window (a variant, not the shipped read). */
+        var oldSql = LocalDataService.RegressionsSql("", 4, "", "168", "168", "FALSE", "CAST($5 AS INTEGER)");
+        var cut = oldSql.IndexOf("deduped_baseline AS (", StringComparison.Ordinal);
+        Assert.True(cut > 0 && oldSql.StartsWith("\nWITH latest AS (", StringComparison.Ordinal));
+        var newSql = "\n" + RepeatOnlyLatestCte + oldSql[cut..];
         var oldMs = new List<long>(); var newMs = new List<long>();
         var newFirst = Environment.GetEnvironmentVariable("PM_QS_FIRST") == "new";
         for (var round = 0; round < EnvInt("PM_RUNS", 7); round++)
