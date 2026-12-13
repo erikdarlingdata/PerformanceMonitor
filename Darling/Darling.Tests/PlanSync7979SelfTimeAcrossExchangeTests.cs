@@ -48,17 +48,17 @@ public sealed class PlanSync7979SelfTimeAcrossExchangeTests
                 yield return descendant;
     }
 
-    /// <summary>The issue's own case. Per thread the Sort is 17,111 ms. The slowest producer thread below the
-    /// Repartition Streams is thread 1 of the Nested Loops, 17,110 ms, and no consumer can finish before the last
-    /// producer does. 17,111 - 17,110 = 1 ms. The unfixed code returns 17,111 ms (thread 2: 17,111 - 0).</summary>
+    /// <summary>The issue's own case. The Sort did not spill, so since #11605 it takes the Repartition Streams' own
+    /// elapsed off on the same thread: 17,111 - 17,111 = 0 ms. The #7986 rule (slowest producer thread, the Nested Loops
+    /// at 17,110 ms) gave 1 ms, and the unfixed code before it returned 17,111 ms (thread 2: 17,111 - 0).</summary>
     [Fact]
-    public void SortAboveASkewedRepartition_OwnsOneMillisecond()
+    public void SortAboveASkewedRepartition_OwnsNothing()
     {
         var sort = FixtureNode("serially-parallel.sqlplan", 2);
         Assert.Equal("Sort", sort.PhysicalOp);
         Assert.True(sort.PerThreadStats.Count > 1, "the Sort must take the per-thread path for this test to mean anything");
 
-        Assert.Equal(1, PlanAnalyzer.GetOperatorOwnElapsedMs(sort));
+        Assert.Equal(0, PlanAnalyzer.GetOperatorOwnElapsedMs(sort));
     }
 
     /// <summary>The exchange itself pairs threads across itself the same way: its consumer threads are 17,111 ms each,
