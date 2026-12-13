@@ -164,7 +164,7 @@ public sealed class McpUtcInstantTests
         Assert.Null(DarlingMcpDataTools.WholeSecond(null));
     }
 
-    /// <summary>#11469: get_pg_database_trend and its siblings stamp each point's collection_time through the one formatter.</summary>
+    /// <summary>#11469: the shared trend point stamp (the Performance-Trends and PostgreSQL trend reads) is a UTC instant ending in Z.</summary>
     [Fact]
     public void GetCurrentWaitsTrend_RowCollectionTimes_AreUtcInstantsEndingInZ()
     {
