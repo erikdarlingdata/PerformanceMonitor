@@ -115,7 +115,7 @@ public static partial class DarlingHeadroomReader
     /// <item>largest_grant_kb: the highest max_grant_kb over every candidate's recent rows, context only.</item>
     /// </list>
     /// </summary>
-    internal const string PlanRiskPlanReadSql = @"
+    internal static readonly string PlanRiskPlanReadSql = $@"
 WITH recent AS MATERIALIZED (
     SELECT
         h.query_hash,
@@ -190,10 +190,9 @@ picked AS (
     OR    EXISTS
           (
               SELECT 1
-              FROM collect.query_plan_dim AS c
-              WHERE c.digest = r.query_plan_digest
-              AND   (substr(c.query_plan_xml, 1, 64) ~ '[^ \t\r\n\uFEFF]' OR c.query_plan_xml ~ '[^ \t\r\n\uFEFF]' OR octet_length(c.query_plan_gz) > 0)
-              AND   NOT (c.digest = ANY($7::bytea[]))
+              FROM (SELECT 1 AS one) AS o{PayloadDimensions.RoutedPlanContentLateral("cs", "r.query_plan_digest", "c")}
+              WHERE (substr(c.query_plan_xml, 1, 64) ~ '[^ \t\r\n\uFEFF]' OR c.query_plan_xml ~ '[^ \t\r\n\uFEFF]' OR octet_length(c.query_plan_gz) > 0)
+              AND   NOT (r.query_plan_digest = ANY($7::bytea[]))
           )
     ORDER BY r.query_hash, r.collection_time DESC, r.max_grant_kb DESC NULLS LAST, r.query_plan_digest DESC NULLS LAST, r.collection_id DESC
 ),
@@ -240,9 +239,7 @@ SELECT
 FROM unnest($2::text[]) AS h(query_hash)
 LEFT JOIN picked AS p
   ON p.query_hash = h.query_hash
-LEFT JOIN collect.query_plan_dim AS d
-  ON  NOT p.has_inline
-  AND d.digest = p.query_plan_digest
+{PayloadDimensions.RoutedPlanContentLateral("ds", "CASE WHEN NOT p.has_inline THEN p.query_plan_digest END", "d")}
 LEFT JOIN LATERAL (
     SELECT s.query_plan_xml
     FROM collect.query_stats AS s
