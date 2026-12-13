@@ -86,6 +86,7 @@ FROM generate_series(0, 29999) AS k WHERE k % 50 <> 0");
             ("B narrow group (after), legacy winners", PgFactCollector.PlanAdvisorySql, ServerB, false),
         };
 
+        var show = (Environment.GetEnvironmentVariable("PM_TIMING_SHOW") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToHashSet();
         foreach (var variant in variants)
         {
             await using var fresh = new NpgsqlConnection(freshCs);
@@ -106,9 +107,12 @@ FROM generate_series(0, 29999) AS k WHERE k % 50 <> 0");
             }
 
             Say($"VARIANT {variant.Name}: first run {times[0]:F0} ms, then {times[1]:F0} and {times[2]:F0} ms");
-            foreach (var line in plan.Where(l => Regex.IsMatch(l, @"Aggregate|Gather|Merge Append|Sort Method|Planning Time|Execution Time")))
+            if (show.Contains(Array.IndexOf(variants, variant)))
             {
-                Say("NODE " + (line.Length > 170 ? line[..170] : line));
+                foreach (var node in Nodes(plan))
+                {
+                    Say("NODE " + node);
+                }
             }
 
             File.WriteAllText($"plan-{variant.Name.Replace(' ', '_').Replace(',', '_').Replace('(', '_').Replace(')', '_')}.txt", string.Join("\n", plan));
@@ -118,6 +122,34 @@ FROM generate_series(0, 29999) AS k WHERE k % 50 <> 0");
         {
             await File.WriteAllTextAsync(outPath, report.ToString(), ct);
         }
+    }
+
+    /// <summary>The plan's nodes that matter here, costs left out, a node that repeats (one per chunk) once with its count and its slowest end time.</summary>
+    private static List<string> Nodes(List<string> plan)
+    {
+        var order = new List<string>();
+        var counts = new Dictionary<string, (int Count, double Slowest)>();
+        foreach (var line in plan.Where(l => Regex.IsMatch(l, @"->|Planning Time|Execution Time")))
+        {
+            var keep = Regex.IsMatch(line, @"Aggregate|Gather|Merge Append|Sort|Scan|WindowAgg|Planning Time|Execution Time");
+            if (!keep)
+            {
+                continue;
+            }
+
+            var text = Regex.Replace(line, @"\s*\(cost=[^)]*\)", "");
+            var end = Regex.Match(text, @"actual time=[0-9.]+\.\.([0-9.]+)") is { Success: true } m ? double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : 0;
+            text = Regex.Replace(text, @"\s*\(actual.*$", "");
+            text = Regex.Replace(text, @"^\s+", match => new string(' ', match.Length / 6));
+            if (!counts.TryGetValue(text, out var seen))
+            {
+                order.Add(text);
+            }
+
+            counts[text] = (seen.Count + 1, Math.Max(seen.Slowest, end));
+        }
+
+        return order.Select(t => counts[t].Count > 1 ? $"{t} (x{counts[t].Count}, slowest {counts[t].Slowest:F0} ms)" : counts[t].Slowest > 0 ? $"{t} ({counts[t].Slowest:F0} ms)" : t).ToList();
     }
 
     private static async Task<List<string>> ExplainAnalyzeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string sql, int server, DateTime end, CancellationToken ct)
