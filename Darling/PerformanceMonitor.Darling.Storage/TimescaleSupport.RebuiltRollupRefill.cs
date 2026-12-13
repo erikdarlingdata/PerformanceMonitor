@@ -766,13 +766,23 @@ SELECT EXISTS (
 
                     var floor = await RebuiltRollupRefillFloorAsync(connection, target.View, cancellationToken);
                     var sourceOldest = await RollupBackfill.OldestInstantAsync(connection, target.Source, target.SourceTimeColumn, cancellationToken, RollupBackfill.SourceOldestFilterFor(target.View));
-                    if (sourceOldest is DateTime oldest && (floor is not DateTime reached || reached > oldest))
+                    /* #11622: the oldest row only counts as a gap when its bucket is one the plan could have written, a bucket that has
+                       closed and lies below the plan's end (the slices' own end, cut to a whole bucket below now or below the floor the
+                       rollup already held). A store only minutes old holds every raw row in the open bucket: no slice has a row to
+                       write, the floor stays null, and --backfill-rollups cannot fill what the refill is not meant to write either. */
+                    if (sourceOldest is DateTime oldest
+                        && AlignDown(oldest, target.BucketWidth) < plan.ToUtc
+                        && (floor is not DateTime reached || reached > oldest))
                     {
                         /* Every slice of the plan ran and the floor still stops short: the slice runner has done what it does, and the
-                           forced whole-range repair is the operator verb's. Said once and the marker cleared, so no pass repeats it. */
+                           forced whole-range repair is the operator verb's. Said once and the marker cleared, so no pass repeats it.
+                           #11622: a rollup with no rows at all says so, never a null where the floor belongs. */
+                        var stops = floor is DateTime held
+                            ? "stops at " + held.ToString(CultureInfo.InvariantCulture)
+                            : "has no rows yet";
                         logger?.LogWarning(
-                            "Rebuilt rollup refill: {View} stops at {Floor} after every slice down to its source's oldest row ({Oldest}); --backfill-rollups repairs the rest.",
-                            target.View, floor, oldest);
+                            "Rebuilt rollup refill: {View} {Stops} after every slice down to its source's oldest row ({Oldest}); --backfill-rollups repairs the rest.",
+                            target.View, stops, oldest);
                         stoppedShort = true;
                     }
                 }
