@@ -358,6 +358,81 @@ VALUES ($1, $2, $3, 'route-11357', 'max degree of parallelism', 12, 12, true, fa
         Assert.Equal(1.0, facts.Single(f => f.Key == "QUERY_HIGH_DOP").Value);
     }
 
+    /// <summary>
+    /// #11356: the call's timeline names the route each query family read took, and why a read that could have used the rollup took raw:
+    /// a window with no whole-hour span, a max DOP setting above the floor, an hour inside the span that is not whole, a span the rollup has
+    /// not built and a store with no rollup. The reasons run in that order on one store, each undone before the next.
+    /// </summary>
+    [Fact]
+    public async Task Collector_RecordsTheRouteEachQueryFamilyReadTook_AndWhyItTookRaw()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live host hourly route test.");
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, c, postgres) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = c;
+        await using var _p = postgres;
+        await SeedWindowAsync(c, ServerId, ct);
+        await BuildRollupAsync(c, postgres, ct);
+        var collector = new PgFactCollector(postgres);
+
+        async Task<IReadOnlyList<RouteNote>> NotesAsync(string family, DateTime end)
+        {
+            var timeline = new ReadTimeline(System.Diagnostics.Stopwatch.GetTimestamp());
+            await collector.CollectFactsAsync(new AnalysisContext
+            {
+                ServerId = ServerId,
+                ServerName = "route-11356",
+                TimeRangeStart = WindowStart,
+                TimeRangeEnd = end,
+                ServerUtcOffset = TimeSpan.Zero,
+                ReadTimeline = timeline
+            });
+            return timeline.Snapshot().Single(t => t.Stage == ReadTimeline.FamilyStage && t.Name == family).Routes!;
+        }
+
+        /* A window of one whole hour has no span worth reading from the rollup. */
+        var short1 = await NotesAsync("bad_actor", H8.AddHours(2).AddMinutes(30));
+        Assert.Equal((ReadRoute.Raw, ReadRoute.NoWholeHourSpan), (Assert.Single(short1).Route, short1[0].RawReason));
+
+        /* The built hours of the window: the totals, the spill ranking and the bad actor read come from the rollup. */
+        var queryStats = await NotesAsync("query_stats", WindowEnd);
+        Assert.Equal(new[] { "totals", "spill ranking" }, queryStats.Select(n => n.Read).ToArray());
+        Assert.All(queryStats, n => Assert.Equal((ReadRoute.Rollup, (string?)null), (n.Route, n.RawReason)));
+        var badActor = Assert.Single(await NotesAsync("bad_actor", WindowEnd));
+        Assert.Equal((ReadRoute.Rollup, (string?)null), (badActor.Route, badActor.RawReason));
+
+        /* A max DOP setting above the floor keeps the totals on raw, and the bad actor read does not care. */
+        await ExecAsync(c, @"
+INSERT INTO collect.server_config
+    (config_id, capture_time, server_id, server_name, configuration_name, value_configured, value_in_use, is_dynamic, is_advanced)
+VALUES ($1, $2, $3, 'route-11356', 'max degree of parallelism', 12, 12, true, false)",
+            ct, P(NpgsqlDbType.Bigint, Interlocked.Increment(ref _collectionId)), P(NpgsqlDbType.Timestamp, H8), P(NpgsqlDbType.Integer, ServerId));
+        var capped = await NotesAsync("query_stats", WindowEnd);
+        Assert.Equal((ReadRoute.Raw, ReadRoute.MaxDopAboveFloor), (capped.Single(n => n.Read == "totals").Route, capped.Single(n => n.Read == "totals").RawReason));
+        Assert.Equal(ReadRoute.Rollup, Assert.Single(await NotesAsync("bad_actor", WindowEnd)).Route);
+        await ExecAsync(c, "DELETE FROM collect.server_config WHERE server_id = $1", ct, P(NpgsqlDbType.Integer, ServerId));
+
+        /* A late row in hour 10 makes the build no longer match the ledger, and an hour inside the span that is not whole sends the read to raw. */
+        await ExecAsync(c, "UPDATE collect.query_stats_hour_ledger SET n = n + 1 WHERE server_id = $1 AND bucket = $2", ct,
+            P(NpgsqlDbType.Integer, ServerId), P(NpgsqlDbType.Timestamp, H9.AddHours(1)));
+        var hole = Assert.Single(await NotesAsync("bad_actor", WindowEnd));
+        Assert.Equal((ReadRoute.Raw, ReadRoute.HoleInSpan), (hole.Route, hole.RawReason));
+        await ExecAsync(c, "UPDATE collect.query_stats_hour_ledger SET n = n - 1 WHERE server_id = $1 AND bucket = $2", ct,
+            P(NpgsqlDbType.Integer, ServerId), P(NpgsqlDbType.Timestamp, H9.AddHours(1)));
+
+        /* Hours 9 to 12 with no build at all leave no whole hour for the rollup. */
+        await ExecAsync(c, "DELETE FROM collect.query_stats_host_hourly_built WHERE bucket >= $1 AND bucket < $2", ct,
+            P(NpgsqlDbType.Timestamp, H9), P(NpgsqlDbType.Timestamp, H13));
+        var unbuilt = Assert.Single(await NotesAsync("bad_actor", WindowEnd));
+        Assert.Equal((ReadRoute.Raw, ReadRoute.Unbuilt), (unbuilt.Route, unbuilt.RawReason));
+
+        /* A store with no rollup table at all. */
+        await ExecAsync(c, "DROP TABLE collect.query_stats_host_hourly_built CASCADE", ct);
+        var missing = Assert.Single(await NotesAsync("bad_actor", WindowEnd));
+        Assert.Equal((ReadRoute.Raw, ReadRoute.RollupMissing), (missing.Route, missing.RawReason));
+    }
+
     private static void AssertRows(IReadOnlyList<object?[]> expected, IReadOnlyList<object?[]> actual)
     {
         Assert.Equal(expected.Count, actual.Count);

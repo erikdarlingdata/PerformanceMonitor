@@ -439,13 +439,40 @@ ORDER BY h.bucket;";
     /// as <see cref="UsableMidEndAsync"/>. The Top Queries readers and the viewer keep <see cref="UsableMidEndAsync"/>, which trims the end only.
     /// </summary>
     public static async Task<(DateTime MidStart, DateTime MidEnd)?> UsableMidAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime midStart, DateTime midEnd, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
+        (await ChooseMidAsync(connection, transaction, serverId, midStart, midEnd, commandTimeoutSeconds, cancellationToken)).Mid;
+
+    /// <summary>Why <see cref="ChooseMidAsync"/> answered no span: the rollup's tables are missing, an hour inside the span is not whole, or the whole hours left are under <see cref="MinMid"/>.</summary>
+    public enum NoMidReason
+    {
+        /// <summary>A span was answered.</summary>
+        None = 0,
+
+        /// <summary>The store has no rollup, or no ledger the coverage check reads (a store below V287).</summary>
+        RollupMissing,
+
+        /// <summary>An hour that is not at either end of the span is not whole: a hole, a stale build or an hour before the ledger's start.</summary>
+        HoleInSpan,
+
+        /// <summary>Trimming the unbuilt hours at either end left fewer whole hours than <see cref="MinMid"/>.</summary>
+        TrimmedBelowMinimum
+    }
+
+    /// <summary>The span <see cref="ChooseMidAsync"/> answered, or no span and the reason.</summary>
+    public readonly record struct MidChoice((DateTime MidStart, DateTime MidEnd)? Mid, NoMidReason Reason);
+
+    /// <summary>
+    /// #11356: <see cref="UsableMidAsync"/> with the reason it answered no span, so a read that fell back to raw can say why. The span and
+    /// the reason come out of the same statements and the same rules, in the same order. Same transaction rule as <see cref="UsableMidAsync"/>.
+    /// </summary>
+    public static async Task<MidChoice> ChooseMidAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime midStart, DateTime midEnd, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
 
         if (!await TablesExistAsync(connection, transaction, commandTimeoutSeconds, cancellationToken))
         {
-            return null;
+            return new MidChoice(null, NoMidReason.RollupMissing);
         }
 
         var incomplete = await ReadIncompleteHoursAsync(connection, transaction, serverId, midStart, midEnd, commandTimeoutSeconds, cancellationToken);
@@ -465,7 +492,12 @@ ORDER BY h.bucket;";
             last--;
         }
 
-        return last < first && end - start >= MinMid ? (start, end) : null;
+        if (last >= first)
+        {
+            return new MidChoice(null, NoMidReason.HoleInSpan);
+        }
+
+        return end - start >= MinMid ? new MidChoice((start, end), NoMidReason.None) : new MidChoice(null, NoMidReason.TrimmedBelowMinimum);
     }
 
     /// <summary>One planned hour and the servers due in it.</summary>
