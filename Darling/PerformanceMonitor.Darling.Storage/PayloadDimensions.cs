@@ -708,6 +708,16 @@ public static class PayloadDimensions
     /// deleted as many stamps as <c>gone</c> deleted rows, which is every batch that met no such refresh. The dimension row is
     /// locked before its stamp, the order of <see cref="UpsertSql"/>.</para>
     ///
+    /// <para><b>The plan dimension's stamps are locked where they are read (#11516).</b> A keep-alive of a legacy plan refreshes the
+    /// stamp only (<see cref="RoutedPlanTouchSql"/>), never the legacy row's <c>last_seen</c>, so the <c>DELETE</c> of <c>gone</c> cannot
+    /// tell that the plan was seen again. For that dimension <c>stale</c> and <c>more</c> read the stamps <c>FOR UPDATE SKIP LOCKED</c>.
+    /// A stamp under an uncommitted refresh is skipped: it is not judged, so neither it nor its legacy row is deleted, and the batch
+    /// reads on to the next stamp, so a skipped stamp does not shorten it. A refresh that committed after the statement's snapshot
+    /// is read by the lock as the stamp's newest version, which fails the <c>last_seen</c> test and drops the stamp from the batch. A
+    /// stamp the batch holds cannot move before <c>unstamped</c> deletes it, so <c>moved</c> finds nothing to delete by key on
+    /// this dimension. The refresh never waits on the lock (<c>SKIP LOCKED</c> in <see cref="RoutedPlanTouchSql"/>), so no
+    /// wait is added. A skipped stamp that sits behind the batch's cursor is read again by the next pass.</para>
+    ///
     /// <para><b>No join between the deletes' outputs.</b> The planner estimates a few rows for every <c>DELETE</c> of a
     /// position list, whatever the list holds, so a join of two of them plans as a nested loop that reads one output once per
     /// row of the other: a batch of 25,000 rows compares the two 625 million times. So no step joins two deletes' outputs.
@@ -735,16 +745,21 @@ public static class PayloadDimensions
         var sampleEvery = GcPageSampleEvery.ToString(CultureInfo.InvariantCulture);
         /* The plan dimension's stamps that name a content_day are the routed stamp GC's (RoutedStampDeleteSql): this statement reads
            only the stamps whose content is in the legacy table (a NULL content_day). */
-        var legacyOnly = string.Equals(dimTable, QueryPlanDimTable, StringComparison.Ordinal)
+        var isPlanDim = string.Equals(dimTable, QueryPlanDimTable, StringComparison.Ordinal);
+        var legacyOnly = isPlanDim
             ? $"    AND   s.{PlanContentPartitions.ContentDayColumn} IS NULL\n"
             : string.Empty;
+        /* A refresh of a legacy plan's stamp leaves the legacy row's own last_seen alone (RoutedPlanTouchSql), so the delete of the row
+           cannot see it. The stamps the batch judges are row-locked where they are read: a stamp under an uncommitted refresh is skipped,
+           and a refresh that committed after the statement's snapshot is read as its newest version, which fails the last_seen test. */
+        var lockStamps = isPlanDim ? " FOR UPDATE OF s SKIP LOCKED" : string.Empty;
         return
             $"WITH stale AS MATERIALIZED (\n" +
             $"    SELECT s.{DigestColumn}, s.{LastSeenColumn}, s.ctid AS seen_ctid FROM {seen} s\n" +
             $"    WHERE s.{LastSeenColumn} < $1\n" +
             legacyOnly +
             (hasCursor ? $"    AND   s.{LastSeenColumn} >= $2\n" : string.Empty) +
-            $"    ORDER BY s.{LastSeenColumn} LIMIT {capText}),\n" +
+            $"    ORDER BY s.{LastSeenColumn} LIMIT {capText}{lockStamps}),\n" +
             $"sample AS MATERIALIZED (\n" +
             $"    SELECT (k.ctid::text::point)[0]::bigint AS page\n" +
             $"    FROM (SELECT f.{DigestColumn}, row_number() OVER (ORDER BY f.{LastSeenColumn}) AS rn FROM stale f) AS u\n" +
@@ -785,7 +800,7 @@ public static class PayloadDimensions
             $"    AND   NOT EXISTS (SELECT 1 FROM stale f WHERE f.{DigestColumn} = s.{DigestColumn})\n" +
             $"    AND   x.is_due IS NOT FALSE\n" +
             $"    ORDER BY s.{LastSeenColumn}\n" +
-            $"    LIMIT (SELECT {capText} - count(*) FROM judged j WHERE j.row_ctid IS NOT NULL) - (SELECT count(*) FROM orphan)),\n" +
+            $"    LIMIT (SELECT {capText} - count(*) FROM judged j WHERE j.row_ctid IS NOT NULL) - (SELECT count(*) FROM orphan){lockStamps}),\n" +
             $"due AS MATERIALIZED (\n" +
             $"    SELECT j.{DigestColumn}, j.{LastSeenColumn}, j.row_ctid, j.seen_ctid FROM judged j WHERE j.row_ctid IS NOT NULL\n" +
             $"    UNION ALL\n" +

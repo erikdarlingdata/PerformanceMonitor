@@ -141,7 +141,7 @@ SELECT
     (SELECT count(*) FROM rerouted)::int,
     (SELECT count(*) FROM dropped)::int,
     (SELECT count(*) FROM batch)::int,
-    (SELECT max(digest) FROM batch);";
+    (SELECT b.digest FROM batch AS b ORDER BY b.digest DESC LIMIT 1);";
 
     private const string AnyNullRoutedSql =
         "SELECT EXISTS (SELECT 1 FROM collect.query_plan_dim_seen WHERE content_day IS NULL)";

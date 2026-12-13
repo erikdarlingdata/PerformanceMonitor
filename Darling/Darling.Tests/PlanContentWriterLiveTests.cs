@@ -477,6 +477,64 @@ public sealed class PlanContentWriterLiveTests
         Assert.Equal(xml, (await RoutedReadAsync(observer, [digest], ct))[Convert.ToHexString(digest)]);
     }
 
+    /// <summary>
+    /// A legacy plan's stamp is refreshed by a touch that has not committed when the legacy GC's batch runs. The touch leaves the legacy
+    /// row's own last_seen alone, so only the stamp tells the batch that the plan was seen again. The batch skips the stamp the open touch
+    /// holds, so once the touch commits the stamp keeps its fresh last_seen and the plan keeps its legacy row, while a stale plan nothing
+    /// touched is still retired in the same batch. The batch either finishes or waits on the stamp's lock, and the touch commits only after
+    /// one of the two is seen.
+    /// </summary>
+    [Fact]
+    public async Task TheLegacyGc_SkipsAStampAnOpenTouchHolds_AndKeepsItsStampAndItsLegacyRow()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var gc = await OpenAsync(scratch, ct);
+        await using var toucher = await OpenAsync(scratch, ct);
+        await using var observer = await OpenAsync(scratch, ct);
+
+        var old = T.AddDays(-30);
+        var cutoff = T.AddDays(-10);
+        var touched = Dg(1);
+        var untouched = Dg(2);
+        await SeedLegacyAsync(observer, touched, "touched-content", old, ct);
+        await SeedLegacyAsync(observer, untouched, "untouched-content", old, ct);
+
+        /* The held hook: the touch's session has refreshed the stamp and has not committed. */
+        await using var touchTransaction = await toucher.BeginTransactionAsync(ct);
+        await using (var touch = new NpgsqlCommand(PayloadDimensions.TouchSql(PayloadDimensions.QueryPlanDimTable), toucher, touchTransaction))
+        {
+            touch.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = new[] { touched } });
+            touch.Parameters.Add(Ts(T));
+            await using var absent = await touch.ExecuteReaderAsync(ct);
+            Assert.False(await absent.ReadAsync(ct));
+        }
+
+        var pid = Convert.ToInt32(await ScalarAsync(gc, "SELECT pg_backend_pid()", ct), CultureInfo.InvariantCulture);
+        var gcRun = LegacyGcAsync(gc, cutoff, ct);
+
+        /* Released only once the batch has finished or is waiting on a lock, so the commit comes after the batch has judged the stamp. */
+        using var give = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        give.CancelAfter(TimeSpan.FromSeconds(60));
+        while (!gcRun.IsCompleted
+            && Convert.ToInt64(await ScalarAsync(observer, "SELECT count(*) FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock'", give.Token, new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = pid }), CultureInfo.InvariantCulture) == 0)
+        {
+            await Task.Delay(25, give.Token);
+        }
+
+        await touchTransaction.CommitAsync(ct);
+        Assert.Equal(1, await gcRun);
+
+        Assert.Equal(1L, await StampCountAsync(observer, touched, ct));
+        Assert.Equal(T, await StampLastSeenAsync(observer, touched, ct));
+        Assert.Null(await StampDayAsync(observer, touched, ct));
+        Assert.Equal(1L, await CountAsync(observer, "SELECT count(*) FROM collect.query_plan_dim WHERE digest = $1", ct, Bytea(touched)));
+        Assert.Equal("touched-content", (await RoutedReadAsync(observer, [touched], ct))[Convert.ToHexString(touched)]);
+        Assert.Equal(0L, await StampCountAsync(observer, untouched, ct));
+        Assert.Equal(0L, await CountAsync(observer, "SELECT count(*) FROM collect.query_plan_dim WHERE digest = $1", ct, Bytea(untouched)));
+    }
+
     [Fact]
     public async Task TheInsert_IsAtomic_AFailureInTheContentInsertLeavesNoStamp()
     {

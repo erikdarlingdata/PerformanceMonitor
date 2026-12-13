@@ -505,6 +505,68 @@ public sealed class PlanContentPartitionLifecycleLiveTests
     }
 
     /// <summary>
+    /// The routed stamp GC did not finish. The oldest expired day is two days behind its edge, so it is expired anyway, and a second session
+    /// holds a lock on the parent so its DROP times out. A day the gate holds comes after it, so the pass stops before it counts that day. The
+    /// pass publishes no held count: the previous reading stands, so the alert that reads it does not clear while a day is held. A pass that
+    /// walks every day replaces the reading with the count of days it held.
+    /// </summary>
+    [Fact]
+    public async Task APassThatStopsOnADropLockTimeout_DoesNotPublishItsPartialHeldCount()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var clock = D(5, 4);
+        await CreateAheadAsync(connection, clock, ct);
+        var forcedDay = D(4, 20);
+        var heldDay = D(4, 23);
+        foreach (var day in new[] { forcedDay, heldDay })
+        {
+            await ExecAsync(connection, PlanContentPartitions.CreateDaySql(day), ct);
+            await SeedAsync(connection, Dg(700 + day.Day), "<P/>", day, At(day), ct);
+        }
+
+        var now = At(clock);
+        var gate = new PlanContentPartitions.DanglingStampSweepGate(() => now);
+        var unfinished = new DarlingRetention.RoutedStampGcResult(0, false, false);
+        PlanContentLifecycleReadings.Reset();
+        try
+        {
+            /* The reading of an earlier pass that held two days. */
+            PlanContentLifecycleReadings.NoteExpiryHeld(2);
+
+            await using (var holder = await OpenAsync(scratch, ct))
+            {
+                await using var holderTransaction = await holder.BeginTransactionAsync(ct);
+                await ExecAsync(holder, "LOCK TABLE collect.plan_content IN ACCESS SHARE MODE", ct);
+                var stopped = await DarlingRetention.RunPlanContentLifecycleAsync(
+                    postgres, now, RetentionDays, unfinished, NullLogger.Instance, ct, gate, dropLockTimeout: TimeSpan.FromMilliseconds(200));
+                Assert.False(stopped.Failed);
+                Assert.True(stopped.Expiry.RetryLater);
+                Assert.Equal(0, stopped.Expiry.Dropped);
+                Assert.True(await PartitionExistsAsync(connection, forcedDay, ct));
+                Assert.True(await PartitionExistsAsync(connection, heldDay, ct));
+                Assert.Equal(2, PlanContentLifecycleReadings.ExpiryHeld);
+                await holderTransaction.RollbackAsync(ct);
+            }
+
+            var walked = await DarlingRetention.RunPlanContentLifecycleAsync(postgres, now, RetentionDays, unfinished, NullLogger.Instance, ct, gate);
+            Assert.False(walked.Expiry.RetryLater);
+            Assert.Equal(1, walked.Expiry.Dropped);
+            Assert.Equal(1, walked.Expiry.Held);
+            Assert.Equal(1, PlanContentLifecycleReadings.ExpiryHeld);
+            Assert.False(await PartitionExistsAsync(connection, forcedDay, ct));
+            Assert.True(await PartitionExistsAsync(connection, heldDay, ct));
+        }
+        finally
+        {
+            PlanContentLifecycleReadings.Reset();
+        }
+    }
+
+    /// <summary>
     /// DEFAULT holds rows for more old days than one pass drains and for today, and today has no partition (#11516). One pass creates
     /// today's partition holding today's row (a day of the window that DEFAULT holds rows for is drained, never built with the plain CREATE
     /// that PostgreSQL refuses with 23514), creates the other days of the window, and drains the oldest <see cref="PlanContentPartitions.DrainDaysPerPass"/>

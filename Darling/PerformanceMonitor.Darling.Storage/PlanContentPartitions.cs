@@ -467,6 +467,8 @@ CREATE INDEX IF NOT EXISTS ix_plan_content_digest ON collect.plan_content (diges
     /// <see cref="ExpiryEdge"/>, oldest first. Each is copied forward to today's day (<see cref="CopyForwardAsync"/>, run again until a run
     /// moves 0 rows), then dropped in its own transaction under <c>SET LOCAL lock_timeout</c> (<paramref name="dropLockTimeout"/>, 5 s by default).
     /// A lock timeout (55P03) or a deadlock stops the pass with <c>RetryLater</c>; the copy-forward stays committed and a re-run moves 0 rows.
+    /// The partitions after the one that stopped the walk are not visited, so a <c>RetryLater</c> result's <see cref="ExpiryResult.Held"/> counts
+    /// only the partitions walked before it.
     /// A partition that still moves rows after <see cref="MaxCopyRuns"/> runs is logged, kept for the next pass and counted in
     /// <see cref="ExpiryResult.Unsettled"/>, never in <see cref="ExpiryResult.Held"/>, which is the routed GC gate's count.
     ///
@@ -639,7 +641,7 @@ CREATE INDEX IF NOT EXISTS ix_plan_content_digest ON collect.plan_content (diges
                 $"    AND   NOT EXISTS (SELECT 1 FROM {ParentTable} AS pc WHERE pc.digest = s.digest AND pc.day = s.{ContentDayColumn})\n" +
                 $"    ORDER BY s.digest LIMIT {limit}),\n" +
                 $"gone AS (DELETE FROM collect.query_plan_dim_seen AS s USING due WHERE s.digest = due.digest RETURNING 1)\n" +
-                $"SELECT (SELECT count(*) FROM gone), (SELECT max(digest) FROM due);";
+                $"SELECT (SELECT count(*) FROM gone), (SELECT d.digest FROM due AS d ORDER BY d.digest DESC LIMIT 1);";
             await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = QueryStoreIntervalPartitions.DrainTimeoutSeconds };
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Date, Value = attached });
             if (cursor is not null)
