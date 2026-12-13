@@ -40,9 +40,11 @@ LIMIT " + FactRanked.MaxObjects + ";";
     /// <c>v_query_stats</c> or <c>v_procedure_stats</c> through <c>PlanArchiveReadAsync</c> (hot table and archived months together), and the
     /// minimum reads the same relation under the same plan the family's read uses (<paramref name="plan"/> null when the family already named
     /// the one relation it reads). A read that fails claims nothing: the family's own read reports
-    /// its own failures.
+    /// its own failures. The read filters <c>collection_time</c> at or after <see cref="AnalysisContext.TimeRangeStart"/>, so a family
+    /// whose plan lists archive files (#11634) passes that start as <paramref name="readsFrom"/> and the read opens only the files that
+    /// can hold it.
     /// </summary>
-    private static async Task StampRawFirstRowAsync(DuckDBConnection connection, ArchiveReadPlan? plan, AnalysisContext context, string family, string relation)
+    private static async Task StampRawFirstRowAsync(DuckDBConnection connection, ArchiveReadPlan? plan, AnalysisContext context, string family, string relation, DateTime? readsFrom = null)
     {
         if (context.PeriodDurationMs <= 0) return;
 
@@ -50,7 +52,7 @@ LIMIT " + FactRanked.MaxObjects + ";";
         {
             using var cmd = connection.CreateCommand();
             var sql = "SELECT MIN(collection_time) FROM " + relation + " WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3";
-            cmd.CommandText = plan is null ? sql : plan.Apply(sql);
+            cmd.CommandText = plan is null ? sql : plan.Apply(sql, readsFrom);
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
@@ -66,6 +68,15 @@ LIMIT " + FactRanked.MaxObjects + ";";
         }
     }
 
+    /// <summary>#11634: false makes the <c>query_stats</c> fact reads take the archive view in place of the files cut, so a test reads the same window
+    /// both ways. The product leaves it true.</summary>
+    internal bool QueryStatsPruneFilesForTests { get; set; } = true;
+
+    /// <summary>#11634: the archive window of a fact read over <c>v_query_stats</c> whose every view reference filters <c>collection_time</c> at or after
+    /// the analysis window's start. The plan opts in to the files cut, and each statement passes that start to <see cref="ArchiveReadPlan.Apply"/>.</summary>
+    private ArchiveWindow QueryStatsWindow(AnalysisContext context) =>
+        new("query_stats", "collection_time", context.TimeRangeStart, PruneFiles: QueryStatsPruneFilesForTests);
+
     /// <summary>
     /// Collects query-level aggregate facts from query_stats.
     /// Focuses on spills (memory grant misestimates) and high-parallelism queries.
@@ -74,11 +85,12 @@ LIMIT " + FactRanked.MaxObjects + ";";
     {
         try
         {
-            var plan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+            /* #11634: every statement below filters collection_time at or after the window start, so the plan opts in to the files cut. */
+            var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, QueryStatsWindow(context));
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
-            await StampRawFirstRowAsync(connection, plan, context, RawDataClips.QueryStatsFamily, "v_query_stats"); /* #11406 */
+            await StampRawFirstRowAsync(connection, plan, context, RawDataClips.QueryStatsFamily, "v_query_stats", context.TimeRangeStart); /* #11406 */
 
             using var cmd = connection.CreateCommand();
             /* #2705/#2999: max_dop on v_query_stats is sys.dm_exec_query_stats' lifetime-max for the
@@ -129,7 +141,7 @@ AND   v.sample_interval_seconds IS DISTINCT FROM 0"; /* #11356: an interval-0 ro
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
 
-            cmd.CommandText = plan.Apply(cmd.CommandText);
+            cmd.CommandText = plan.Apply(cmd.CommandText, context.TimeRangeStart);
             using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
             if (!await reader.ReadAsync(context.CancellationToken)) return;
 
@@ -155,7 +167,7 @@ AND   v.sample_interval_seconds IS DISTINCT FROM 0"; /* #11356: an interval-0 ro
                     rankCmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
                     rankCmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
                     rankCmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
-                    rankCmd.CommandText = plan.Apply(rankCmd.CommandText);
+                    rankCmd.CommandText = plan.Apply(rankCmd.CommandText, context.TimeRangeStart);
                     using var rankReader = await rankCmd.ExecuteReaderAsync(context.CancellationToken);
                     while (await rankReader.ReadAsync(context.CancellationToken))
                     {
@@ -236,11 +248,12 @@ AND   v.sample_interval_seconds IS DISTINCT FROM 0"; /* #11356: an interval-0 ro
     {
         try
         {
-            var plan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+            /* #11634: the one read of v_query_stats below filters collection_time at or after the window start. */
+            var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, QueryStatsWindow(context));
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
-            await StampRawFirstRowAsync(connection, plan, context, RawDataClips.ParameterSensitivityFamily, "v_query_stats"); /* #11406 */
+            await StampRawFirstRowAsync(connection, plan, context, RawDataClips.ParameterSensitivityFamily, "v_query_stats", context.TimeRangeStart); /* #11406 */
 
             using var cmd = connection.CreateCommand();
             cmd.CommandText = @"
@@ -358,7 +371,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
                two plans is two offenders. */
             var ranked = new List<RankedObject>();
 
-            cmd.CommandText = plan.Apply(cmd.CommandText);
+            cmd.CommandText = plan.Apply(cmd.CommandText, context.TimeRangeStart);
             using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
             while (await reader.ReadAsync(context.CancellationToken))
             {
@@ -895,12 +908,13 @@ ORDER BY top.delta_worker_time DESC";
         {
             var planXmls = new List<string>();
 
-            var plan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+            /* #11634: both views of PlanAdvisorySql (the rank and the plan fetch by collection_id) filter collection_time at or after the window start. */
+            var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, QueryStatsWindow(context));
             using (var readLock = _duckDb.AcquireReadLock(context.CancellationToken))
             using (var connection = _duckDb.CreateConnection())
             {
                 await connection.OpenAsync(context.CancellationToken);
-                await StampRawFirstRowAsync(connection, plan, context, RawDataClips.PlanAdvisoryFamily, "v_query_stats"); /* #11406 */
+                await StampRawFirstRowAsync(connection, plan, context, RawDataClips.PlanAdvisoryFamily, "v_query_stats", context.TimeRangeStart); /* #11406 */
 
                 using var command = connection.CreateCommand();
                 command.CommandText = DuckDbFactCollector.PlanAdvisorySql;
@@ -908,7 +922,7 @@ ORDER BY top.delta_worker_time DESC";
                 command.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
                 command.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
 
-                command.CommandText = plan.Apply(command.CommandText);
+                command.CommandText = plan.Apply(command.CommandText, context.TimeRangeStart);
                 using var reader = await command.ExecuteReaderAsync(context.CancellationToken);
                 while (await reader.ReadAsync(context.CancellationToken))
                 {
