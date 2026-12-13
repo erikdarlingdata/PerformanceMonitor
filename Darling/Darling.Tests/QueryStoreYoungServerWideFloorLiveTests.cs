@@ -313,4 +313,45 @@ END $$;", ct);
 
         Assert.Equal(1, await WholeTableFloorRunsAsync(connection, ct));
     }
+
+    /// <summary>#11559: a gate decision that faults keeps its exception on the plan, because the Viewer passes no logger and the log was the
+    /// only other place it went. A store with no migrations has none of the tables the decision reads, so the decision faults with 42P01.</summary>
+    [Fact]
+    public async Task AFaultedGateDecision_NamesItsExceptionAndSqlStateOnThePlan()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_PG")), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG")!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var end = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+
+        var decision = await QueryStoreIntervalWide.ResolveReadAsync(
+            connection, 4, end.AddHours(-24), end, null, QueryStoreIntervalWide.GridWideMinWindow, 30, null, QueryStoreIntervalWide.LegacyRows.Allow, ct);
+
+        Assert.False(decision.UseTable);
+        Assert.True(decision.DecisionFailed);
+        Assert.Contains("42P01", decision.DecisionFault, StringComparison.Ordinal);
+        Assert.Contains(nameof(PostgresException), decision.DecisionFault, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AGateDecisionThatAnswersRaw_LeavesTheFaultNull()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_PG")), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG")!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var end = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+
+        /* No coverage row for the server, so the gate answers raw without faulting. */
+        var decision = await QueryStoreIntervalWide.ResolveReadAsync(
+            connection, 4, end.AddHours(-24), end, null, QueryStoreIntervalWide.GridWideMinWindow, 30, null, QueryStoreIntervalWide.LegacyRows.Allow, ct);
+
+        Assert.False(decision.UseTable);
+        Assert.False(decision.DecisionFailed);
+        Assert.Null(decision.DecisionFault);
+    }
 }

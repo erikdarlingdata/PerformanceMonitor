@@ -1229,6 +1229,8 @@ FROM (
     /// the end) for the intervals whose table row was collected after it. One state, asked the same way by every reader that passes the flag.</param>
     /// <param name="Source">#9287: the Viewer's Query Store reads set it to the UTC days they took from the closed-day rollups and the
     /// days they read from the interval table, with the reason when no rollup day was taken. Null elsewhere.</param>
+    /// <param name="DecisionFault">#11559: the faulted decision's exception as <c>{Type}: {Message}</c>, plus <c> (SqlState {code})</c> for an
+    /// <see cref="PostgresException"/>. Null when the decision did not fault. The Viewer passes no logger, so this is the only place the fault survives.</param>
     public readonly record struct WideReadPlan(
         bool UseTable,
         DateTime ClampedStart,
@@ -1237,7 +1239,8 @@ FROM (
         WideStartBound StartBound = WideStartBound.Window,
         bool DecisionFailed = false,
         QueryStoreClosedDayRollup.ReadSource? Source = null,
-        bool SplitAtEnd = false)
+        bool SplitAtEnd = false,
+        string? DecisionFault = null)
     {
         /// <summary>Where the table's proven-complete history starts for this read: <see cref="ReadStart"/>
         /// whenever the table serves. NULL when the table does not serve (the gate could not decide), because the
@@ -1958,7 +1961,8 @@ FROM (
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger?.LogWarning(ex, "Query Store wide-table source decision failed for server {ServerId}; reading raw", serverId);
-            return new WideReadPlan(false, windowStart, windowStart, null, DecisionFailed: true);
+            var fault = $"{ex.GetType().Name}: {ex.Message}" + (ex is PostgresException pg ? $" (SqlState {pg.SqlState})" : "");
+            return new WideReadPlan(false, windowStart, windowStart, null, DecisionFailed: true, DecisionFault: fault);
         }
     }
 
