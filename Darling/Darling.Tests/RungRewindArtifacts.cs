@@ -1195,6 +1195,10 @@ DO $$ BEGIN IF to_regclass('collect.collection_log') IS NOT NULL THEN CREATE OR 
         new(361, "hasQueryStoreComparisonHourly",
             @"DROP TABLE IF EXISTS collect.query_store_comparison_hourly;
 ALTER TABLE IF EXISTS collect.query_store_compose_stamp_built DROP COLUMN IF EXISTS cmp_built_seq, DROP COLUMN IF EXISTS cmp_fe_min, DROP COLUMN IF EXISTS cmp_fe_max;"),
+        // V362 (#11583): the procedure name catalog and its coverage table, the probe's sentinel (the coverage table). The rewind drops both, so a re-run of V362 creates them again, empty.
+        new(362, "hasProcedureNameCatalog",
+            @"DROP TABLE IF EXISTS collect.procedure_name_catalog_coverage;
+DROP TABLE IF EXISTS collect.procedure_name_catalog;"),
     ];
 
     /// <summary>

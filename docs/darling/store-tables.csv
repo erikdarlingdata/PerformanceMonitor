@@ -116,6 +116,8 @@ plan_regression_block,derived,derived,per-block plan regression sums
 plan_regression_block_built,internal,no,which blocks are built
 plan_regression_daily,derived,derived,per-day plan regression summary
 plan_regression_daily_built,internal,no,which days are built
+procedure_name_catalog,derived,derived,first and last sighting of each procedure name per server and database
+procedure_name_catalog_coverage,internal,no,span of collection times whose procedure rows all have a catalog row
 procedure_plan_locator,derived,derived,newest plan row per server and sql_handle
 procedure_plan_locator_state,internal,no,locator catch-up mark
 procedure_stats,collected,yes,

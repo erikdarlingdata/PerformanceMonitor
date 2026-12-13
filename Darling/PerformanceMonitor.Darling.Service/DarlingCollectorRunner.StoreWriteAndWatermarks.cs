@@ -982,6 +982,17 @@ public sealed partial class DarlingCollectorRunner
                         _logger, server.StorageName);
                 }
 
+                /* #11583: the batch's names into the procedure name catalog and its server's coverage row, on THIS transaction after the totals, with the totals' failure
+                   behaviour: no savepoint and no catch, so a fault rolls the batch back and the rows are never stored without their catalog row inside the coverage. The
+                   statements read the rows back by (server, this collection_time), so a second batch at this time, a re-attempt and an import are exact. A batch of 0 rows
+                   writes nothing. Chosen by the table this COPY writes, so an import or backfill aimed at procedure_stats keeps the catalog too. */
+                if (totalsBatch && rowsWritten > 0)
+                {
+                    await ProcedureNameCatalog.UpsertBatchAsync(
+                        pgConnection, transaction, server.ServerId, storedCollectionTime,
+                        rowsWritten, ServiceCommandDeadlines.CollectionSweepSeconds, cancellationToken);
+                }
+
                 /* #10442: the batch's handles into the procedure plan locator, on THIS transaction behind its own savepoint, after the totals.
                    A fault rolls back to the savepoint and is logged, and the batch commits either way: the plan read walks procedure_stats
                    until the catch-up the next hourly pass launches (ProcedurePlanLocator.CatchUpAsync) heals the lost write. The lost write is
