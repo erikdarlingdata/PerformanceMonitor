@@ -70,6 +70,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <c>int[]</c> parameter, so the planner knows the ids when it plans the fact scan) where the default scopes it with a sub-select on
 /// the registry, whose ids come from an InitPlan the planner cannot see. False (the default) compiles the sub-select text and binds no
 /// ids parameter. It binds nothing when <see cref="Servers"/> is empty (a fleet run, or one scoped by <see cref="AuthorizedServerIds"/> alone).
+/// <see cref="ProcedureNameCatalogReady"/> (#11583) is the runner's statement that the store has the procedure name index and both catalog
+/// tables. A raw-route <c>procedure_stats</c> panel with an <c>object_name</c> eq or like filter then compiles its fact relation as the
+/// three-arm union (<see cref="ComposeCompiler.ProcedureNameCatalogRelation"/>). False (the default) compiles the statement dev compiles.
 public sealed record ComposeRunContext(
     IReadOnlyList<string>? Servers,
     DateTime StartUtc,
@@ -89,7 +92,8 @@ public sealed record ComposeRunContext(
     IReadOnlyList<int>? QueryStoreRawServerIds = null,
     bool QueryStoreFleetReady = false,
     IReadOnlyList<int>? AuthorizedServerIds = null,
-    bool ScopeByResolvedIds = false)
+    bool ScopeByResolvedIds = false,
+    bool ProcedureNameCatalogReady = false)
 {
     public static readonly IReadOnlyDictionary<string, string?> NoVariables =
         new Dictionary<string, string?>(StringComparer.Ordinal);
@@ -598,11 +602,120 @@ public static class ComposeCompiler
     /// bounds (<paramref name="startParam"/> inclusive, <paramref name="endParam"/> inclusive, as the WHERE below it).
     /// The table and column names are compile-time catalog constants, never caller strings.
     /// </summary>
-    private static string DistinctServerIdsSql(string sourceTable, string timeColumn, string startParam, string endParam)
+    private static string DistinctServerIdsSql(string sourceTable, string timeColumn, string startParam, string endParam, string? unprefixedScope = null)
     {
         var table = $"{PgSchemaGenerator.CollectSchema}.{sourceTable}";
-        var window = $"{timeColumn} >= {startParam} AND {timeColumn} <= {endParam}";
+        var window = $"{timeColumn} >= {startParam} AND {timeColumn} <= {endParam}" + (unprefixedScope is null ? "" : $" AND {unprefixedScope}");
         return $"ARRAY(WITH RECURSIVE ids(id) AS (SELECT min(server_id) FROM {table} WHERE {window} UNION ALL SELECT (SELECT min(server_id) FROM {table} WHERE server_id > ids.id AND {window}) FROM ids WHERE ids.id IS NOT NULL) SELECT id FROM ids WHERE id IS NOT NULL)";
+    }
+
+    private const string ProcedureStatsTable = "procedure_stats";
+
+    /// <summary>#11583: the filters the procedure name catalog can answer: <c>object_name</c> on <c>procedure_stats</c>, equal to a value list
+    /// or like a pattern. A panel with none of them compiles dev's relation.</summary>
+    private static bool IsCatalogFilter(ComposeFilter filter) =>
+        !filter.Dimension.ViaModuleJoin
+        && string.Equals(filter.Dimension.SourceTable, ProcedureStatsTable, StringComparison.Ordinal)
+        && string.Equals(filter.Dimension.Column, "object_name", StringComparison.Ordinal)
+        && filter.Op is ComposeFilterOp.Eq or ComposeFilterOp.Like;
+
+    /// <summary>#11583: true when the panel reads <c>procedure_stats</c> with an <c>object_name</c> filter the catalog answers. The runner asks
+    /// the store for its readiness only for such a panel.</summary>
+    internal static bool UsesProcedureNameCatalog(PanelPlan plan) =>
+        string.Equals(plan.Measure.SourceTable, ProcedureStatsTable, StringComparison.Ordinal) && plan.Filters.Any(IsCatalogFilter);
+
+    /// <summary>
+    /// #11583: the fact relation of a raw-route <c>procedure_stats</c> panel with an <c>object_name</c> filter, on a store with the procedure
+    /// name catalog. A UNION ALL of three arms that partition the rows of the window by server, so the rows are dev's rows:
+    /// <list type="bullet">
+    /// <item>(a) a server whose coverage holds from the window start (<c>covered_from &lt;= start</c>), collection times from the start through
+    /// the lesser of the end and <c>covered_through</c>: the server's catalog keys whose name matches the filter and whose <c>[first_seen, last_seen + 1 hour]</c>
+    /// reaches the window are folded into two arrays (their databases and their full names), and the server's rows are read in ONE LATERAL probe on
+    /// <see cref="ProcedureStatsNameIndex"/> (<c>server_id = cv.server_id AND database_name = ANY(dbs) AND full name = ANY(names)</c>, with OFFSET 0 so the
+    /// planner keeps a nested loop of probes and never flattens the probe into a join it may hash). One probe per server and not one per key (#11583
+    /// round 2): a compressed chunk has no name index and is segmented by server_id alone, so each probe decompresses every batch of its server, and a probe
+    /// per key did that once per key. A server with no matching key has no group, so it reads nothing. Every row of a covered server has its key in the
+    /// catalog, so no matching row is missed. The database x name cross product can name a pair that is no key: a row read through it still carries the
+    /// panel's object_name filters (the fact clauses below), is a row of the server in the window, and so is a row dev returns, and each row is read once.</item>
+    /// <item>(b) the same servers, collection times after <c>covered_through</c> up to the end: the plain predicate, a short tail on
+    /// (server_id, collection_time).</item>
+    /// <item>(c) every other server id with a row in the window, a server the registry no longer lists included: the plain predicate, on the
+    /// walk's server list less the covered servers, so an index probe is never spent on a covered server's rows. A one-time gate skips the arm when that list is empty.</item>
+    /// </list>
+    /// A row is in exactly one arm: arm (c) takes the servers arms (a) and (b) do not (<c>covered_from &gt; start</c> or no coverage row), and
+    /// the two coverage arms split the window at <c>covered_through</c>. Every arm re-applies the object_name filters and the server scope, and
+    /// the statement's own predicates follow the relation unchanged, so a catalog that over-names a key adds no row. Two keys that spell one qualified
+    /// name fold into one name in the array, so their rows are read once.
+    /// </summary>
+    internal static string ProcedureNameCatalogRelation(
+        string startParam, string endParam, string timeColumn, string? factScope, string? unprefixedScope, string? coverageScope,
+        IReadOnlyList<string> factClauses, IReadOnlyList<string> keyClauses)
+    {
+        var schema = PgSchemaGenerator.CollectSchema;
+        var table = $"{schema}.{ProcedureStatsTable}";
+        var coverage = $"{schema}.procedure_name_catalog_coverage";
+        var catalog = $"{schema}.procedure_name_catalog";
+        string FullName(string alias) => DurationTrendRouting.ProcedureFullNameSql
+            .Replace("schema_name", alias + ".schema_name", StringComparison.Ordinal)
+            .Replace("object_name", alias + ".object_name", StringComparison.Ordinal);
+        var factWhere = (factScope is null ? "" : $"\n          AND {factScope}")
+            + string.Concat(factClauses.Select(c => $"\n          AND {c}"));
+        var covered = $"ARRAY(SELECT cov.server_id FROM {coverage} AS cov WHERE cov.covered_from <= {startParam})";
+        var walk = DistinctServerIdsSql(ProcedureStatsTable, timeColumn, startParam, endParam, unprefixedScope);
+
+        var keyWhere = string.Concat(keyClauses.Select(c => $"\n          AND {c}"));
+        var tail = coverageScope is null ? "" : $"\n      AND {coverageScope}";
+        /* Arm (c)'s server list, spelled twice: once as the filter and once as the gate that skips the arm when the list is empty. Each copy is an
+           uncorrelated InitPlan the planner runs once. */
+        var uncovered = $"ARRAY(SELECT w.id FROM unnest({walk}) AS w(id) WHERE w.id <> ALL({covered}))";
+        return "(\n"
+            /* (a) covered servers, the covered part of the window: one probe per server, over the server's matching keys. The GROUP BY gives a
+               server with no matching key no row, so no probe runs for it. */
+            + $"    SELECT f.* FROM {coverage} AS cv\n"
+            + "    CROSS JOIN LATERAL (\n"
+            + $"        SELECT array_agg(DISTINCT k.database_name) AS dbs, array_agg(DISTINCT {FullName("k")}) AS names FROM {catalog} AS k\n"
+            + "        WHERE k.server_id = cv.server_id\n"
+            + $"          AND k.last_seen >= {startParam} - interval '1 hour' AND k.first_seen <= {endParam}{keyWhere}\n"
+            + "        GROUP BY k.server_id\n"
+            + "    ) AS ks\n"
+            + "    CROSS JOIN LATERAL (\n"
+            + $"        SELECT f.* FROM {table} AS f\n"
+            + "        WHERE f.server_id = cv.server_id AND f.database_name = ANY(ks.dbs)\n"
+            + $"          AND {FullName("f")} = ANY(ks.names)\n"
+            /* The plain `<= end` beside the LEAST is implied by it and changes no row (#11583). A bound that holds a lateral column
+               (cv.covered_through) is not a constant, so TimescaleDB's compressed scan cannot turn it into a batch filter on _ts_meta, and on
+               the chunk that holds the window it decompresses every batch of the server after the window start, for each server loop. The plain
+               parameter bound gives the batch filter a constant upper edge. A compressed 4-hour window measured 363 of 369 ms in this arm,
+               35 server loops of about 10 ms with 158,982 rows removed per loop, and 29.6 ms with the plain bound (0.68 ms a loop, 12,696 rows removed). */
+            + $"          AND f.{timeColumn} >= {startParam} AND f.{timeColumn} <= {endParam} AND f.{timeColumn} <= LEAST({endParam}, cv.covered_through){factWhere}\n"
+            + "        OFFSET 0\n"
+            + "    ) AS f\n"
+            + $"    WHERE cv.covered_from <= {startParam} AND cv.covered_through >= {startParam}{tail}\n"
+            + "    UNION ALL\n"
+            /* (b) the same servers, after covered_through: a short tail on (server_id, collection_time) */
+            + $"    SELECT f.* FROM {coverage} AS cv\n"
+            + "    CROSS JOIN LATERAL (\n"
+            + $"        SELECT f.* FROM {table} AS f\n"
+            + "        WHERE f.server_id = cv.server_id\n"
+            /* The plain `>= start` beside the GREATEST is implied by it and changes no row (#11583): the same constant-edge reason as arm (a),
+               here for the lower edge, since the GREATEST holds a lateral column too. */
+            + $"          AND f.{timeColumn} >= {startParam} AND f.{timeColumn} >= GREATEST(cv.covered_through + interval '1 microsecond', {startParam}) AND f.{timeColumn} <= {endParam}{factWhere}\n"
+            + "        OFFSET 0\n"
+            + "    ) AS f\n"
+            + $"    WHERE cv.covered_from <= {startParam}{tail}\n"
+            + "    UNION ALL\n"
+            /* (c) every other server with a row in the window: dev's predicate on the servers the two arms above do not read. The read is a subquery
+               under OFFSET 0 and the cardinality gate sits outside it: the gate holds no column, so the planner makes it a one-time filter on the
+               subquery's scan, ABOVE the subquery's own Gather. A gate inside the same query level lands below that Gather, which still starts its
+               workers (#11583 round 2). */
+            + $"    SELECT f.* FROM (\n"
+            + $"        SELECT f.* FROM {table} AS f\n"
+            + $"        WHERE f.{timeColumn} >= {startParam} AND f.{timeColumn} <= {endParam}\n"
+            + $"          AND f.server_id = ANY({uncovered}){factWhere}\n"
+            + "        OFFSET 0\n"
+            + "    ) AS f\n"
+            + $"    WHERE cardinality({uncovered}) > 0\n"
+            + ")";
     }
 
     /// <summary>True when two normalized server scopes are the same set under ordinal comparison (the case rule of
@@ -775,10 +888,20 @@ public static class ComposeCompiler
         var factFilterClauses = new List<string>();
         var moduleFilterClauses = new List<string>();
         var restrictDedupe = false;
+        /* #11583: the object_name eq and like clauses the procedure name catalog answers, spelled on the fact row and on the catalog key. The key
+           spelling is the same clause with its column swapped, so both read the one bound parameter. */
+        var catalogFactClauses = new List<string>();
+        var catalogKeyClauses = new List<string>();
         foreach (var filter in plan.Filters)
         {
             var clause = BuildFilterClause(filter, context, p);
             filterClauses.Add(clause);
+            if (IsCatalogFilter(filter))
+            {
+                catalogFactClauses.Add(clause);
+                catalogKeyClauses.Add(clause.Replace(ColumnRef(filter.Dimension), "k.object_name", StringComparison.Ordinal));
+            }
+
             (filter.Dimension.ViaModuleJoin ? moduleFilterClauses : factFilterClauses).Add(clause);
             if (!filter.Dimension.ViaModuleJoin
                 && string.Equals(filter.Dimension.SourceTable, QueryStoreTable, StringComparison.Ordinal))
@@ -795,6 +918,15 @@ public static class ComposeCompiler
 
         var timeColumn = route.IsCagg ? ComposeRoute.CaggTimeColumn : s_timeColumnByTable[plan.Measure.SourceTable];
         var sql = new StringBuilder();
+
+        /* #11583: the catalog relation replaces the raw procedure_stats table when the store has the catalog and the panel filters object_name.
+           Its arms carry their own server lists, so the statement drops the outer server list the walk would add. */
+        var catalogRoute = context.ProcedureNameCatalogReady
+            && !route.IsCagg
+            && route.Tier == ComposeSourceTier.Raw
+            && !plan.UsesModuleJoin
+            && string.Equals(plan.Measure.SourceTable, ProcedureStatsTable, StringComparison.Ordinal)
+            && catalogFactClauses.Count > 0;
 
         /* #5582: the single-scan RankedTimeSeries shape. The rank and the series used to each scan the fact rows (a
            one-day, 43-server read of the Query Store wide table is 8.5 million rows, so a RankedTimeSeries panel read
@@ -916,7 +1048,12 @@ public static class ComposeCompiler
             }
 
             factBodyHasWhere = true;
-            sql.Append(indent).Append("FROM ").Append(BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, plan.Measure.SumPerCapture ? plan.Measure.Column : null,
+            sql.Append(indent).Append("FROM ").Append(catalogRoute
+                ? ProcedureNameCatalogRelation(startParam, endParam, timeColumn, hasServerScope ? FactScope() : null,
+                    hasServerScope ? ServerScope("", serverScopeParam, unregisteredParam, authorizedParam, serverIdsParam) : null,
+                    hasServerScope && unregisteredParam is null ? ServerScope("cv.", serverScopeParam, null, authorizedParam, serverIdsParam) : null,
+                    catalogFactClauses, catalogKeyClauses)
+                : BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, plan.Measure.SumPerCapture ? plan.Measure.Column : null,
                 sharedQsDedupe ? QueryStoreSharedCte : null));
 
             /* #3653 A6: a CAGG route's FROM-clause item (route.CaggFromClause) is already a complete, aliased
@@ -960,7 +1097,7 @@ public static class ComposeCompiler
             {
                 sql.Append(indent).Append("  AND ").Append(FactScope()).Append('\n');
             }
-            else if (route.Tier == ComposeSourceTier.Raw && s_noTimeOnlyIndexSources.Contains(plan.Measure.SourceTable))
+            else if (!catalogRoute && route.Tier == ComposeSourceTier.Raw && s_noTimeOnlyIndexSources.Contains(plan.Measure.SourceTable))
             {
                 sql.Append(indent).Append("  AND ").Append(FactAlias).Append(".server_id = ANY(").Append(DistinctServerIdsSql(plan.Measure.SourceTable, timeColumn, startParam, endParam)).Append(")\n");
             }

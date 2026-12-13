@@ -741,8 +741,12 @@ public sealed class ViewerSchemaVersionGateTests
         var allTrue = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, allTrue)!);
 
+        /* #11583: a store that has every sentinel but V364's (the procedure name catalog's coverage table) is a V363 store and maps to 363, not 364. */
+        var allButV364 = AllTrueExcept(map, "hasProcedureNameCatalog");
+        Assert.Equal(363, (int)map.Invoke(null, allButV364)!);
+
         /* #1119: a store that has every sentinel but V363's (the Report Failure alert's switch, created with the ssrs_execution_log table) is a V362 store and maps to
-           362, not 363. */
+           362, not 363. The V364 arm needs V363's mark too, so a store that has the catalog but not the switch maps to 362 as well. */
         var allButV363 = AllTrueExcept(map, "hasSsrsExecutionLog");
         Assert.Equal(362, (int)map.Invoke(null, allButV363)!);
 

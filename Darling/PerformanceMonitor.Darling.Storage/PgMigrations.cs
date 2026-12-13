@@ -4321,6 +4321,11 @@ END $$;";
            (NOT NULL DEFAULT FALSE) and report_failure_lookback_minutes (NOT NULL DEFAULT 60), the Report Failure alert's settings. An older build never names
            any of them, so no rollback line. */
         new Migration(SsrsExecutionLogTable.Version, "ssrs-execution-log", SsrsExecutionLogTable.MigrationSql),
+        /* V364 (#11583): collect.procedure_name_catalog (one row per server, database, schema and procedure name the collector has written, with its first and last sighting) and
+           collect.procedure_name_catalog_coverage (one row per server: the span of collection times whose rows all have a catalog row). Two new empty tables and nothing scanned. The collector's procedure_stats
+           batch fills both on the COPY's transaction. An older build never reads or writes either table, so rows it writes after a rollback have no catalog row, and the next batch of this build moves the
+           server's covered_from past them: docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
+        new Migration(ProcedureNameCatalog.Version, "procedure-name-catalog", ProcedureNameCatalog.MigrationSql),
     };
 
     /// <summary>

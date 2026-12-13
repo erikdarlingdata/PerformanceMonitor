@@ -263,8 +263,14 @@ public sealed class PayloadDimensionLiveTests
         }
         finally
         {
+            /* #11583: this test's plan is routed content (a stamp in query_plan_dim_seen with a content_day and a row in plan_content, and no
+               query_plan_dim row). The server rows alone left that stamp on the shared store, and V298's foreign key refuses it when a later class
+               replays the ladder (DarlingPlanCorrectionLiveMigrationTests, FleetReadsAreBoundedLivePostgresTests: 23503 on query_plan_dim_seen_dim_fkey). */
             await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
-                await DeleteServerRowsAsync(cleanup, serverId, cleanupCt));
+            {
+                await DeleteServerRowsAsync(cleanup, serverId, cleanupCt);
+                await DeleteDimRowAsync(cleanup, PayloadDimensions.QueryPlanDimTable, planDigest, cleanupCt);
+            });
         }
     }
 
