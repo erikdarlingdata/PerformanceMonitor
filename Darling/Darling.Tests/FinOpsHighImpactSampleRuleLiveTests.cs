@@ -106,7 +106,7 @@ public sealed class FinOpsHighImpactSampleRuleLiveTests
                 new Dictionary<string, DateTime>(StringComparer.Ordinal),
                 RollupAvailability.All,
                 new Dictionary<string, DateTime>(StringComparer.Ordinal) { [view] = RollupCeiling });
-            var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, coverage, cutoff);
+            var route = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, coverage, cutoff);
             Assert.NotNull(route);
 
             var hourly = (await DarlingFinOpsHighImpactReader.ReadWithRouteAsync(source, ServerId, cutoff, Now, route, 60, ct, topN: 50)).ToDictionary(r => r.QueryHash);
@@ -134,7 +134,7 @@ public sealed class FinOpsHighImpactSampleRuleLiveTests
 
             /* A window no longer than the span: the span is the window, so the pick is the busiest row of the whole window on both routes. */
             var dayCutoff = At(11, 10, 20);
-            var dayRoute = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, coverage, dayCutoff);
+            var dayRoute = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, coverage, dayCutoff);
             foreach (var chosen in new[] { dayRoute, null })
             {
                 var day = (await DarlingFinOpsHighImpactReader.ReadWithRouteAsync(source, ServerId, dayCutoff, Now, chosen, 60, ct, topN: 50)).ToDictionary(r => r.QueryHash);
