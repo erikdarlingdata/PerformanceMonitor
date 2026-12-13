@@ -600,19 +600,23 @@ GROUP BY plain_notification";
         using (var stored = connection.CreateCommand())
         {
             stored.CommandText = $@"
+WITH s AS
 (
-    SELECT event_xml, event_time, true AS is_plain_shrink
+    SELECT
+        event_xml,
+        event_time,
+        plain_notification,
+        CASE WHEN plain_notification = $6
+             THEN row_number() OVER (PARTITION BY plain_notification ORDER BY event_time DESC)
+        END AS rn
     FROM v_system_health_events
     WHERE {BrokerWindowWhere}
-    AND   plain_notification = $6
-    ORDER BY event_time DESC
-    LIMIT $7
+    AND   plain_notification IN ($5, $6)
 )
-UNION ALL
-SELECT event_xml, event_time, false
-FROM v_system_health_events
-WHERE {BrokerWindowWhere}
-AND   plain_notification = $5";
+SELECT event_xml, event_time, plain_notification = $6
+FROM s
+WHERE plain_notification = $5
+OR    rn <= $7";
             AddWindowParameters(stored, serverId, startUtc, endUtc);
             stored.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.NoStoredPlainNotification });
             stored.Parameters.Add(new DuckDBParameter { Value = SystemHealthSignificance.BrokerShrinkNotification });

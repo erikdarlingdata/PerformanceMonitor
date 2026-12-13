@@ -64,7 +64,7 @@ public sealed class SystemHealthEventsRoundTripTests : IClassFixture<SharedDuckD
     [Fact]
     public async Task SystemHealthEvents_AppendStoresThePlainNotification_11244()
     {
-        const string plainXml = "<event name=\"memory_broker_ring_buffer_recorded\" package=\"sqlserver\"><data name=\"notification\"><type name=\"memory_broker_notification\" package=\"sqlserver\"/><value>SHRINK</value></data></event>";
+        const string plainXml = "<event name=\"memory_broker_ring_buffer_recorded\" package=\"sqlserver\" timestamp=\"2026-07-05T11:58:00.000Z\"><data name=\"notification\"><type name=\"memory_broker_notification\" package=\"sqlserver\"/><value>SHRINK</value></data></event>";
         var row = new SystemHealthEventsCollector.Row
         {
             EventTime = new DateTime(2026, 7, 5, 11, 58, 0, DateTimeKind.Utc),
