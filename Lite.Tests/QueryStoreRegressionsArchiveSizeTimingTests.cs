@@ -121,7 +121,7 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
                     await ExecuteAsync(connection, $@"INSERT INTO query_store_stats BY NAME
 SELECT * REPLACE (collection_id + {500_000_000_000L + offset + back * 100_000_000_000L} AS collection_id, collection_time + to_hours({shift}) AS collection_time)
 FROM read_parquet('{earlier}', union_by_name=true)
-WHERE collection_id % {every} = 0 AND collection_time + to_hours({shift}) <= TIMESTAMP '{nowText}'");
+WHERE collection_id < 100000000000 AND collection_id % {every} = 0 AND collection_time + to_hours({shift}) <= TIMESTAMP '{nowText}'");
                 }
             }
 
@@ -158,7 +158,7 @@ WHERE collection_id % {every} = 0 AND collection_time + to_hours({shift}) <= TIM
             await ExecuteAsync(connection, $@"INSERT INTO query_store_stats BY NAME
 SELECT * REPLACE (collection_id + 700000000000 AS collection_id, collection_time + to_hours(1) AS collection_time)
 FROM read_parquet('{lastFile}', union_by_name=true)
-WHERE collection_id % {50 / EnvInt("PM_QS_REPEAT_PCT", 1) + 1} = 0 AND collection_time + to_hours(1) <= TIMESTAMP '{hotEndText}'");
+WHERE collection_id < 100000000000 AND collection_id % {50 / EnvInt("PM_QS_REPEAT_PCT", 1) + 1} = 0 AND collection_time + to_hours(1) <= TIMESTAMP '{hotEndText}'");
         }
 
         await _duckDb.CreateArchiveViewsAsync();
