@@ -900,7 +900,11 @@ GROUP BY b";
     internal void StartPlanRegressionBucketBuildAfterPass(AnalysisContext context)
     {
         if (!context.ScheduledPass || context.AsOfUtc is not null || context.InteractiveRead || context.CancellationToken.IsCancellationRequested) return;
-        StartBucketBuild(context, TimeSpan.FromHours(24), context, TimeSpan.Zero);
+        if (StartBucketBuild(context, TimeSpan.FromHours(24), context, TimeSpan.Zero))
+        {
+            AppLogger.Info("DuckDbFactCollector", string.Create(CultureInfo.InvariantCulture,
+                $"Plan regression bucket build started after the scheduled pass for server {context.ServerId}"));
+        }
     }
 
     /// <summary>
@@ -908,7 +912,7 @@ GROUP BY b";
     /// has returned, so the next compare finds them. The build takes the compare gate for one hold at a time.
     /// </summary>
     internal void StartPlanRegressionBucketBuildAfterAnswer(AnalysisContext first, AnalysisContext second) =>
-        StartBucketBuild(first, TimeSpan.Zero, second, TimeSpan.Zero);
+        _ = StartBucketBuild(first, TimeSpan.Zero, second, TimeSpan.Zero);
 
     /// <summary>
     /// Runs one build on a thread of its own, one at a time for a server: a request that arrives while a build runs is dropped, and the
@@ -916,16 +920,16 @@ GROUP BY b";
     /// under a token that the host's stopping token and the store's stop (a reset or a close) both cancel, and none starts once the store
     /// is stopping. The build's task is set under the state's lock, so a stop that follows its cancel finds every build that started.
     /// </summary>
-    private void StartBucketBuild(AnalysisContext firstSource, TimeSpan firstShift, AnalysisContext secondSource, TimeSpan secondShift)
+    private bool StartBucketBuild(AnalysisContext firstSource, TimeSpan firstShift, AnalysisContext secondSource, TimeSpan secondShift)
     {
         var state = BucketCache.State(_duckDb);
         lock (state)
         {
-            if (!state.BuildsStart || state.Stop.IsCancellationRequested) return;
+            if (!state.BuildsStart || state.Stop.IsCancellationRequested) return false;
             /* The server is resolved (or created) under the same lock that checks the stop and sets the build's task, so a reset or a
                removal either comes before it, and no build starts, or after it, and the stop finds the task. */
             var server = BucketCache.Server(_duckDb, firstSource.ServerId, SecondariesOf(firstSource));
-            if (Interlocked.CompareExchange(ref server.Building, 1, 0) != 0) return;
+            if (Interlocked.CompareExchange(ref server.Building, 1, 0) != 0) return false;
             var link = CancellationTokenSource.CreateLinkedTokenSource(state.Stop.Token, firstSource.ShutdownToken);
             var first = BuildContextOf(firstSource, firstShift, link.Token);
             var second = BuildContextOf(secondSource, secondShift, link.Token);
@@ -947,6 +951,7 @@ GROUP BY b";
                     link.Dispose();
                 }
             });
+            return true;
         }
     }
 
