@@ -198,7 +198,7 @@ public sealed class QueryStoreTextFilePruningTests : IDisposable
         Assert.Equal("text two, a day before the file name", texts[(2, Day19)]);
         Assert.Equal("text three", texts[(3, Day20)]);
         Assert.False(texts.ContainsKey((1, Day18)));
-        Assert.Empty(seen.Where(IsLocate));
+        Assert.DoesNotContain(seen, IsLocate);
         Assert.DoesNotContain(TextStatements(seen), s => s.Contains("20261118_2300", StringComparison.Ordinal));
     }
 
