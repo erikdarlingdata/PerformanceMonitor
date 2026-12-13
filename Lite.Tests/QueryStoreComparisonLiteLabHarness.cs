@@ -45,7 +45,7 @@ public sealed class QueryStoreComparisonLiteLabHarness : IDisposable
         var e = text.IndexOf("\";\r\n", s, StringComparison.Ordinal);
         if (e < 0) e = text.IndexOf("\";\n", s, StringComparison.Ordinal);
         var sql = text.Substring(s, e - s).Replace("\"\"", "\"", StringComparison.Ordinal);
-        return sql.Replace("\" + dbClause + @\"", "", StringComparison.Ordinal);
+        return sql.Replace("\" + dbClause + @\"", "/*DB*/", StringComparison.Ordinal);
     }
 
     [Fact]
@@ -137,33 +137,104 @@ WHERE ct <= TIMESTAMP '{nowText}'");
             L($"TIME {p.Name} baseline {b.From:MM-dd HH:mm}..{b.To:MM-dd HH:mm}: rows={n} first={runs[0]:F0} median={warm[warm.Count / 2]:F0} min={warm[0]:F0} max={warm[^1]:F0} ms");
         }
 
-        /* statement-level profile of dev */
+        /* candidates */
         var dev = DevSql();
-        L("dev sql chars: " + dev.Length);
-        foreach (var p in picks.Take(2))
+        var cut = dev.IndexOf("top_current AS (", StringComparison.Ordinal);
+        var tail = dev.Substring(cut);
+        const string structSql = "{'collection_time': collection_time, 'execution_rank': COALESCE(execution_count, -1), 'collection_id': collection_id, 'query_hash': query_hash, 'execution_count': execution_count, 'avg_duration_us': avg_duration_us, 'avg_cpu_time_us': avg_cpu_time_us, 'avg_logical_io_reads': avg_logical_io_reads}";
+        string Ded(string lo, string hi) => $@"
+    SELECT g.w.collection_id AS collection_id, g.w.collection_time AS collection_time, g.database_name, g.query_id, g.w.query_hash AS query_hash,
+           g.w.execution_count AS execution_count, g.w.avg_duration_us AS avg_duration_us, g.w.avg_cpu_time_us AS avg_cpu_time_us,
+           g.w.avg_logical_io_reads AS avg_logical_io_reads, 1 AS rn
+    FROM
+    (
+        SELECT database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role,
+               max({structSql}) AS w
+        FROM v_query_store_stats
+        WHERE server_id = $1
+        AND   collection_time > {lo} AND collection_time <= {hi}/*DB*/
+        GROUP BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+    ) g";
+        var headB = "WITH deduped_current AS (" + Ded("$2", "$3") + "\n),\ndeduped_baseline AS (" + Ded("$4", "$5") + "\n),\n";
+        string Win(string src) => $@"SELECT x.database_name, x.query_hash, x.query_id, x.w.collection_id AS collection_id, x.w.collection_time AS collection_time
+    FROM
+    (
+        SELECT th.database_name, th.query_hash, qs.query_id, max({{'collection_time': qs.collection_time, 'collection_id': qs.collection_id}}) AS w
+        FROM top_hashes th
+        INNER JOIN {src} qs
+          ON  qs.query_hash IS NOT DISTINCT FROM th.query_hash
+          AND qs.database_name IS NOT DISTINCT FROM th.database_name
+        WHERE qs.rn = 1
+        AND   qs.execution_count > 0
+        GROUP BY th.database_name, th.query_hash, qs.query_id
+    ) x";
+        var wStart = tail.IndexOf("current_winner AS (", StringComparison.Ordinal);
+        var wEnd = tail.IndexOf("SELECT 0 AS kind", StringComparison.Ordinal);
+        var tailC = tail.Substring(0, wStart) + "current_winner AS (\n    " + Win("deduped_current") + "\n),\nbaseline_winner AS (\n    " + Win("deduped_baseline") + "\n)\n" + tail.Substring(wEnd);
+        var cands = new (string Name, string Sql)[] { ("A dev", dev), ("B struct max", headB + tail), ("C struct max + winners", headB + tailC) };
+        static string Fill(string sql, string[]? dbs) => sql.Replace("/*DB*/", dbs == null ? "" : " AND database_name IN (" + string.Join(", ", dbs.Select((_, i) => "$" + (6 + i))) + ")", StringComparison.Ordinal);
+
+        async Task<long> Run(DuckDBConnection c, string sql, DateTime[] w, string[]? dbs, string rel, string? into = null)
         {
-            var b = PerformanceMonitorLite.Controls.ServerTab.ShiftComparisonRange(p.Index, curS, curE)!.Value;
-            var rel = p.Index == 1 ? LiteTextDimensions.HotSource("query_store_stats") : "v_query_store_stats";
-            var sql = LocalDataService.SwapArchiveView(dev, "query_store_stats", rel);
-            using var readLock = _duckDb.AcquireReadLock();
-            using var c = _duckDb.CreateConnection();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = (into == null ? "" : $"CREATE OR REPLACE TEMP TABLE {into} AS ") + LocalDataService.SwapArchiveView(Fill(sql, dbs), "query_store_stats", rel);
+            cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
+            foreach (var v in w) cmd.Parameters.Add(new DuckDBParameter { Value = v });
+            if (dbs != null) foreach (var d in dbs) cmd.Parameters.Add(new DuckDBParameter { Value = d });
+            long n = 0;
+            if (into != null) { await cmd.ExecuteNonQueryAsync(ct); return 0; }
+            using var rd = await cmd.ExecuteReaderAsync(ct);
+            while (await rd.ReadAsync(ct)) n++;
+            return n;
+        }
+
+        var y = PerformanceMonitorLite.Controls.ServerTab.ShiftComparisonRange(1, curS, curE)!.Value;
+        var lw = PerformanceMonitorLite.Controls.ServerTab.ShiftComparisonRange(2, curS, curE)!.Value;
+        var midE = topHour.AddMinutes(-30);
+        var eqPicks = new (string Name, DateTime[] W)[]
+        {
+            ("Yesterday", new[] { curS, curE, y.From, y.To }),
+            ("Last week", new[] { curS, curE, lw.From, lw.To }),
+            ("empty baseline", new[] { curS, curE, curS.AddDays(-60), curS.AddDays(-59) }),
+            ("mid-interval end", new[] { midE.AddHours(-24), midE, midE.AddHours(-48), midE.AddHours(-24) }),
+            ("mid-interval end last week", new[] { midE.AddHours(-24), midE, midE.AddDays(-7).AddHours(-24), midE.AddDays(-7) }),
+        };
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var c = _duckDb.CreateConnection())
+        {
             await c.OpenAsync(ct);
-            var profilePath = Path.Combine(_tempDir, "profile.json").Replace('\\', '/');
-            await Exec(c, "PRAGMA enable_profiling = 'json'");
-            await Exec(c, $"PRAGMA profiling_output = '{profilePath}'");
-            using (var cmd = c.CreateCommand())
+            foreach (var p in eqPicks)
+            foreach (var dbs in new string[]?[] { null, new[] { "db1" } })
+            foreach (var cand in cands.Skip(1))
             {
-                cmd.CommandText = sql;
-                foreach (var v in new object[] { ServerId, curS, curE, b.From, b.To }) cmd.Parameters.Add(new DuckDBParameter { Value = v });
-                using var rd = await cmd.ExecuteReaderAsync(ct);
-                while (await rd.ReadAsync(ct)) { }
+                await Run(c, dev, p.W, dbs, "v_query_store_stats", "ra");
+                await Run(c, cand.Sql, p.W, dbs, "v_query_store_stats", "rb");
+                async Task<long> Scalar(string q) { using var cmd = c.CreateCommand(); cmd.CommandText = q; return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture); }
+                var n = await Scalar("SELECT count(*) FROM ra");
+                var ab = await Scalar("SELECT count(*) FROM ((SELECT * FROM ra) EXCEPT ALL (SELECT * FROM rb)) d");
+                var ba = await Scalar("SELECT count(*) FROM ((SELECT * FROM rb) EXCEPT ALL (SELECT * FROM ra)) d");
+                L($"EQ {p.Name} db={(dbs == null ? "all" : "db1")} {cand.Name}: rows={n} devOnly={ab} candOnly={ba}");
             }
-            await Exec(c, "PRAGMA disable_profiling");
-            var ops = new List<(string Name, long Rows, double Seconds)>();
-            using (var doc = JsonDocument.Parse(File.ReadAllText(profilePath))) Collect(doc.RootElement, ops);
-            L($"PROFILE {p.Name} relation={rel}: {ops.Count} operators, total {ops.Sum(o => o.Seconds):F3}s");
-            foreach (var op in ops.OrderByDescending(o => o.Seconds).Take(12))
-                L(string.Create(CultureInfo.InvariantCulture, $"  {op.Name} | {op.Rows} rows | {op.Seconds:F3} s"));
+
+            foreach (var p in eqPicks.Take(2))
+            {
+                var times = cands.ToDictionary(x => x.Name, _ => new List<double>());
+                var rel = p.Name == "Yesterday" ? LiteTextDimensions.HotSource("query_store_stats") : "v_query_store_stats";
+                for (var i = 0; i < 9; i++)
+                    foreach (var cand in cands)
+                    {
+                        var t = Stopwatch.StartNew();
+                        await Run(c, cand.Sql, p.W, null, rel);
+                        times[cand.Name].Add(t.Elapsed.TotalMilliseconds);
+                    }
+
+                foreach (var cand in cands)
+                {
+                    var t = times[cand.Name];
+                    var warm = t.Skip(1).OrderBy(x => x).ToList();
+                    L($"STMT {p.Name} {cand.Name}: first={t[0]:F0} median={warm[warm.Count / 2]:F0} min={warm[0]:F0} max={warm[^1]:F0} ms");
+                }
+            }
         }
 
         var path = Environment.GetEnvironmentVariable("PM_TIMING_OUT");
