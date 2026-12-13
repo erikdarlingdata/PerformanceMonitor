@@ -219,6 +219,56 @@ public sealed class PlanRegressionDailyPartitionLiveTests
         await LiveStoreCleanup.RunAsync(scratch.ConnectionString, true, (_, _) => Task.CompletedTask);
     }
 
+    /* #11220: autovacuum never analyzes a partitioned parent, so the daily table's group and join estimates need the loop's daily ANALYZE. The test promotes the table
+       with the steps that do not analyze, shows the parent has no inherited statistics, then runs the loop (a day later by the clock the analyze step is given). */
+    [Fact]
+    public async Task TheBackgroundLoop_GivesThePromotedDailyParentInheritedStatistics()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11220 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        var logger = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+
+        await ExecAsync(
+            connection,
+            $@"INSERT INTO collect.plan_regression_daily (server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash, execs)
+               SELECT 1, DATE '{D(Today)}' - 1, 'db', q, q, CASE WHEN q % 5 = 0 THEN NULL ELSE 'PRIMARY' END, 'h' || q, q FROM generate_series(1, 200) AS q;",
+            ct);
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, (await QueryStoreIntervalPartitions.ArmAsync(connection, Daily, _clock, logger, NoDelay, ct)).Outcome);
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, (await QueryStoreIntervalPartitions.ValidateAsync(connection, Daily, _clock, logger, ct)).Outcome);
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, (await QueryStoreIntervalPartitions.PromoteAsync(connection, Daily, _clock, logger, ct)).Outcome);
+
+        const string InheritedStats = "SELECT count(*) FROM pg_stats WHERE schemaname = 'collect' AND tablename = 'plan_regression_daily' AND inherited";
+        Assert.Equal("0", await TextAsync(connection, InheritedStats, ct));
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var nothing = new QueryStoreIntervalPartitions.StepResult(QueryStoreIntervalPartitions.StepOutcome.NothingToDo, "test");
+        await QueryStoreIntervalPartitions.RunDelayedAsync(
+            logger,
+            TimeSpan.Zero,
+            TimeSpan.FromMilliseconds(20),
+            QueryStoreIntervalPartitions.All,
+            (_, _) => Task.FromResult(nothing),
+            async (table, token) =>
+            {
+                var result = await QueryStoreIntervalPartitions.AnalyzeIfDueAsync(connection, table, _clock.AddDays(2), logger, token);
+                if (table == Daily)
+                {
+                    cts.Cancel();
+                }
+
+                return result;
+            },
+            _ => Task.CompletedTask,
+            cts.Token,
+            promoteTables: QueryStoreIntervalPartitions.DayPartitioned);
+
+        Assert.True(long.Parse(await TextAsync(connection, InheritedStats, ct), CultureInfo.InvariantCulture) > 0, "the daily parent holds no inherited statistics after the loop's ANALYZE");
+        await LiveStoreCleanup.RunAsync(scratch.ConnectionString, true, (_, _) => Task.CompletedTask);
+    }
+
     [Fact]
     public async Task TheHourlyMaintenancePass_PromotesTheDailyTable_AndMakesItsDaysAhead()
     {

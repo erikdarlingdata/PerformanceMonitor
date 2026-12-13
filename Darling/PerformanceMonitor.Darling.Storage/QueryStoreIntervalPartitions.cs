@@ -1860,7 +1860,7 @@ WHERE s.relid = to_regclass($1);";
     /// VALIDATE and a concurrent <c>CREATE INDEX CONCURRENTLY</c> on the legacy table conflict, so the indexes wait for
     /// Phase A. The loop is serial, so one VALIDATE runs at a time per table, and none of it ever runs inside a
     /// convergence step's budget (#5571 review H1, M1). Promotion runs on <see cref="DayPartitioned"/> (the daily table too, #11220);
-    /// every other step runs on <see cref="All"/>.
+    /// the once-a-day parent ANALYZE runs on them too, and every other step runs on <see cref="All"/>.
     /// </summary>
     public static Task RunDelayedAsync(
         NpgsqlDataSource postgres,
@@ -1950,7 +1950,9 @@ WHERE s.relid = to_regclass($1);";
                     await TryStepAsync(logger, table, "promotion", promote, quiet, cancellationToken).ConfigureAwait(false);
                 }
 
-                foreach (var table in tables)
+                /* #11220: the daily table too. Autovacuum never analyzes a partitioned parent, so without this its group and join estimates fall
+                   back to defaults after the promotion's one ANALYZE. The current-partition, BRIN and index steps below stay on the interval tables. */
+                foreach (var table in promoteTables ?? tables)
                 {
                     await TryStepAsync(logger, table, "analyze", analyze, quiet: true, cancellationToken).ConfigureAwait(false);
                 }

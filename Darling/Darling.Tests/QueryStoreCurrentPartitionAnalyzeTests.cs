@@ -122,9 +122,9 @@ public sealed class QueryStoreCurrentPartitionAnalyzeTests
         Assert.True(logger.Has(LogLevel.Warning, "current partition analyze step failed (the ANALYZE was refused)"));
     }
 
-    /* #11220: the daily table is promoted by the loop and is not an interval table, so no ANALYZE, BRIN or current-partition step runs on it. */
+    /* #11220: the daily table is promoted by the loop and is not an interval table, so the daily parent ANALYZE runs on it and no BRIN or current-partition step does. */
     [Fact]
-    public async Task TheDailyTable_IsPromotedByTheLoop_AndNeverAnalyzedOrSummarizedAsAnIntervalTable()
+    public async Task TheDailyTable_IsPromotedAndParentAnalyzedByTheLoop_AndNeverSummarizedOrCurrentAnalyzed()
     {
         var logger = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
         var nothing = new QueryStoreIntervalPartitions.StepResult(QueryStoreIntervalPartitions.StepOutcome.NothingToDo, "test");
@@ -168,8 +168,8 @@ public sealed class QueryStoreCurrentPartitionAnalyzeTests
             QueryStoreIntervalPartitions.DayPartitioned);
 
         Assert.Equal(new[] { QueryStoreIntervalPartitions.Wide.Name, QueryStoreIntervalPartitions.Latest.Name, QueryStoreIntervalPartitions.Daily.Name }, promoted);
-        Assert.Equal(6, otherSteps.Count);
-        Assert.DoesNotContain(otherSteps, step => step.EndsWith(QueryStoreIntervalPartitions.Daily.Name, StringComparison.Ordinal));
+        Assert.Equal(7, otherSteps.Count);
+        Assert.Equal(new[] { "analyze:" + QueryStoreIntervalPartitions.Daily.Name }, otherSteps.Where(step => step.EndsWith(QueryStoreIntervalPartitions.Daily.Name, StringComparison.Ordinal)).ToArray());
     }
 }
 

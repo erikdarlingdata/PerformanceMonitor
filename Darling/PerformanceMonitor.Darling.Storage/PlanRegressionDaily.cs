@@ -166,7 +166,7 @@ SELECT count(*)::bigint FROM built;";
     /// delete the day and aggregate it from midnight again. The same SELECT as <see cref="BuildDaySql"/>
     /// (<see cref="DayAggregateHead"/> and <see cref="DayAggregateTail"/>) with one more bound, <c>first_execution_time &gt;= $6</c>,
     /// the <c>built_through</c> the stored totals cover; $1 to $5 as <see cref="BuildDaySql"/> ($5 is the new watermark), $6 the
-    /// stored <c>built_through</c> (timestamp). Returns the rows it wrote and how many of them were new plans (the caller adds those to the day's stored row count).
+    /// stored <c>built_through</c> (timestamp). Returns the rows it wrote (the caller reads the day's row count after it, <see cref="DayRowCountSql"/>).
     ///
     /// <para><b>Why the stored totals need no re-reading.</b> While <c>partial_seq = late_seq</c> no interval row below
     /// <c>built_through</c> has been written since the stored build: V185's trigger fires on every INSERT or UPDATE whose
@@ -205,22 +205,19 @@ WITH merged AS
         -- #10262: the statement hash only when both sides hold the same one, as the whole build's pick over the union of their rows.
         query_hash = CASE WHEN t.query_hash = EXCLUDED.query_hash THEN t.query_hash END
     -- #11220: the table is partitioned by day, and RETURNING a system column (the old (t.xmax = 0)) is refused on a partitioned table. The new
-    -- plans are the written rows whose key the table did not hold before: the main query reads the table as it was before the INSERT, so
-    -- the rows it matches are the ones the upsert updated.
-    RETURNING t.server_id, t.day, t.database_name, t.query_id, t.plan_id, t.replica_role, t.query_plan_hash
+    -- plans are counted by the caller as the day's row count after the upsert (DayRowCountSql), which needs no join of the written rows to the table.
+    RETURNING 1
 )
-SELECT count(*)::bigint,
-       (count(*) - (SELECT count(*)
-                    FROM merged AS m
-                    JOIN collect.plan_regression_daily AS p
-                      ON  p.server_id = m.server_id
-                      AND p.day = m.day
-                      AND p.database_name IS NOT DISTINCT FROM m.database_name
-                      AND p.query_id IS NOT DISTINCT FROM m.query_id
-                      AND p.plan_id IS NOT DISTINCT FROM m.plan_id
-                      AND p.replica_role IS NOT DISTINCT FROM m.replica_role
-                      AND p.query_plan_hash IS NOT DISTINCT FROM m.query_plan_hash))::bigint
-FROM merged;";
+SELECT count(*)::bigint FROM merged;";
+
+    /// <summary>The rows of one (server, day) in the totals, read in the transaction after a slice (#11220): the day's <c>source_rows</c>.
+    /// A whole build records the rows it inserted into a day it had just emptied, and a slice only updates rows or inserts new plans, so
+    /// this equals the stored count plus the new plans. $1 server_id, $2 day. An index scan on (server_id, day).</summary>
+    public const string DayRowCountSql = @"
+SELECT count(*)::bigint
+FROM collect.plan_regression_daily
+WHERE server_id = $1::integer
+AND   day = $2::date;";
 
     /// <summary>The most builds of the plan's first queue (days never built, or whose <c>late_seq</c> moved) one tick runs. The
     /// first fill of a store is 15 builds per server (T-14 through today), so a store with many servers takes several ticks;
@@ -646,7 +643,7 @@ AND   day = $2::date;";
     /// the new hours to the day's totals (<see cref="BuildSliceSql"/>, #9458: only for a valid partial day whose watermark
     /// advances and is still inside the day) or deletes the day's totals and inserts them again, then stamps <c>built_seq = s0</c>. A late apply that bumps <c>late_seq</c> after s0 was read
     /// leaves the day invalid for a reader (<c>built_seq &lt;&gt; late_seq</c>) and due again, so a race costs one more build,
-    /// never a wrong total. Returns the rows in the day's totals (the day's stored count plus the plans a slice inserted, for a slice), or null when the lock was not free.
+    /// never a wrong total. Returns the rows in the day's totals (for a slice, counted after the upsert, #11220), or null when the lock was not free.
     /// </summary>
     /// <param name="afterSeqRead">A test seam, called between reading s0 and aggregating, so a pin can land a late apply at
     /// the point the race matters. Null in the service.</param>
@@ -683,7 +680,6 @@ AND   day = $2::date;";
         DateTime builtThrough;
         bool validPartial;
         DateTime? storedThrough;
-        long storedRows;
         await using (var read = new NpgsqlCommand(SeqSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
         {
             AddServerDay(read, serverId, day);
@@ -698,7 +694,6 @@ AND   day = $2::date;";
             builtThrough = seqReader.GetDateTime(1);
             validPartial = seqReader.GetBoolean(2);
             storedThrough = seqReader.IsDBNull(3) ? null : seqReader.GetDateTime(3);
-            storedRows = seqReader.GetInt64(4);
         }
 
         if (afterSeqRead is not null)
@@ -721,9 +716,13 @@ AND   day = $2::date;";
             await using var slice = new NpgsqlCommand(BuildSliceSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
             AddBuildBounds(slice, serverId, day, dayStart, builtThrough);
             slice.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(sliceFrom) });
-            await using var sliceReader = await slice.ExecuteReaderAsync(cancellationToken);
-            await sliceReader.ReadAsync(cancellationToken);
-            sourceRows = storedRows + sliceReader.GetInt64(1);
+            await slice.ExecuteNonQueryAsync(cancellationToken);
+
+            /* #11220: the day's rows after the upsert, which is what the stored count plus the new plans was. The partitioned table cannot
+               return the insert-or-update flag, and joining the written rows back to the day on its nullable key is rows times rows. */
+            await using var count = new NpgsqlCommand(DayRowCountSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+            AddServerDay(count, serverId, day);
+            sourceRows = Convert.ToInt64(await count.ExecuteScalarAsync(cancellationToken));
         }
         else
         {
