@@ -186,6 +186,17 @@ WHERE ((k % 24) + (h % 24)) % 24 < 6 AND ts + to_minutes(50) <= TIMESTAMP '{Anch
             }
         }
 
+        lock (server)
+        {
+            Keep($"windows: first scan {c.FirstScan.ScanStart:MM-dd HH:mm} to {c.FirstScan.ScanEnd:MM-dd HH:mm}, second scan {c.SecondScan.ScanStart:MM-dd HH:mm} to {c.SecondScan.ScanEnd:MM-dd HH:mm}, lookahead day {lookaheadDay}");
+            foreach (var dayGroup in server.HourBuckets.GroupBy(x => DuckDbFactCollector.BucketServer.DayOfHour(x.Key)).OrderBy(g => g.Key))
+            {
+                var map = dayGroup.ToDictionary(x => x.Key % 24, x => x.Value);
+                var pattern = string.Concat(Enumerable.Range(0, 24).Select(h => !map.TryGetValue(h, out var e) ? '.' : (char)('0' + ((e.ClosedFor(windows[0].ScanStart, windows[0].ScanEnd) ? 1 : 0) | (e.ClosedFor(windows[1].ScanStart, windows[1].ScanEnd) ? 2 : 0)))));
+                Keep($"hour day {dayGroup.Key} ({new DateTime(1970, 1, 1).AddDays(dayGroup.Key):MM-dd}): {pattern}, rows {dayGroup.Sum(x => x.Value.Rows.Count)}");
+            }
+        }
+
         var dayRows = Kept(serverId).DayRows;
         var now = dayRows + hourRows;
         Keep(string.Create(CultureInfo.InvariantCulture,
