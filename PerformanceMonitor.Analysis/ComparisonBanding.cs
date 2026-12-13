@@ -947,8 +947,9 @@ public sealed record ComparisonResult(
     /// <summary>
     /// The families list the tools return (#11221). A stable family whose every key has severity 0 in every window it appears in (a key absent from one window counts as 0) says
     /// nothing a count does not, and a busy server has about a hundred of them (one idle wait each), which took most of the
-    /// 32 KB answer and pushed the fact rows off it. They fold into one <c>stable_negligible</c> entry: how many families
-    /// and every key name, with no per-family counts. Every other family is listed as <see cref="ComparisonFamily.ToPayload"/>
+    /// 32 KB answer and pushed the fact rows off it. They fold into one <c>stable_negligible</c> entry: <c>count</c> is the number of
+    /// families and every key name is listed, with no per-family counts. The entry's note states both the family count and the
+    /// fact-row count (<see cref="FoldedFactRows"/>, the reply's <c>facts_folded</c>), which differ when a folded family holds several keys. Every other family is listed as <see cref="ComparisonFamily.ToPayload"/>
     /// has always built it, so a comparison with none to fold returns exactly the old list. <see cref="Families"/> and the
     /// summary counts keep every family.
     /// </summary>
@@ -965,7 +966,7 @@ public sealed record ComparisonResult(
             status = ComparisonBanding.StatusStable,
             count = folded.Count,
             keys = folded.SelectMany(f => f.Members).ToList(),
-            note = "Stable families whose every key has severity 0 in every window it appears in (a key absent from one window counts as 0). summary.families_stable counts them. Their fact rows are not in facts (they carry nothing to act on): read one window's rows for a key with get_analysis_facts.",
+            note = $"{folded.Count} families folded ({FoldedFactRows} fact rows): count is families, facts_folded is fact rows, and a family can hold several keys. Stable families whose every key has severity 0 in every window it appears in (a key absent from one window counts as 0). summary.families_stable counts them. Their fact rows are not in facts (they carry nothing to act on): read one window's rows for a key with get_analysis_facts.",
             coverage_caveat = CoverageCaveat
         });
         return listed;
