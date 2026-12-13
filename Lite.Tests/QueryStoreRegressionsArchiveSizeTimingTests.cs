@@ -108,6 +108,23 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
             await connection.OpenAsync(TestContext.Current.CancellationToken);
             await ExecuteAsync(connection, InsertSql(d, days, serverId,
                 $"SELECT c, r, TIMESTAMP '{dayText}' + to_minutes(c * 15) AS ts, (r * 5 + {Shift}) % {PlanPool} AS p FROM range(0, 96) AS cc(c) CROSS JOIN range(0, {rowsPerCollection}) AS rr(r) WHERE TIMESTAMP '{dayText}' + to_minutes(c * 15) <= TIMESTAMP '{nowText}'"));
+            /* PM_QS_REPEAT_PCT: this percent of the earlier days' rows is held again, a snapshot of the same interval collected a day later and
+               stored in this day's file, so a key is held in two derived files (twice the percent of the rows are in a repeated key), and a fifth of
+               those is held in a third file. A real archive has these where the collector re-fetched an interval an archive pass cut in two. */
+            var repeatPct = EnvInt("PM_QS_REPEAT_PCT", 0);
+            if (repeatPct > 0)
+            {
+                foreach (var (back, every, offset, shift) in new[] { (1, 100 / repeatPct, 0L, 20), (2, 500 / repeatPct, 0L, 44) })
+                {
+                    if (d < back) continue;
+                    var earlier = Path.Combine(_archiveDir, firstDay.AddDays(d - back).ToString("yyyyMMdd", CultureInfo.InvariantCulture) + "_query_store_stats.parquet").Replace('\\', '/');
+                    await ExecuteAsync(connection, $@"INSERT INTO query_store_stats BY NAME
+SELECT * REPLACE (collection_id + {500_000_000_000L + offset + back * 100_000_000_000L} AS collection_id, collection_time + to_hours({shift}) AS collection_time)
+FROM read_parquet('{earlier}', union_by_name=true)
+WHERE collection_id < 100000000000 AND collection_id % {every} = 0 AND collection_time + to_hours({shift}) <= TIMESTAMP '{nowText}'");
+                }
+            }
+
             await ExecuteAsync(connection, $"COPY (SELECT * FROM {LiteTextDimensions.HotSource("query_store_stats")}) TO '{file}' ({ParquetCompaction.ArchiveCopyOptions})");
             await ExecuteAsync(connection, "DELETE FROM query_store_stats");
         }
@@ -129,6 +146,19 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
                 await ExecuteAsync(connection, InsertSql(days + 1, days, serverId,
                     $"SELECT c, r, TIMESTAMP '{hotFrom}' + to_minutes(c * 15) AS ts, (r * 5 + {Shift}) % {PlanPool} AS p FROM range(0, {hotHours * 4}) AS cc(c) CROSS JOIN range(0, {rowsPerCollection}) AS rr(r) WHERE TIMESTAMP '{hotFrom}' + to_minutes(c * 15) <= TIMESTAMP '{hotEndText}'"));
             }
+        }
+
+        /* PM_QS_REPEAT_PCT: the hot table holds a later snapshot of some of the last day's keys, as the rows an archive pass has not moved yet. */
+        if (EnvInt("PM_QS_REPEAT_PCT", 0) > 0 && days > 0)
+        {
+            var lastFile = Path.Combine(_archiveDir, firstDay.AddDays(days - 1).ToString("yyyyMMdd", CultureInfo.InvariantCulture) + "_query_store_stats.parquet").Replace('\\', '/');
+            using var readLock = _duckDb.AcquireReadLock();
+            using var connection = _duckDb.CreateConnection();
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            await ExecuteAsync(connection, $@"INSERT INTO query_store_stats BY NAME
+SELECT * REPLACE (collection_id + 700000000000 AS collection_id, collection_time + to_hours(1) AS collection_time)
+FROM read_parquet('{lastFile}', union_by_name=true)
+WHERE collection_id < 100000000000 AND collection_id % {50 / EnvInt("PM_QS_REPEAT_PCT", 1) + 1} = 0 AND collection_time + to_hours(1) <= TIMESTAMP '{hotEndText}'");
         }
 
         await _duckDb.CreateArchiveViewsAsync();
@@ -575,6 +605,212 @@ FROM ({source}) s";
         }
     }
 
+    /// <summary>
+    /// #11245: the by-key text step and the whole regressions read with the per-day statements over the archive view (before) and over only the
+    /// files that can hold each day (after), interleaved, <c>PM_RUNS</c> rounds. The first call and the next one are both timed. DuckDB's own caches stay warm in one process, so a fresh process costs more on both sides.
+    /// Every round asserts both sides return the same texts.
+    /// </summary>
+    [Fact]
+    public async Task ArchivedQueryStore_TextFilePruning_BeforeAndAfter()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
+        var token = TestContext.Current.CancellationToken;
+        var report = new StringBuilder();
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(new ServerConnection { Id = "x", ServerName = ServerName }));
+        await SeedArchiveAsync(serverId, EnvInt("PM_QS_DAYS", 10), EnvInt("PM_QS_ROWS", 3000), report);
+        await QueryStoreDerivedFiles.ReconcileAsync(_duckDb!.ArchivePath, logger: null, token);
+        var service = new LocalDataService(_duckDb!);
+        var end = DateTime.UtcNow;
+        var start = end.AddHours(-168);
+        var baselineStart = start.AddDays(-LocalDataService.BaselineLookbackDays);
+        var plan = await service.PlanArchiveReadAsync(token, new ArchiveWindow("query_store_stats", "collection_time", baselineStart));
+        var relation = plan.SourceFor("query_store_stats");
+
+        using var held = await service.OpenConnectionAsync();
+        var keys = new List<(long, DateTime)>();
+        using (var cmd = held.CreateCommand())
+        {
+            cmd.CommandText = LocalDataService.RegressionsSql("", 4, "", "168", "168", "FALSE", "CAST($5 AS INTEGER)");
+            cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = start });
+            cmd.Parameters.Add(new DuckDBParameter { Value = end });
+            cmd.Parameters.Add(new DuckDBParameter { Value = baselineStart });
+            cmd.Parameters.Add(new DuckDBParameter { Value = 31 });
+            await QueryStoreReducedSource.RunAsync(held.Connection, _duckDb, plan, serverId, [new QueryStoreReducedSource.Window(baselineStart, end)],
+                async source =>
+                {
+                    cmd.CommandText = source.Apply(cmd, cmd.CommandText);
+                    using var reader = await cmd.ExecuteReaderAsync(token);
+                    while (await reader.ReadAsync(token))
+                        if (!reader.IsDBNull(39) && !reader.IsDBNull(14) && !reader.IsDBNull(16))
+                            keys.Add((reader.GetInt64(14), reader.GetDateTime(16)));
+                    return 0;
+                }, token, QueryStoreReducedSource.Kind.Regressions);
+        }
+
+        /* The regressions read's winners are the newest rows, usually one UTC day. The field read had four days, so a second key set takes eight rows
+           of each of the window's four newest days from the archive view. */
+        var keys4 = new List<(long, DateTime)>();
+        for (var d = 0; d < 4; d++)
+        {
+            using var pick = held.CreateCommand();
+            pick.CommandText = "SELECT collection_id, collection_time FROM v_query_store_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3 LIMIT 8";
+            pick.Parameters.Add(new DuckDBParameter { Value = serverId });
+            pick.Parameters.Add(new DuckDBParameter { Value = end.Date.AddDays(-d - 1) });
+            pick.Parameters.Add(new DuckDBParameter { Value = end.Date.AddDays(-d) });
+            using var picked = await pick.ExecuteReaderAsync(token);
+            while (await picked.ReadAsync(token))
+                keys4.Add((picked.GetInt64(0), picked.GetDateTime(1)));
+        }
+
+        Keep($"keys {keys.Count} over {keys.Select(k => k.Item2.Date).Distinct().Count()} days, 4-day keys {keys4.Count} over {keys4.Select(k => k.Item2.Date).Distinct().Count()} days, archive files {_duckDb!.ArchiveParquetFiles("query_store_stats").Count}");
+        var keySets = new[] { ("text", keys), ("text4", keys4) };
+        var names = keySets.Select(k => k.Item1).Concat(["whole"])
+            .SelectMany(n => new[] { $"{n} before cold", $"{n} before repeat", $"{n} after cold", $"{n} after repeat" }).ToArray();
+        var times = names.ToDictionary(n => n, _ => new List<long>());
+        var reference = new Dictionary<string, List<KeyValuePair<(long, DateTime), string?>>>();
+        try
+        {
+            for (var rep = 0; rep < EnvInt("PM_RUNS", 7); rep++)
+            {
+                foreach (var after in rep % 2 == 0 ? new[] { false, true } : new[] { true, false })
+                {
+                    var side = after ? "after" : "before";
+                    QueryStoreTextFiles.Enabled = after;
+                    foreach (var (setName, setKeys) in keySets)
+                    {
+                        foreach (var phase in new[] { "cold", "repeat" })
+                        {
+                            Dictionary<(long CollectionId, DateTime CollectionTime), string?>? texts = null;
+                            times[$"{setName} {side} {phase}"].Add(await TimeAsync(async () =>
+                                texts = await LocalDataService.ReadQueryStoreTextByRowAsync(held, serverId, setKeys, relation, _duckDb)));
+                            var ordered = texts!.OrderBy(kv => kv.Key.CollectionId).ThenBy(kv => kv.Key.CollectionTime)
+                                .Select(kv => KeyValuePair.Create((kv.Key.CollectionId, kv.Key.CollectionTime), kv.Value)).ToList();
+                            /* The first answer of the run, from either side, is the reference every other answer must equal. */
+                            if (!reference.TryGetValue(setName, out var first)) reference[setName] = first = ordered;
+                            Assert.Equal(first, ordered);
+                        }
+                    }
+
+                    foreach (var phase in new[] { "cold", "repeat" })
+                    {
+                        times[$"whole {side} {phase}"].Add(await TimeAsync(async () =>
+                            await service.GetQueryStoreRegressionsWithCoverageAsync(serverId, 168, 31, null, asOfUtc: end, dataStartUtc: baselineStart)));
+                    }
+                }
+            }
+        }
+        finally
+        {
+            QueryStoreTextFiles.Enabled = true;
+        }
+
+        foreach (var name in names)
+            Keep($"{name}: {Spread(times[name])}; runs {string.Join(",", times[name])}");
+    }
+
+    /* Appends one line to PM_TIMING_OUT only (no stdout), for a long report the run prints with sed. */
+    private static void Note(string line)
+    {
+        var path = Environment.GetEnvironmentVariable("PM_TIMING_OUT");
+        if (!string.IsNullOrEmpty(path)) File.AppendAllText(path, line + "\n");
+    }
+
+    /// <summary>#11245: why a by-key text statement of one UTC day scans files outside its day: the same statement over the view, over the files directly, with literals and with parameters, under EXPLAIN ANALYZE.</summary>
+    [Fact]
+    public async Task ArchivedQueryStore_TextPushdownDiagnosis()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
+        var token = TestContext.Current.CancellationToken;
+        var report = new StringBuilder();
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(new ServerConnection { Id = "x", ServerName = ServerName }));
+        await SeedArchiveAsync(serverId, EnvInt("PM_QS_DAYS", 10), EnvInt("PM_QS_ROWS", 3000), report);
+        await QueryStoreDerivedFiles.ReconcileAsync(_duckDb!.ArchivePath, logger: null, token);
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(token);
+        var keys = new List<(long Id, DateTime Time)>();
+        foreach (var back in new[] { 9, 6, 3, 1 })
+        {
+            var day = DateTime.UtcNow.Date.AddDays(-back);
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT collection_id, collection_time FROM v_query_store_stats WHERE collection_time >= $1 AND collection_time < $2 AND query_id = 5 ORDER BY collection_id LIMIT 8";
+            cmd.Parameters.Add(new DuckDBParameter { Value = day });
+            cmd.Parameters.Add(new DuckDBParameter { Value = day.AddDays(1) });
+            using var reader = await cmd.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token)) keys.Add((reader.GetInt64(0), reader.GetDateTime(1)));
+        }
+
+        static string Ts(DateTime t) => "TIMESTAMP '" + t.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture) + "'";
+        var byDay = keys.GroupBy(k => k.Time.Date).OrderBy(g => g.Key).ToList();
+        var allIds = string.Join(",", keys.Select(k => k.Id));
+        var head = "SELECT collection_id, collection_time, query_text FROM v_query_store_stats WHERE server_id = " + serverId;
+        Note($"keys {keys.Count} over {byDay.Count} days, files {Directory.GetFiles(_archiveDir, "*.parquet").Length}, {report.ToString().Trim().Replace('\n', ' ')}");
+        var variants = new (string Name, List<string> Sql)[]
+        {
+            ("P per-day statements (today)", byDay.Select(g => $"{head} AND collection_time >= {Ts(g.Min(k => k.Time))} AND collection_time <= {Ts(g.Max(k => k.Time))} AND collection_id IN ({string.Join(",", g.Select(k => k.Id))})").ToList()),
+            ("Q one statement, one time span", [$"{head} AND collection_time >= {Ts(keys.Min(k => k.Time))} AND collection_time <= {Ts(keys.Max(k => k.Time))} AND collection_id IN ({allIds})"]),
+            ("R one statement, a time range per day", [$"{head} AND ({string.Join(" OR ", byDay.Select(g => $"(collection_time >= {Ts(g.Min(k => k.Time))} AND collection_time <= {Ts(g.Max(k => k.Time))})"))}) AND collection_id IN ({allIds})"]),
+            ("S one statement, ids only", [$"{head} AND collection_id IN ({allIds})"]),
+            ("T one statement, key tuples", [$"{head} AND (collection_id, collection_time) IN ({string.Join(",", keys.Select(k => $"({k.Id}, {Ts(k.Time)})"))})"]),
+        };
+        string? expected = null;
+        foreach (var (name, statements) in variants)
+        {
+            var ms = new List<long>();
+            string answer = "";
+            for (var rep = 0; rep < 3; rep++)
+                ms.Add(await TimeAsync(async () =>
+                {
+                    var found = new SortedDictionary<long, string?>();
+                    foreach (var sql in statements)
+                    {
+                        using var cmd = connection.CreateCommand();
+                        cmd.CommandText = sql;
+                        using var reader = await cmd.ExecuteReaderAsync(token);
+                        while (await reader.ReadAsync(token)) found[reader.GetInt64(0)] = reader.IsDBNull(2) ? null : reader.GetString(2);
+                    }
+
+                    answer = found.Count + "|" + string.Join(",", found.Select(f => f.Key + ":" + (f.Value?.Length ?? -1)));
+                }));
+            expected ??= answer;
+            Note($"== {name}: {string.Join(", ", ms)} ms, {statements.Count} statement(s), same answer as P: {answer == expected}");
+            var profilePath = Path.Combine(_tempDir, "pushdown.json").Replace('\\', '/');
+            foreach (var sql in statements)
+            {
+                await ExecuteAsync(connection, "PRAGMA enable_profiling = 'json'");
+                await ExecuteAsync(connection, $"PRAGMA profiling_output = '{profilePath}'");
+                using (var cmd = connection.CreateCommand())
+                {
+                    cmd.CommandText = sql;
+                    using var reader = await cmd.ExecuteReaderAsync(token);
+                    while (await reader.ReadAsync(token)) { }
+                }
+
+                await ExecuteAsync(connection, "PRAGMA disable_profiling");
+                using var profile = JsonDocument.Parse(File.ReadAllText(profilePath));
+                DescribeNodes(profile.RootElement, 0);
+            }
+        }
+    }
+
+    private static void DescribeNodes(JsonElement node, int depth)
+    {
+        if (node.TryGetProperty("operator_type", out var type) && type.GetString() == "TABLE_SCAN"
+            && node.TryGetProperty("extra_info", out var info) && info.ValueKind == JsonValueKind.Object && info.TryGetProperty("Function", out _))
+        {
+            var rows = node.TryGetProperty("operator_cardinality", out var r) ? r.GetInt64() : -1;
+            var scanned = node.TryGetProperty("operator_rows_scanned", out var sc) ? sc.GetInt64() : -1;
+            var seconds = node.TryGetProperty("operator_timing", out var t) ? t.GetDouble() : -1;
+            var peak = node.TryGetProperty("system_peak_buffer_memory", out var pk) ? pk.GetInt64() : -1;
+            Note(string.Create(CultureInfo.InvariantCulture, $"    scan out {rows}, scanned {scanned}, {seconds:F3} s cpu, peak buffer {peak}"));
+        }
+
+        if (node.TryGetProperty("children", out var children))
+            foreach (var child in children.EnumerateArray())
+                DescribeNodes(child, depth + 1);
+    }
+
     /// <summary>#11245: ways to rank the newest snapshot per interval over the regressions source, alternating, on the seeded store.</summary>
     [Fact]
     public async Task ArchivedQueryStore_DedupeVariants()
@@ -658,6 +894,189 @@ SELECT count(*), sum(execution_count), sum(collection_id) FROM
 
         foreach (var (name, _) in variants)
             Keep($"{name}: {Spread(times[name])}; runs {string.Join(",", times[name])}; cpu ms {string.Join(",", cpus[name])}; answer {answers[name]}");
+    }
+
+    /// <summary>The repeat-only variant of the regressions statement's leading CTEs (#11245): the window ranks only the rows of keys that more than one source row holds.</summary>
+    private const string RepeatOnlyLatestCte = @"WITH source_rows AS MATERIALIZED (
+    SELECT
+        collection_id,
+        collection_time,
+        database_name,
+        query_id,
+        plan_id,
+        execution_type_desc,
+        execution_count,
+        avg_duration_us,
+        avg_cpu_time_us,
+        last_execution_time,
+        runtime_stats_interval_id,
+        first_execution_time,
+        replica_role
+    FROM /*QSS*/v_query_store_stats
+    WHERE server_id = $1
+    AND   collection_time >= $4
+    AND   collection_time <= $3
+),
+/* #11245: the keys that more than one source row holds. Over the derived source almost every key has one row, and the window below
+   sorts every row of its input, so only the rows of these keys go through it. */
+repeated_keys AS (
+    SELECT database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+    FROM source_rows
+    GROUP BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+    HAVING COUNT(*) > 1
+),
+latest AS (
+    /* LOAD-BEARING (correctness, not just perf) - #1841. Keep the LATEST cumulative snapshot per
+       interval before aggregating; see the file header for why this read is the most exposed to it. Every outcome is
+       kept (#6268): the Regular cost below and the Aborted and Exception counts are separate FILTERs over this set.
+       #7875: ONE dedupe over the whole span, baseline start to window end. Two arms, each deduping inside its own
+       collection_time range, kept an interval that has a snapshot on each side of the window start as the latest of the
+       baseline AND the latest of the recent window, counting its executions in both. The interval's latest snapshot is
+       now assigned to one side by its last_execution_time, the line Darling's read splits on (#6750).
+       #11245: a key held once is its own latest row (rn 1). A key held more than once is ranked by the window, with the
+       original order. The join to the repeated keys treats NULL as equal (a key column can be NULL), as the PARTITION BY does. */
+    SELECT
+        s.collection_id,
+        s.collection_time,
+        s.database_name,
+        s.query_id,
+        s.plan_id,
+        s.execution_type_desc,
+        s.execution_count,
+        s.avg_duration_us,
+        s.avg_cpu_time_us,
+        s.last_execution_time,
+        CAST(1 AS BIGINT) AS rn
+    FROM source_rows AS s
+    ANTI JOIN repeated_keys AS r
+        ON  s.database_name IS NOT DISTINCT FROM r.database_name
+        AND s.query_id IS NOT DISTINCT FROM r.query_id
+        AND s.plan_id IS NOT DISTINCT FROM r.plan_id
+        AND s.runtime_stats_interval_id IS NOT DISTINCT FROM r.runtime_stats_interval_id
+        AND s.first_execution_time IS NOT DISTINCT FROM r.first_execution_time
+        AND s.execution_type_desc IS NOT DISTINCT FROM r.execution_type_desc
+        AND s.replica_role IS NOT DISTINCT FROM r.replica_role
+    UNION ALL
+    SELECT
+        collection_id,
+        collection_time,
+        database_name,
+        query_id,
+        plan_id,
+        execution_type_desc,
+        execution_count,
+        avg_duration_us,
+        avg_cpu_time_us,
+        last_execution_time,
+        ROW_NUMBER() OVER
+        (
+            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+            ORDER BY collection_time DESC, execution_count DESC
+        ) AS rn
+    FROM
+    (
+        SELECT s.*
+        FROM source_rows AS s
+        SEMI JOIN repeated_keys AS r
+            ON  s.database_name IS NOT DISTINCT FROM r.database_name
+            AND s.query_id IS NOT DISTINCT FROM r.query_id
+            AND s.plan_id IS NOT DISTINCT FROM r.plan_id
+            AND s.runtime_stats_interval_id IS NOT DISTINCT FROM r.runtime_stats_interval_id
+            AND s.first_execution_time IS NOT DISTINCT FROM r.first_execution_time
+            AND s.execution_type_desc IS NOT DISTINCT FROM r.execution_type_desc
+            AND s.replica_role IS NOT DISTINCT FROM r.replica_role
+    ) AS repeated_rows
+),
+";
+
+    /// <summary>
+    /// #11245: the regressions statement with the window over every row (today) against the window over the rows of repeated keys only, over the
+    /// derived source, interleaved: the statement alone, <c>PM_RUNS</c> rounds (default 7), the order alternating each round, and which one runs first in the
+    /// process set by <c>PM_QS_FIRST</c> (<c>old</c> or <c>new</c>), so the cold run of each can be had from one process each. Seed repeats with
+    /// <c>PM_QS_REPEAT_PCT</c> (4 puts about 8 percent of the rows in a repeated key). <c>PM_QS_DELETE=1</c> removes a kept store at the end. Each
+    /// round checks that both answer the same rows.
+    /// </summary>
+    [Fact]
+    public async Task ArchivedQueryStore_RepeatOnlyWindow()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
+        var token = TestContext.Current.CancellationToken;
+        var report = new StringBuilder();
+        var freshConfig = Path.Combine(Path.GetTempPath(), "LiteTestsCfg_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(freshConfig);
+        var serverManager = new ServerManager(freshConfig);
+        var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = ServerName, IsEnabled = true };
+        serverManager.AddServer(server);
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+        await SeedArchiveAsync(serverId, EnvInt("PM_QS_DAYS", 10), EnvInt("PM_QS_ROWS", 3000), report);
+        await QueryStoreDerivedFiles.ReconcileAsync(_duckDb!.ArchivePath, logger: null, token);
+        var end = DateTime.UtcNow;
+        var start = end.AddHours(-168);
+        var baselineStart = start.AddDays(-LocalDataService.BaselineLookbackDays);
+        var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "collection_time", baselineStart, token);
+
+        async Task<(long Ms, string Answer)> RunAsync(string sql)
+        {
+            using var readLock = _duckDb.AcquireReadLock();
+            using var connection = _duckDb.CreateConnection();
+            await connection.OpenAsync(token);
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = start });
+            cmd.Parameters.Add(new DuckDBParameter { Value = end });
+            cmd.Parameters.Add(new DuckDBParameter { Value = baselineStart });
+            cmd.Parameters.Add(new DuckDBParameter { Value = 31 });
+            var result = (Ms: 0L, Answer: "");
+            await QueryStoreReducedSource.RunAsync(
+                connection, _duckDb, plan, serverId, [new QueryStoreReducedSource.Window(baselineStart, end)],
+                async source =>
+                {
+                    cmd.CommandText = source.Apply(cmd, cmd.CommandText);
+                    var parts = new List<string>();
+                    result.Ms = await TimeAsync(async () =>
+                    {
+                        using var reader = await cmd.ExecuteReaderAsync(token);
+                        while (await reader.ReadAsync(token))
+                            for (var i = 0; i < reader.FieldCount; i++) parts.Add(Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture) ?? "");
+                    });
+                    result.Answer = string.Join("|", parts);
+                    return 0;
+                }, token, QueryStoreReducedSource.Kind.Regressions);
+            return result;
+        }
+
+        const string keys = "database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role";
+        var shape = await RunAsync($"SELECT count(*) AS rows_in_window, coalesce(sum(n) FILTER (WHERE n > 1), 0) AS rows_in_repeated_keys, count(*) FILTER (WHERE n = 2) AS keys_with_2, count(*) FILTER (WHERE n = 3) AS keys_with_3, count(*) FILTER (WHERE n > 3) AS keys_with_more FROM (SELECT count(*) AS n FROM /*QSS*/v_query_store_stats WHERE server_id = $1 AND $2 IS NOT NULL AND collection_time >= $4 AND collection_time <= $3 GROUP BY {keys}) WHERE $5 IS NOT NULL");
+        Keep("source shape (keys: rows in keys with n copies): " + shape.Answer);
+
+        /* Today's statement, and the same statement with its latest CTE replaced by the repeat-only window (a variant, not the shipped read). */
+        var oldSql = LocalDataService.RegressionsSql("", 4, "", "168", "168", "FALSE", "CAST($5 AS INTEGER)");
+        var cut = oldSql.IndexOf("deduped_baseline AS (", StringComparison.Ordinal);
+        var head = oldSql.IndexOf("WITH latest AS (", StringComparison.Ordinal);
+        Assert.True(head >= 0 && cut > head);
+        var newSql = oldSql[..head] + RepeatOnlyLatestCte + oldSql[cut..];
+        var oldMs = new List<long>(); var newMs = new List<long>();
+        var newFirst = Environment.GetEnvironmentVariable("PM_QS_FIRST") == "new";
+        for (var round = 0; round < EnvInt("PM_RUNS", 7); round++)
+        {
+            var oldBefore = (round % 2 == 0) != newFirst;
+            (long Ms, string Answer) o, n;
+            if (oldBefore) { o = await RunAsync(oldSql); n = await RunAsync(newSql); }
+            else { n = await RunAsync(newSql); o = await RunAsync(oldSql); }
+            Assert.Equal(o.Answer, n.Answer);
+            oldMs.Add(o.Ms); newMs.Add(n.Ms);
+        }
+
+        Keep($"regressions statement, window over every row (today), first process run {(newFirst ? "second" : "first")}: run 1 {oldMs[0]} ms; later runs {Spread(oldMs.Skip(1).ToList())}; runs {string.Join(",", oldMs)}");
+        Keep($"regressions statement, window over repeated keys only, first process run {(newFirst ? "first" : "second")}: run 1 {newMs[0]} ms; later runs {Spread(newMs.Skip(1).ToList())}; runs {string.Join(",", newMs)}");
+
+        if (Environment.GetEnvironmentVariable("PM_QS_DELETE") == "1" && !string.IsNullOrEmpty(_keepDir))
+        {
+            _duckDb.Dispose();
+            _duckDb = null;
+            Directory.Delete(_keepDir, recursive: true);
+        }
     }
 
     private static string Median(IReadOnlyList<long> ms) => ms.OrderBy(m => m).ElementAt(ms.Count / 2).ToString(CultureInfo.InvariantCulture);
@@ -1106,6 +1525,179 @@ SELECT count(*), sum(execution_count), sum(collection_id) FROM
         Keep("regressions read (unchanged): " + Stat(readMs));
         Keep("recent plans OLD: " + Stat(oldMs));
         Keep("recent plans NEW: " + Stat(newMs));
+    }
+
+    /// <summary>
+    /// #11245 part 2: what the first Query Store read after a process start pays for the archive's bounds. Per run, on a fresh in-memory
+    /// connection each (so no footer is cached): the per-file bounds statements the read ran before (<c>min_let</c> and <c>max_let</c> scanned for
+    /// their NULLs), the same bounds from the row-group statistics in one statement, the footers alone, and the archive span statement. Then
+    /// the real calls with the derived files' write times moved on (which drops the kept bounds) and the span cache dropped: the span read and
+    /// the recent-plan read, cold and repeated. The statement variants answer the same bounds on every run. <c>PM_RUNS</c> runs (default 7).
+    /// </summary>
+    [Fact]
+    public async Task ArchivedQueryStore_ColdBoundsAndSpan()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
+        var token = TestContext.Current.CancellationToken;
+        var report = new StringBuilder();
+        var freshConfig = Path.Combine(Path.GetTempPath(), "LiteTestsCfg_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(freshConfig);
+        var serverManager = new ServerManager(freshConfig);
+        var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = ServerName, IsEnabled = true };
+        serverManager.AddServer(server);
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+        await SeedArchiveAsync(serverId, EnvInt("PM_QS_DAYS", 10), EnvInt("PM_QS_ROWS", 3000), report);
+        await QueryStoreDerivedFiles.ReconcileAsync(_duckDb!.ArchivePath, logger: null, token);
+        var folder = QueryStoreDerivedFiles.FolderFor(_duckDb.ArchivePath);
+        var derived = Directory.GetFiles(folder, "*.parquet").Select(f => f.Replace('\\', '/')).OrderBy(f => f, StringComparer.Ordinal).ToList();
+        var rawGlobs = _duckDb.ArchiveParquetGlobs("query_store_stats");
+        Keep(string.Create(CultureInfo.InvariantCulture, $"store: {derived.Count} derived files, {_duckDb.ArchiveParquetFileCount("query_store_stats")} raw files, rows per collection {EnvInt("PM_QS_ROWS", 3000)}"));
+        string Paths(IEnumerable<string> files) => "[" + string.Join(", ", files.Select(f => $"'{DuckDbInitializer.EscapeSqlPath(f)}'")) + "]";
+
+        const string OldBounds = "SELECT min(first_ct), max(collection_time), min(min_let), coalesce(bool_or(min_let IS NULL), false), max(max_let), coalesce(bool_or(max_let IS NULL), false)";
+        string StatsSql() => $@"SELECT file_name, path_in_schema, min(TRY_CAST(stats_min_value AS TIMESTAMP)), max(TRY_CAST(stats_max_value AS TIMESTAMP)),
+    coalesce(sum(stats_null_count), 0), count(*) FILTER (WHERE (TRY_CAST(stats_min_value AS TIMESTAMP) IS NULL OR TRY_CAST(stats_max_value AS TIMESTAMP) IS NULL OR stats_null_count IS NULL) AND coalesce(stats_null_count, 0) < num_values)
+FROM parquet_metadata({Paths(derived)}) WHERE path_in_schema IN ('first_ct', 'collection_time', 'min_let', 'max_let') GROUP BY file_name, path_in_schema ORDER BY file_name, path_in_schema";
+
+        DuckDBConnection Cold()
+        {
+            var con = new DuckDBConnection("DataSource=:memory:");
+            con.Open();
+            return con;
+        }
+
+        string Answer(DuckDBConnection con, string sql)
+        {
+            using var cmd = con.CreateCommand();
+            cmd.CommandText = sql;
+            using var reader = cmd.ExecuteReader();
+            var text = new StringBuilder();
+            while (reader.Read())
+            {
+                for (var i = 0; i < reader.FieldCount; i++) text.Append(reader.IsDBNull(i) ? "~" : Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture)).Append('|');
+                text.Append('\n');
+            }
+
+            return text.ToString();
+        }
+
+        /* What the probe shows: a statistic's text, and the columns the footer holds. */
+        using (var probe = Cold())
+        {
+            foreach (var line in Answer(probe, $"SELECT path_in_schema, type, stats_min_value, stats_max_value, stats_null_count, num_values FROM parquet_metadata('{DuckDbInitializer.EscapeSqlPath(derived[0])}') WHERE row_group_id = 0 AND path_in_schema IN ('first_ct', 'collection_time', 'min_let', 'max_let')")
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                Keep("probe: " + line);
+        }
+
+        var perFileFirst = new List<long>();
+        var oldMs = new List<long>(); var statsMs = new List<long>(); var footerMs = new List<long>(); var spanMs = new List<long>();
+        var scanOneMs = new List<long>(); var spanStatsMs = new List<long>();
+        var runs = EnvInt("PM_RUNS", 7);
+        for (var run = 0; run < runs; run++)
+        {
+            var order = new[] { "old", "stats", "footers", "span", "scan1", "spanstats" };
+            if (run % 2 == 1) Array.Reverse(order);
+            var oldAnswer = ""; var statsAnswer = ""; var scanOneAnswer = ""; var spanScanAnswer = ""; var spanStatsAnswer = "";
+            foreach (var variant in order)
+            {
+                using var con = Cold();
+                switch (variant)
+                {
+                    case "old":
+                        oldMs.Add(Time(() =>
+                        {
+                            var all = new StringBuilder();
+                            foreach (var file in derived)
+                            {
+                                var one = Time(() => all.Append(Answer(con, $"{OldBounds} FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(file)}')")));
+                                if (run == 0) perFileFirst.Add(one);
+                            }
+
+                            oldAnswer = all.ToString();
+                        }));
+                        break;
+                    case "stats":
+                        statsMs.Add(Time(() => statsAnswer = Answer(con, StatsSql())));
+                        break;
+                    case "footers":
+                        footerMs.Add(Time(() => Answer(con, $"SELECT count(*) FROM parquet_metadata({Paths(derived)})")));
+                        break;
+                    case "scan1":
+                        scanOneMs.Add(Time(() => scanOneAnswer = Answer(con, $"SELECT min(first_ct), max(collection_time), min(min_let), coalesce(bool_or(min_let IS NULL), false), max(max_let), coalesce(bool_or(max_let IS NULL), false) FROM read_parquet({Paths(derived)}, filename=true) GROUP BY filename ORDER BY filename")));
+                        break;
+                    case "spanstats":
+                        spanStatsMs.Add(Time(() => spanStatsAnswer = Answer(con, $"SELECT min(TRY_CAST(stats_min_value AS TIMESTAMP)), max(TRY_CAST(stats_max_value AS TIMESTAMP)), 0 FROM parquet_metadata({DuckDbInitializer.ParquetSourceSql(rawGlobs)}) WHERE path_in_schema = 'collection_time'")));
+                        break;
+                    default:
+                        spanMs.Add(Time(() => spanScanAnswer = Answer(con, $"SELECT MIN(collection_time), MAX(collection_time) FROM read_parquet({DuckDbInitializer.ParquetSourceSql(rawGlobs)}, union_by_name=true)")));
+                        break;
+                }
+            }
+
+            Assert.Equal(oldAnswer, scanOneAnswer);
+            Assert.StartsWith(spanScanAnswer.TrimEnd('|', '\n'), spanStatsAnswer);
+            /* The statistics hold the same bounds as the scan: the lowest and highest values, and a NULL count that is nonzero exactly when a NULL exists. */
+            var scanned = oldAnswer.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var stated = statsAnswer.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(l => l.Split('|')).GroupBy(f => f[0], StringComparer.OrdinalIgnoreCase)
+                .OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => g.ToDictionary(f => f[1])).ToList();
+            Assert.Equal(derived.Count, scanned.Length);
+            Assert.Equal(derived.Count, stated.Count);
+            for (var i = 0; i < scanned.Length; i++)
+            {
+                var f = scanned[i].Split('|');
+                Assert.Equal(f[0], stated[i]["first_ct"][2]);
+                Assert.Equal(f[1], stated[i]["collection_time"][3]);
+                Assert.Equal(f[2], stated[i]["min_let"][2]);
+                Assert.Equal(f[3] == "True", stated[i]["min_let"][4] != "0");
+                Assert.Equal(f[4], stated[i]["max_let"][3]);
+                Assert.Equal(f[5] == "True", stated[i]["max_let"][4] != "0");
+                Assert.All(new[] { "first_ct", "collection_time", "min_let", "max_let" }, c => Assert.Equal("0", stated[i][c][5]));
+            }
+        }
+
+        Keep("per-file bounds statement, first run, ms: " + string.Join(",", perFileFirst));
+        Keep("bounds, one statement per file (the read before): " + Spread(oldMs) + "; runs " + string.Join(",", oldMs));
+        Keep("bounds, one statement over the statistics: " + Spread(statsMs) + "; runs " + string.Join(",", statsMs));
+        Keep("derived files' footers alone: " + Spread(footerMs) + "; runs " + string.Join(",", footerMs));
+        Keep("archive span statement (scan): " + Spread(spanMs) + "; runs " + string.Join(",", spanMs));
+        Keep("archive span statement (statistics): " + Spread(spanStatsMs) + "; runs " + string.Join(",", spanStatsMs));
+        Keep("bounds, one scan statement over all files: " + Spread(scanOneMs) + "; runs " + string.Join(",", scanOneMs));
+
+        /* The real calls. Moving each derived file's write time on drops its kept bounds, and rebuilding the archive views drops the kept span. */
+        var service = new LocalDataService(_duckDb!);
+        const int hoursBack = 168;
+        var windowEnd = DateTime.UtcNow;
+        var baselineStart = windowEnd.AddHours(-hoursBack).AddDays(-LocalDataService.BaselineLookbackDays);
+        var floor = await service.GetQueryWindowFloorAsync(QueryWindowRelation.QueryStoreStats, serverId, baselineStart, windowEnd);
+        var (regressionRows, _, _) = await service.GetQueryStoreRegressionsWithCoverageAsync(
+            serverId, hoursBack, 31, null, asOfUtc: windowEnd, dataStartUtc: McpQueryTools.EffectiveWindowStart(floor, baselineStart));
+        var groups = regressionRows.Take(30).Select(r => (r.DatabaseName, r.QueryId)).Distinct().ToList();
+        var coldSpan = new List<long>(); var coldPlans = new List<long>(); var repeatSpan = new List<long>(); var repeatPlans = new List<long>();
+        string? answer = null;
+        for (var run = 0; run < runs; run++)
+        {
+            var bump = TimeSpan.FromSeconds(run + 1);
+            foreach (var file in derived) File.SetLastWriteTimeUtc(file, File.GetLastWriteTimeUtc(file) + bump);
+            await _duckDb.CreateArchiveViewsAsync();
+            ArchiveSpan? span = null;
+            coldSpan.Add(await TimeAsync(async () => span = await _duckDb.GetArchiveSpanAsync("query_store_stats", "collection_time", token)));
+            Assert.NotNull(span);
+            Dictionary<(string, long), long> plans = [];
+            coldPlans.Add(await TimeAsync(async () => plans = (await service.GetQueryStoreRecentPlansAsync(serverId, groups, hoursBack, windowEnd))
+                .ToDictionary(kv => (kv.Key.DatabaseName, kv.Key.QueryId), kv => kv.Value.PlanId)));
+            repeatSpan.Add(await TimeAsync(async () => await _duckDb.GetArchiveSpanAsync("query_store_stats", "collection_time", token)));
+            repeatPlans.Add(await TimeAsync(async () => await service.GetQueryStoreRecentPlansAsync(serverId, groups, hoursBack, windowEnd)));
+            var now = string.Join(";", plans.OrderBy(kv => kv.Key).Select(kv => kv.Key + "=" + kv.Value)) + "|" + span!.Value.Oldest + "|" + span.Value.Newest;
+            answer ??= now;
+            Assert.Equal(answer, now);
+            Assert.NotEmpty(plans);
+        }
+
+        Keep("span read, cold: " + Spread(coldSpan) + "; runs " + string.Join(",", coldSpan));
+        Keep("span read, repeat: " + Spread(repeatSpan) + "; runs " + string.Join(",", repeatSpan));
+        Keep("recent plans, bounds not kept (cold): " + Spread(coldPlans) + "; runs " + string.Join(",", coldPlans));
+        Keep("recent plans, repeat: " + Spread(repeatPlans) + "; runs " + string.Join(",", repeatPlans));
     }
 
     /// <summary>The recent-plan statement as it read before #11245, over the whole archive view.</summary>
