@@ -88,6 +88,15 @@ FROM
 ORDER BY win, (recent_timeouts + recent_errors) DESC, database_name, query_id";
     }
 
+    /// <summary>The columns that name one interval of a query's plan in Query Store: the snapshots of an interval are the rows that share them.</summary>
+    private const string IntervalKeyColumns = "database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time, execution_type_desc";
+
+    /// <summary>The order of an interval's snapshots in the dedup, the one that is kept first: the latest collection, then the larger count, then the later id.</summary>
+    private const string IntervalDedupOrder = "collection_time DESC, execution_count DESC, collection_id DESC";
+
+    /// <summary>The columns of a snapshot a sliced failure read keeps: its interval's key, the count and last execution time the rule reads, and the collection time and id the dedup ranks by.</summary>
+    private const string IntervalWinnerColumns = IntervalKeyColumns + ", execution_count, last_execution_time, collection_time, collection_id";
+
     /// <summary>
     /// The steps of one window's failure read, from the interval dedup to the rule: the CTEs <c>deduped</c>, <c>agg</c> and
     /// <c>flagged</c> (each named with <paramref name="tag"/>), reading <paramref name="source"/> under <paramref name="filters"/>. The
@@ -103,8 +112,8 @@ ORDER BY win, (recent_timeouts + recent_errors) DESC, database_name, query_id";
         last_execution_time,
         ROW_NUMBER() OVER
         (
-            PARTITION BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time, execution_type_desc
-            ORDER BY collection_time DESC, execution_count DESC, collection_id DESC
+            PARTITION BY {IntervalKeyColumns}
+            ORDER BY {IntervalDedupOrder}
         ) AS rn
     FROM {source}
     {filters}
@@ -198,9 +207,11 @@ WHERE timeouts_rise OR errors_rise";
             reader.GetBoolean(first + 6), reader.GetBoolean(first + 7), reader.GetBoolean(first + 8), reader.GetBoolean(first + 9));
 
     /// <summary>
-    /// Reads the failures of two windows of one server in one scan (#9994) on the caller's open connection: each window's rows are the
-    /// rows <see cref="ReadPlanRegressionFailuresAsync"/> returns for it. The two windows share <paramref name="first"/>'s server and
-    /// secondary-replica scope, and <paramref name="plan"/> is planned for the earlier of their starts.
+    /// Reads the failures of two windows of one server in one statement (#9994) on the caller's open connection: each window's rows are
+    /// the rows <see cref="ReadPlanRegressionFailuresAsync"/> returns for it. The two windows share <paramref name="first"/>'s server and
+    /// secondary-replica scope, and <paramref name="plan"/> is planned for the earlier of their starts. The compare's own read takes the
+    /// same rows in slices of collection time (<see cref="ReadPlanRegressionFailuresForBothInSlicesAsync"/>), and this statement is the
+    /// one whose rows it returns.
     /// </summary>
     internal static async Task<(List<PlanRegressionFailureRule.Failure> First, List<PlanRegressionFailureRule.Failure> Second)> ReadPlanRegressionFailuresForBothAsync(
         DuckDBConnection connection, AnalysisContext first, AnalysisContext second, ArchiveReadPlan plan, IReadOnlyList<string>? databases = null)
@@ -233,7 +244,7 @@ WHERE timeouts_rise OR errors_rise";
     /// first, the database's name (ordinal) and the query's id after. A database and a query id name one row, so the order is total.
     /// The rows of several slices of databases put through it are the rows one statement over all of them returns, because each
     /// slice keeps its own best <see cref="PlanRegressionFailureRule.ReadLimit"/> and a row of the best of the whole is among the best
-    /// of the slice it is in.
+    /// of the slice it is in. The compare's read in slices of collection time puts every row its rule flags through it at once.
     /// </summary>
     internal static List<PlanRegressionFailureRule.Failure> InFailureOrder(IEnumerable<PlanRegressionFailureRule.Failure> rows) =>
         rows.OrderByDescending(f => f.RecentTimeouts + f.RecentErrors)
@@ -267,30 +278,5 @@ WHERE timeouts_rise OR errors_rise";
             betweenSlices, onlyDatabases: null, holdTarget, new PlanRegressionCostWindow(window.Start, window.End), reducedWindows: null,
             listFailures: true, inFirstHold: inFirstHold);
         return (InFailureOrder(rows), time);
-    }
-
-    /// <summary>
-    /// The same read for both windows of a compare in one scan (#9994, #11484): the databases are listed over the two windows' union,
-    /// and each slice's statement reads both windows' failures of its databases. Each window's rows are the rows its own statement
-    /// returns (<see cref="InFailureOrder"/>).
-    /// </summary>
-    internal static async Task<(List<PlanRegressionFailureRule.Failure> First, List<PlanRegressionFailureRule.Failure> Second, PlanRegressionStatementTime Time)>
-        ReadPlanRegressionFailuresForBothInSlicesAsync(
-            DuckDbInitializer duckDb, AnalysisContext first, AnalysisContext second, ArchiveReadPlan plan, TimeSpan? holdTarget,
-            Action? betweenSlices, Action? inFirstHold, Action? inSlice = null)
-    {
-        var a = FailureWindowBounds.For(first);
-        var b = FailureWindowBounds.For(second);
-        var union = new PlanRegressionCostWindow(a.Start < b.Start ? a.Start : b.Start, a.End > b.End ? a.End : b.End);
-        var (rows, time) = await ReadPlanRegressionByDatabaseAsync<(int Win, PlanRegressionFailureRule.Failure Row)>(
-            duckDb, first, plan,
-            async (connection, databases, _) =>
-            {
-                inSlice?.Invoke();
-                var (firstRows, secondRows) = await ReadPlanRegressionFailuresForBothAsync(connection, first, second, plan, databases);
-                return firstRows.Select(r => (0, r)).Concat(secondRows.Select(r => (1, r))).ToList();
-            },
-            betweenSlices, onlyDatabases: null, holdTarget, union, reducedWindows: null, listFailures: true, inFirstHold: inFirstHold);
-        return (InFailureOrder(rows.Where(r => r.Win == 0).Select(r => r.Row)), InFailureOrder(rows.Where(r => r.Win == 1).Select(r => r.Row)), time);
     }
 }
