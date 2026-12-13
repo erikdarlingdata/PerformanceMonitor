@@ -2006,8 +2006,10 @@ public static class DarlingRetention
                enough, then truncates the empty table. It runs every pass (an older build rolled back writes NULL-routed stamps again), paced and
                budgeted like the GCs above. It is handed the same effective retention days as the day-partition expiry, so the move is due
                when the legacy GC (which runs on the same cutoff) has left only the long-lived rest. */
+            var drainGate = walPacer?.Yield;
+            var drainNotReachedBefore = drainGate?.TablesNotReached ?? 0;
             if (planContentEffectiveDays is { } drainRetentionDays
-                && (walPacer?.Yield is not { } drainYield || !drainYield.SkipTableOnBudget(PlanContentLegacyDrain.LegacyIndexName)))
+                && (drainGate is null || !drainGate.SkipTableOnBudget(PlanContentLegacyDrain.LegacyIndexName)))
             {
                 var legacyDrain = await PlanContentLegacyDrain.RunAsync(
                     postgres, utcNow, drainRetentionDays, logger, cancellationToken,
@@ -2032,6 +2034,11 @@ public static class DarlingRetention
                         ? string.Create(CultureInfo.InvariantCulture, $"; the pass stopped at its cap of {PlanContentLegacyDrain.DrainStampsPerPass:N0} stamps, so it made no finish attempt and the next pass goes on")
                         : string.Empty);
             }
+
+            /* The gate records a drain it did not start, or stopped with nothing moved, as not reached, and the subtraction below takes every
+               not-reached table out of tablesPurged. The drain adds to tablesPurged only for the work it did, so the step it did not do is
+               counted here first and the subtraction nets it to zero: the count then holds the steps that ran and not one more or less. */
+            tablesPurged += (drainGate?.TablesNotReached ?? 0) - drainNotReachedBefore;
 
             /* #5592: a table the spent budget kept from starting came back as "0 rows, fine" from PurgeOneAsync and was
                counted above; it was not purged, so it comes back out. A table stopped part-way did delete rows and stays. */
