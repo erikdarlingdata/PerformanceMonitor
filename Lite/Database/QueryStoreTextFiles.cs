@@ -40,8 +40,15 @@ internal static class QueryStoreTextFiles
     /// <summary>Timing seam: false makes the text reads use the view as they did before #11245, so a harness times both in one process. True in the shipped app.</summary>
     internal static volatile bool Enabled = true;
 
-    /// <summary>Test seam: when set, every text statement of the by-key read adds its SQL here. Null in the shipped app.</summary>
+    /// <summary>Test seam: when set, every text statement of the by-key read, and every locate statement, adds its SQL here. Null in the shipped app.</summary>
     internal static readonly AsyncLocal<List<string>?> Recorder = new();
+
+    /// <summary>
+    /// Fewest slices (one per UTC day and key chunk) that take the located-files path. The locate is one pass over every archive file
+    /// whatever the slice count, and costs about as much as two per-day view statements, so it pays only from 3 slices. Below that the
+    /// per-day statements read the view as they did before the locate (#11245).
+    /// </summary>
+    internal const int MinSlicesForLocate = 3;
 
     /// <summary>Most keys one locate statement carries.</summary>
     private const int LocateKeys = 2000;
@@ -87,6 +94,7 @@ SELECT DISTINCT filename, collection_id, collection_time
 FROM read_parquet([{string.Join(", ", files.Select(p => $"'{DuckDbInitializer.EscapeSqlPath(p)}'"))}], union_by_name=true, filename=true)
 WHERE server_id = $1
 AND   ({string.Join(" OR ", branches)})";
+            Recorder.Value?.Add(command.CommandText);
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {

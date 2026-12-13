@@ -78,7 +78,7 @@ public partial class LocalDataService
             }
         }
 
-        var files = slices.Count == 0 ? null : await LocateTextFilesAsync(connection, serverId, store, relation, slices);
+        var files = slices.Count < QueryStoreTextFiles.MinSlicesForLocate ? null : await LocateTextFilesAsync(connection, serverId, store, relation, slices);
         for (var n = 0; n < slices.Count; n++)
         {
             {
@@ -106,7 +106,8 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// The archive files that hold each slice's rows (#11245), or null when the read takes the relation as it is: no store was given, the
+    /// The archive files that hold each slice's rows (#11245), or null when the read takes the relation as it is: fewer slices than
+    /// <see cref="QueryStoreTextFiles.MinSlicesForLocate"/> (the locate costs more than the per-day view statements it would save), no store was given, the
     /// relation is not the archive view (the hot table has no files), or the files could not be located (one left between the listing and
     /// the read), where the view, which globs at run time, is the safe answer.
     /// </summary>

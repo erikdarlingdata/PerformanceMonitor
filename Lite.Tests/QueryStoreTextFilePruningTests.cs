@@ -107,6 +107,10 @@ public sealed class QueryStoreTextFilePruningTests : IDisposable
     private static List<KeyValuePair<(long, DateTime), string?>> Sorted(Dictionary<(long CollectionId, DateTime CollectionTime), string?> texts) =>
         texts.OrderBy(kv => kv.Key.CollectionId).Select(kv => KeyValuePair.Create((kv.Key.CollectionId, kv.Key.CollectionTime), kv.Value)).ToList();
 
+    private static bool IsLocate(string sql) => sql.Contains("SELECT DISTINCT filename", StringComparison.Ordinal);
+
+    private static IEnumerable<string> TextStatements(IEnumerable<string> recorded) => recorded.Where(s => !IsLocate(s));
+
     [Fact]
     public async Task ByKeyReads_ReturnTheViewsRows_FromTheLocatedFiles()
     {
@@ -130,11 +134,14 @@ public sealed class QueryStoreTextFilePruningTests : IDisposable
         var seen = new List<string>();
         QueryStoreTextFiles.Recorder.Value = seen;
 
-        /* Row 2 was collected on the 19th and lives in the file named for the 20th. Only that file can hold it. */
-        var texts = await LocalDataService.ReadQueryStoreTextByRowAsync(connection, ServerId, [(2L, Day19)], View, _duckDb);
-        Assert.Equal("text two, a day before the file name", Assert.Single(texts).Value);
-        var archiveStatement = Assert.Single(seen, s => s.Contains("read_parquet", StringComparison.Ordinal));
-        Assert.Contains("20261120_2300_query_store_stats.parquet", archiveStatement);
+        /* Row 2 was collected on the 19th and lives in the file named for the 20th. Only that file can hold it. Rows 6 and 7 are in the
+           hot table with no text, so with row 2 they make the 3 slices the files path starts at. */
+        var keys = new (long, DateTime)[] { (2L, Day19), (6L, Day21.AddHours(1)), (7L, Day23) };
+        var texts = await LocalDataService.ReadQueryStoreTextByRowAsync(connection, ServerId, keys, View, _duckDb);
+        Assert.Equal("text two, a day before the file name", texts[(2, Day19)]);
+        Assert.Equal("text six, archived", texts[(6, Day21.AddHours(1))]);
+        Assert.Equal(1, seen.Count(IsLocate));
+        var archiveStatement = Assert.Single(TextStatements(seen), s => s.Contains("20261120_2300_query_store_stats.parquet", StringComparison.Ordinal));
         Assert.DoesNotContain("20261118_2300", archiveStatement);
         Assert.DoesNotContain("20261121_2300", archiveStatement);
         Assert.DoesNotContain("20261125_2300", archiveStatement);
@@ -142,11 +149,32 @@ public sealed class QueryStoreTextFilePruningTests : IDisposable
         Assert.All(seen, s => Assert.DoesNotContain(View, s, StringComparison.Ordinal));
 
         /* A day with no archive file reads the hot table alone. */
-        seen.Clear();
-        var hotOnly = await LocalDataService.ReadQueryStoreTextByRowAsync(connection, ServerId, [(7L, Day23)], View, _duckDb);
-        Assert.Null(Assert.Single(hotOnly).Value);
-        Assert.DoesNotContain(seen, s => s.Contains("read_parquet", StringComparison.Ordinal));
-        Assert.Contains(seen, s => s.Contains("vh_query_store_stats", StringComparison.Ordinal));
+        var dayOfRow7 = TextStatements(seen).Where(s => s.Contains("IN (7)", StringComparison.Ordinal)).ToList();
+        Assert.NotEmpty(dayOfRow7);
+        Assert.All(dayOfRow7, s => Assert.DoesNotContain("read_parquet", s, StringComparison.Ordinal));
+        Assert.All(dayOfRow7, s => Assert.Contains("vh_query_store_stats", s, StringComparison.Ordinal));
+    }
+
+    /// <summary>The locate is one pass over every archive file and costs about two per-day view statements, so fewer than 3 slices read the view and never run it.</summary>
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(2, 0)]
+    [InlineData(3, 1)]
+    public async Task TheLocate_RunsOnlyFromThreeSlices(int days, int locates)
+    {
+        await SeedAsync();
+        using var connection = await new LocalDataService(_duckDb!).OpenConnectionAsync();
+        var seen = new List<string>();
+        QueryStoreTextFiles.Recorder.Value = seen;
+
+        /* Rows 1 to 4 are archived only, one UTC day each. */
+        var keys = new (long, DateTime)[] { (1L, Day18), (2L, Day19), (3L, Day20), (4L, Day21) }.Take(days).ToArray();
+        var viaFiles = await LocalDataService.ReadQueryStoreTextByRowAsync(connection, ServerId, keys, View, _duckDb);
+        var viaView = await LocalDataService.ReadQueryStoreTextByRowAsync(connection, ServerId, keys, View);
+
+        Assert.Equal(days, viaFiles.Count);
+        Assert.Equal(Sorted(viaView), Sorted(viaFiles));
+        Assert.Equal(locates, seen.Count(IsLocate));
     }
 
     [Fact]
@@ -156,23 +184,24 @@ public sealed class QueryStoreTextFilePruningTests : IDisposable
         using var connection = await new LocalDataService(_duckDb!).OpenConnectionAsync();
 
         /* The file named for the 25th holds the 25th: the 26th has no file, so the row asked for there is not found. */
-        var before = await LocalDataService.ReadQueryStoreTextByRowAsync(connection, ServerId, [(9L, Day26)], View, _duckDb);
-        Assert.Empty(before);
+        var keys = new (long, DateTime)[] { (9L, Day26), (1L, Day18), (3L, Day20) };
+        var before = await LocalDataService.ReadQueryStoreTextByRowAsync(connection, ServerId, keys, View, _duckDb);
+        Assert.False(before.ContainsKey((9, Day26)));
 
         /* The same file, rewritten with a row of the 26th: the next read locates the row in it. */
         WriteFile("20261125_2300", Row(8, Day25, "text eight"), Row(9, Day26, "text nine, a new day"));
         File.SetLastWriteTimeUtc(FilePath("20261125_2300"), DateTime.UtcNow.AddMinutes(1));
         var seen = new List<string>();
         QueryStoreTextFiles.Recorder.Value = seen;
-        var after = await LocalDataService.ReadQueryStoreTextByRowAsync(connection, ServerId, [(9L, Day26)], View, _duckDb);
-        Assert.Equal("text nine, a new day", Assert.Single(after).Value);
-        Assert.Contains(seen, s => s.Contains("20261125_2300_query_store_stats.parquet", StringComparison.Ordinal));
+        var after = await LocalDataService.ReadQueryStoreTextByRowAsync(connection, ServerId, keys, View, _duckDb);
+        Assert.Equal("text nine, a new day", after[(9, Day26)]);
+        Assert.Contains(TextStatements(seen), s => s.Contains("20261125_2300_query_store_stats.parquet", StringComparison.Ordinal));
 
         /* A deleted file leaves the listing: the next read works, and finds what the view finds. */
         File.Delete(FilePath("20261121_2300"));
-        var keys = AllKeys.Append((9, Day26)).ToArray();
-        var viaView = await LocalDataService.ReadQueryStoreTextByRowAsync(connection, ServerId, keys, View);
-        var viaFiles = await LocalDataService.ReadQueryStoreTextByRowAsync(connection, ServerId, keys, View, _duckDb);
+        var allKeys = AllKeys.Append((9, Day26)).ToArray();
+        var viaView = await LocalDataService.ReadQueryStoreTextByRowAsync(connection, ServerId, allKeys, View);
+        var viaFiles = await LocalDataService.ReadQueryStoreTextByRowAsync(connection, ServerId, allKeys, View, _duckDb);
         Assert.False(viaFiles.ContainsKey((4, Day21)));
         Assert.Equal(Sorted(viaView), Sorted(viaFiles));
     }
