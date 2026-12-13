@@ -262,6 +262,8 @@ To go back to a chosen release on Linux ([#11280](https://github.com/erikdarling
 
    [Install and upgrade with the scripts](linux.md#install-and-upgrade-with-the-scripts) explains each flag. The upgrade script of 3.14.0 takes the same `--check`, `--source` and `--sha256`.
 
+An older build renders `darling-managed.conf` without `autovacuum_vacuum_cost_delay` and `autovacuum_vacuum_cost_limit` ([#11520](https://github.com/erikdarlingdata/PerformanceMonitor/issues/11520)). After its start, autovacuum on a Windows store runs at 2 ms and 200 again, which sleeps about 15 ms a time and runs at about a sixth of the nominal rate. Nothing needs doing before you roll back.
+
 A build older than 3.15.0 keeps the web dashboard and MCP on loopback when the store is your own PostgreSQL (`postgres.managed` false). The setting that lets such an install listen on the LAN ([#9894](https://github.com/erikdarlingdata/PerformanceMonitor/issues/9894)) came in 3.15.0. The older build logs that `mcp.network.listen` and `mcp.network.allowFrom` are ignored. Rolling back takes LAN web and MCP clients offline until the install goes forward again.
 
 - **V181**: an older build reads a notification route scoped to a server or a tag ([#5750](https://github.com/erikdarlingdata/PerformanceMonitor/issues/5750)) as fleet-wide. A route meant for one server then sends the alerts of every server. A scoped route for every metric (`*`) matches nothing, so its alerts go to the default destinations. Disable or delete every scoped route in the Notification Routes window before you roll back to a build older than V181.

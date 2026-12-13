@@ -245,6 +245,29 @@ public sealed class StoreAutovacuumBehindTests
         Assert.Equal("3", fired.CurrentValue);
     }
 
+    /// <summary>#11520: a Windows server sleeps a cost delay below the timer tick a whole tick, so the text names the tick and the pair
+    /// to set only for a store on Windows whose delay in force is throttled and below it. A delay at the pair's own value, an
+    /// unthrottled delay, an unknown delay and a store off Windows get no note.</summary>
+    [Theory]
+    [InlineData(true, 2.0, true)]
+    [InlineData(true, 20.0, false)]
+    [InlineData(true, 0.0, false)]
+    [InlineData(true, null, false)]
+    [InlineData(false, 2.0, false)]
+    public void TheTickNote_IsInTheText_OnlyForAWindowsStoreWithADelayBelowTheTick(bool onWindows, double? delayMs, bool noted)
+    {
+        var reading = Behind() with { OnWindows = onWindows, CostDelayMs = delayMs };
+
+        foreach (var managed in new[] { true, false })
+        {
+            var text = DarlingSelfAlertEvaluator.BuildAutovacuumDetail(reading, managed);
+
+            Assert.Equal(noted, text.Contains("sleeps about one tick, 12 to 16 ms", StringComparison.Ordinal));
+            Assert.Equal(noted, text.Contains("autovacuum_vacuum_cost_delay = 20ms and autovacuum_vacuum_cost_limit = 2000", StringComparison.Ordinal));
+            Assert.DoesNotContain(';', text);
+        }
+    }
+
     [Theory]
     [InlineData(170000, false)]
     [InlineData(180000, true)]

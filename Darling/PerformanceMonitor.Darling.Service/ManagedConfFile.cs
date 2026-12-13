@@ -108,6 +108,11 @@ internal static class ManagedConfFile
     /// empty when there is none or the caller did not look. <see cref="RenderBody"/> leaves such a key out of the file:
     /// the include sits at the END of <c>postgresql.conf</c>, so a key written there would override the operator's
     /// line above it.</para>
+    ///
+    /// <para><paramref name="IsWindowsHost"/> (#11520) is whether the store runs on Windows. <see cref="RenderBody"/> writes the
+    /// autovacuum throttle pair (<see cref="DarlingManagedPostgres.BuildWindowsVacuumTickConfAppend"/>) only then, because only a
+    /// Windows server sleeps a short cost delay a whole timer tick. The caller sets it from <c>OperatingSystem.IsWindows()</c>, so
+    /// this type stays pure and a test renders both platforms.</para>
     /// </summary>
     internal readonly record struct RenderInputs(
         int FormulaVersion,
@@ -123,7 +128,8 @@ internal static class ManagedConfFile
         int Port,
         string? EffectivePreloadList,
         long? InForceMaxWalSizeMb = null,
-        IReadOnlyDictionary<string, OperatorPinnedLine>? OperatorPinned = null);
+        IReadOnlyDictionary<string, OperatorPinnedLine>? OperatorPinned = null,
+        bool IsWindowsHost = false);
 
     /// <summary>An active operator assignment in <c>postgresql.conf</c> ABOVE the managed include: its 1-based line
     /// and its value as PostgreSQL reads it. See <see cref="FindOperatorLinesAboveInclude"/>.</summary>
@@ -266,6 +272,12 @@ internal static class ManagedConfFile
         /* Lock-wait logging (#9267): same shape, no legacy block and no marker. */
         blocks.Append(DarlingManagedPostgres.BuildLogLockWaitsConfAppend());
 
+        /* Autovacuum cost delay and limit on a Windows store (#11520): same shape, no legacy block and no marker. */
+        if (inputs.IsWindowsHost)
+        {
+            blocks.Append(DarlingManagedPostgres.BuildWindowsVacuumTickConfAppend());
+        }
+
         var (order, values) = ReduceToLastOccurrence(blocks.ToString());
         var body = new StringBuilder();
         foreach (var key in order)
@@ -369,6 +381,8 @@ internal static class ManagedConfFile
             [DarlingManagedPostgres.RandomPageCostSetting] = DarlingManagedPostgres.RandomPageCostValue,
             [DarlingManagedPostgres.TelemetryLevelSetting] = DarlingManagedPostgres.TelemetryLevelValue,
             [DarlingManagedPostgres.LogLockWaitsSetting] = DarlingManagedPostgres.LogLockWaitsValue,
+            [PerformanceMonitor.Common.WindowsVacuumTick.CostDelaySetting] = PerformanceMonitor.Common.WindowsVacuumTick.CostDelayValue,
+            [PerformanceMonitor.Common.WindowsVacuumTick.CostLimitSetting] = PerformanceMonitor.Common.WindowsVacuumTick.CostLimitValue,
         };
 
     /// <summary>

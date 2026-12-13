@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 
 namespace PerformanceMonitor.Darling.Service;
@@ -26,6 +27,10 @@ namespace PerformanceMonitor.Darling.Service;
 /// <param name="ServerVersionNum"><c>server_version_num</c>, which decides whether raising <c>autovacuum_max_workers</c> takes a reload.</param>
 /// <param name="AutovacuumOn"><c>current_setting('autovacuum')</c>. When it is off nothing analyzes the tables, and the advice is to turn it on,
 /// not to raise the cost limit or the workers.</param>
+/// <param name="OnWindows">Whether the server's <c>version()</c> text names Windows (<see cref="WindowsVacuumTick.WindowsVersionPattern"/>),
+/// read in the same statement. A Windows server sleeps a short cost delay a whole timer tick (#11520).</param>
+/// <param name="CostDelayMs">The cost delay autovacuum runs with: <c>autovacuum_vacuum_cost_delay</c>, or <c>vacuum_cost_delay</c> when it is -1.
+/// Null when the statement did not report it. 0 is unthrottled.</param>
 internal sealed record StoreAutovacuumReading(
     int TablesOverLine,
     string? WorstTable,
@@ -35,8 +40,14 @@ internal sealed record StoreAutovacuumReading(
     double? LongestWorkerSeconds,
     string? LongestWorkerTable,
     int ServerVersionNum,
-    bool AutovacuumOn = true)
+    bool AutovacuumOn = true,
+    bool OnWindows = false,
+    double? CostDelayMs = null)
 {
+    /// <summary>True when the store runs on Windows with a throttled cost delay shorter than the timer tick (#11520), so autovacuum
+    /// runs slower than its cost limit and delay say.</summary>
+    public bool SleepsATick => OnWindows && CostDelayMs is double delay && WindowsVacuumTick.SleepsATick(delay);
+
     /// <summary>True when at least one big table is over the line.</summary>
     public bool IsBehind => TablesOverLine > 0;
 }
@@ -108,7 +119,12 @@ SELECT (SELECT count(*) FROM behind)::int,
        (SELECT age_seconds FROM longest),
        (SELECT query FROM longest),
        current_setting('server_version_num')::int,
-       current_setting('autovacuum') = 'on'";
+       current_setting('autovacuum') = 'on',
+       pg_catalog.version() ~* '" + WindowsVacuumTick.WindowsVersionPattern + @"',
+       (SELECT CASE WHEN a.setting::float8 >= 0 THEN a.setting::float8 ELSE v.setting::float8 END
+        FROM pg_catalog.pg_settings AS a
+        JOIN pg_catalog.pg_settings AS v ON v.name = 'vacuum_cost_delay'
+        WHERE a.name = 'autovacuum_vacuum_cost_delay')";
 
     /// <summary>Reads the store. Throws on a failed read, so the caller can leave every piece of alert state alone.</summary>
     internal static async Task<StoreAutovacuumReading> ReadAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
@@ -133,7 +149,9 @@ SELECT (SELECT count(*) FROM behind)::int,
             LongestWorkerSeconds: reader.IsDBNull(5) ? null : reader.GetDouble(5),
             LongestWorkerTable: ParseWorkerTable(reader.IsDBNull(6) ? null : reader.GetString(6)),
             ServerVersionNum: reader.GetInt32(7),
-            AutovacuumOn: reader.GetBoolean(8));
+            AutovacuumOn: reader.GetBoolean(8),
+            OnWindows: !reader.IsDBNull(9) && reader.GetBoolean(9),
+            CostDelayMs: reader.IsDBNull(10) ? null : reader.GetDouble(10));
     }
 
     /* An autovacuum worker's query text reads "autovacuum: VACUUM ANALYZE public.t", "autovacuum: ANALYZE public.t" or
