@@ -74,9 +74,9 @@ VALUES (@server_id, 'lab', 'lab', TRUE, 16, now(), now()) ON CONFLICT (server_id
         await connection.ReloadTypesAsync(ct);
         var late = QueryStoreRegressionBaseline.AsOfLateSelectSql("$1", "$2", "$3");
         var newSql = "SELECT count(*), count(*) FILTER (WHERE from_after_end) FROM (" + late + ") q";
-        var iM = late.IndexOf("LEFT JOIN (\n", StringComparison.Ordinal);
+        var iM = late.IndexOf("LEFT JOIN (", StringComparison.Ordinal);
         var iL = late.IndexOf("LEFT JOIN LATERAL", StringComparison.Ordinal);
-        var oldLate = late.Remove(iM, iL - iM).Replace("WHERE w.first_execution_time <= m.max_fet\n                AND   s.server_id", "WHERE s.server_id", StringComparison.Ordinal);
+        var oldLate = System.Text.RegularExpressions.Regex.Replace(late.Remove(iM, iL - iM), @"WHERE w\.first_execution_time <= m\.max_fet\s+AND\s+s\.server_id", "WHERE s.server_id");
         Assert.NotEqual(late, oldLate);
         var oldSql = "SELECT count(*), count(*) FILTER (WHERE from_after_end) FROM (" + oldLate + ") q";
         var sb = new System.Text.StringBuilder();
