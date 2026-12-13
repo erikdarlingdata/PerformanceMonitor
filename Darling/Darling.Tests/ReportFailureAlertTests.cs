@@ -216,7 +216,7 @@ public sealed class ReportFailureAlertTests
         }
 
         /* The incident (and with it the mute pattern) still reads the path as stored. */
-        Assert.Equal(new[] { hostile.ItemPath }, ReportFailureAlert.Incident(Name, groups[0])!.InvolvedObjects);
+        Assert.Equal(new[] { hostile.ItemPath! }, ReportFailureAlert.Incident(Name, groups[0])!.InvolvedObjects);
         Assert.Equal(hostile.ItemPath, groups[0].ReportPath);
 
         var longGroups = ReportFailureAlert.GroupByReport(new[] { Failure(longPath) });
