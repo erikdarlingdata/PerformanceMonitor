@@ -492,7 +492,8 @@ ORDER BY event_time DESC";
 
     /// <summary>
     /// #11244: the broker events of a window as <see cref="GetMemoryBrokerWithCountsAsync"/> needs them, from one statement. The events are read
-    /// once through the copies rule (<see cref="StoredEventCopies.SystemHealthEvents"/>), so an event is counted once, and the notification of each
+    /// once, so an event is counted once: through the copies rule (<see cref="StoredEventCopies.SystemHealthEvents"/>) when any (server, event time)
+    /// of the window holds more than one row, and directly from the view when none does (the rule can then drop nothing). The notification of each
     /// is read in the store. A materialized CTE keeps the XML only of an event that is not in the plain shape, has no notification node or is
     /// SHRINK. The statement returns the count of every plain event by notification value (SHRINK too, grouped) and the XML, newest first, of
     /// each event that is not plain and of the newest <paramref name="limit"/> plain SHRINK events (all of them when null), flagged as plain SHRINK.
@@ -501,18 +502,54 @@ ORDER BY event_time DESC";
         int serverId, DateTime startUtc, DateTime endUtc, int? limit = null)
     {
         using var connection = await OpenConnectionAsync();
+
+        /* A no-XML probe asks whether any (server, event time) of the window holds two rows. An identity group of the copies rule is inside its
+           (server, event time) group, so when no such group holds two rows the rule can drop nothing and the statement reads the view directly.
+           When one does, the statement keeps the copies rule. */
+        bool anyTimeHoldsTwoRows;
+        using (var probe = connection.CreateCommand())
+        {
+            probe.CommandText = @"
+SELECT COUNT(*)
+FROM
+(
+    SELECT 1
+    FROM v_system_health_events
+    WHERE server_id = $1
+    AND   event_time > $2
+    AND   event_time <= $3
+    AND   event_type = $4
+    GROUP BY server_id, event_time
+    HAVING COUNT(*) > 1
+)";
+            probe.Parameters.Add(new DuckDBParameter { Value = serverId });
+            probe.Parameters.Add(new DuckDBParameter { Value = startUtc });
+            probe.Parameters.Add(new DuckDBParameter { Value = endUtc });
+            probe.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
+            anyTimeHoldsTwoRows = Convert.ToInt64(await probe.ExecuteScalarAsync()) > 0;
+        }
+
         using var command = connection.CreateCommand();
 
-        var events = StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL");
+        const string where = "server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL";
+        var events = anyTimeHoldsTwoRows
+            ? StoredEventCopies.SystemHealthEvents(where)
+            : $"(SELECT * FROM v_system_health_events WHERE {where})";
+
+        /* The notification is read with instr and substr when the first notification node is directly followed by <value>: in a plain event the
+           value holds no '<', so it ends at the first '<' after it, which is the value the pattern's leftmost match captures. Any other first
+           node (a type element before the value, an empty value) reads through the pattern. The pattern still decides which events are plain. */
         command.CommandText = $@"
 WITH c AS MATERIALIZED
 (
     SELECT
         ev.event_time,
-        CASE WHEN contains(ev.event_xml, '<data name=""notification"">') AND regexp_full_match(ev.event_xml, $5)
-             THEN regexp_extract(ev.event_xml, $6, 1) END AS n,
+        CASE WHEN ev.p > 0 AND regexp_full_match(ev.event_xml, $5)
+             THEN CASE WHEN substr(ev.event_xml, ev.p + 26, 7) = '<value>'
+                       THEN substr(ev.event_xml, ev.p + 33, instr(substr(ev.event_xml, ev.p + 33), '<') - 1)
+                       ELSE regexp_extract(ev.event_xml, $6, 1) END END AS n,
         CASE WHEN n IS NULL OR n = 'SHRINK' THEN ev.event_xml END AS event_xml
-    FROM {events} AS ev
+    FROM (SELECT x.*, instr(x.event_xml, '<data name=""notification"">') AS p FROM {events} AS x) AS ev
 ),
 s AS
 (
@@ -527,7 +564,6 @@ s AS
 )
 SELECT n, COUNT(*) AS events, NULL AS event_xml, NULL AS event_time, NULL AS is_plain_shrink
 FROM c
-WHERE n IS NOT NULL
 GROUP BY n
 UNION ALL
 SELECT NULL, NULL, event_xml, event_time, n IS NOT NULL
@@ -549,7 +585,12 @@ ORDER BY event_time DESC NULLS LAST";
         while (await reader.ReadAsync())
         {
             if (reader.IsDBNull(2))
-                counted.Add((reader.GetString(0), (int)reader.GetInt64(1)));
+            {
+                /* The counted branch groups every event, so the group of events with no plain notification (NULL) is skipped: those events
+                   come back as XML rows. Evaluating the notification once per event, over the unfiltered CTE, is what the grouping buys. */
+                if (!reader.IsDBNull(0))
+                    counted.Add((reader.GetString(0), (int)reader.GetInt64(1)));
+            }
             else
                 xmls.Add((reader.GetString(2), reader.GetBoolean(4)));
         }
@@ -628,7 +669,27 @@ ORDER BY event_time DESC NULLS LAST";
     /// </summary>
     public async Task<DateTime?> GetLastSystemHealthCaptureAsync(int serverId)
     {
+        /* The archive's newest collection_time is taken before this read's lock (the span read takes its own). The hot table is asked first, and
+           the view only when the hot table holds nothing, or when the archive may hold a row newer than the hot maximum: the span says an
+           archive row is newer, or it is unknown. A span taken before an archive move (the generation changed) is unknown too. */
+        var spanGeneration = _duckDb.ArchiveViewGeneration;
+        var archiveSpan = await GetArchiveSpanAsync("system_health_events", "collection_time", CancellationToken.None);
+
         using var connection = await OpenConnectionAsync();
+
+        if (archiveSpan is ArchiveSpan span && _duckDb.ArchiveViewGeneration == spanGeneration)
+        {
+            using var hot = connection.CreateCommand();
+            hot.CommandText = @"
+SELECT MAX(collection_time)
+FROM system_health_events
+WHERE server_id = $1
+AND   event_xml IS NOT NULL";
+            hot.Parameters.Add(new DuckDBParameter { Value = serverId });
+            if (await hot.ExecuteScalarAsync() is DateTime hotStamp && (span.Newest is not DateTime archiveNewest || archiveNewest <= hotStamp))
+                return hotStamp;
+        }
+
         using var command = connection.CreateCommand();
 
         command.CommandText = @"
