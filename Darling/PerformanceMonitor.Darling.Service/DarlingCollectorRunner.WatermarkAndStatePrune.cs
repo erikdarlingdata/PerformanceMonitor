@@ -755,10 +755,14 @@ RETURNING s.state_key";
     /// The read behind <see cref="GetLastCollectedTimeForDatabaseAsync"/>, plus whether it succeeded: a null
     /// from a failed read must never be cached as "no rows". The Query Store cache's seed uses its twin,
     /// <see cref="ReadLastCollectedTimeAndWitnessForDatabaseAsync"/>, which also returns the witness.
+    ///
+    /// <para>The warning a failed read logs names what the caller does with the null: by default the collector's default window, which
+    /// re-collects data already stored. <paramref name="failureSkipsThePass"/> is true for a caller that does not read this pass
+    /// (the report server's catalogs, #1119), whose warning says it skips the catalog for this pass.</para>
     /// </summary>
     internal async Task<(DateTime? Value, bool Succeeded)> ReadLastCollectedTimeForDatabaseAsync(
         int serverId, string tableName, string columnName, string databaseColumnName, string databaseName,
-        CancellationToken cancellationToken, DateTime? collectedSince = null)
+        CancellationToken cancellationToken, DateTime? collectedSince = null, bool failureSkipsThePass = false)
     {
         var failed = false;
         try
@@ -784,11 +788,22 @@ RETURNING s.state_key";
                but every other failure — dropped connection, bad SQL — still returned a null that reads
                as a first run, and silence is the property that let the twin's version of this survive
                for months under a green suite. */
-            _logger?.LogWarning(
-                "Per-database watermark read failed for server {ServerId} database {Database} on "
-                + "{Table}.{Column} — falling back to the collector's default window, which re-collects "
-                + "data already stored: {Message}",
-                serverId, databaseName, tableName, columnName, ex.Message);
+            if (failureSkipsThePass)
+            {
+                _logger?.LogWarning(
+                    "Per-database watermark read failed for server {ServerId} database {Database} on "
+                    + "{Table}.{Column} — skipping this catalog for this pass, which reads its watermark again "
+                    + "on the next pass: {Message}",
+                    serverId, databaseName, tableName, columnName, ex.Message);
+            }
+            else
+            {
+                _logger?.LogWarning(
+                    "Per-database watermark read failed for server {ServerId} database {Database} on "
+                    + "{Table}.{Column} — falling back to the collector's default window, which re-collects "
+                    + "data already stored: {Message}",
+                    serverId, databaseName, tableName, columnName, ex.Message);
+            }
         }
         return (null, !failed);
     }

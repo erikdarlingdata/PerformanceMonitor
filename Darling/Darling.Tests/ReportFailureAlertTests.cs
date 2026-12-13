@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Alerting;
@@ -196,6 +197,27 @@ public sealed class ReportFailureAlertTests
     }
 
     [Fact]
+    public void AParameterNamedKeyOrEncryptionKey_HasItsValueWithheld_ButAKeyInsideAnotherNameStaysReadable()
+    {
+        Assert.All(new[] { "Key", "key", "Encryption_Key", "encryptionKey" }, name => Assert.True(SsrsExecutionLogCollector.IsSensitiveParameterName(name), name));
+        Assert.All(new[] { "ProductKey", "KeyDate", "Monkey" }, name => Assert.False(SsrsExecutionLogCollector.IsSensitiveParameterName(name), name));
+
+        /* Both places the name decides: the collector's stored list and the card's. */
+        const string Raw = "Key=k1&key=k2&Encryption_Key=k3&encryptionKey=k4&ProductKey=P-100&KeyDate=2026-01-01";
+        var identity = new Func<string?, string?>(v => v);
+
+        var withheld = Uri.EscapeDataString(SsrsExecutionLogCollector.WithheldValue);
+        Assert.Equal(
+            "Key=" + withheld + "&key=" + withheld + "&Encryption_Key=" + withheld + "&encryptionKey=" + withheld + "&ProductKey=P-100&KeyDate=2026-01-01",
+            SsrsExecutionLogCollector.ScrubParameters(Raw, identity));
+
+        var shown = SsrsExecutionLogCollector.WithheldValue;
+        Assert.Equal(
+            "Key=" + shown + "; key=" + shown + "; Encryption_Key=" + shown + "; encryptionKey=" + shown + "; ProductKey=P-100; KeyDate=2026-01-01",
+            ReportFailureAlert.CleanParameters(Raw, identity));
+    }
+
+    [Fact]
     public void ThePathUserAndInstance_AreCutAndFoldedInEveryAlertText_ButTheIncidentKeepsTheStoredPath()
     {
         var longPath = "/Sales/" + new string('p', 3000);
@@ -225,6 +247,43 @@ public sealed class ReportFailureAlertTests
         Assert.True(ReportFailureAlert.ShortMessage(longGroups).Length < ReportFailureAlert.DisplayMaxLength + 200);
         Assert.True(longItem.Heading.Length <= ReportFailureAlert.DisplayMaxLength + 3);
         Assert.All(longItem.Fields.Where(f => f.Label != "Parameters"), f => Assert.True(f.Value.Length < ReportFailureAlert.DisplayMaxLength + 200, f.Label));
+    }
+
+    [Fact]
+    public void TheCut_NeverEndsOnTheHighHalfOfASurrogatePair()
+    {
+        const int Max = ReportFailureAlert.DisplayMaxLength;
+        var grin = char.ConvertFromUtf32(0x1F600);
+
+        /* The pair starts at the last kept position: the cut ends one unit earlier, and what is shown is valid text. */
+        var split = new string('a', Max - 1) + grin + "tail";
+        var shown = ReportFailureAlert.Display(split);
+        Assert.EndsWith("...", shown, StringComparison.Ordinal);
+        var kept = shown[..^3];
+        Assert.Equal(Max - 1, kept.Length);
+        Assert.False(char.IsSurrogate(kept[^1]));
+        Assert.Equal(shown, Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(shown)));
+
+        /* A pair that ends exactly at the cut stays whole. */
+        Assert.Equal(new string('a', Max - 2) + grin + "...", ReportFailureAlert.Display(new string('a', Max - 2) + grin + "tail"));
+
+        /* The same through the card: a report path with the pair at its last kept position. */
+        var group = ReportFailureAlert.GroupByReport(new[] { Failure("/" + new string('a', Max - 2) + grin + "tail") }).Single();
+        var heading = ReportFailureAlert.BuildItem(Name, group, SensitiveStatements.Text).Heading;
+        Assert.Equal(heading, Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(heading)));
+    }
+
+    [Fact]
+    public void UserNamesSharingTheirFirstDisplayLength_AreCountedApart_AndTheCardCountsAllOfThem()
+    {
+        var shared = new string('u', ReportFailureAlert.DisplayMaxLength);
+        var failures = Enumerable.Range(0, 5).Select(i => Failure("/Sales/Daily", user: shared + i.ToString(System.Globalization.CultureInfo.InvariantCulture))).ToList();
+
+        var group = ReportFailureAlert.GroupByReport(failures).Single();
+        var users = ReportFailureAlert.BuildItem(Name, group, SensitiveStatements.Text).Fields.Single(f => f.Label == "User Name").Value;
+
+        /* Five users, three listed: two are counted in the trailing +N. */
+        Assert.EndsWith(" +" + (5 - ReportFailureAlert.MaxShownUsers).ToString(System.Globalization.CultureInfo.InvariantCulture), users, StringComparison.Ordinal);
     }
 
     [Fact]
