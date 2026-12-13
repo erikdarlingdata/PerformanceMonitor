@@ -1,0 +1,185 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #11220: <c>collect.plan_regression_daily</c> partitioned by day. The rung (V360) and the shared partition steps are run on a plain
+/// table seeded the way a store before the rung holds it, and the builder's own statements, the retention and the tuning are run on
+/// the partitioned result.
+/// </summary>
+/* #1776 own-store: every test works inside its own ScratchPostgres database. */
+public sealed class PlanRegressionDailyPartitionLiveTests
+{
+    private static readonly QueryStoreIntervalPartitions.IntervalTable Daily = QueryStoreIntervalPartitions.Daily;
+    private static readonly TimeSpan NoDelay = TimeSpan.FromMilliseconds(50);
+
+    private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private readonly DateTime _clock = DateTime.UtcNow;
+
+    private DateTime Today => DateTime.SpecifyKind(_clock.Date, DateTimeKind.Unspecified);
+
+    private static string D(DateTime day) => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    private static Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct) =>
+        QueryStoreIntervalWideBrinIndexLiveTests.ExecAsync(connection, sql, ct);
+
+    private static async Task<string> TextAsync(NpgsqlConnection connection, string sql, CancellationToken ct) =>
+        Convert.ToString(await QueryStoreIntervalWideBrinIndexLiveTests.ScalarAsync(connection, sql, ct), CultureInfo.InvariantCulture) ?? string.Empty;
+
+    private static async Task<NpgsqlConnection> OpenAsync(ScratchPostgres scratch, CancellationToken ct)
+    {
+        var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        return connection;
+    }
+
+    /* The table as a store before V360 holds it: a plain table with V168's two indexes, then seeded. */
+    private async Task MakePlainAndSeedAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await ExecAsync(connection, "CREATE TABLE collect.pr_shape (LIKE collect.plan_regression_daily INCLUDING DEFAULTS)", ct);
+        await ExecAsync(connection, "DROP TABLE collect.plan_regression_daily CASCADE", ct);
+        await ExecAsync(connection, "ALTER TABLE collect.pr_shape RENAME TO plan_regression_daily", ct);
+        await ExecAsync(
+            connection,
+            "CREATE UNIQUE INDEX ux_plan_regression_daily ON collect.plan_regression_daily (server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash) NULLS NOT DISTINCT;"
+            + "CREATE INDEX ix_plan_regression_daily_server_day ON collect.plan_regression_daily (server_id, day);",
+            ct);
+
+        /* Seven days ending tomorrow, 20 plans each, a NULL replica_role and a NULL plan hash among them, plus one row dated three days ahead (a monitored clock ahead of the store's). */
+        await ExecAsync(
+            connection,
+            $@"INSERT INTO collect.plan_regression_daily (server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash, execs, cpu_us_sum, dur_us_sum)
+               SELECT 1, DATE '{D(Today)}' + d, 'db', q, q, CASE WHEN q % 5 = 0 THEN NULL ELSE 'PRIMARY' END, CASE WHEN q % 7 = 0 THEN NULL ELSE 'h' || q END, q * 10, q * 100, q * 1000
+               FROM generate_series(-5, 1) AS d, generate_series(1, 20) AS q;
+               INSERT INTO collect.plan_regression_daily (server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash, execs)
+               VALUES (1, DATE '{D(Today.AddDays(3))}', 'db', 999, 999, 'PRIMARY', 'far', 1);
+               INSERT INTO collect.plan_regression_daily_built (server_id, day) VALUES (1, DATE '{D(Today.AddDays(1))}') ON CONFLICT DO NOTHING;",
+            ct);
+    }
+
+    private static Task<string> RowsHashAsync(NpgsqlConnection connection, CancellationToken ct) =>
+        TextAsync(connection, "SELECT md5(string_agg(t::text, '|' ORDER BY server_id, day, query_id, plan_id)) FROM collect.plan_regression_daily AS t", ct);
+
+    private static Task<string> KindAsync(NpgsqlConnection connection, CancellationToken ct) =>
+        TextAsync(connection, "SELECT relkind::text FROM pg_class WHERE oid = to_regclass('collect.plan_regression_daily')", ct);
+
+    private static Task<string> PartitionOfAsync(NpgsqlConnection connection, long query, CancellationToken ct) =>
+        TextAsync(connection, $"SELECT c.relname FROM collect.plan_regression_daily AS t JOIN pg_class AS c ON c.oid = t.tableoid WHERE t.query_id = {query}", ct);
+
+    [Fact]
+    public async Task TheRungAndTheBackgroundSteps_GiveAPartitionedTableWithTheSameRows_AndResumeAfterAnInterruption()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11220 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        await MakePlainAndSeedAsync(connection, ct);
+        var before = await RowsHashAsync(connection, ct);
+        var logger = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+
+        /* Before the rung every step says not ready and writes nothing. */
+        Assert.Equal("r", await KindAsync(connection, ct));
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.NotReady, (await QueryStoreIntervalPartitions.ArmAsync(connection, Daily, _clock, logger, NoDelay, ct)).Outcome);
+
+        await ExecAsync(connection, PlanRegressionDailyPartitions.MigrationSql, ct);
+        Assert.Equal("p", await KindAsync(connection, ct));
+        Assert.Equal(before, await RowsHashAsync(connection, ct));
+
+        /* Step 2, with an interruption after it: a second connection runs it again and goes on. S is a day above the legacy table's newest day. */
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, (await QueryStoreIntervalPartitions.ArmAsync(connection, Daily, _clock, logger, NoDelay, ct)).Outcome);
+        await using var resumed = await OpenAsync(scratch, ct);
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.NothingToDo, (await QueryStoreIntervalPartitions.ArmAsync(resumed, Daily, _clock, logger, NoDelay, ct)).Outcome);
+        var armed = await QueryStoreIntervalPartitions.ReadStateAsync(resumed, Daily, ct);
+        Assert.True(armed.CheckPresent);
+        Assert.Equal(Today.AddDays(4), armed.CheckBound);
+
+        /* Steps 3 and 4, each repeated: the second run changes nothing, and the end state is the promoted one. */
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, (await QueryStoreIntervalPartitions.ValidateAsync(resumed, Daily, _clock, logger, ct)).Outcome);
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.NothingToDo, (await QueryStoreIntervalPartitions.ValidateAsync(connection, Daily, _clock, logger, ct)).Outcome);
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, (await QueryStoreIntervalPartitions.PromoteAsync(connection, Daily, _clock, logger, ct)).Outcome);
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.NothingToDo, (await QueryStoreIntervalPartitions.PromoteAsync(resumed, Daily, _clock, logger, ct)).Outcome);
+        var promoted = await QueryStoreIntervalPartitions.ReadStateAsync(connection, Daily, ct);
+        Assert.True(promoted.Promoted);
+        Assert.Equal(Today.AddDays(4), promoted.LegacyUpper);
+        Assert.Equal(before, await RowsHashAsync(connection, ct));
+
+        /* A day with no partition lands in DEFAULT. The create-ahead step makes the day's partition and moves the row into it. */
+        await ExecAsync(connection, $"INSERT INTO collect.plan_regression_daily (server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash, execs) VALUES (1, DATE '{D(Today.AddDays(5))}', 'db', 555, 555, 'PRIMARY', 'x', 1)", ct);
+        Assert.Equal("plan_regression_daily_default", await PartitionOfAsync(connection, 555, ct));
+        var ahead = await QueryStoreIntervalPartitions.CreateAheadAsync(connection, Daily, _clock.AddDays(3), logger, ct);
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, ahead.Outcome);
+        Assert.Equal("plan_regression_daily_p" + Today.AddDays(5).ToString("yyyyMMdd", CultureInfo.InvariantCulture), await PartitionOfAsync(connection, 555, ct));
+        Assert.Equal("plan_regression_daily_p" + Today.AddDays(6).ToString("yyyyMMdd", CultureInfo.InvariantCulture),
+            await TextAsync(connection, $"SELECT c.relname FROM pg_inherits AS i JOIN pg_class AS c ON c.oid = i.inhrelid WHERE i.inhparent = to_regclass('collect.plan_regression_daily') AND c.relname LIKE '%p{Today.AddDays(6):yyyyMMdd}'", ct));
+
+        /* The builder's own statements run on the parent: the per-key upsert, the day delete and the cleanup's delete. */
+        await ExecAsync(connection, $"INSERT INTO collect.plan_regression_daily (server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash, execs) VALUES (1, DATE '{D(Today.AddDays(5))}', 'db', 555, 555, 'PRIMARY', 'x', 4) ON CONFLICT (server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash) DO UPDATE SET execs = collect.plan_regression_daily.execs + EXCLUDED.execs", ct);
+        Assert.Equal("5", await TextAsync(connection, "SELECT execs FROM collect.plan_regression_daily WHERE query_id = 555", ct));
+        await using (var delete = new NpgsqlCommand(PlanRegressionDaily.DeleteDaySql, connection))
+        {
+            delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, Value = 1 });
+            delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Date, Value = DateOnly.FromDateTime(Today.AddDays(5)) });
+            Assert.Equal(1, await delete.ExecuteNonQueryAsync(ct));
+        }
+
+        /* Retention: the legacy table is dropped only once the horizon passes its newest day (S), and a day partition once it has wholly expired. */
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.NothingToDo, (await QueryStoreIntervalPartitions.DropExpiredAsync(connection, Daily, _clock.AddDays(10), logger, ct)).Outcome);
+        Assert.NotEqual(string.Empty, await TextAsync(connection, "SELECT to_regclass('collect.plan_regression_daily_legacy')::text", ct));
+        var dropped = await QueryStoreIntervalPartitions.DropExpiredAsync(connection, Daily, _clock.AddDays(40), logger, ct);
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, dropped.Outcome);
+        Assert.Equal(string.Empty, await TextAsync(connection, "SELECT to_regclass('collect.plan_regression_daily_legacy')::text", ct));
+        Assert.Equal("0", await TextAsync(connection, "SELECT count(*) FROM collect.plan_regression_daily", ct));
+
+        await LiveStoreCleanup.RunAsync(scratch.ConnectionString, true, (_, _) => Task.CompletedTask);
+    }
+
+    [Fact]
+    public async Task TheTuningPass_RunsOnAPlainTableAndOnThePartitionedParent_AndTheParametersSitOnThePartitions()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11220 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        await MakePlainAndSeedAsync(connection, ct);
+
+        await PgTableTuning.ApplyAsync(connection, NullLogger.Instance, hourly: true, ct);
+        Assert.Contains("autovacuum_vacuum_threshold=10000", await TextAsync(connection, "SELECT array_to_string(reloptions, ',') FROM pg_class WHERE oid = to_regclass('collect.plan_regression_daily')", ct), StringComparison.Ordinal);
+
+        await ExecAsync(connection, PlanRegressionDailyPartitions.MigrationSql, ct);
+        var logger = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+        await QueryStoreIntervalPartitions.RunPromotionAsync(connection, Daily, _clock, logger, NoDelay, NoDelay, ct);
+        await QueryStoreIntervalPartitions.CreateAheadAsync(connection, Daily, _clock.AddDays(3), logger, ct);
+        await PgTableTuning.ApplyAsync(connection, NullLogger.Instance, hourly: true, ct);
+
+        var partitions = await QueryStoreIntervalPartitions.ReadPartitionsAsync(connection, Daily, ct);
+        Assert.NotEmpty(partitions);
+        foreach (var partition in partitions)
+        {
+            Assert.Contains("autovacuum_vacuum_threshold=10000", await TextAsync(connection, $"SELECT array_to_string(reloptions, ',') FROM pg_class WHERE oid = to_regclass('{partition.Name}')", ct), StringComparison.Ordinal);
+        }
+
+        Assert.Equal(string.Empty, await TextAsync(connection, "SELECT array_to_string(reloptions, ',') FROM pg_class WHERE oid = to_regclass('collect.plan_regression_daily')", ct));
+        Assert.Contains("autovacuum_vacuum_threshold=1000", await TextAsync(connection, "SELECT array_to_string(reloptions, ',') FROM pg_class WHERE oid = to_regclass('collect.plan_regression_daily_built')", ct), StringComparison.Ordinal);
+        Assert.True(partitions.Count >= 3);
+        await LiveStoreCleanup.RunAsync(scratch.ConnectionString, true, (_, _) => Task.CompletedTask);
+    }
+}
