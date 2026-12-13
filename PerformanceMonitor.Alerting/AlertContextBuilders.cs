@@ -1830,13 +1830,17 @@ public static class AlertContextBuilders
 
     /// <summary>
     /// Collapses newlines to spaces, trims, and truncates to <paramref name="maxLength"/> with a
-    /// trailing ellipsis — the single-line preview treatment for query text / job messages.
+    /// trailing ellipsis — the single-line preview treatment for query text / job messages. A cut that
+    /// would end on the high half of a surrogate pair ends one character earlier, so the preview never
+    /// carries a lone surrogate (#11625).
     /// </summary>
     public static string TruncateText(string text, int maxLength = 300)
     {
         if (string.IsNullOrEmpty(text)) return "";
         text = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
-        return text.Length <= maxLength ? text : text.Substring(0, maxLength) + "...";
+        if (text.Length <= maxLength) return text;
+        var cut = maxLength > 0 && char.IsHighSurrogate(text[maxLength - 1]) ? maxLength - 1 : maxLength;
+        return text.Substring(0, cut) + "...";
     }
 
     /// <summary>
