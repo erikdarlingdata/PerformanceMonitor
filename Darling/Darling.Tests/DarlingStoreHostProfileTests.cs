@@ -694,6 +694,23 @@ public sealed class DarlingStoreHostProfileTests
     }
 
     [Fact]
+    public void FormatSourceForMcp_ALeftoverLineWithTheManagedValue_IsNotCalledAManagedBlockOrAnOverride()
+    {
+        /* #11613: the row reads Matches, and a remote caller must still be told the line is outside the managed blocks. */
+        var dataDirectory = Path.Combine(Path.GetTempPath(), "pmdarling-test-pgdata");
+        var attribution = new ConfSettingAttribution(
+            ConfSettingOrigin.OperatorOverride, Path.Combine(dataDirectory, "postgresql.conf"), 8, "511MB");
+        Assert.True(DarlingStoreHostProfile.IsManagedValueFromOutsideBlocks(attribution, 511, 511));
+        var setting = new HostSettingProfile(
+            "shared_buffers", "511MB", 511, "unused-when-sourcefile-set", "511MB", 511,
+            HostSettingVerdict.Matches, attribution.File, attribution.Line, LineOutsideManagedBlocks: true);
+
+        var source = DarlingStoreHostProfile.FormatSourceForMcp(setting, dataDirectory);
+
+        Assert.Equal("line outside the managed blocks, same value as managed (postgresql.conf:8)", source);
+    }
+
+    [Fact]
     public void FormatSourceForMcp_FileOutsideDataDirectory_ReturnsBareFileNameOnly()
     {
         var dataDirectory = Path.Combine(Path.GetTempPath(), "pmdarling-test-pgdata");
