@@ -37,7 +37,7 @@ public sealed class PlanRegressionBucketFoldTimingTests : IDisposable
     private const string ServerName = "FoldServer";
     private const int Rounds = 7;
 
-    private static readonly DateTime Anchor = new(2026, 3, 15, 9, 0, 0, DateTimeKind.Unspecified);
+    private static readonly DateTime Anchor = new(2026, 3, 15, EnvInt("PM_FOLD_ANCHOR_HOUR", 9), 0, 0, DateTimeKind.Unspecified);
     private static readonly DateTime SeedFrom = new(2026, 2, 26, 0, 0, 0, DateTimeKind.Unspecified);
 
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "LiteTests_11430_fold_" + Guid.NewGuid().ToString("N")[..8]);
@@ -142,6 +142,56 @@ WHERE ((k % 24) + (h % 24)) % 24 < 6 AND ts + to_minutes(50) <= TIMESTAMP '{Anch
         }
     }
 
+    /// <summary>
+    /// The fewest rows any fold of the kept hour buckets can leave, measured on the kept entries: an hour no window of the compare can
+    /// take as closed is dropped, and the neighbouring hours that the same windows take are merged by the plan_agg key into one block.
+    /// The lookahead day (the day after the second window's start day) is reported both folded and as it is kept.
+    /// </summary>
+    private async Task ReportBestCaseFoldAsync(int serverId)
+    {
+        var c = await CompareOfAsync(serverId, TimeSpan.Zero);
+        var windows = new[] { c.FirstScan, c.SecondScan };
+        var lookaheadDay = (long)Math.Floor((c.SecondScan.ScanStart - new DateTime(1970, 1, 1)).TotalDays) + 1;
+        var server = DuckDbFactCollector.BucketCache.Server(_duckDb, serverId, "");
+        long hourRows = 0, folded = 0, foldedKeepLookahead = 0, dropped = 0, lookaheadRows = 0, blocks = 0;
+        lock (server)
+        {
+            foreach (var dayGroup in server.HourBuckets.GroupBy(x => DuckDbFactCollector.BucketServer.DayOfHour(x.Key)))
+            {
+                var isLookahead = dayGroup.Key == lookaheadDay;
+                var run = new HashSet<(string, long, string?, long?, string?, string?)>();
+                var runSet = -1;
+                long Flush()
+                {
+                    var n = run.Count;
+                    run.Clear();
+                    if (n > 0) blocks++;
+                    return n;
+                }
+
+                long dayFolded = 0;
+                foreach (var (hour, entry) in dayGroup.OrderBy(x => x.Key))
+                {
+                    hourRows += entry.Rows.Count;
+                    if (isLookahead) lookaheadRows += entry.Rows.Count;
+                    var set = (entry.ClosedFor(windows[0].ScanStart, windows[0].ScanEnd) ? 1 : 0) | (entry.ClosedFor(windows[1].ScanStart, windows[1].ScanEnd) ? 2 : 0);
+                    if (set == 0) { dropped += entry.Rows.Count; dayFolded += Flush(); runSet = -1; continue; }
+                    if (set != runSet) { dayFolded += Flush(); runSet = set; }
+                    foreach (var p in entry.Rows) run.Add((p.Db, p.QueryId, p.QueryHash, p.PlanId, p.Role, p.PlanHash));
+                }
+
+                dayFolded += Flush();
+                folded += dayFolded;
+                foldedKeepLookahead += isLookahead ? dayGroup.Sum(x => x.Value.Rows.Count) : dayFolded;
+            }
+        }
+
+        var dayRows = Kept(serverId).DayRows;
+        var now = dayRows + hourRows;
+        Keep(string.Create(CultureInfo.InvariantCulture,
+            $"best-case fold of server {serverId} (anchor {Anchor:HH:mm}): kept {now} rows now (day {dayRows}, hour {hourRows} of which lookahead day {lookaheadRows}, closed for no window {dropped}); folded {dayRows + folded} ({100.0 * (now - dayRows - folded) / now:F1}% fewer, {blocks} blocks), lookahead kept per hour {dayRows + foldedKeepLookahead} ({100.0 * (now - dayRows - foldedKeepLookahead) / now:F1}% fewer)"));
+    }
+
     [Fact]
     public async Task TheCacheOfTwoBusyServers_RowsBytesWarmAndCompare()
     {
@@ -167,11 +217,14 @@ WHERE ((k % 24) + (h % 24)) % 24 < 6 AND ts + to_minutes(50) <= TIMESTAMP '{Anch
             keptSoFar = storeRows;
         }
 
+        foreach (var serverId in ServerIds.Take(1)) await ReportBestCaseFoldAsync(serverId);
+
         GC.Collect();
         GC.WaitForPendingFinalizers();
-        var bytes = GC.GetTotalMemory(true) - memoryBefore;
+        var bytes =GC.GetTotalMemory(true) - memoryBefore;
         Keep(string.Create(CultureInfo.InvariantCulture, $"cache after both warms: {keptSoFar} rows, managed growth {bytes / 1024 / 1024} MiB ({(keptSoFar == 0 ? 0 : bytes / keptSoFar)} bytes a row)"));
 
+        if (Environment.GetEnvironmentVariable("PM_FOLD_SKIP_COMPARE") == "1") return;
         foreach (var (label, shift) in new[] { ("compare as built", TimeSpan.Zero), ("compare one hour on", TimeSpan.FromHours(1)) })
         {
             foreach (var serverId in ServerIds)
