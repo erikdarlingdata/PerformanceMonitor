@@ -26,6 +26,9 @@ namespace Darling.Tests;
 /// the DROP), and the dangling-stamp sweep. Every test passes its own clock, so none reads one.
 /// </summary>
 /* #1776 own-store: every test works inside its own ScratchPostgres database. */
+/* #11554: the collection runs alone. The class asserts PlanContentLifecycleReadings, process-wide statics every retention pass in the
+   assembly writes, so no other class may run a pass while it reads them. */
+[Collection(PlanContentLifecycleReadingsCollection.Name)]
 public sealed class PlanContentPartitionLifecycleLiveTests
 {
     private const string SkipReason = "Set DARLING_TEST_PG to a Postgres connection string to run the #11516 live tests.";
