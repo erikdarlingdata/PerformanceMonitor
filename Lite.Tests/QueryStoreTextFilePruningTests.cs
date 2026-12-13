@@ -93,7 +93,7 @@ public sealed class QueryStoreTextFilePruningTests : IDisposable
         Directory.CreateDirectory(_duckDb.ArchivePath);
 
         WriteFile("20261118_2300", Row(1, Day18, "text one"));
-        WriteFile("20261120_2300", Row(2, Day19, "text two, a day before its file's name"), Row(3, Day20, "text three"));
+        WriteFile("20261120_2300", Row(2, Day19, "text two, a day before the file name"), Row(3, Day20, "text three"));
         WriteFile("20261121_2300", Row(4, Day21, "text four"), Row(6, Day21.AddHours(1), "text six, archived"));
         WriteFile("20261125_2300", Row(8, Day25, "text eight"));
         Exec(InsertHead + string.Join(", ", Row(5, Day22, "text five, hot"), Row(6, Day21.AddHours(1), null), Row(7, Day23, null)));
@@ -147,7 +147,7 @@ public sealed class QueryStoreTextFilePruningTests : IDisposable
 
         /* Row 2 was collected on the 19th and lives in the file named for the 20th. Only that file can hold it. */
         var texts = await LocalDataService.ReadQueryStoreTextByRowAsync(connection, ServerId, [(2L, Day19)], View, _duckDb);
-        Assert.Equal("text two, a day before its file's name", Assert.Single(texts).Value);
+        Assert.Equal("text two, a day before the file name", Assert.Single(texts).Value);
         var archiveStatement = Assert.Single(seen, s => s.Contains("read_parquet", StringComparison.Ordinal));
         Assert.Contains("20261120_2300_query_store_stats.parquet", archiveStatement);
         Assert.DoesNotContain("20261118_2300", archiveStatement);
