@@ -300,29 +300,43 @@ public class AnomalyDetector
         }
     }
 
-    /// <summary>The newest two distinct <c>index_object_stats</c> collection times before the window's end for the server.</summary>
-    private readonly record struct ObjectSnapshotPair(DateTime Latest, DateTime Prior);
+    /// <summary>The newest two distinct <c>index_object_stats</c> collection times before the window's end for the server, and the relation
+    /// both reads of them go through: the hot table alone when the archive provably holds no row at or after the earlier time, else
+    /// <c>v_index_object_stats</c> (#11246).</summary>
+    private readonly record struct ObjectSnapshotPair(DateTime Latest, DateTime Prior, string Source);
 
     /// <summary>
     /// The newest two distinct snapshot times of the server before the window's end, however old they are (#9195): a server
     /// that stopped reporting still compares its last two. Null when there are fewer than two. The hot table answers alone
     /// when it holds two and the archive's newest time is no newer than the second of them, so the pair is the same one the
     /// <c>v_</c> view would give. Otherwise (the pair straddles the stores, or sits wholly in the archive right after a reset,
-    /// or the archive generation moved since its span was read) the view is probed for the same two times. Call with the
-    /// read lock held.
+    /// or the archive generation moved since its span was read) the view is probed for the same two times.
+    ///
+    /// <para>#11246: when the archive's newest time is OLDER than the second time (an archive that holds no row at either snapshot's
+    /// time), the pair is in the hot table and the growth and contention reads go to the hot table too. A statement over the view
+    /// binds the footer of every archive file, which DuckDB does again for each statement, and the equality on the time prunes
+    /// none of that. A newest time equal to the second time keeps the view: the archive may hold part of that snapshot. Call with
+    /// the read lock held.</para>
     /// </summary>
     private async Task<ObjectSnapshotPair?> FindObjectSnapshotsAsync(
         DuckDBConnection connection, AnalysisContext context, long archiveGeneration, ArchiveSpan? archiveSpan)
     {
         var times = await ReadSnapshotTimesAsync(connection, context, "index_object_stats");
-        var archiveCannotBeNewer = times.Count == 2
+        var spanIsCurrent = times.Count == 2
             && archiveGeneration == _duckDb.ArchiveViewGeneration
-            && archiveSpan is { } span
-            && (span.Newest is not DateTime newest || newest <= times[1]);
+            && archiveSpan is not null;
+        var archiveCannotBeNewer = spanIsCurrent
+            && (archiveSpan!.Value.Newest is not DateTime newest || newest <= times[1]);
         if (!archiveCannotBeNewer)
             times = await ReadSnapshotTimesAsync(connection, context, "v_index_object_stats");
 
-        return times.Count == 2 ? new ObjectSnapshotPair(times[0], times[1]) : null;
+        if (times.Count < 2)
+            return null;
+
+        /* #11246: the pair's rows are all in the hot table only when the archive holds none at the earlier time. */
+        var pairIsHotOnly = archiveCannotBeNewer
+            && (archiveSpan!.Value.Newest is not DateTime archived || archived < times[1]);
+        return new ObjectSnapshotPair(times[0], times[1], pairIsHotOnly ? "index_object_stats" : "v_index_object_stats");
     }
 
     private static async Task<List<DateTime>> ReadSnapshotTimesAsync(DuckDBConnection connection, AnalysisContext context, string source)
@@ -374,9 +388,9 @@ public class AnomalyDetector
             {
                 cmd.CommandText = @"
 WITH cur AS (SELECT database_name, object_id, MAX(schema_name) schema_name, MAX(table_name) table_name, SUM(reserved_mb) mb
-        FROM v_index_object_stats WHERE server_id = $1 AND collection_time = $4 GROUP BY database_name, object_id),
+        FROM /*SRC*/ WHERE server_id = $1 AND collection_time = $4 GROUP BY database_name, object_id),
 prv AS (SELECT database_name, object_id, SUM(reserved_mb) mb
-        FROM v_index_object_stats WHERE server_id = $1 AND collection_time = $5 GROUP BY database_name, object_id)
+        FROM /*SRC*/ WHERE server_id = $1 AND collection_time = $5 GROUP BY database_name, object_id)
 SELECT cur.database_name, cur.schema_name, cur.table_name, prv.mb AS prior_mb, cur.mb AS current_mb,
        cur.mb - prv.mb AS growth_mb,
        (cur.mb - prv.mb) * 100.0 / NULLIF(prv.mb, 0) AS growth_pct
@@ -384,7 +398,7 @@ FROM cur JOIN prv ON cur.database_name = prv.database_name AND cur.object_id = p
 WHERE cur.mb - prv.mb >= $2
 AND   (prv.mb <= 0 OR (cur.mb - prv.mb) * 100.0 / NULLIF(prv.mb, 0) >= $3)
 /*SEC*/
-ORDER BY growth_mb DESC LIMIT 1";
+ORDER BY growth_mb DESC LIMIT 1".Replace("/*SRC*/", snapshots.Source, StringComparison.Ordinal);
                 /* #7897: a table that held no pages in the earlier snapshot has no percent to clear (growth_pct is NULL), so
                    it passes the percent test and is held to the MB floor alone. */
                 cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
@@ -440,15 +454,15 @@ ORDER BY growth_mb DESC LIMIT 1";
                 cmd.CommandText = @"
 WITH cur AS (SELECT database_name, object_id, index_id, schema_name, table_name, index_name,
                COALESCE(row_lock_wait_in_ms,0) ms, COALESCE(index_lock_promotion_count,0) esc
-        FROM v_index_object_stats WHERE server_id = $1 AND collection_time = $3),
+        FROM /*SRC*/ WHERE server_id = $1 AND collection_time = $3),
 prv AS (SELECT database_name, object_id, index_id, COALESCE(row_lock_wait_in_ms,0) ms, COALESCE(index_lock_promotion_count,0) esc
-        FROM v_index_object_stats WHERE server_id = $1 AND collection_time = $4)
+        FROM /*SRC*/ WHERE server_id = $1 AND collection_time = $4)
 SELECT cur.database_name, cur.schema_name, cur.table_name, cur.index_name,
        cur.ms - prv.ms AS ms_delta, cur.esc - prv.esc AS esc_delta
 FROM cur JOIN prv ON cur.database_name = prv.database_name AND cur.object_id = prv.object_id AND cur.index_id = prv.index_id
 WHERE cur.ms >= prv.ms
 AND   cur.ms - prv.ms >= $2
-ORDER BY ms_delta DESC LIMIT 1";
+ORDER BY ms_delta DESC LIMIT 1".Replace("/*SRC*/", snapshots.Source, StringComparison.Ordinal);
                 cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = ObjectLockWaitMsDeltaThreshold });
                 cmd.Parameters.Add(new DuckDBParameter { Value = snapshots.Latest });
