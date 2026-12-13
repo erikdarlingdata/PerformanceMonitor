@@ -802,8 +802,9 @@ SELECT EXISTS (
                 }
                 else if (!stoppedShort)
                 {
-                    /* #10809: said only when the measured floor reached the source's oldest row. A pass that ends short has already
-                       warned above with the floor and the row it did not reach. */
+                    /* #10809: said only when the measured floor reached the source's oldest row, or when that row lies in a bucket the
+                       plan does not write (#11622), one at or above the plan's end that the refresh policy owns. A pass that ends short
+                       has already warned above with the floor and the row it did not reach. */
                     logger?.LogInformation("Rebuilt rollup refill: {View} holds its source's history again.", target.View);
                 }
             }
