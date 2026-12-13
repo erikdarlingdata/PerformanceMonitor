@@ -235,11 +235,16 @@ public sealed class PlanRegressionDailyPartitionLiveTests
         Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, (await QueryStoreIntervalPartitions.ValidateAsync(connection, Daily, _clock, logger, ct)).Outcome);
         await QueryStoreIntervalPartitions.RunMaintenancePassAsync(connection, _clock, logger, ct);
 
-        Assert.True((await QueryStoreIntervalPartitions.ReadStateAsync(connection, Daily, ct)).Promoted);
-        foreach (var offset in new[] { 0, 1, 2, 3 })
+        /* The legacy partition keeps the days below S (at least today plus 2), so the days from S through today plus 3 are the ones that get a partition of their own. */
+        var state = await QueryStoreIntervalPartitions.ReadStateAsync(connection, Daily, ct);
+        Assert.True(state.Promoted);
+        Assert.Equal(Today.AddDays(2), state.LegacyUpper);
+        foreach (var offset in new[] { 2, 3 })
         {
             Assert.NotEqual(string.Empty, await TextAsync(connection, $"SELECT to_regclass('{Daily.DayPartition(Today.AddDays(offset))}')::text", ct));
         }
+
+        Assert.Equal(string.Empty, await TextAsync(connection, $"SELECT to_regclass('{Daily.DayPartition(Today)}')::text", ct));
 
         await LiveStoreCleanup.RunAsync(scratch.ConnectionString, true, (_, _) => Task.CompletedTask);
     }
