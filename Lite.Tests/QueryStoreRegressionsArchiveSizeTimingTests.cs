@@ -1172,12 +1172,13 @@ FROM parquet_metadata({Paths(derived)}) WHERE path_in_schema IN ('first_ct', 'co
 
         var perFileFirst = new List<long>();
         var oldMs = new List<long>(); var statsMs = new List<long>(); var footerMs = new List<long>(); var spanMs = new List<long>();
+        var scanOneMs = new List<long>(); var spanStatsMs = new List<long>();
         var runs = EnvInt("PM_RUNS", 7);
         for (var run = 0; run < runs; run++)
         {
-            var order = new[] { "old", "stats", "footers", "span" };
+            var order = new[] { "old", "stats", "footers", "span", "scan1", "spanstats" };
             if (run % 2 == 1) Array.Reverse(order);
-            var oldAnswer = ""; var statsAnswer = "";
+            var oldAnswer = ""; var statsAnswer = ""; var scanOneAnswer = ""; var spanScanAnswer = ""; var spanStatsAnswer = "";
             foreach (var variant in order)
             {
                 using var con = Cold();
@@ -1202,12 +1203,20 @@ FROM parquet_metadata({Paths(derived)}) WHERE path_in_schema IN ('first_ct', 'co
                     case "footers":
                         footerMs.Add(Time(() => Answer(con, $"SELECT count(*) FROM parquet_metadata({Paths(derived)})")));
                         break;
+                    case "scan1":
+                        scanOneMs.Add(Time(() => scanOneAnswer = Answer(con, $"SELECT min(first_ct), max(collection_time), min(min_let), coalesce(bool_or(min_let IS NULL), false), max(max_let), coalesce(bool_or(max_let IS NULL), false) FROM read_parquet({Paths(derived)}, filename=true) GROUP BY filename ORDER BY filename")));
+                        break;
+                    case "spanstats":
+                        spanStatsMs.Add(Time(() => spanStatsAnswer = Answer(con, DuckDbInitializer.SpanFromStatisticsSql(rawGlobs, "collection_time"))));
+                        break;
                     default:
-                        spanMs.Add(Time(() => Answer(con, $"SELECT MIN(collection_time), MAX(collection_time) FROM read_parquet({DuckDbInitializer.ParquetSourceSql(rawGlobs)}, union_by_name=true)")));
+                        spanMs.Add(Time(() => spanScanAnswer = Answer(con, $"SELECT MIN(collection_time), MAX(collection_time) FROM read_parquet({DuckDbInitializer.ParquetSourceSql(rawGlobs)}, union_by_name=true)")));
                         break;
                 }
             }
 
+            Assert.Equal(oldAnswer, scanOneAnswer);
+            Assert.StartsWith(spanScanAnswer.TrimEnd('|', '\n'), spanStatsAnswer);
             /* The statistics hold the same bounds as the scan: the lowest and highest values, and a NULL count that is nonzero exactly when a NULL exists. */
             var scanned = oldAnswer.Split('\n', StringSplitOptions.RemoveEmptyEntries);
             var stated = statsAnswer.Split('\n', StringSplitOptions.RemoveEmptyEntries)
@@ -1232,7 +1241,9 @@ FROM parquet_metadata({Paths(derived)}) WHERE path_in_schema IN ('first_ct', 'co
         Keep("bounds, one statement per file (the read before): " + Spread(oldMs) + "; runs " + string.Join(",", oldMs));
         Keep("bounds, one statement over the statistics: " + Spread(statsMs) + "; runs " + string.Join(",", statsMs));
         Keep("derived files' footers alone: " + Spread(footerMs) + "; runs " + string.Join(",", footerMs));
-        Keep("archive span statement: " + Spread(spanMs) + "; runs " + string.Join(",", spanMs));
+        Keep("archive span statement (scan): " + Spread(spanMs) + "; runs " + string.Join(",", spanMs));
+        Keep("archive span statement (statistics): " + Spread(spanStatsMs) + "; runs " + string.Join(",", spanStatsMs));
+        Keep("bounds, one scan statement over all files: " + Spread(scanOneMs) + "; runs " + string.Join(",", scanOneMs));
 
         /* The real calls. Moving each derived file's write time on drops its kept bounds, and rebuilding the archive views drops the kept span. */
         var service = new LocalDataService(_duckDb!);

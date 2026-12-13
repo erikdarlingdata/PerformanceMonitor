@@ -140,6 +140,9 @@ internal sealed class QueryStoreReducedSource
         internal int KeyReads;
         internal int DerivedFileReads;
         internal int OutsideFilesSkipped;
+
+        /// <summary>The statements that read derived files' bounds (#11245 part 2): one for every file not kept, and one for the batch of files read from their footers' row-group statistics.</summary>
+        internal int BoundsStatements;
     }
 
     private static readonly AsyncLocal<ReadTally?> s_tally = new();
@@ -284,11 +287,7 @@ internal sealed class QueryStoreReducedSource
                 }
             }
 
-            var boundsByPath = new Dictionary<string, DerivedBounds>(StringComparer.OrdinalIgnoreCase);
-            foreach (var path in derived)
-            {
-                boundsByPath[path] = await BoundsAsync(connection, path, kind, cancellationToken);
-            }
+            var boundsByPath = await BoundsForAsync(connection, derived, kind, cancellationToken);
 
             /* A derived file wholly outside every window holds no row that any window's filter passes, and neither does its source: the
                bounds cover every raw row of every key. Neither is read. */
@@ -415,15 +414,139 @@ internal sealed class QueryStoreReducedSource
 
     private const int MaxKeptBounds = 4096;
 
+    /// <summary>
+    /// The bounds of every file of <paramref name="paths"/> (#11245 part 2). A file whose bounds are kept for its length and write time
+    /// reads nothing. The others, for the regressions and recent-plan reads, read from the files' footers in ONE statement: the row-group
+    /// statistics hold each column's lowest, highest and NULL count, so no row is decoded (<see cref="BoundsFromStatisticsAsync"/>). Before,
+    /// each file ran a statement of its own that scanned its <c>min_let</c> and <c>max_let</c> columns for their NULLs, which a Lite
+    /// process paid on its first read. A file whose footer cannot answer, and every file of the cost read (whose bounds are over its
+    /// Regular rows, which no statistic holds), reads its bounds with <see cref="BoundsAsync"/>.
+    /// </summary>
+    internal static async Task<Dictionary<string, DerivedBounds>> BoundsForAsync(
+        DuckDBConnection connection, IReadOnlyList<string> paths, Kind kind, CancellationToken cancellationToken)
+    {
+        var bounds = new Dictionary<string, DerivedBounds>(StringComparer.OrdinalIgnoreCase);
+        var missing = new List<string>();
+        /* The stamp is taken before the file is read, so a file rewritten during the read keeps the old stamp and reads again next time. */
+        var stamps = new Dictionary<string, (long Length, DateTime Written)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in paths)
+        {
+            var stamp = StampOf(path);
+            if (TryKept(path, kind, stamp, out var kept)) bounds[path] = kept;
+            else
+            {
+                missing.Add(path);
+                stamps[path] = stamp;
+            }
+        }
+
+        if (missing.Count > 0 && kind != Kind.PlanRegressionCost)
+        {
+            var fromFooters = await BoundsFromStatisticsAsync(connection, missing, cancellationToken);
+            foreach (var path in missing)
+            {
+                if (fromFooters.TryGetValue(Slashed(Path.GetFullPath(path)), out var found))
+                {
+                    Keep(path, kind, stamps[path], found);
+                    bounds[path] = found;
+                }
+            }
+        }
+
+        foreach (var path in missing)
+        {
+            if (!bounds.ContainsKey(path)) bounds[path] = await BoundsAsync(connection, path, kind, cancellationToken);
+        }
+
+        return bounds;
+    }
+
     /* The cost read's bounds are over the file's Regular rows, the rows its source holds (#11245: a file holds every type). The regressions
        read's are over every row, so the two are kept apart by path. */
-    private static async Task<DerivedBounds> BoundsAsync(DuckDBConnection connection, string path, Kind kind, CancellationToken cancellationToken)
+    private static string CacheKey(string path, Kind kind) => kind != Kind.PlanRegressionCost ? path + "|all" : path;
+
+    private static (long Length, DateTime Written) StampOf(string path)
     {
         var info = new FileInfo(path);
-        var length = info.Length;
-        var written = info.LastWriteTimeUtc;
-        var cacheKey = kind != Kind.PlanRegressionCost ? path + "|all" : path;
-        if (s_bounds.TryGetValue(cacheKey, out var kept) && kept.Length == length && kept.Written == written) return kept.Bounds;
+        return (info.Length, info.LastWriteTimeUtc);
+    }
+
+    private static bool TryKept(string path, Kind kind, (long Length, DateTime Written) stamp, out DerivedBounds bounds)
+    {
+        if (s_bounds.TryGetValue(CacheKey(path, kind), out var kept) && kept.Length == stamp.Length && kept.Written == stamp.Written)
+        {
+            bounds = kept.Bounds;
+            return true;
+        }
+
+        bounds = default;
+        return false;
+    }
+
+    private static void Keep(string path, Kind kind, (long Length, DateTime Written) stamp, DerivedBounds bounds)
+    {
+        if (s_bounds.Count >= MaxKeptBounds) s_bounds.Clear();
+        s_bounds[CacheKey(path, kind)] = (stamp.Length, stamp.Written, bounds);
+    }
+
+    /// <summary>
+    /// The bounds of <paramref name="paths"/> over every row, from their footers in one statement, keyed by each file's full path with
+    /// forward slashes. The four columns' row-group statistics give the lowest and highest value and the NULL count of each. A file
+    /// is left out when a column has no statistic for a row group that holds a value (or no row group at all): the caller scans it.
+    /// </summary>
+    private static async Task<Dictionary<string, DerivedBounds>> BoundsFromStatisticsAsync(
+        DuckDBConnection connection, IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    {
+        var tally = s_tally.Value;
+        if (tally is not null) Interlocked.Increment(ref tally.BoundsStatements);
+
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = BoundsFromStatisticsSql(paths);
+        var columns = new Dictionary<string, Dictionary<string, (DateTime? Lowest, DateTime? Highest, long Nulls, long Unknown)>>(StringComparer.OrdinalIgnoreCase);
+        using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var file = Slashed(Path.GetFullPath(reader.GetString(0)));
+                if (!columns.TryGetValue(file, out var byColumn)) columns[file] = byColumn = new(StringComparer.Ordinal);
+                DateTime? At(int i) => reader.IsDBNull(i) ? null : Convert.ToDateTime(reader.GetValue(i), CultureInfo.InvariantCulture);
+                byColumn[reader.GetString(1)] = (At(2), At(3), Convert.ToInt64(reader.GetValue(4), CultureInfo.InvariantCulture), Convert.ToInt64(reader.GetValue(5), CultureInfo.InvariantCulture));
+            }
+        }
+
+        var bounds = new Dictionary<string, DerivedBounds>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (file, byColumn) in columns)
+        {
+            if (!StatisticColumns.All(c => byColumn.TryGetValue(c, out var stat) && stat.Unknown == 0)) continue;
+            bounds[file] = new DerivedBounds(
+                byColumn["first_ct"].Lowest, byColumn["collection_time"].Highest,
+                byColumn["min_let"].Lowest, byColumn["min_let"].Nulls > 0,
+                byColumn["max_let"].Highest, byColumn["max_let"].Nulls > 0);
+        }
+
+        return bounds;
+    }
+
+    private static readonly string[] StatisticColumns = ["first_ct", "collection_time", "min_let", "max_let"];
+
+    /// <summary>The statement <see cref="BoundsFromStatisticsAsync"/> runs. Per file and column: the lowest and highest statistic, the NULL
+    /// count, and the row groups that hold a value but have no usable statistic (a missing or unreadable minimum, maximum or NULL count).</summary>
+    internal static string BoundsFromStatisticsSql(IEnumerable<string> paths) => $@"SELECT file_name, path_in_schema,
+    min(TRY_CAST(stats_min_value AS TIMESTAMP)), max(TRY_CAST(stats_max_value AS TIMESTAMP)),
+    coalesce(sum(stats_null_count), 0),
+    count(*) FILTER (WHERE (TRY_CAST(stats_min_value AS TIMESTAMP) IS NULL OR TRY_CAST(stats_max_value AS TIMESTAMP) IS NULL OR stats_null_count IS NULL)
+                       AND coalesce(stats_null_count, 0) < num_values)
+FROM parquet_metadata({List(paths)})
+WHERE path_in_schema IN ({string.Join(", ", StatisticColumns.Select(c => "'" + c + "'"))})
+GROUP BY file_name, path_in_schema";
+
+    private static async Task<DerivedBounds> BoundsAsync(DuckDBConnection connection, string path, Kind kind, CancellationToken cancellationToken)
+    {
+        var stamp = StampOf(path);
+        if (TryKept(path, kind, stamp, out var kept)) return kept;
+
+        var tally = s_tally.Value;
+        if (tally is not null) Interlocked.Increment(ref tally.BoundsStatements);
 
         using var cmd = connection.CreateCommand();
         cmd.CommandText = $@"SELECT min(first_ct), max(collection_time), min(min_let), coalesce(bool_or(min_let IS NULL), false),
@@ -433,8 +556,7 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}'){(kind != Kind.PlanR
         await reader.ReadAsync(cancellationToken);
         DateTime? At(int i) => reader.IsDBNull(i) ? null : Convert.ToDateTime(reader.GetValue(i));
         var bounds = new DerivedBounds(At(0), At(1), At(2), reader.GetBoolean(3), At(4), reader.GetBoolean(5));
-        if (s_bounds.Count >= MaxKeptBounds) s_bounds.Clear();
-        s_bounds[cacheKey] = (length, written, bounds);
+        Keep(path, kind, stamp, bounds);
         return bounds;
     }
 

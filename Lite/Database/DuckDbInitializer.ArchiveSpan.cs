@@ -98,6 +98,14 @@ public partial class DuckDbInitializer
                 using var connection = open is not null
                     ? await open(timer, cancellationToken)
                     : await OpenSpanConnectionAsync(cancellationToken);
+
+                /* #11245 part 2: the footers' row-group statistics hold each file's lowest and highest value, so the span is read
+                   without decoding a row. A column with no usable statistic reads the files as before. */
+                if (await ReadSpanFromStatisticsAsync(connection, globs, timeColumn, cancellationToken) is { } fromFooters)
+                {
+                    return fromFooters;
+                }
+
                 using var command = connection.CreateCommand();
                 command.CommandText = $"SELECT MIN({timeColumn}), MAX({timeColumn}) FROM read_parquet({ParquetSourceSql(globs)}, union_by_name=true)";
                 using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -120,6 +128,47 @@ public partial class DuckDbInitializer
         {
             /* The safe direction: the caller reads the view exactly as it did before the span existed. */
             AppLogger.Warn("ArchiveSpan", $"Could not read the span of the {table} archive ({ex.GetType().Name}: {ex.Message}); reading the archive view instead");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The statement that reads the span of <paramref name="timeColumn"/> from the row-group statistics of the files <paramref name="globs"/> name
+    /// (#11245 part 2): the lowest minimum and highest maximum, and the row groups that hold a value but have no usable statistic (a missing
+    /// or unreadable minimum, maximum or NULL count, or a column that is not a 64-bit timestamp). A file without the column adds no row, as the
+    /// scan's <c>union_by_name</c> gives it NULLs.
+    /// </summary>
+    internal static string SpanFromStatisticsSql(List<string> globs, string timeColumn) => $@"SELECT min(TRY_CAST(stats_min_value AS TIMESTAMP)), max(TRY_CAST(stats_max_value AS TIMESTAMP)),
+    count(*) FILTER (WHERE (TRY_CAST(stats_min_value AS TIMESTAMP) IS NULL OR TRY_CAST(stats_max_value AS TIMESTAMP) IS NULL OR stats_null_count IS NULL OR type <> 'INT64')
+                       AND coalesce(stats_null_count, 0) < num_values)
+FROM parquet_metadata({ParquetSourceSql(globs)})
+WHERE path_in_schema = '{timeColumn}'";
+
+    /// <summary>The span from the footers, or null when a statistic is missing or the statement fails (the caller then scans the files).</summary>
+    private static async Task<ArchiveSpan?> ReadSpanFromStatisticsAsync(
+        LockedConnection connection, List<string> globs, string timeColumn, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = SpanFromStatisticsSql(globs, timeColumn);
+            using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken) || Convert.ToInt64(reader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture) != 0)
+            {
+                return null;
+            }
+
+            return new ArchiveSpan(
+                reader.IsDBNull(0) ? null : reader.GetDateTime(0),
+                reader.IsDBNull(1) ? null : reader.GetDateTime(1));
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("ArchiveSpan", $"Could not read the span of {timeColumn} from the archive footers ({ex.GetType().Name}: {ex.Message}); reading the files instead");
             return null;
         }
     }
