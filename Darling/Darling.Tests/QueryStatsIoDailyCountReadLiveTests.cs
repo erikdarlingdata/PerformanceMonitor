@@ -275,7 +275,7 @@ public sealed class QueryStatsIoDailyCountReadLiveTests
     /// back count the same, 10 back holds only NULL hashes, 9 back a NULL hash and one more, 8 back one hash in two databases, 4 back has no io daily row
     /// (its io hourly rows count), 11 back has more hashes in the io hourly than in the io daily, and a second server counts differently on the same days.
     /// </summary>
-    private static async Task SeedAsync(NpgsqlConnection connection, DateTime today, CancellationToken ct)
+    internal static async Task SeedAsync(NpgsqlConnection connection, DateTime today, CancellationToken ct)
     {
         for (var back = 12; back >= 0; back--)
         {
