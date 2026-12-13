@@ -57,4 +57,16 @@ SELECT count(*)::bigint FROM merged;
 EXPLAIN (ANALYZE, TIMING OFF, SUMMARY ON) SELECT count(*)::bigint FROM prd WHERE server_id = 1 AND day = DATE '2026-03-01';
 SELECT count(*) AS day_rows_after FROM prd WHERE server_id = 1 AND day = DATE '2026-03-01';
 ROLLBACK;
+\echo === DEV
+DO $$ BEGIN
+  BEGIN
+    INSERT INTO prd AS t (server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash, execs)
+    SELECT server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash, execs FROM src
+    ON CONFLICT (server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash) DO UPDATE SET execs = t.execs + EXCLUDED.execs
+    RETURNING (t.xmax = 0) AS inserted;
+    RAISE NOTICE 'DEVSLICE: accepted';
+  EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'DEVSLICE: % (%)', SQLERRM, SQLSTATE;
+  END;
+END $$;
+SELECT 'DEVSLICE rows written: ' || count(*) FROM prd WHERE server_id = 1 AND day = DATE '2026-03-01' AND execs <> query_id AND execs <> 0 AND query_id <= 40000;
 DROP SCHEMA s11220 CASCADE;
