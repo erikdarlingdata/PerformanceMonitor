@@ -230,7 +230,7 @@ public partial class LocalDataService
         /* #5381: the text sample, read by key for the returned rows only. */
         var texts = await ReadQueryStoreTextByRowAsync(
             connection, serverId,
-            textKeys.Where(k => k.Id.HasValue && k.Time.HasValue).Select(k => (k.Id!.Value, k.Time!.Value)), relation);
+            textKeys.Where(k => k.Id.HasValue && k.Time.HasValue).Select(k => (k.Id!.Value, k.Time!.Value)), relation, _duckDb);
         for (var i = 0; i < rows.Count; i++)
         {
             string? text = null;
@@ -238,7 +238,7 @@ public partial class LocalDataService
             {
                 texts.TryGetValue((textKeys[i].Id!.Value, textKeys[i].Time!.Value), out text);
                 /* The latest row carried no text: the old MAX skipped NULLs, so take any text the query has in the window. */
-                text ??= await ReadQueryStoreWindowTextAsync(connection, serverId, rows[i].DatabaseName, rows[i].QueryId, startTime, endTime);
+                text ??= await ReadQueryStoreWindowTextAsync(connection, serverId, rows[i].DatabaseName, rows[i].QueryId, startTime, endTime, _duckDb);
             }
 
             rows[i].QueryTextSample = text ?? "";
