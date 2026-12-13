@@ -1928,7 +1928,7 @@ public sealed partial class DarlingWorker
        is an uncorrelated scalar subquery: resolved once, then named once by the derived table so the
        IS NOT NULL filter can test the RESOLVED text rather than the raw column. Testing the raw column
        is the trap — it would exclude every post-cutover row, the whole set this change exists to serve. */
-    public const string ResolveStoredQueryStoreForActualPlanSql = @"
+    public static readonly string ResolveStoredQueryStoreForActualPlanSql = $@"
 SELECT r.query_text,
        CASE WHEN m.plan_id IS NULL THEN r.query_plan_text ELSE d.query_plan_xml END AS query_plan_text,
        NULL::text AS transaction_isolation_level,
@@ -1964,11 +1964,9 @@ LEFT JOIN collect.query_store_plan_map AS m
   ON  m.server_id = $1
   AND m.database_name = $2
   AND m.plan_id = r.plan_id
-LEFT JOIN query_plan_dim AS d
-  ON  d.digest = m.digest
-  AND (d.query_plan_xml IS NOT NULL OR d.query_plan_gz IS NOT NULL)
+{PayloadDimensions.RoutedPlanContentLateral("ds", "m.digest", "d")}
 WHERE r.query_text IS NOT NULL
-ORDER BY ((m.plan_id IS NULL AND r.query_plan_text IS NOT NULL) OR d.digest IS NOT NULL) DESC, r.collection_time DESC
+ORDER BY ((m.plan_id IS NULL AND r.query_plan_text IS NOT NULL) OR d.query_plan_xml IS NOT NULL OR d.query_plan_gz IS NOT NULL) DESC, r.collection_time DESC
 LIMIT 1";
 
     /// <summary>The <c>query_snapshots</c> resolver — the Wait drill-down surface's identifier (server_id +

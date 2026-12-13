@@ -184,11 +184,9 @@ WHERE EXCLUDED.collection_time > l.collection_time;
     public const string PrunePredicate = "collection_time < COALESCE($2::timestamp, $1) - interval '1 hour'";
 
     /// <summary>The read: the handle's row and its dimension content. <c>$1</c> server id, <c>$2</c> sql_handle.</summary>
-    public const string ReadSql = """
+    public static readonly string ReadSql = $"""
 SELECT l.collection_time, l.query_plan_digest IS NULL, d.query_plan_xml, d.query_plan_gz
-FROM collect.procedure_plan_locator AS l
-LEFT JOIN collect.query_plan_dim AS d
-  ON d.digest = l.query_plan_digest
+FROM collect.procedure_plan_locator AS l{PayloadDimensions.RoutedPlanContentLateral("ds", "l.query_plan_digest", "d")}
 WHERE l.server_id = $1
 AND   l.sql_handle = $2
 """;
@@ -198,11 +196,9 @@ AND   l.sql_handle = $2
     /// collection's newest row for the handle that carries a plan, inline or through its <c>query_plan_dim</c> digest, the same row the locator's
     /// write chose, and answers its inline text, else the dimension's text or compressed content.
     /// </summary>
-    public const string InlinePlanSql = """
+    public static readonly string InlinePlanSql = $"""
 SELECT COALESCE(p.query_plan_xml, d.query_plan_xml), d.query_plan_gz
-FROM collect.procedure_stats AS p
-LEFT JOIN collect.query_plan_dim AS d
-  ON d.digest = p.query_plan_digest
+FROM collect.procedure_stats AS p{PayloadDimensions.RoutedPlanContentLateral("ds", "p.query_plan_digest", "d")}
 WHERE p.server_id = $1
 AND   p.collection_time = $2
 AND   p.sql_handle = $3

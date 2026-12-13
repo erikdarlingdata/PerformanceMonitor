@@ -1781,6 +1781,11 @@ public static class DarlingRetention
                 }
             }
 
+            /* #11516: the plan content's effective retention in days, computed once and handed to the day-partition expiry and to the legacy
+               drain. With the dedicated horizon on it is the knob. With it off (0) it follows the dimension cutoff, which needs the measured
+               fact floor: a pass that cannot measure it (the GC deferral below) has no value, and the drain waits for a pass that does. */
+            int? planContentEffectiveDays = planContentRetentionDays > 0 ? planContentRetentionDays : null;
+
             if (floorUnmeasurable)
             {
                 /* One line, deliberately a fixed string never interpolated: the field signature an operator
@@ -1792,6 +1797,8 @@ public static class DarlingRetention
             {
                 var dimensionCutoff = ComputeDimensionCutoff(utcNow, widestFactRetentionDays, oldestSurvivingDigestFact);
                 var planDimensionCutoff = ComputeDimensionCutoff(utcNow, widestFactRetentionDays, oldestSurvivingDigestFact, planContentRetentionDays);
+                var effectivePlanContentDays = EffectivePlanContentDays(utcNow, planDimensionCutoff, planContentRetentionDays);
+                planContentEffectiveDays = effectivePlanContentDays;
                 if (dimensionCutoff < utcNow.AddDays(-(widestFactRetentionDays + TimescaleSupport.ChunkIntervalDays + 1)))
                 {
                     /* Fixed string, same reasoning as the defer line: the greppable signature of a store
@@ -1965,8 +1972,73 @@ public static class DarlingRetention
                     {
                         tablesFailed++;
                     }
+
+                    /* #11516: the plan dimension's stamps that name a content day are retired by the routed stamp GC, after the
+                       legacy GC above (which reads only the stamps with a NULL content_day). Its content leaves with its day's partition. */
+                    if (string.Equals(dimTable, PayloadDimensions.QueryPlanDimTable, StringComparison.Ordinal))
+                    {
+                        var routed = await RunRoutedStampGcAsync(
+                            postgres, dimCutoff, logger, cancellationToken, walPacer);
+
+                        /* The gated expiry of the day partitions, then the daily dangling-stamp sweep. With the dedicated horizon off (0), the
+                           stamp GC runs on the fact-coupled cutoff, so the expiry follows that cutoff's age (EffectivePlanContentDays). */
+                        var lifecycle = await RunPlanContentLifecycleAsync(
+                            postgres, utcNow, effectivePlanContentDays, routed, logger, cancellationToken);
+                        if (lifecycle.Failed)
+                        {
+                            tablesFailed++;
+                        }
+
+                        if (routed.Failed)
+                        {
+                            tablesFailed++;
+                        }
+                        else
+                        {
+                            tablesPurged++;
+                            totalRowsDeleted += routed.Deleted;
+                        }
+                    }
                 }
             }
+
+            /* #11516: the legacy drain of the plan dimension moves the long-lived rows of query_plan_dim into plan_content once the store is old
+               enough, then truncates the empty table. It runs every pass (an older build rolled back writes NULL-routed stamps again), paced and
+               budgeted like the GCs above. It is handed the same effective retention days as the day-partition expiry, so the move is due
+               when the legacy GC (which runs on the same cutoff) has left only the long-lived rest. */
+            var drainGate = walPacer?.Yield;
+            var drainNotReachedBefore = drainGate?.TablesNotReached ?? 0;
+            if (planContentEffectiveDays is { } drainRetentionDays
+                && (drainGate is null || !drainGate.SkipTableOnBudget(PlanContentLegacyDrain.LegacyIndexName)))
+            {
+                var legacyDrain = await PlanContentLegacyDrain.RunAsync(
+                    postgres, utcNow, drainRetentionDays, logger, cancellationToken,
+                    drainLoop: (drainBatch, drainCt) => DrainBatchesAsync(drainBatch, walPacer, drainCt),
+                    readWal: walPacer is null ? null : (drainConn, drainCt) => walPacer.ReadWalPositionAsync(drainConn, drainCt),
+                    walSince: walPacer is null ? null : (drainConn, drainBefore, drainCt) => walPacer.WalWrittenSinceAsync(drainConn, drainBefore, drainCt));
+                walPacer?.Yield?.FinishTable(PlanContentLegacyDrain.LegacyIndexName, legacyDrain.Moved + legacyDrain.Dropped);
+                if (legacyDrain.Failed)
+                {
+                    tablesFailed++;
+                }
+                else
+                {
+                    tablesPurged += legacyDrain.Moved > 0 || legacyDrain.Dropped > 0 || legacyDrain.Finish == PlanContentLegacyDrain.FinishOutcome.Truncated ? 1 : 0;
+                    totalRowsDeleted += legacyDrain.Moved + legacyDrain.Dropped;
+                }
+
+                logger?.LogInformation(
+                    "Plan content drain: due {Due}, {Moved} stamp(s) moved, {Dropped} stamp(s) with no legacy row deleted, legacy table {Finish}{CapNote}",
+                    legacyDrain.Due, legacyDrain.Moved, legacyDrain.Dropped, legacyDrain.Finish,
+                    legacyDrain.StoppedOnCap
+                        ? string.Create(CultureInfo.InvariantCulture, $"; the pass stopped at its cap of {PlanContentLegacyDrain.DrainStampsPerPass:N0} stamps, so it made no finish attempt and the next pass goes on")
+                        : string.Empty);
+            }
+
+            /* The gate records a drain it did not start, or stopped with nothing moved, as not reached, and the subtraction below takes every
+               not-reached table out of tablesPurged. The drain adds to tablesPurged only for the work it did, so the step it did not do is
+               counted here first and the subtraction nets it to zero: the count then holds the steps that ran and not one more or less. */
+            tablesPurged += (drainGate?.TablesNotReached ?? 0) - drainNotReachedBefore;
 
             /* #5592: a table the spent budget kept from starting came back as "0 rows, fine" from PurgeOneAsync and was
                counted above; it was not purged, so it comes back out. A table stopped part-way did delete rows and stays. */
@@ -3394,6 +3466,16 @@ WHERE NOT EXISTS
     }
 
     /// <summary>
+    /// The plan content's effective retention in whole days (#11516), the one value the day-partition expiry and the legacy drain share. With
+    /// the dedicated horizon on it is <paramref name="planContentRetentionDays"/>. With it off (0) the legacy and routed stamp GCs run on the
+    /// fact-coupled cutoff, so it is that cutoff's age rounded up, at least one day.
+    /// </summary>
+    internal static int EffectivePlanContentDays(DateTime utcNow, DateTime planDimensionCutoff, int planContentRetentionDays) =>
+        planContentRetentionDays > 0
+            ? planContentRetentionDays
+            : Math.Max(1, (int)Math.Ceiling((utcNow - planDimensionCutoff).TotalDays));
+
+    /// <summary>
     /// Routes each payload dimension to its cutoff (#2316 review catch): the dedicated plan-content
     /// horizon governs <c>query_plan_dim</c> ONLY — every other dimension (query text today) keeps the
     /// fact-coupled cutoff, so text stays resolvable for the facts' full retention. Pure so the scoping
@@ -4348,6 +4430,156 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
                 "Retention purge failed for {Table} after removing {Rows} row(s): {Failure}",
                 tableName, deleted, DescribePurgeFailure(ex));
             return null;
+        }
+    }
+
+    /// <summary>What <see cref="RunRoutedStampGcAsync"/> did: the stamps it deleted, whether the pass emptied what was due, and whether it failed.</summary>
+    /// <param name="Deleted">The stamps deleted.</param>
+    /// <param name="Finished">True when the last batch returned fewer stamps than its cap, so no stamp behind the cutoff is left. False when
+    /// the pass stopped on a full batch (its wall budget, or a batch limit) or failed. The partition expiry step waits for it (#11516).</param>
+    /// <param name="Failed">True when a batch failed; the stamps of earlier batches stay deleted.</param>
+    internal readonly record struct RoutedStampGcResult(int Deleted, bool Finished, bool Failed);
+
+    /// <summary>The name the retention pass's wall budget and logs give the routed stamp GC (the statement after the plan dimension's legacy GC).</summary>
+    internal const string RoutedStampGcName = "collect.query_plan_dim_seen (routed)";
+
+    /// <summary>
+    /// The routed stamp GC of the plan dimension (#11516): runs <see cref="PayloadDimensions.RoutedStampDeleteSql"/> in keyset batches of
+    /// <paramref name="cap"/> stamps behind <paramref name="cutoff"/>, the way the legacy dimension GC drains, and reports whether the last
+    /// batch returned fewer than its cap. A batch that passes the command timeout is retried at half its cap from the same cursor.
+    /// <paramref name="maxBatches"/> stops the drain after that many batches (a test seam; the pass is otherwise bounded by the wall budget
+    /// of <paramref name="pacer"/>), leaving <c>Finished</c> false when the last batch was full.
+    /// </summary>
+    internal static async Task<RoutedStampGcResult> RunRoutedStampGcAsync(
+        NpgsqlDataSource postgres,
+        DateTime cutoff,
+        ILogger? logger,
+        CancellationToken cancellationToken,
+        RetentionWalPacer? pacer = null,
+        int cap = PlanDimDeleteRowCap,
+        int maxBatches = int.MaxValue)
+    {
+        const string name = RoutedStampGcName;
+        if (pacer?.Yield is { } yieldGate && yieldGate.SkipTableOnBudget(name))
+        {
+            return new RoutedStampGcResult(0, false, false);
+        }
+
+        var deleted = 0;
+        try
+        {
+            await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RetentionPurge, cancellationToken);
+            DateTime? cursor = null;
+            var batches = 0;
+            var lastRows = 0;
+            var lastCap = 0;
+            var drained = await DrainBatchesAsync(
+                async ct =>
+                {
+                    if (batches >= maxBatches)
+                    {
+                        return (0, cap, 0L);
+                    }
+
+                    var walBefore = pacer is null ? null : await pacer.ReadWalPositionAsync(connection, ct);
+                    var (rows, usedCap, _) = await RunPlanDimBatchAsync(
+                        async (attemptCap, attemptCt) =>
+                        {
+                            batches++;
+                            var (affected, maxDeleted) = await ExecuteCursoredBatchAsync(
+                                connection, PayloadDimensionSeen.TableName(PayloadDimensions.QueryPlanDimTable), PayloadDimensions.LastSeenColumn,
+                                attemptCap, cutoff, cursor, attemptCt,
+                                (batchCap, hasCursor) => PayloadDimensions.RoutedStampDeleteSql(batchCap, hasCursor));
+                            deleted += affected;
+                            if (maxDeleted is not null)
+                            {
+                                cursor = maxDeleted;
+                            }
+
+                            return affected;
+                        },
+                        cap,
+                        Math.Min(PlanDimDeleteRowFloor, cap),
+                        name,
+                        ct,
+                        logger);
+                    lastRows = rows;
+                    lastCap = usedCap;
+                    var walBytes = pacer is null ? 0 : await pacer.WalWrittenSinceAsync(connection, walBefore, ct);
+                    return (rows, usedCap, walBytes);
+                },
+                pacer,
+                cancellationToken);
+
+            pacer?.Yield?.FinishTable(name, drained);
+            var finished = lastCap > 0 && lastRows < lastCap;
+            return new RoutedStampGcResult(drained, finished, false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(
+                "Retention purge failed for {Table} after removing {Rows} row(s): {Failure}",
+                name, deleted, DescribePurgeFailure(ex));
+            return new RoutedStampGcResult(deleted, false, true);
+        }
+    }
+
+    /// <summary>What <see cref="RunPlanContentLifecycleAsync"/> did: the expiry's result, the stamps the sweep deleted (null when it did not run), and whether a step failed.</summary>
+    internal readonly record struct PlanContentLifecycleResult(
+        PlanContentPartitions.ExpiryResult Expiry, int? DanglingDeleted, bool Failed);
+
+    /// <summary>
+    /// The plan content lifecycle of the retention pass (#11516), after <see cref="RunRoutedStampGcAsync"/>: the gated partition expiry
+    /// (<see cref="PlanContentPartitions.ExpireAsync"/>, which reads <paramref name="planContentRetentionDays"/> each pass and keeps every
+    /// partition while the routed GC did not finish, except a partition two or more days behind the edge), then, once a day and after the
+    /// DROPs, the dangling-stamp sweep. The held count and the sweep's count are handed to the self-alerts through
+    /// <see cref="PlanContentLifecycleReadings"/>. A failure is logged and reported, never thrown: the rest of the pass runs.
+    /// </summary>
+    internal static async Task<PlanContentLifecycleResult> RunPlanContentLifecycleAsync(
+        NpgsqlDataSource postgres,
+        DateTime utcNow,
+        int planContentRetentionDays,
+        RoutedStampGcResult routed,
+        ILogger? logger,
+        CancellationToken cancellationToken,
+        PlanContentPartitions.DanglingStampSweepGate? sweepGate = null,
+        TimeSpan? dropLockTimeout = null,
+        Func<DateOnly, Task>? beforeDrop = null)
+    {
+        var gate = sweepGate ?? PlanContentPartitions.SweepGate;
+        var expiry = default(PlanContentPartitions.ExpiryResult);
+        int? dangling = null;
+        try
+        {
+            await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RetentionPurge, cancellationToken);
+            expiry = await PlanContentPartitions.ExpireAsync(
+                connection, utcNow, planContentRetentionDays, routed.Finished && !routed.Failed, logger, cancellationToken, dropLockTimeout, beforeDrop);
+            /* A walk that stopped on a lock timeout counted only the days before the one that timed out, so its held count is partial and
+               is not published: the last complete reading, and the alert that reads it, stand until a full walk replaces it. */
+            if (!expiry.RetryLater)
+            {
+                PlanContentLifecycleReadings.NoteExpiryHeld(expiry.Held);
+                if (expiry.Held > 0)
+                {
+                    logger?.LogWarning(
+                        "Plan content expiry held {Held} partition(s) past their edge: the routed stamp GC did not finish. Each is expired anyway once it is {Days} days behind the edge.",
+                        expiry.Held, PlanContentPartitions.HeldPassOverrideDays);
+                }
+            }
+
+            if (!expiry.RetryLater && gate.IsDue())
+            {
+                dangling = await PlanContentPartitions.SweepDanglingStampsAsync(connection, logger, cancellationToken);
+                gate.MarkRan();
+                PlanContentLifecycleReadings.NoteDanglingDeleted(dangling.Value);
+            }
+
+            return new PlanContentLifecycleResult(expiry, dangling, false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning("Plan content lifecycle failed: {Failure}", DescribePurgeFailure(ex));
+            return new PlanContentLifecycleResult(expiry, dangling, true);
         }
     }
 

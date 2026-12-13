@@ -237,8 +237,9 @@ public sealed class DarlingMcpPlanToolsSurfaceAndSqlTests
         Assert.Contains("SELECT COALESCE(ps.query_plan_xml, qpd.query_plan_xml), qpd.query_plan_gz", sql, StringComparison.Ordinal);
         Assert.Contains("FROM procedure_stats AS ps", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("v_procedure_stats", sql, StringComparison.Ordinal);            /* that view has never existed */
-        Assert.Contains("LEFT JOIN query_plan_dim AS qpd", sql, StringComparison.Ordinal);
-        Assert.Contains("ON qpd.digest = ps.query_plan_digest", sql, StringComparison.Ordinal);
+        Assert.Contains("LEFT JOIN collect.query_plan_dim_seen AS pds", sql, StringComparison.Ordinal);       /* the routed read (#11516) */
+        Assert.Contains("AS qpd ON true", sql, StringComparison.Ordinal);
+        Assert.Contains("ON pds.digest = ps.query_plan_digest", sql, StringComparison.Ordinal);
         Assert.Contains("WHERE ps.server_id = $1", sql, StringComparison.Ordinal);
         Assert.Contains("ps.sql_handle = $2", sql, StringComparison.Ordinal);                 /* the Dashboard's key */
 
