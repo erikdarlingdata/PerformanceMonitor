@@ -498,7 +498,19 @@ public sealed class WebhookChannelFailureNoticeTests
             {
                 while (!_stop.IsCancellationRequested)
                 {
-                    using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                    TcpClient client;
+                    try
+                    {
+                        client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                    }
+                    catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionReset)
+                    {
+                        /* #11537: Windows fails the accept itself with a reset when the client reset before the accept ran, which
+                           happens under load. That client is gone: go on to the next accept. */
+                        continue;
+                    }
+
+                    using var accepted = client;
                     try
                     {
                         using var stream = client.GetStream();
