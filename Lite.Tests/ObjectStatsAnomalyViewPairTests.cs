@@ -159,7 +159,15 @@ ORDER BY growth_mb DESC LIMIT 1".Replace("/*SRC*/", relation, StringComparison.O
             cmd.Parameters.Add(new DuckDBParameter { Value = latest });
             cmd.Parameters.Add(new DuckDBParameter { Value = prior });
             using var reader = await cmd.ExecuteReaderAsync(ct);
-            Assert.True(await reader.ReadAsync(ct), "the reference growth statement returned no row");
+            if (!await reader.ReadAsync(ct))
+            {
+                using var dbg = connection.CreateCommand();
+                dbg.CommandText = $"SELECT strftime(collection_time, '%Y-%m-%d %H:%M:%S') || ' ' || COUNT(*) FROM {relation} WHERE server_id = {ServerId} GROUP BY collection_time ORDER BY 1";
+                var seen = new List<string>();
+                using var dr = await dbg.ExecuteReaderAsync(ct);
+                while (await dr.ReadAsync(ct)) seen.Add(dr.GetString(0));
+                Assert.Fail($"no growth row for {latest:O} / {prior:O}, stored: {string.Join(", ", seen)}");
+            }
             var table = reader.IsDBNull(2) ? null : reader.GetString(2);
             var schema = reader.IsDBNull(1) ? null : reader.GetString(1);
             var name = string.IsNullOrEmpty(schema) ? table : $"{schema}.{table}";
