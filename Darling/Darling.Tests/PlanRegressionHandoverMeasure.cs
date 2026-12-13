@@ -89,9 +89,28 @@ SELECT $1, 'MeasDb' || (q % 4), q, 'SELECT ' || q || ' FROM dbo.T', $2 FROM gene
             for (var run = 1; run <= 8; run++)
             {
                 var context = new AnalysisContext { ServerId = ServerId, ServerName = "MeasSrv", TimeRangeStart = start, TimeRangeEnd = end, ServerUtcOffset = TimeSpan.Zero };
+                if (run == 2)
+                {
+                    PgFactCollector.TestOnlyBeforeRegressionRead.Value = async (conn, tx, cmd) =>
+                    {
+                        await using var ex = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + cmd.CommandText, conn, tx) { CommandTimeout = 600 };
+                        foreach (NpgsqlParameter prm in cmd.Parameters) ex.Parameters.Add(prm.Clone());
+                        await using var rd = await ex.ExecuteReaderAsync(ct);
+                        var n = 0;
+                        while (await rd.ReadAsync(ct))
+                        {
+                            var line = rd.GetString(0);
+                            if (n++ == 0 || line.Contains("Execution Time") || line.Contains("Planning Time") || line.TrimStart().StartsWith("CTE ", StringComparison.Ordinal) && line.Contains("(actual"))
+                                lines.Add("EXPLAIN " + line.Trim());
+                            if (line.Contains("Buffers:") && n < 4) lines.Add("EXPLAIN " + line.Trim());
+                        }
+                    };
+                }
+
                 sw.Restart();
                 var fact = (await new PgFactCollector(postgres).CollectFactsAsync(context)).Single(f => f.Key == "PLAN_REGRESSION");
                 var factMs = sw.ElapsedMilliseconds;
+                PgFactCollector.TestOnlyBeforeRegressionRead.Value = null;
                 sw.Restart();
                 var finding = new AnalysisFinding { RootFactKey = "PLAN_REGRESSION", StoryPath = "PLAN_REGRESSION", PathKeys = ["PLAN_REGRESSION"], Severity = 1.0 };
                 var statements = 0;
