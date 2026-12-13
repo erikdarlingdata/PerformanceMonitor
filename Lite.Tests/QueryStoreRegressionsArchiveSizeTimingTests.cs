@@ -682,6 +682,67 @@ FROM ({source}) s";
             Keep($"{name}: {Spread(times[name])}; runs {string.Join(",", times[name])}");
     }
 
+    /// <summary>
+    /// #11245: ways to read every raw archive file's collection_time range, each on a fresh in-memory connection (no footer is cached), <c>PM_RUNS</c> runs, interleaved.
+    /// Every variant must answer the same ranges.
+    /// </summary>
+    [Fact]
+    public async Task ArchivedQueryStore_FileRangeReads()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
+        var token = TestContext.Current.CancellationToken;
+        var report = new StringBuilder();
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(new ServerConnection { Id = "x", ServerName = ServerName }));
+        await SeedArchiveAsync(serverId, EnvInt("PM_QS_DAYS", 10), EnvInt("PM_QS_ROWS", 3000), report);
+        var files = _duckDb!.ArchiveParquetFiles("query_store_stats").Select(f => f.Path).OrderBy(p => p, StringComparer.Ordinal).ToList();
+        var list = "[" + string.Join(", ", files.Select(f => $"'{DuckDbInitializer.EscapeSqlPath(f)}'")) + "]";
+        var variants = new (string Name, Func<DuckDBConnection, Task<List<string>>> Run)[]
+        {
+            ("one UNION ALL statement", c => RangesAsync(c, string.Join(" UNION ALL ", files.Select(f => $"SELECT '{DuckDbInitializer.EscapeSqlPath(f)}', CAST(min(collection_time) AS TIMESTAMP), CAST(max(collection_time) AS TIMESTAMP) FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(f)}')")))),
+            ("one statement per file", async c =>
+            {
+                var all = new List<string>();
+                foreach (var f in files)
+                    all.AddRange(await RangesAsync(c, $"SELECT '{DuckDbInitializer.EscapeSqlPath(f)}', CAST(min(collection_time) AS TIMESTAMP), CAST(max(collection_time) AS TIMESTAMP) FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(f)}')"));
+                return all;
+            }),
+            ("one scan grouped by filename", c => RangesAsync(c, $"SELECT filename, CAST(min(collection_time) AS TIMESTAMP), CAST(max(collection_time) AS TIMESTAMP) FROM read_parquet({list}, filename = true) GROUP BY filename")),
+            ("parquet_metadata of the column", c => RangesAsync(c, $"SELECT file_name, CAST(min(stats_min_value) AS TIMESTAMP), CAST(max(stats_max_value) AS TIMESTAMP) FROM parquet_metadata({list}) WHERE path_in_schema = 'collection_time' GROUP BY file_name")),
+            ("one statement, the footers only", c => RangesAsync(c, $"SELECT 'x', NULL::TIMESTAMP, NULL::TIMESTAMP FROM (SELECT count(*) FROM parquet_file_metadata({list}))")),
+        };
+        var times = variants.ToDictionary(v => v.Name, _ => new List<long>());
+        List<string>? reference = null;
+        for (var rep = 0; rep < EnvInt("PM_RUNS", 7); rep++)
+        {
+            foreach (var (name, run) in rep % 2 == 0 ? variants : variants.Reverse())
+            {
+                using var fresh = new DuckDBConnection("DataSource=:memory:");
+                fresh.Open();
+                List<string>? answer = null;
+                times[name].Add(await TimeAsync(async () => answer = await run(fresh)));
+                if (name.Contains("footers only", StringComparison.Ordinal)) continue;
+                var normal = answer!.Select(a => a.Replace('\\', '/')).OrderBy(a => a, StringComparer.Ordinal).ToList();
+                reference ??= normal;
+                Assert.Equal(reference, normal);
+            }
+        }
+
+        Keep($"files {files.Count}");
+        foreach (var v in variants)
+            Keep($"{v.Name}: {Spread(times[v.Name])}");
+    }
+
+    private static async Task<List<string>> RangesAsync(DuckDBConnection connection, string sql)
+    {
+        var answer = new List<string>();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+            answer.Add(string.Create(CultureInfo.InvariantCulture, $"{reader.GetString(0)}|{(reader.IsDBNull(1) ? "" : reader.GetDateTime(1).ToString("O", CultureInfo.InvariantCulture))}|{(reader.IsDBNull(2) ? "" : reader.GetDateTime(2).ToString("O", CultureInfo.InvariantCulture))}"));
+        return answer;
+    }
+
     /* Appends one line to PM_TIMING_OUT only (no stdout), for a long report the run prints with sed. */
     private static void Note(string line)
     {
