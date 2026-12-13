@@ -85,11 +85,8 @@ ANALYZE collect.procedure_name_catalog;";
         + "\"groupBy\":[\"database_name\",\"schema_name\",\"object_name\"],\"viz\":\"table\","
         + "\"filters\":[{\"dimension\":\"object_name\",\"op\":\"like\",\"value\":\"%c\"}]}";
 
-    private static async Task<(ScratchPostgres Scratch, NpgsqlConnection Connection, DateTime End)> OpenStoreAsync(CancellationToken ct, bool compressed = false)
+    private static async Task<(NpgsqlConnection Connection, DateTime End)> OpenStoreAsync(ScratchPostgres scratch, CancellationToken ct, bool compressed = false)
     {
-        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11583 live test.");
-        var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
@@ -128,7 +125,7 @@ ANALYZE collect.procedure_name_catalog;";
             await ExecAsync(connection, "ANALYZE collect.procedure_stats", ct);
         }
 
-        return (scratch, connection, end);
+        return (connection, end);
     }
 
     private static ComposeCompiled Compile(string panel, DateTime end, bool catalogReady, IReadOnlyList<string>? servers)
@@ -147,8 +144,10 @@ ANALYZE collect.procedure_name_catalog;";
     public async Task Panel_WithTheCatalog_ReturnsTheRowsDevReturns_ForEqInListLikeScopedAndTwinKeys()
     {
         var ct = TestContext.Current.CancellationToken;
-        var (scratch, connection, end) = await OpenStoreAsync(ct);
-        await using var _ = scratch;
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11583 live test.");
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        var (connection, end) = await OpenStoreAsync(scratch, ct);
         await using var __ = connection;
         var bodySucceeded = false;
         try
@@ -213,8 +212,10 @@ ANALYZE collect.procedure_name_catalog;";
     public async Task CoveredServers_AreReadWithOneIndexProbePerServer_NotOnePerCatalogKey()
     {
         var ct = TestContext.Current.CancellationToken;
-        var (scratch, connection, end) = await OpenStoreAsync(ct);
-        await using var _ = scratch;
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11583 live test.");
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        var (connection, end) = await OpenStoreAsync(scratch, ct);
         await using var __ = connection;
         var bodySucceeded = false;
         try
@@ -258,8 +259,10 @@ ANALYZE collect.procedure_name_catalog;";
     public async Task CompressedChunks_ReturnDevsRows_AndDecompressEachCoveredServerOnce()
     {
         var ct = TestContext.Current.CancellationToken;
-        var (scratch, connection, end) = await OpenStoreAsync(ct, compressed: true);
-        await using var _ = scratch;
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11583 live test.");
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        var (connection, end) = await OpenStoreAsync(scratch, ct, compressed: true);
         await using var __ = connection;
         var bodySucceeded = false;
         try
