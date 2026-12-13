@@ -4306,6 +4306,10 @@ END $$;";
            two renames, an empty parent, an ATTACH the column's NOT NULL lets skip its scan, and the parent's two indexes attached to the legacy table's. The background steps (QueryStoreIntervalPartitions,
            Daily) bound and promote the legacy table and make the day partitions. An older build keeps writing the parent (a day with no partition lands in DEFAULT): docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
         new Migration(PlanRegressionDailyPartitions.Version, "plan-regression-daily-partitioned", PlanRegressionDailyPartitions.MigrationSql),
+        /* V361 (#11516): the routed plan content. Catalog-only: a nullable content_day on collect.query_plan_dim_seen, the empty collect.plan_content partitioned by day with its digest index, a DEFAULT partition
+           and the day partitions around today, and v_query_stats re-emitted with the routed read. Every stamp keeps a NULL content_day, so every read still finds its content in collect.query_plan_dim. An older
+           build reads and writes collect.query_plan_dim only: docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
+        new Migration(PlanContentPartitions.Version, "plan-content-routing", PlanContentPartitions.MigrationSql),
     };
 
     /// <summary>

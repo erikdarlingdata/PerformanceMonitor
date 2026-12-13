@@ -613,7 +613,7 @@ public static class PgSchemaGenerator
     /// existed (pinned by test), so procedure_stats' two plan readers resolve the dimension inline
     /// in their own SQL.</para>
     /// </summary>
-    public static string GenerateQueryStatsResolvingView()
+    public static string GenerateQueryStatsResolvingView(bool routedPlanContent = false)
     {
         var schema = QueryStatsCollector.Instance;
         var dimensions = PayloadDimensions.ForTable(schema.TargetTable);
@@ -664,6 +664,16 @@ public static class PgSchemaGenerator
         foreach (var dimension in dimensions)
         {
             var alias = AliasFor(dimension.DimTable);
+
+            /* #11516: with the routed read the plan dimension joins through the plan's stamp, and the content comes from the table the stamp
+               names (PayloadDimensions.RoutedPlanContentLateral). The lateral's alias is the plan dimension's alias, so the column list above
+               reads it unchanged and the view keeps its columns and their types. */
+            if (routedPlanContent && string.Equals(dimension.DimTable, PayloadDimensions.QueryPlanDimTable, StringComparison.Ordinal))
+            {
+                sb.Append(PayloadDimensions.RoutedPlanContentLateral("qps", $"{Fact}.{dimension.DigestColumn}", alias)).Append('\n');
+                continue;
+            }
+
             sb.Append("LEFT JOIN ").Append(dimension.DimTable).Append(" AS ").Append(alias)
               .Append(" ON ").Append(alias).Append('.').Append(PayloadDimensions.DigestColumn)
               .Append(" = ").Append(Fact).Append('.').Append(dimension.DigestColumn).Append('\n');

@@ -1191,6 +1191,12 @@ DO $$ BEGIN IF to_regclass('collect.collection_log') IS NOT NULL THEN CREATE OR 
         // V360 (#11220): collect.plan_regression_daily becomes a table partitioned by day, the probe's sentinel (relkind p). No DropSql, as V172's: no rewind through this helper
         // targets 357 or above, and the V360 arm needs V359's mark, so a store rewound below it maps to the lower rung. The rung skips a table that is already partitioned, so a re-run is a no-op.
         new(360, "hasPlanRegressionDailyPartitioned"),
+        // V361 (#11516): the routed plan content, the probe's sentinel (collect.plan_content and query_plan_dim_seen.content_day). The rewind drops the view that reads them, the partitioned table with its partitions
+        // (CASCADE takes the DEFAULT one too), and the column, so a re-run of V361 creates them again: an empty parent, the day partitions, NULL on every stamp. The view is created again by that re-run.
+        new(361, "hasRoutedPlanContent",
+            "DROP VIEW IF EXISTS collect.v_query_stats;\n" +
+            "DROP TABLE IF EXISTS collect.plan_content CASCADE;\n" +
+            "ALTER TABLE IF EXISTS collect.query_plan_dim_seen DROP COLUMN IF EXISTS content_day;"),
     ];
 
     /// <summary>

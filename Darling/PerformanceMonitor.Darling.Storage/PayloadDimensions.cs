@@ -289,6 +289,90 @@ public static class PayloadDimensions
     public static string? ResolveContent(string? inlineText, byte[]? compressed)
         => inlineText ?? DecompressContent(compressed);
 
+    /// <summary>The inner aliases of the routed read's subqueries. A caller's stamp alias must not be one of them.</summary>
+    private static readonly string[] RoutedReadInnerAliases = ["pc", "d", "x"];
+
+    private static void CheckRoutedReadAliases(string stampAlias, string digestExpr, string contentAlias)
+    {
+        if (string.IsNullOrWhiteSpace(stampAlias) || string.IsNullOrWhiteSpace(digestExpr) || string.IsNullOrWhiteSpace(contentAlias))
+        {
+            throw new ArgumentException("The routed plan content read needs a stamp alias, a digest expression and a content alias.");
+        }
+
+        if (RoutedReadInnerAliases.Contains(stampAlias, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                $"The stamp alias '{stampAlias}' is one the routed read's subqueries use for their own tables.", nameof(stampAlias));
+        }
+    }
+
+    /// <summary>
+    /// The routed read of a plan's content (#11516), written once so every reader takes the same form: the join to the plan's
+    /// stamp (<c>collect.query_plan_dim_seen</c>) on <paramref name="digestExpr"/>, then a <c>LEFT JOIN LATERAL</c> that reads the
+    /// content from where the stamp says it is. A stamp with a <c>content_day</c> probes the one partition of
+    /// <c>collect.plan_content</c> that holds that day (the parent's partition pruning at run time, on the digest and the day), and
+    /// a stamp with a NULL <c>content_day</c> probes <c>collect.query_plan_dim</c> by its primary key. Each branch is gated by a
+    /// one-time filter on the stamp row, so a stamp reads exactly one table and the other branch is never reached.
+    ///
+    /// <para>The result is the joined subquery <paramref name="contentAlias"/> with the two content columns
+    /// (<c>query_plan_xml</c>, <c>query_plan_gz</c>), resolved by <see cref="ResolveContent"/>. A digest with no stamp reads
+    /// like a stamp with a NULL <c>content_day</c>: its <c>query_plan_dim</c> row when it has one. A stamp whose day has no partition
+    /// and a stamp whose row is gone read NULL content, never an error. <c>LIMIT 1 OFFSET 0</c> keeps
+    /// the probe a nested loop that stops at the first row, and a superseded copy of a digest in an older partition is never read
+    /// because the stamp names the day.</para>
+    ///
+    /// <para><paramref name="stampAlias"/> is the alias the stamp join takes (and the caller may read its <c>content_day</c> and
+    /// <c>last_seen</c>); it must not be <c>pc</c>, <c>d</c> or <c>x</c>, which the subqueries use. The text starts with a newline and
+    /// ends without one, so a caller appends it to its <c>FROM</c> clause as it is.</para>
+    /// </summary>
+    public static string RoutedPlanContentLateral(string stampAlias, string digestExpr, string contentAlias = "c")
+    {
+        CheckRoutedReadAliases(stampAlias, digestExpr, contentAlias);
+        var seen = PayloadDimensionSeen.TableName(QueryPlanDimTable);
+        return
+            $"\nLEFT JOIN {seen} AS {stampAlias} ON {stampAlias}.{DigestColumn} = {digestExpr}\n" +
+            $"LEFT JOIN LATERAL\n" +
+            $"(\n" +
+            $"    SELECT x.query_plan_xml, x.{CompressedContentColumn}\n" +
+            $"    FROM\n" +
+            $"    (\n" +
+            $"        SELECT pc.query_plan_xml, pc.{CompressedContentColumn} FROM {PlanContentPartitions.ParentTable} AS pc\n" +
+            $"        WHERE {stampAlias}.{PlanContentPartitions.ContentDayColumn} IS NOT NULL AND pc.{DigestColumn} = {stampAlias}.{DigestColumn} AND pc.day = {stampAlias}.{PlanContentPartitions.ContentDayColumn}\n" +
+            $"        UNION ALL\n" +
+            $"        SELECT d.query_plan_xml, d.{CompressedContentColumn} FROM collect.{QueryPlanDimTable} AS d\n" +
+            $"        WHERE {stampAlias}.{PlanContentPartitions.ContentDayColumn} IS NULL AND d.{DigestColumn} = {digestExpr}\n" +
+            $"    ) AS x\n" +
+            $"    LIMIT 1\n" +
+            $"    OFFSET 0\n" +
+            $") AS {contentAlias} ON true";
+    }
+
+    /// <summary>
+    /// The routed existence probe (#11516): the same two-branch read as <see cref="RoutedPlanContentLateral"/>, projecting <c>1 AS present</c>
+    /// with <c>LIMIT 1</c>. <c>{contentAlias}.present IS NOT NULL</c> says the plan's content exists where its stamp routes it. It stays exact
+    /// (routed) rather than a stamp-only probe: a stamp whose row is gone would otherwise rank as having a plan.
+    /// </summary>
+    public static string RoutedPlanContentExists(string stampAlias, string digestExpr, string contentAlias = "c")
+    {
+        CheckRoutedReadAliases(stampAlias, digestExpr, contentAlias);
+        var seen = PayloadDimensionSeen.TableName(QueryPlanDimTable);
+        return
+            $"\nLEFT JOIN {seen} AS {stampAlias} ON {stampAlias}.{DigestColumn} = {digestExpr}\n" +
+            $"LEFT JOIN LATERAL\n" +
+            $"(\n" +
+            $"    SELECT 1 AS present\n" +
+            $"    FROM\n" +
+            $"    (\n" +
+            $"        SELECT 1 FROM {PlanContentPartitions.ParentTable} AS pc\n" +
+            $"        WHERE {stampAlias}.{PlanContentPartitions.ContentDayColumn} IS NOT NULL AND pc.{DigestColumn} = {stampAlias}.{DigestColumn} AND pc.day = {stampAlias}.{PlanContentPartitions.ContentDayColumn}\n" +
+            $"        UNION ALL\n" +
+            $"        SELECT 1 FROM collect.{QueryPlanDimTable} AS d\n" +
+            $"        WHERE {stampAlias}.{PlanContentPartitions.ContentDayColumn} IS NULL AND d.{DigestColumn} = {digestExpr}\n" +
+            $"    ) AS x\n" +
+            $"    LIMIT 1\n" +
+            $") AS {contentAlias} ON true";
+    }
+
     /// <summary>
     /// The CREATE TABLE for one dimension table. PLAIN PostgreSQL tables, deliberately NOT
     /// hypertables: they have no time axis to partition on, and a hypertable's unique constraint
