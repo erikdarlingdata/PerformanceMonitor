@@ -132,6 +132,80 @@ public class ExportTimingsTests
         Assert.True(procTimings.Snapshot(false, true).WindowCacheBuildMs >= 30);
     }
 
+    [Fact]
+    public void Phases_accumulate_by_name_and_a_snapshot_without_phases_has_none()
+    {
+        var timings = new ExportTimings();
+        Assert.Null(timings.Snapshot(includeParse: false, includeWindowCache: false).PhaseMs);
+
+        var result = timings.Phase(ExportPhases.StateFilterMs, () => { Thread.Sleep(20); return 7; });
+        timings.Phase(ExportPhases.StateFilterMs, () => { Thread.Sleep(20); return 0; });
+        timings.AddPhase(ExportPhases.KeyMergeMs, System.Diagnostics.Stopwatch.Frequency); // exactly 1 s
+
+        var phases = timings.Snapshot(includeParse: false, includeWindowCache: false).PhaseMs!;
+        Assert.Equal(7, result);
+        Assert.Equal(2, phases.Count);
+        Assert.True(phases[ExportPhases.StateFilterMs] >= 30, phases[ExportPhases.StateFilterMs].ToString());
+        Assert.Equal(1000, phases[ExportPhases.KeyMergeMs], 3);
+    }
+
+    [Fact]
+    public async Task A_phase_is_timed_when_the_work_throws_and_an_async_phase_is_awaited()
+    {
+        var timings = new ExportTimings();
+        Assert.Throws<InvalidOperationException>(() => timings.Phase<int>(ExportPhases.Sha256Ms, () => throw new InvalidOperationException()));
+        await timings.PhaseAsync(ExportPhases.ContentResolveMs, async () => await Task.Delay(30));
+
+        var phases = timings.PhaseSnapshot()!;
+        Assert.True(phases.ContainsKey(ExportPhases.Sha256Ms));
+        Assert.True(phases[ExportPhases.ContentResolveMs] >= 25, phases[ExportPhases.ContentResolveMs].ToString());
+    }
+
+    [Fact]
+    public async Task ManifestWriter_writes_each_phase_under_its_own_snake_case_name_and_upload_ms()
+    {
+        var snap = new ExportTimingSnapshot(
+            StoreReadMs: 1, StoreConnectMs: null, WindowCacheBuildMs: null, PaceSleepMs: null, ParseMs: null,
+            ContentFetchCalls: null, ContentRowsFetched: null, ContentBytesFetched: null,
+            PhaseMs: new Dictionary<string, double> { [ExportPhases.KeyMergeMs] = 12.5, [ExportPhases.RowAppendMs] = 3 });
+        var entry = Entry(snap);
+        entry.UploadMs = 42.25;
+
+        var json = await WriteEntry(entry);
+
+        Assert.Equal(12.5, json.GetProperty("key_merge_ms").GetDouble());
+        Assert.Equal(3, json.GetProperty("row_append_ms").GetDouble());
+        Assert.Equal(42.25, json.GetProperty("upload_ms").GetDouble());
+        Assert.Equal(1, json.GetProperty("store_read_ms").GetDouble()); // the older fields are unchanged
+
+        var plain = await WriteEntry(Entry(new ExportTimingSnapshot(1, null, null, null, null, null, null, null)));
+        foreach (var key in new[] { "key_merge_ms", "state_filter_ms", "row_append_ms", "content_loop_ms", "sha256_ms", "upload_ms" })
+        {
+            Assert.False(plain.TryGetProperty(key, out _), key);
+        }
+    }
+
+    [Fact]
+    public async Task The_query_store_window_phases_are_written_on_the_query_store_stats_entry()
+    {
+        var report = new QueryStoreSourceReport { Mode = QueryStoreSourceMode.Wide };
+        Assert.Null(report.ToStats().PhaseMs);
+        report.AddPhase(QueryStoreSourcePhases.WideGateMs, 10);
+        report.AddPhase(QueryStoreSourcePhases.WideGateMs, 5);
+        report.AddPhase(QueryStoreSourcePhases.WideNameMs, 2);
+        var withSource = new ManifestTableEntry
+        {
+            Table = "query_store_stats", OutputFile = "x", RowCount = 1, ByteSize = 1, Sha256 = "a", Columns = [],
+            StoreQueryElapsedMs = 1, WriteElapsedMs = 1, MissingContentCount = 0, QueryStoreSource = report.ToStats(),
+        };
+
+        var json = await WriteEntry(withSource);
+
+        Assert.Equal(15, json.GetProperty("wide_gate_ms").GetDouble());
+        Assert.Equal(2, json.GetProperty("wide_name_ms").GetDouble());
+        Assert.False(json.TryGetProperty("wide_validate_ms", out _));
+    }
+
     private static ManifestTableEntry Entry(ExportTimingSnapshot? timings) => new()
     {
         Table = "t", OutputFile = "t/x.parquet", RowCount = 1, ByteSize = 1, Sha256 = "ab", Columns = [],

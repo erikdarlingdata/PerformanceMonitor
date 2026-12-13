@@ -174,7 +174,7 @@ public sealed class ExportRunner
             if (options.UploadTarget() is { } settings)
             {
                 await using var uploader = UploaderFactory.Create(settings);
-                await RunUpload.UploadRunAsync(uploader, settings.Layout, options, manifest, manifestPath, output, ct).ConfigureAwait(false);
+                await RunUpload.UploadRunAsync(uploader, settings.Layout, options, manifest, manifestPath, output, ct, beforeManifest: c => RewriteManifestWithUploadTimesAsync(manifest, manifestPath, c)).ConfigureAwait(false);
                 output.WriteLine($"Uploaded to {settings.Display}");
             }
 
@@ -195,6 +195,18 @@ public sealed class ExportRunner
         }
 
         return exitCode;
+    }
+
+    /// <summary>
+    /// Writes the manifest again with each entry's <see cref="ManifestTableEntry.UploadMs"/>, which only exists after the
+    /// entry's file is uploaded. It goes through a temp file so a crash never leaves a half-written manifest where the
+    /// scheduler looks for it. The manifest is uploaded right after, so the copy at the destination carries the times.
+    /// </summary>
+    private static async Task RewriteManifestWithUploadTimesAsync(Manifest manifest, string manifestPath, CancellationToken ct)
+    {
+        var temp = manifestPath + ".tmp";
+        await ManifestWriter.WriteAsync(manifest, temp, ct).ConfigureAwait(false);
+        File.Move(temp, manifestPath, overwrite: true);
     }
 
     /// <summary>
@@ -271,7 +283,7 @@ public sealed class ExportRunner
         if (runResult.Entries.Count > 0 && options.UploadTarget() is { } settings)
         {
             await using var uploader = createUploader is null ? UploaderFactory.Create(settings) : createUploader(settings);
-            await RunUpload.UploadRunAsync(uploader, settings.Layout, options, optionalManifest, optionalManifestPath, output, ct).ConfigureAwait(false);
+            await RunUpload.UploadRunAsync(uploader, settings.Layout, options, optionalManifest, optionalManifestPath, output, ct, beforeManifest: c => RewriteManifestWithUploadTimesAsync(optionalManifest, optionalManifestPath, c)).ConfigureAwait(false);
         }
 
         var hasPgTextKeys = runResult.PgTextKeys is { Count: > 0 };

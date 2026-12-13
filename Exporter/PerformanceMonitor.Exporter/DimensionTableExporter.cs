@@ -138,13 +138,14 @@ public static class DimensionTableExporter
             using var stateStore = StateStore.Open(options.StateDir);
             var survivingKeys = options.IgnoreState
                 ? byKey.Keys.ToHashSet()
-                : stateStore.FilterUnknownPlanKeys(options.Store, byKey.Keys)!;
+                : timings.Phase(ExportPhases.StateFilterMs, () => stateStore.FilterUnknownPlanKeys(options.Store, byKey.Keys)!);
             var knownKeysSkipped = mergedCount - survivingKeys.Count;
 
             var keys = survivingKeys.Select(k => byKey[k]).ToList();
 
             // Plan-fetch gate: only keys that have run enough go on to the store reads below. --ignore-state
             // (operator re-export) and --plan-fetch-all fetch everything, as before the gate existed.
+            var gateStart = Stopwatch.GetTimestamp();
             var gateDecisions = new List<PlanFetchDecision>();
             long belowThresholdDeferred = 0;
             long deferredNowFetched = 0;
@@ -182,10 +183,12 @@ public static class DimensionTableExporter
                 keys = [.. keys.OrderBy(k => k.ServerName, StringComparer.Ordinal).ThenBy(k => k.QueryPlanHash, StringComparer.Ordinal)];
             }
 
+            timings.AddPhase(ExportPhases.PlanFetchGateMs, Stopwatch.GetTimestamp() - gateStart);
+
             // Query Store keys need their digest resolved via plan_map before the shared
             // digest-based content lookup below can run; query_stats keys already have theirs.
             var queryStoreKeysNeedingDigest = keys.Where(k => k.Origin == DimensionOrigin.QueryStore).ToList();
-            await ResolvePlanMapDigestsAsync(pgConnection, queryStoreKeysNeedingDigest, pacer, ct, timings).ConfigureAwait(false);
+            await timings.PhaseAsync(ExportPhases.ContentResolveMs, () => ResolvePlanMapDigestsAsync(pgConnection, queryStoreKeysNeedingDigest, pacer, ct, timings)).ConfigureAwait(false);
 
             var keysByDigestHex = new Dictionary<string, List<PlanKey>>();
             var keysWithNoDigest = new List<PlanKey>();
@@ -239,7 +242,7 @@ public static class DimensionTableExporter
             var digestsInThisBatch = distinctDigests.Select(DimensionContent.ToHexDigest).ToHashSet(StringComparer.Ordinal);
             var unknownDigests = options.IgnoreState
                 ? digestsInThisBatch
-                : stateStore.FilterUnknownFeatureDigests(options.Store, digestsInThisBatch, featureVersion);
+                : timings.Phase(ExportPhases.StateFilterMs, () => stateStore.FilterUnknownFeatureDigests(options.Store, digestsInThisBatch, featureVersion));
             long featureDigestsSkipped = digestsInThisBatch.Count - unknownDigests.Count;
             long featureDigestsParsed = 0;
             var parsedFeatureDigests = new List<(string PlanDigest, int FeatureVersion)>();
@@ -254,6 +257,7 @@ public static class DimensionTableExporter
             using (var warningsWriter = new ChunkedParquetWriter(warningsTempDbPath, PlanFeatureTables.PlanWarnings, warningColumns))
             using (var missingIndexesWriter = new ChunkedParquetWriter(missingIndexesTempDbPath, PlanFeatureTables.PlanMissingIndexes, missingIndexColumns))
             {
+                var contentLoopStart = Stopwatch.GetTimestamp();
                 foreach (var batch in DimensionContent.Batch(distinctDigests, DigestBatchSize))
                 {
                     var contentByDigest = await timings.PacedContentFetchAsync(pacer, () => FetchPlanContentAsync(pgConnection, batch, ct), ct).ConfigureAwait(false);
@@ -263,6 +267,7 @@ public static class DimensionTableExporter
                         var (xml, gz) = contentByDigest.TryGetValue(hex, out var found) ? found : (null, null);
                         var content = timings.Parse(() => DimensionContent.ResolvePlanXml(xml, gz)); // resolved once per digest, not per key
 
+                        var appendStart = Stopwatch.GetTimestamp();
                         foreach (var key in keysByDigestHex[hex])
                         {
                             if (AppendPlanRow(writer.Appender, options.Store, key, hex, content, ref missingContentCount))
@@ -271,6 +276,7 @@ public static class DimensionTableExporter
                                 rowCount++;
                             }
                         }
+                        timings.AddPhase(ExportPhases.RowAppendMs, Stopwatch.GetTimestamp() - appendStart);
 
                         // Features are keyed by plan content, so they get parsed once per distinct digest, whether
                         // that digest resolved to real content or an empty Query Store shell (a shell
@@ -282,6 +288,7 @@ public static class DimensionTableExporter
                         if (content is not null && unknownDigests.Contains(hex))
                         {
                             var result = timings.Parse(() => PlanFeatureExtractor.Extract(hex, content));
+                            var featureAppendStart = Stopwatch.GetTimestamp();
                             foreach (var feature in result.Features)
                             {
                                 AppendFeatureRow(featuresWriter.Appender, options.Store, options.FromUtc, feature);
@@ -301,11 +308,14 @@ public static class DimensionTableExporter
                                 missingIndexRowCount++;
                             }
 
+                            timings.AddPhase(ExportPhases.RowAppendMs, Stopwatch.GetTimestamp() - featureAppendStart);
                             featureDigestsParsed++;
                             parsedFeatureDigests.Add((hex, featureVersion));
                         }
                     }
                 }
+
+                timings.AddPhase(ExportPhases.ContentLoopMs, Stopwatch.GetTimestamp() - contentLoopStart);
 
                 // A Query Store plan with no plan_map row has no content to write yet.
                 missingContentCount += keysWithNoDigest.Count;
@@ -325,7 +335,7 @@ public static class DimensionTableExporter
                 writeStopwatch.Stop();
 
                 var byteSize = new FileInfo(outputPath).Length;
-                var sha256 = ComputeSha256(outputPath);
+                var sha256 = timings.Phase(ExportPhases.Sha256Ms, () => ComputeSha256(outputPath));
 
                 var timingSnapshot = timings.Snapshot(includeParse: true, includeWindowCache: true);
                 var entry = new ManifestTableEntry
@@ -662,13 +672,13 @@ public static class DimensionTableExporter
             using var stateStore = StateStore.Open(options.StateDir);
             var survivingKeys = options.IgnoreState
                 ? byKey.Keys.ToHashSet()
-                : stateStore.FilterUnknownTextKeys(options.Store, byKey.Keys)!;
+                : timings.Phase(ExportPhases.StateFilterMs, () => stateStore.FilterUnknownTextKeys(options.Store, byKey.Keys)!);
             var knownKeysSkipped = mergedCount - survivingKeys.Count;
 
             var keys = survivingKeys.Select(k => byKey[k]).ToList();
 
             var queryStoreKeys = keys.Where(k => k.Origin == DimensionOrigin.QueryStore).ToList();
-            await ResolveQueryStoreTextAsync(pgConnection, queryStoreKeys, textPacer, ct, timings).ConfigureAwait(false);
+            await timings.PhaseAsync(ExportPhases.ContentResolveMs, () => ResolveQueryStoreTextAsync(pgConnection, queryStoreKeys, textPacer, ct, timings)).ConfigureAwait(false);
 
             var keysByDigestHex = new Dictionary<string, List<TextKey>>();
             foreach (var key in keys.Where(k => k.Origin == DimensionOrigin.QueryStats))
@@ -709,9 +719,11 @@ public static class DimensionTableExporter
             var writeStopwatch = new Stopwatch();
             using (var writer = new ChunkedParquetWriter(tempDbPath, table, columns))
             {
+                var contentLoopStart = Stopwatch.GetTimestamp();
                 foreach (var batch in DimensionContent.Batch(distinctDigests, DigestBatchSize))
                 {
                     var contentByDigest = await timings.PacedContentFetchAsync(textPacer, () => FetchQueryTextContentAsync(pgConnection, batch, ct), ct).ConfigureAwait(false);
+                    var appendStart = Stopwatch.GetTimestamp();
                     foreach (var digest in batch)
                     {
                         var hex = DimensionContent.ToHexDigest(digest);
@@ -725,8 +737,10 @@ public static class DimensionTableExporter
                             }
                         }
                     }
+                    timings.AddPhase(ExportPhases.RowAppendMs, Stopwatch.GetTimestamp() - appendStart);
                 }
 
+                var queryStoreAppendStart = Stopwatch.GetTimestamp();
                 foreach (var key in queryStoreKeys)
                 {
                     if (AppendTextRow(writer.Appender, options.Store, key, hex: null, text: key.QueryStoreText, ref missingContentCount))
@@ -735,6 +749,8 @@ public static class DimensionTableExporter
                         rowCount++;
                     }
                 }
+                timings.AddPhase(ExportPhases.RowAppendMs, Stopwatch.GetTimestamp() - queryStoreAppendStart);
+                timings.AddPhase(ExportPhases.ContentLoopMs, Stopwatch.GetTimestamp() - contentLoopStart);
 
                 storeStopwatch.Stop();
                 writeStopwatch.Start();
@@ -743,7 +759,7 @@ public static class DimensionTableExporter
             }
 
             var byteSize = new FileInfo(outputPath).Length;
-            var sha256 = ComputeSha256(outputPath);
+            var sha256 = timings.Phase(ExportPhases.Sha256Ms, () => ComputeSha256(outputPath));
 
             var entry = new ManifestTableEntry
             {
@@ -933,13 +949,22 @@ public static class DimensionTableExporter
     private static async Task ReadQueryStorePlanKeysAsync(QueryStoreRawWindowCache rawWindowCache, ExportTimings timings, CancellationToken ct, Action<DuckDBDataReader> onRow)
     {
         var rawTempDbPath = await rawWindowCache.GetOrBuildAsync(timings, ct).ConfigureAwait(false);
-        using var duckConnection = DuckDbSession.Open(rawTempDbPath);
-        using var command = duckConnection.CreateCommand();
-        command.CommandText = SqlBuilder.QueryStorePlanShapeKeyDuckDbSql;
-        using var reader = (DuckDBDataReader)command.ExecuteReader();
-        while (reader.Read())
+        // The window cache is built above; this is the key read and merge out of the window file.
+        var keyReadStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
         {
-            onRow(reader);
+            using var duckConnection = DuckDbSession.Open(rawTempDbPath);
+            using var command = duckConnection.CreateCommand();
+            command.CommandText = SqlBuilder.QueryStorePlanShapeKeyDuckDbSql;
+            using var reader = (DuckDBDataReader)command.ExecuteReader();
+            while (reader.Read())
+            {
+                onRow(reader);
+            }
+        }
+        finally
+        {
+            timings.AddPhase(ExportPhases.KeyMergeMs, System.Diagnostics.Stopwatch.GetTimestamp() - keyReadStart);
         }
     }
 
@@ -947,13 +972,22 @@ public static class DimensionTableExporter
     private static async Task ReadQueryStoreTextKeysAsync(QueryStoreRawWindowCache rawWindowCache, ExportTimings timings, CancellationToken ct, Action<DuckDBDataReader> onRow)
     {
         var rawTempDbPath = await rawWindowCache.GetOrBuildAsync(timings, ct).ConfigureAwait(false);
-        using var duckConnection = DuckDbSession.Open(rawTempDbPath);
-        using var command = duckConnection.CreateCommand();
-        command.CommandText = SqlBuilder.QueryStoreTextKeyDuckDbSql;
-        using var reader = (DuckDBDataReader)command.ExecuteReader();
-        while (reader.Read())
+        // The window cache is built above; this is the key read and merge out of the window file.
+        var keyReadStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
         {
-            onRow(reader);
+            using var duckConnection = DuckDbSession.Open(rawTempDbPath);
+            using var command = duckConnection.CreateCommand();
+            command.CommandText = SqlBuilder.QueryStoreTextKeyDuckDbSql;
+            using var reader = (DuckDBDataReader)command.ExecuteReader();
+            while (reader.Read())
+            {
+                onRow(reader);
+            }
+        }
+        finally
+        {
+            timings.AddPhase(ExportPhases.KeyMergeMs, System.Diagnostics.Stopwatch.GetTimestamp() - keyReadStart);
         }
     }
 
@@ -985,13 +1019,22 @@ public static class DimensionTableExporter
     private static async Task ReadPlanShapeKeysFromQueryStatsAsync(QueryStatsWindowCache windowCache, ExportTimings timings, CancellationToken ct, Action<DuckDBDataReader> onRow)
     {
         var rawTempDbPath = await windowCache.GetOrBuildAsync(timings, ct).ConfigureAwait(false);
-        using var duckConnection = DuckDbSession.Open(rawTempDbPath);
-        using var command = duckConnection.CreateCommand();
-        command.CommandText = SqlBuilder.PlanShapeKeyDuckDbSql;
-        using var reader = (DuckDBDataReader)command.ExecuteReader();
-        while (reader.Read())
+        // The window cache is built above; this is the key read and merge out of the window file.
+        var keyReadStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
         {
-            onRow(reader);
+            using var duckConnection = DuckDbSession.Open(rawTempDbPath);
+            using var command = duckConnection.CreateCommand();
+            command.CommandText = SqlBuilder.PlanShapeKeyDuckDbSql;
+            using var reader = (DuckDBDataReader)command.ExecuteReader();
+            while (reader.Read())
+            {
+                onRow(reader);
+            }
+        }
+        finally
+        {
+            timings.AddPhase(ExportPhases.KeyMergeMs, System.Diagnostics.Stopwatch.GetTimestamp() - keyReadStart);
         }
     }
 
@@ -999,13 +1042,22 @@ public static class DimensionTableExporter
     private static async Task ReadQueryTextKeysFromQueryStatsAsync(QueryStatsWindowCache windowCache, ExportTimings timings, CancellationToken ct, Action<DuckDBDataReader> onRow)
     {
         var rawTempDbPath = await windowCache.GetOrBuildAsync(timings, ct).ConfigureAwait(false);
-        using var duckConnection = DuckDbSession.Open(rawTempDbPath);
-        using var command = duckConnection.CreateCommand();
-        command.CommandText = SqlBuilder.QueryTextKeyDuckDbSql;
-        using var reader = (DuckDBDataReader)command.ExecuteReader();
-        while (reader.Read())
+        // The window cache is built above; this is the key read and merge out of the window file.
+        var keyReadStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
         {
-            onRow(reader);
+            using var duckConnection = DuckDbSession.Open(rawTempDbPath);
+            using var command = duckConnection.CreateCommand();
+            command.CommandText = SqlBuilder.QueryTextKeyDuckDbSql;
+            using var reader = (DuckDBDataReader)command.ExecuteReader();
+            while (reader.Read())
+            {
+                onRow(reader);
+            }
+        }
+        finally
+        {
+            timings.AddPhase(ExportPhases.KeyMergeMs, System.Diagnostics.Stopwatch.GetTimestamp() - keyReadStart);
         }
     }
 
