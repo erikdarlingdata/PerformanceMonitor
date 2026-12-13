@@ -64,11 +64,20 @@ public static class QuerySnapshotsExporter
     /// is parsed for features and written into its own `plan_shape`/`plan_features`/`plan_warnings`/
     /// `plan_missing_indexes` parts under origin/part <see cref="Origin"/>/<see cref="Part"/>.
     /// </summary>
-    public static async Task<QuerySnapshotsExportResult> ExportAsync(
+    public static Task<QuerySnapshotsExportResult> ExportAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder,
         ExportOptions options,
         IReadOnlyList<string> discoveredColumns,
-        CancellationToken ct)
+        CancellationToken ct) =>
+        ExportAsync(connectionStringBuilder, options, discoveredColumns, ct, probe: null);
+
+    /// <summary><see cref="ExportAsync(NpgsqlConnectionStringBuilder, ExportOptions, IReadOnlyList{string}, CancellationToken)"/> with a test probe.</summary>
+    internal static async Task<QuerySnapshotsExportResult> ExportAsync(
+        NpgsqlConnectionStringBuilder connectionStringBuilder,
+        ExportOptions options,
+        IReadOnlyList<string> discoveredColumns,
+        CancellationToken ct,
+        QuerySnapshotsBatchProbe? probe)
     {
         var sql = BuildSelect(discoveredColumns);
         var dropped = ColumnPolicies.DroppedColumns("query_snapshots");
@@ -133,10 +142,11 @@ public static class QuerySnapshotsExporter
         long warningRowCount = 0;
         long missingIndexRowCount = 0;
 
-        // Only ONE plan text is held at a time: the reader loop below fetches the row (including its
-        // query_plan text), computes/uses its digest, decides whether the key is new, appends the fact
-        // row (dropping the plan text), and -- only if the key is new -- writes the plan_shape/features
-        // rows right away, before moving to the next row.
+        // Plan text held at once: the row being read, plus the candidate plans of the current batch. The reader loop
+        // fetches the row (including its query_plan text), computes its digest, appends the fact row (dropping the
+        // plan text), and hands a first-in-run plan key to the batcher. The batcher holds at most
+        // PlanCandidateBatcher.DefaultFlushBytes of plan text, counted in UTF-16 bytes (plus the plan that crossed the line), then asks the
+        // state store about the whole batch with one call per filter and writes the plan_shape/features rows.
         var seenKeysThisRun = new HashSet<(string?, string)>();
         var collectionTimeOrdinal = FindOrdinal(factColumns, "collection_time");
         var seenRanges = new PlanSeenRanges();
@@ -162,6 +172,59 @@ public static class QuerySnapshotsExporter
             using var featuresWriter = new ChunkedParquetWriter(featuresTempDbPath, PlanFeatureTables.PlanFeatures, featureColumns);
             using var warningsWriter = new ChunkedParquetWriter(warningsTempDbPath, PlanFeatureTables.PlanWarnings, warningColumns);
             using var missingIndexesWriter = new ChunkedParquetWriter(missingIndexesTempDbPath, PlanFeatureTables.PlanMissingIndexes, missingIndexColumns);
+
+            var featureVersion = PlanFeatureExtractor.FeatureVersion;
+            var batcher = new PlanCandidateBatcher(
+                options.IgnoreState,
+                pendingPlanKeys,
+                pendingFeatureDigests,
+                featureVersion,
+                keys => { if (probe is not null) { probe.PlanKeyCalls++; } return stateStore.FilterUnknownPlanKeys(options.Store, keys); },
+                digests => { if (probe is not null) { probe.DigestCalls++; } return stateStore.FilterUnknownFeatureDigests(options.Store, digests, featureVersion); },
+                candidate =>
+                {
+                    var planRow = planWriter.Appender.CreateRow();
+                    planRow.AppendValue(options.Store);
+                    AppendNullable(planRow, candidate.ServerName);
+                    planRow.AppendValue(candidate.QueryPlanHash);
+                    // first_seen/last_seen are overwritten with the key's min/max over the window when the part is
+                    // written (see CompletePlanShape); the first row's time is only a placeholder.
+                    planRow.AppendValue(candidate.CollectionTime);
+                    planRow.AppendValue(candidate.CollectionTime);
+                    planRow.AppendValue(candidate.DigestHex);
+                    planRow.AppendValue(candidate.PlanText);
+                    planRow.AppendValue(candidate.PlanBytes);
+                    planRow.AppendValue(Origin);
+                    planRow.EndRow();
+                    planWriter.RowAppended(candidate.PlanBytes);
+                    planRowCount++;
+                    newPlanKeys.Add((candidate.ServerName, candidate.QueryPlanHash));
+                },
+                candidate =>
+                {
+                    var result = PlanFeatureExtractor.Extract(candidate.DigestHex, candidate.PlanText);
+                    foreach (var feature in result.Features)
+                    {
+                        DimensionTableExporter.AppendFeatureRow(featuresWriter.Appender, options.Store, options.FromUtc, feature);
+                        featuresWriter.RowAppended();
+                        featureRowCount++;
+                    }
+                    foreach (var warning in result.Warnings)
+                    {
+                        DimensionTableExporter.AppendWarningRow(warningsWriter.Appender, options.Store, warning);
+                        warningsWriter.RowAppended();
+                        warningRowCount++;
+                    }
+                    foreach (var missingIndex in result.MissingIndexes)
+                    {
+                        DimensionTableExporter.AppendMissingIndexRow(missingIndexesWriter.Appender, options.Store, missingIndex);
+                        missingIndexesWriter.RowAppended();
+                        missingIndexRowCount++;
+                    }
+
+                    newFeatureDigests.Add((candidate.DigestHex, featureVersion));
+                },
+                probe?.FlushBytes ?? PlanCandidateBatcher.DefaultFlushBytes);
 
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
@@ -226,61 +289,12 @@ public static class QuerySnapshotsExporter
                     continue; // already handled earlier in this same run
                 }
 
-                var known = options.IgnoreState
-                    ? new HashSet<(string?, string)>()
-                    : stateStore.FilterUnknownPlanKeys(options.Store, [key]);
-                if (!options.IgnoreState && (known.Count == 0 || pendingPlanKeys.Contains(key)))
-                {
-                    continue; // StateStore, or the core phase of this run, already has this (server_name, query_plan_hash)
-                }
-
-                var planXmlBytes = (long)Encoding.UTF8.GetByteCount(queryPlanText);
-                var planRow = planWriter.Appender.CreateRow();
-                planRow.AppendValue(options.Store);
-                AppendNullable(planRow, serverName);
-                planRow.AppendValue(queryPlanHash);
-                // first_seen/last_seen are overwritten with the key's min/max over the window when the part is
-                // written (see CompletePlanShape); the first row's time is only a placeholder.
-                planRow.AppendValue(reader.GetDateTime(collectionTimeOrdinal));
-                planRow.AppendValue(reader.GetDateTime(collectionTimeOrdinal));
-                planRow.AppendValue(digestHex!);
-                planRow.AppendValue(queryPlanText);
-                planRow.AppendValue(planXmlBytes);
-                planRow.AppendValue(Origin);
-                planRow.EndRow();
-                planWriter.RowAppended(planXmlBytes);
-                planRowCount++;
-                newPlanKeys.Add((serverName, queryPlanHash));
-
-                var featureVersion = PlanFeatureExtractor.FeatureVersion;
-                var alreadyParsed = !options.IgnoreState &&
-                    (pendingFeatureDigests.Contains((digestHex!, featureVersion)) ||
-                     stateStore.FilterUnknownFeatureDigests(options.Store, [digestHex!], featureVersion).Count == 0);
-                if (!alreadyParsed)
-                {
-                    var result = PlanFeatureExtractor.Extract(digestHex!, queryPlanText);
-                    foreach (var feature in result.Features)
-                    {
-                        DimensionTableExporter.AppendFeatureRow(featuresWriter.Appender, options.Store, options.FromUtc, feature);
-                        featuresWriter.RowAppended();
-                        featureRowCount++;
-                    }
-                    foreach (var warning in result.Warnings)
-                    {
-                        DimensionTableExporter.AppendWarningRow(warningsWriter.Appender, options.Store, warning);
-                        warningsWriter.RowAppended();
-                        warningRowCount++;
-                    }
-                    foreach (var missingIndex in result.MissingIndexes)
-                    {
-                        DimensionTableExporter.AppendMissingIndexRow(missingIndexesWriter.Appender, options.Store, missingIndex);
-                        missingIndexesWriter.RowAppended();
-                        missingIndexRowCount++;
-                    }
-
-                    newFeatureDigests.Add((digestHex!, featureVersion));
-                }
+                batcher.Add(new PlanCandidateBatcher.Candidate(
+                    serverName, queryPlanHash, reader.GetDateTime(collectionTimeOrdinal), digestHex!, queryPlanText,
+                    Encoding.UTF8.GetByteCount(queryPlanText)));
             }
+
+            batcher.Flush();
 
             var factOutputPath = OutputPaths.ParquetFilePath(options.OutDir, options.Store, "query_snapshots", options.FromUtc, options.ToUtc);
             var planOutputPath = OutputPaths.ParquetFilePath(options.OutDir, options.Store, DimensionTables.PlanShape, options.FromUtc, options.ToUtc, Part);
@@ -366,6 +380,17 @@ public static class QuerySnapshotsExporter
                 return $"SELECT p.* REPLACE (r.first_seen AS first_seen, r.last_seen AS last_seen) FROM {source} AS p " +
                        "JOIN seen_ranges AS r ON p.server_name IS NOT DISTINCT FROM r.server_name AND p.query_plan_hash = r.query_plan_hash";
             });
+
+    /// <summary>
+    /// Test hook for the internal <c>ExportAsync</c> overload: counts the state-store filter calls and can lower the batch size so a
+    /// small fixture crosses it several times. Null in production.
+    /// </summary>
+    internal sealed class QuerySnapshotsBatchProbe
+    {
+        public int PlanKeyCalls { get; set; }
+        public int DigestCalls { get; set; }
+        public long? FlushBytes { get; set; }
+    }
 
     /// <summary>The earliest and latest `collection_time` seen per (server_name, query_plan_hash) in one run.</summary>
     internal sealed class PlanSeenRanges

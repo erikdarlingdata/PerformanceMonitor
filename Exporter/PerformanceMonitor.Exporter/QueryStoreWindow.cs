@@ -93,6 +93,7 @@ public static class QueryStoreWindow
         QueryStoreSourceReport? report, Func<DateTime> utcNow, CancellationToken ct)
     {
         var tempDbPath = Path.Combine(Path.GetTempPath(), $"darling-export-qs-{Guid.NewGuid():N}.duckdb");
+        var buildStart = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             await using var pgConnection = await StoreConnectionFactory.OpenAsync(connectionStringBuilder, ct).ConfigureAwait(false);
@@ -103,6 +104,7 @@ public static class QueryStoreWindow
             // `to + 2h`, the same late-snapshot margin the SQL below applies), run before this or any other core
             // table's read.
             using var duckConnection = DuckDbSession.Open(tempDbPath);
+            report?.AddPhase(QueryStoreSourcePhases.WindowOpenMs, System.Diagnostics.Stopwatch.GetElapsedTime(buildStart).TotalMilliseconds);
 
             var mode = report?.Mode ?? QueryStoreSourceMode.Raw;
             if (mode == QueryStoreSourceMode.Raw)
@@ -118,6 +120,7 @@ public static class QueryStoreWindow
                 rename.CommandText = "ALTER TABLE query_store_wide RENAME TO query_store_raw";
                 rename.ExecuteNonQuery();
                 report!.Source = "wide";
+                report.AddPhase(QueryStoreSourcePhases.WindowBuildMs, System.Diagnostics.Stopwatch.GetElapsedTime(buildStart).TotalMilliseconds);
                 return tempDbPath;
             }
 
@@ -128,9 +131,12 @@ public static class QueryStoreWindow
 
             if (wideLoaded)
             {
+                var compareStart = System.Diagnostics.Stopwatch.GetTimestamp();
                 QueryStoreCompare.Run(duckConnection, report, Console.Out);
+                report.AddPhase(QueryStoreSourcePhases.CompareMs, System.Diagnostics.Stopwatch.GetElapsedTime(compareStart).TotalMilliseconds);
             }
 
+            report.AddPhase(QueryStoreSourcePhases.WindowBuildMs, System.Diagnostics.Stopwatch.GetElapsedTime(buildStart).TotalMilliseconds);
             return tempDbPath;
         }
         catch
@@ -194,6 +200,7 @@ public static class QueryStoreWindow
         }
 
         IReadOnlySet<int> checkedServers = new HashSet<int>();
+        var gateStart = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             var tablesExist = await ReadScalarBoolAsync(pgConnection, SqlBuilder.QueryStoreWideTablesExistSql, ct).ConfigureAwait(false);
@@ -234,6 +241,10 @@ public static class QueryStoreWindow
             RecordFallback(report, QueryStoreFallbackReasons.GateError, null);
             return false;
         }
+        finally
+        {
+            report.AddPhase(QueryStoreSourcePhases.WideGateMs, System.Diagnostics.Stopwatch.GetElapsedTime(gateStart).TotalMilliseconds);
+        }
 
         var wideStart = System.Diagnostics.Stopwatch.GetTimestamp();
         try
@@ -253,11 +264,17 @@ public static class QueryStoreWindow
         int? validationServerId = null;
         try
         {
+            var validateStart = System.Diagnostics.Stopwatch.GetTimestamp();
             (validation, validationServerId) = ValidateWide(duckConnection, options, checkedServers);
+            report.AddPhase(QueryStoreSourcePhases.WideValidateMs, System.Diagnostics.Stopwatch.GetElapsedTime(validateStart).TotalMilliseconds);
             if (validation is null)
             {
+                var namesStart = System.Diagnostics.Stopwatch.GetTimestamp();
                 var names = await ReadServerNamesAsync(pgConnection, ServerIdsOfStage(duckConnection), options, ct).ConfigureAwait(false);
+                report.AddPhase(QueryStoreSourcePhases.WideServerNamesMs, System.Diagnostics.Stopwatch.GetElapsedTime(namesStart).TotalMilliseconds);
+                var nameStart = System.Diagnostics.Stopwatch.GetTimestamp();
                 validation = NameWide(duckConnection, names);
+                report.AddPhase(QueryStoreSourcePhases.WideNameMs, System.Diagnostics.Stopwatch.GetElapsedTime(nameStart).TotalMilliseconds);
             }
         }
         catch (NpgsqlException ex)
