@@ -113,7 +113,8 @@ FROM range({fromK}, {toK}) AS kk(k) CROSS JOIN range(0, {dbs}) AS dd(d) CROSS JO
             Assert.True(await archiver.ArchiveOldDataAsync(hotDataDays: 7), "the archive pass did not run");
         }
 
-        await ExecAsync(SnapshotSql(baseTime, 0, HotDays + 1, dbs, objects, indexes));
+        /* PM_OBJ_HOT_SNAPSHOTS=1 leaves the hot table one snapshot, so the pair always straddles the stores. */
+        await ExecAsync(SnapshotSql(baseTime, 0, Env("PM_OBJ_HOT_SNAPSHOTS", HotDays + 1), dbs, objects, indexes));
         /* The baseline gate reads wait_stats and cpu_utilization_stats; a few rows in every era let the end-to-end pass run. */
         await ExecAsync($@"INSERT INTO cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization,
     other_process_cpu_utilization)
