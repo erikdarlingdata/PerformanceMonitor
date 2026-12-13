@@ -174,7 +174,7 @@ public sealed class ExportRunner
             if (options.UploadTarget() is { } settings)
             {
                 await using var uploader = UploaderFactory.Create(settings);
-                await RunUpload.UploadRunAsync(uploader, settings.Layout, options, manifest, manifestPath, output, ct).ConfigureAwait(false);
+                await RunUpload.UploadRunAsync(uploader, settings.Layout, options, manifest, manifestPath, output, ct, beforeManifest: c => RewriteManifestWithUploadTimesAsync(manifest, manifestPath, output, c)).ConfigureAwait(false);
                 output.WriteLine($"Uploaded to {settings.Display}");
             }
 
@@ -195,6 +195,52 @@ public sealed class ExportRunner
         }
 
         return exitCode;
+    }
+
+    /// <summary>
+    /// Writes the manifest again with each entry's <see cref="ManifestTableEntry.UploadMs"/>, which only exists after the
+    /// entry's file is uploaded. It goes through a temp file so a crash never leaves a half-written manifest where the
+    /// scheduler looks for it. The manifest is uploaded right after, so the copy at the destination carries the times.
+    /// The times are diagnostics: when the move keeps failing (see <see cref="ReplaceManifestFile"/>) the manifest written
+    /// first, without them, stays in place and the upload goes on.
+    /// </summary>
+    private static async Task RewriteManifestWithUploadTimesAsync(Manifest manifest, string manifestPath, TextWriter output, CancellationToken ct)
+    {
+        var temp = manifestPath + ".tmp";
+        await ManifestWriter.WriteAsync(manifest, temp, ct).ConfigureAwait(false);
+        ReplaceManifestFile(temp, manifestPath, File.Move, output.WriteLine, attempts: 3, delay: TimeSpan.FromMilliseconds(200));
+    }
+
+    /// <summary>
+    /// Moves <paramref name="temp"/> over <paramref name="manifestPath"/>. On Windows another process (a virus scanner,
+    /// an operator's read) can hold the manifest open, and the move then throws <see cref="IOException"/>: it is tried
+    /// <paramref name="attempts"/> times, <paramref name="delay"/> apart. If every attempt fails the temp file is deleted,
+    /// one line is logged, and the first-written manifest stays, so a run that has uploaded its parquet files does not
+    /// fail over diagnostics. Returns whether the manifest was replaced.
+    /// </summary>
+    internal static bool ReplaceManifestFile(
+        string temp, string manifestPath, Action<string, string, bool> move, Action<string> log, int attempts, TimeSpan delay)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                move(temp, manifestPath, true);
+                return true;
+            }
+            catch (IOException ex)
+            {
+                if (attempt < attempts)
+                {
+                    Thread.Sleep(delay);
+                    continue;
+                }
+
+                try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                log($"Manifest upload times not written ({ex.GetType().Name}: {ex.Message}); uploading the manifest without them.");
+                return false;
+            }
+        }
     }
 
     /// <summary>
@@ -271,7 +317,7 @@ public sealed class ExportRunner
         if (runResult.Entries.Count > 0 && options.UploadTarget() is { } settings)
         {
             await using var uploader = createUploader is null ? UploaderFactory.Create(settings) : createUploader(settings);
-            await RunUpload.UploadRunAsync(uploader, settings.Layout, options, optionalManifest, optionalManifestPath, output, ct).ConfigureAwait(false);
+            await RunUpload.UploadRunAsync(uploader, settings.Layout, options, optionalManifest, optionalManifestPath, output, ct, beforeManifest: c => RewriteManifestWithUploadTimesAsync(optionalManifest, optionalManifestPath, output, c)).ConfigureAwait(false);
         }
 
         var hasPgTextKeys = runResult.PgTextKeys is { Count: > 0 };
