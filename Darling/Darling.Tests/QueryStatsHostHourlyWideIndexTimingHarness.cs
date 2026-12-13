@@ -97,13 +97,31 @@ SELECT pg_relation_size('collect.query_stats_host_hourly'), pg_relation_size('co
             Say($"heap {reader.GetInt64(0) / 1048576} MB, narrow index {reader.GetInt64(1) / 1048576} MB, wide index {reader.GetInt64(2) / 1048576} MB, {reader.GetInt64(3)} rows");
         }
 
-        var statement = PgFactCollector.QueryStatsHostHourlySql;
-        var pooled = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = false }.ConnectionString;
-        var results = new Dictionary<string, (List<double> Wall, List<double> Blocks, List<double> Execute)>
+        /* The index the first widening built (five INCLUDE columns), built and dropped for its size alone, so the planned list's cost is read against it. */
+        watch.Restart();
+        await QueryStatsHostHourlyWideIndexLiveTests.ExecAsync(c, @"
+CREATE UNIQUE INDEX CONCURRENTLY ux_query_stats_host_hourly_five ON collect.query_stats_host_hourly (server_id, bucket, database_name, query_hash, host_object_name)
+INCLUDE (total_spills, max_dop, total_executions, total_cpu_us, raw_rows) NULLS NOT DISTINCT", ct);
+        var fiveBuildMs = watch.ElapsedMilliseconds;
+        await using (var fiveSize = new NpgsqlCommand("SELECT pg_relation_size('collect.ux_query_stats_host_hourly_five')", c))
         {
-            ["narrow"] = ([], [], []),
-            ["wide"] = ([], [], []),
+            Say($"five-column index {Convert.ToInt64(await fiveSize.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture) / 1048576} MB, built beside the narrow one in {fiveBuildMs} ms");
+        }
+
+        await QueryStatsHostHourlyWideIndexLiveTests.ExecAsync(c, "DROP INDEX collect.ux_query_stats_host_hourly_five", ct);
+
+        var statements = new[]
+        {
+            ("query facts", PgFactCollector.QueryStatsHostHourlySql),
+            ("bad actor", PgFactCollector.BadActorHostHourlySql),
         };
+        var pooled = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = false }.ConnectionString;
+        var results = new Dictionary<string, (List<double> Wall, List<double> Blocks, List<double> Execute)>();
+        foreach (var (name, _) in statements)
+        {
+            results[name + " narrow"] = ([], [], []);
+            results[name + " wide"] = ([], [], []);
+        }
 
         async Task OnlyAsync(string variant)
         {
@@ -123,40 +141,47 @@ SELECT pg_relation_size('collect.query_stats_host_hourly'), pg_relation_size('co
                 /* The collector's own setting (FactReadParallelSettingsSql), taken for the session because the timed read runs outside a transaction. */
                 await QueryStatsHostHourlyWideIndexLiveTests.ExecAsync(fresh, "SET parallel_tuple_cost = 0.02", ct);
 
-                var clock = Stopwatch.StartNew();
-                await using (var command = new NpgsqlCommand(statement, fresh) { CommandTimeout = 600 })
+                foreach (var (name, statement) in statements)
                 {
-                    command.Parameters.AddRange(QueryStatsHostHourlyWideIndexLiveTests.WindowParameters());
-                    await using var reader = await command.ExecuteReaderAsync(ct);
-                    while (await reader.ReadAsync(ct))
+                    var clock = Stopwatch.StartNew();
+                    await using (var command = new NpgsqlCommand(statement, fresh) { CommandTimeout = 600 })
                     {
+                        command.Parameters.AddRange(QueryStatsHostHourlyWideIndexLiveTests.WindowParameters());
+                        await using var reader = await command.ExecuteReaderAsync(ct);
+                        while (await reader.ReadAsync(ct))
+                        {
+                        }
                     }
-                }
 
-                var wall = clock.Elapsed.TotalMilliseconds;
-                var plan = await QueryStatsHostHourlyWideIndexLiveTests.PlanAsync(fresh, statement, onlyTheIndexScans: false, ct);
-                var buffers = RootBuffers.Match(plan);
-                var blocks = long.Parse(buffers.Groups[1].Value, CultureInfo.InvariantCulture) + (buffers.Groups[2].Success ? long.Parse(buffers.Groups[2].Value, CultureInfo.InvariantCulture) : 0);
-                var execute = double.Parse(Execution.Match(plan).Groups[1].Value, CultureInfo.InvariantCulture);
-                results[variant].Wall.Add(wall);
-                results[variant].Blocks.Add(blocks);
-                results[variant].Execute.Add(execute);
-                Say(string.Create(CultureInfo.InvariantCulture, $"run {run + 1} {variant}: wall {wall:F1} ms, explain execution {execute:F1} ms, blocks {blocks}"));
+                    var wall = clock.Elapsed.TotalMilliseconds;
+                    var plan = await QueryStatsHostHourlyWideIndexLiveTests.PlanAsync(fresh, statement, onlyTheIndexScans: false, ct);
+                    var buffers = RootBuffers.Match(plan);
+                    var blocks = long.Parse(buffers.Groups[1].Value, CultureInfo.InvariantCulture) + (buffers.Groups[2].Success ? long.Parse(buffers.Groups[2].Value, CultureInfo.InvariantCulture) : 0);
+                    var execute = double.Parse(Execution.Match(plan).Groups[1].Value, CultureInfo.InvariantCulture);
+                    var key = name + " " + variant;
+                    results[key].Wall.Add(wall);
+                    results[key].Blocks.Add(blocks);
+                    results[key].Execute.Add(execute);
+                    Say(string.Create(CultureInfo.InvariantCulture, $"run {run + 1} {key}: wall {wall:F1} ms, explain execution {execute:F1} ms, blocks {blocks}"));
+                }
             }
         }
 
         foreach (var (variant, r) in results)
         {
-            Say($"{variant} index, {runs} runs: wall ms {Summary(r.Wall)}; explain execution ms {Summary(r.Execute)}; blocks {Summary(r.Blocks)}");
+            Say($"{variant}, {runs} runs: wall ms {Summary(r.Wall)}; explain execution ms {Summary(r.Execute)}; blocks {Summary(r.Blocks)}");
         }
 
         foreach (var variant in new[] { "narrow", "wide" })
         {
             await OnlyAsync(variant);
-            var plan = await QueryStatsHostHourlyWideIndexLiveTests.PlanAsync(c, statement, onlyTheIndexScans: false, ct);
-            foreach (var line in plan.Split('\n').Where(l => l.Contains("Scan", StringComparison.Ordinal) && l.Contains("query_stats_host_hourly", StringComparison.Ordinal)).Take(4))
+            foreach (var (name, statement) in statements)
             {
-                Say($"{variant} plan: {line.Trim()}");
+                var plan = await QueryStatsHostHourlyWideIndexLiveTests.PlanAsync(c, statement, onlyTheIndexScans: false, ct);
+                foreach (var line in plan.Split('\n').Where(l => l.Contains("Scan", StringComparison.Ordinal) && l.Contains("query_stats_host_hourly", StringComparison.Ordinal)).Take(4))
+                {
+                    Say($"{name} {variant} plan: {line.Trim()}");
+                }
             }
         }
 

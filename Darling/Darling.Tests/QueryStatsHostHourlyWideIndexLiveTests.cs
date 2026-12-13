@@ -76,10 +76,12 @@ public sealed class QueryStatsHostHourlyWideIndexLiveTests
     internal static Task SeedRollupAsync(NpgsqlConnection connection, int hours, int keys, CancellationToken ct) =>
         ExecAsync(connection, @"
 INSERT INTO collect.query_stats_host_hourly
-    (server_id, bucket, database_name, query_hash, host_object_name, raw_rows, total_spills, max_dop, total_executions, total_cpu_us)
+    (server_id, bucket, database_name, query_hash, host_object_name, raw_rows, total_spills, max_dop, total_executions, total_cpu_us,
+     total_elapsed_us, total_reads)
 SELECT $1, $2::timestamp - make_interval(hours => h), 'db' || (k % 5), 'q' || lpad(k::text, 6, '0'),
        CASE WHEN k % 4 = 0 THEN NULL ELSE 'proc' || (k % 50) END,
-       1 + (k % 3), (k * h) % 7, (k + h) % 9, k + h, (k + h) * 10
+       1 + (k % 3), (k * h) % 7, (k + h) % 9, k + h, (k + h) * 10,
+       (k + h) * 25 + k, ((k * h) % 1000) + k
 FROM generate_series(1, $3) AS h, generate_series(1, $4) AS k", ct,
             P(NpgsqlDbType.Integer, ServerId), P(NpgsqlDbType.Timestamp, Anchor), P(NpgsqlDbType.Integer, hours), P(NpgsqlDbType.Integer, keys));
 
@@ -173,7 +175,7 @@ ORDER BY c.relname", connection);
         var only = Assert.Single(indexes);
         Assert.Equal("ux_query_stats_host_hourly", only.Name);
         Assert.True(only.Valid);
-        Assert.Contains("INCLUDE (total_spills, max_dop, total_executions, total_cpu_us, raw_rows)", only.Definition, StringComparison.Ordinal);
+        Assert.Contains("INCLUDE (total_spills, max_dop, total_executions, total_cpu_us, total_elapsed_us, total_reads, raw_rows)", only.Definition, StringComparison.Ordinal);
         Assert.Contains("NULLS NOT DISTINCT", only.Definition, StringComparison.Ordinal);
         Assert.StartsWith("CREATE UNIQUE INDEX", only.Definition, StringComparison.Ordinal);
         Assert.Equal(expectedRows, await ScalarAsync<long>(connection, "SELECT count(*) FROM " + Table, ct));
@@ -189,12 +191,14 @@ VALUES ($1, $2::timestamp - interval '1 hour', 'db4', 'q000004', NULL, 1)", ct,
 
     /// <summary>
     /// The swap is finished or cleaned up from every state a stop can leave: the narrow index alone, an INVALID wide build beside it, both valid, the narrow one
-    /// INVALID after an interrupted drop, the narrow one gone with the wide one under its temporary name, and the wide one renamed already. Each state is staged
-    /// by hand, the runner runs once, and the table ends with one valid index under the old name with the planned definition. A valid wide index is never
+    /// INVALID after an interrupted drop, the narrow one gone with the wide one under its temporary name, and the wide one renamed already. A store that ran the
+    /// first widening, a valid index under the final name with the five-column INCLUDE list, is not finished either and is swapped for the planned list. Each state is
+    /// staged by hand, the runner runs once, and the table ends with one valid index under the old name with the planned definition. A valid wide index is never
     /// rebuilt: its object survives into the final name. An INVALID one is rebuilt, and an index already finished is left alone.
     /// </summary>
     [Theory]
     [InlineData("narrow-only", false)]
+    [InlineData("five-column-index-under-final-name", false)]
     [InlineData("invalid-wide-build", false)]
     [InlineData("both-valid", true)]
     [InlineData("narrow-invalid-after-interrupted-drop", true)]
@@ -217,6 +221,13 @@ VALUES ($1, $2::timestamp - interval '1 hour', 'db4', 'q000004', NULL, 1)", ct,
         switch (state)
         {
             case "narrow-only":
+                break;
+            case "five-column-index-under-final-name":
+                /* The index an earlier build of this change left: valid, unique, NULLS NOT DISTINCT, under the final name, INCLUDE of five columns. */
+                await ExecAsync(c, "DROP INDEX " + FinalName, ct);
+                await ExecAsync(c, @"
+CREATE UNIQUE INDEX ux_query_stats_host_hourly ON collect.query_stats_host_hourly (server_id, bucket, database_name, query_hash, host_object_name)
+INCLUDE (total_spills, max_dop, total_executions, total_cpu_us, raw_rows) NULLS NOT DISTINCT", ct);
                 break;
             case "invalid-wide-build":
                 await ExecAsync(c, spec.PlainCreateSql, ct);
@@ -276,11 +287,19 @@ VALUES ($1, $2::timestamp - interval '1 hour', 'db4', 'q000004', NULL, 1)", ct,
         Assert.Equal(finalOid, (await OidOfAsync(c, FinalName, ct))!.Value);
     }
 
+    /// <summary>Every analysis statement that reads the rollup's middle hours.</summary>
+    private static readonly string[] AnalysisStatements =
+    [
+        PgFactCollector.QueryStatsHostHourlySql, PgFactCollector.QuerySpillsRankedHostHourlySql, PgFactCollector.BadActorHostHourlySql,
+    ];
+
     private static readonly Regex HeapFetches = new(@"Heap Fetches: (\d+)", RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// The query facts statement for the rollup's middle hours reads the rollup through the unique index alone once it is widened: an Index Only Scan with no
-    /// heap fetch after a vacuum. On dev's narrow index the same statement is an Index Scan that goes to the heap for each row, so this fails on dev.
+    /// The three analysis statements that read the rollup's middle hours (the query stats totals, the spill ranking and BAD_ACTOR, which also reads the elapsed
+    /// time and the reads) read the rollup through the unique index alone once it is widened: an Index Only Scan with no heap fetch after a vacuum. On dev's
+    /// narrow index each is an Index Scan that goes to the heap for each row, so this fails on dev. With a list that lacks the elapsed time and the reads,
+    /// BAD_ACTOR stays an Index Scan, so those two columns are what this asserts for it.
     /// </summary>
     [Fact]
     public async Task TheQueryFactsStatement_ReadsTheRollupThroughTheUniqueIndexAlone_OnceItIsWidened()
@@ -293,7 +312,7 @@ VALUES ($1, $2::timestamp - interval '1 hour', 'db4', 'q000004', NULL, 1)", ct,
         await SeedRollupAsync(c, 24 * 20, 100, ct);
         await ExecAsync(c, "VACUUM (ANALYZE) " + Table, ct);
 
-        foreach (var statement in new[] { PgFactCollector.QueryStatsHostHourlySql, PgFactCollector.QuerySpillsRankedHostHourlySql })
+        foreach (var statement in AnalysisStatements)
         {
             /* Dev's index: the only index of the statement is the narrow one and it holds none of the value columns, so the heap is read for each row. */
             var narrow = await PlanAsync(c, statement, onlyTheIndexScans: true, ct);
@@ -304,7 +323,7 @@ VALUES ($1, $2::timestamp - interval '1 hour', 'db4', 'q000004', NULL, 1)", ct,
         await QueryStoreBackgroundIndexes.EnsureAsync(c, QueryStoreBackgroundIndexes.HostHourlyUnique, NullLogger.Instance, ct);
         await ExecAsync(c, "VACUUM (ANALYZE) " + Table, ct);
 
-        foreach (var statement in new[] { PgFactCollector.QueryStatsHostHourlySql, PgFactCollector.QuerySpillsRankedHostHourlySql })
+        foreach (var statement in AnalysisStatements)
         {
             var wide = await PlanAsync(c, statement, onlyTheIndexScans: true, ct);
             Assert.Contains("Index Only Scan using ux_query_stats_host_hourly on query_stats_host_hourly", wide, StringComparison.Ordinal);
@@ -314,7 +333,7 @@ VALUES ($1, $2::timestamp - interval '1 hour', 'db4', 'q000004', NULL, 1)", ct,
         }
     }
 
-    /// <summary>The statements' rows are the same on the narrow index and on the widened one, for the totals and for the spill ranking.</summary>
+    /// <summary>The statements' rows are the same on the narrow index and on the widened one, for the totals, the spill ranking and BAD_ACTOR.</summary>
     [Fact]
     public async Task TheQueryFactsStatementsRows_AreTheSame_BeforeAndAfterTheSwap()
     {
@@ -327,25 +346,27 @@ VALUES ($1, $2::timestamp - interval '1 hour', 'db4', 'q000004', NULL, 1)", ct,
         await ExecAsync(c, "VACUUM (ANALYZE) " + Table, ct);
 
         var before = new List<List<string>>();
-        foreach (var statement in new[] { PgFactCollector.QueryStatsHostHourlySql, PgFactCollector.QuerySpillsRankedHostHourlySql })
+        foreach (var statement in AnalysisStatements)
         {
             before.Add(await RowsAsync(c, statement, ct));
         }
 
         Assert.True(before[0].Count == 1 && !before[0][0].StartsWith("NULL", StringComparison.Ordinal), "the totals read found no rollup rows, so the comparison would prove nothing: " + string.Join(";", before[0]));
         Assert.True(before[1].Count >= 3, "the spill ranking read found too few rows to prove anything");
+        Assert.True(before[2].Count == 5, "the BAD_ACTOR read found too few rows to prove anything");
 
         await QueryStoreBackgroundIndexes.EnsureAsync(c, QueryStoreBackgroundIndexes.HostHourlyUnique, NullLogger.Instance, ct);
         await ExecAsync(c, "VACUUM (ANALYZE) " + Table, ct);
 
         var after = new List<List<string>>();
-        foreach (var statement in new[] { PgFactCollector.QueryStatsHostHourlySql, PgFactCollector.QuerySpillsRankedHostHourlySql })
+        foreach (var statement in AnalysisStatements)
         {
             after.Add(await RowsAsync(c, statement, ct));
         }
 
         Assert.Equal(before[0], after[0]);
         Assert.Equal(before[1], after[1]);
+        Assert.Equal(before[2], after[2]);
     }
 
     private static long _collectionId = 1;
