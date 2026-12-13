@@ -517,14 +517,21 @@ public sealed class WebhookRateLimitTests
                 while (!_stop.IsCancellationRequested)
                 {
                     using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
-                    using var stream = client.GetStream();
-                    await ReadRequestAsync(stream, _stop.Token);
-                    const string body = "slow down";
-                    var head = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Type: text/plain\r\n"
-                        + $"Content-Length: {body.Length}\r\nConnection: close\r\n\r\n";
-                    var bytes = Encoding.ASCII.GetBytes(head + body);
-                    await stream.WriteAsync(bytes, _stop.Token);
-                    await stream.FlushAsync(_stop.Token);
+                    try
+                    {
+                        using var stream = client.GetStream();
+                        await ReadRequestAsync(stream, _stop.Token);
+                        const string body = "slow down";
+                        var head = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Type: text/plain\r\n"
+                            + $"Content-Length: {body.Length}\r\nConnection: close\r\n\r\n";
+                        var bytes = Encoding.ASCII.GetBytes(head + body);
+                        await stream.WriteAsync(bytes, _stop.Token);
+                        await stream.FlushAsync(_stop.Token);
+                    }
+                    catch (System.IO.IOException)
+                    {
+                        /* #11537: one client that resets or closes mid-exchange is that client's loss. The loop goes on to the next accept, so a later post to this endpoint is still answered. */
+                    }
                 }
             }
             catch (OperationCanceledException)
