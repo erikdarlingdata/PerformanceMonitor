@@ -1671,46 +1671,19 @@ public sealed partial class ViewerDataService
             AND   ($6::text[] IS NULL OR database_name = ANY($6))
             /*SELFKEY:stats*/
         ),
-        top_current AS (
-            SELECT database_name, query_hash
-            FROM deduped_current
-            WHERE rn = 1
-            AND   execution_count > 0
-            GROUP BY database_name, query_hash
-            /* #11493: query_hash and database_name break a tie on the count, so two statements equal at the cut of 100 are kept in one order
-               on every read, and the table read and the raw read keep the same ones. */
-            ORDER BY SUM(execution_count) DESC, query_hash, database_name
-            LIMIT 100
-        ),
-        top_baseline AS (
-            SELECT database_name, query_hash
-            FROM deduped_baseline
-            WHERE rn = 1
-            AND   execution_count > 0
-            GROUP BY database_name, query_hash
-            /* #11493: query_hash and database_name break a tie on the count, so two statements equal at the cut of 100 are kept in one order
-               on every read, and the table read and the raw read keep the same ones. */
-            ORDER BY SUM(execution_count) DESC, query_hash, database_name
-            LIMIT 100
-        ),
-        top_hashes AS (
-            SELECT DISTINCT database_name, query_hash
-            FROM (
-                SELECT * FROM top_current
-                UNION ALL
-                SELECT * FROM top_baseline
-            ) AS combined
-        ),
-        /* #11493: the text comes AFTER the top-100 cut. Each period aggregates its deduped rows per (database, query_hash, query_id) with no
-           text join (_ids), keeps only the ids of the (at most 200) hashes in top_hashes (_kept), and reads query_store_text for those alone
-           (_period). The old form joined query_store_text to EVERY deduped row of the period before the join to top_hashes threw almost all
-           of it away, and on a store with hundreds of thousands of rows per period the planner (which estimates the rn = 1 filter far too low)
-           ran that join as a nested loop into the primary key, a lookup and a detoast per row. MATERIALIZED makes _kept a barrier, so the text
-           join only ever sees the kept ids. The per-id sums add up to the per-hash sums the old form took in one step.
-           The cut is the #5420 form on the small side: the top list joins the window's per-id aggregate, never its raw rows, on the null-safe
-           pair COALESCE(x,'') = COALESCE(y,'') AND (x IS NULL) = (y IS NULL), never IS NOT DISTINCT FROM, which PostgreSQL can only run as a
-           nested loop that filters every window row against every hash. top_hashes is DISTINCT, so the join cannot repeat an id. */
         current_ids AS (
+            /* #11493: the text comes AFTER the top-100 cut, and each period's deduped rows are read ONCE. Each period aggregates its deduped rows
+               per (database, query_hash, query_id) with no text join (_ids), the top-100 cut ranks hashes by the sum of those per-id counts
+               (an exact sum of the same integers the per-hash sum of the rows adds up, over a few ten thousand ids instead of the period's
+               hundreds of thousands of rows), _kept keeps the ids of the (at most 200) hashes in top_hashes, and _period reads query_store_text
+               for those alone. The old form joined query_store_text to EVERY deduped row of the period before the join to top_hashes threw almost
+               all of it away, and on a store with hundreds of thousands of rows per period the planner (which estimates the rn = 1 filter far too
+               low) ran that join as a nested loop into the primary key, a lookup and a detoast per row. Ranking the hashes from the rows and
+               aggregating the ids from the rows would read, sort and group each period's deduped rows twice. MATERIALIZED makes _kept a barrier, so
+               the text join only ever sees the kept ids. The per-id sums add up to the per-hash sums the old form took in one step.
+               The cut is the #5420 form on the small side: the top list joins the window's per-id aggregate, never its raw rows, on the null-safe
+               pair COALESCE(x,'') = COALESCE(y,'') AND (x IS NULL) = (y IS NULL), never IS NOT DISTINCT FROM, which PostgreSQL can only run as a
+               nested loop that filters every window row against every hash. top_hashes is DISTINCT, so the join cannot repeat an id. */
             SELECT qs.database_name, qs.query_hash, qs.query_id,
                    SUM(qs.execution_count) AS exec_count,
                    SUM(qs.execution_count * qs.avg_duration_us::double precision) AS duration_weight,
@@ -1721,6 +1694,44 @@ public sealed partial class ViewerDataService
             WHERE qs.rn = 1
             AND   qs.execution_count > 0
             GROUP BY qs.database_name, qs.query_hash, qs.query_id
+        ),
+        baseline_ids AS (
+            SELECT qs.database_name, qs.query_hash, qs.query_id,
+                   SUM(qs.execution_count) AS exec_count,
+                   SUM(qs.execution_count * qs.avg_duration_us::double precision) AS duration_weight,
+                   SUM(qs.execution_count * qs.avg_cpu_time_us::double precision) AS cpu_weight,
+                   SUM(qs.execution_count * qs.avg_logical_io_reads::double precision) AS reads_weight,
+                   MAX(qs.query_text) AS inline_text
+            FROM deduped_baseline qs
+            WHERE qs.rn = 1
+            AND   qs.execution_count > 0
+            GROUP BY qs.database_name, qs.query_hash, qs.query_id
+        ),
+        top_current AS (
+            SELECT database_name, query_hash
+            FROM current_ids
+            GROUP BY database_name, query_hash
+            /* #11493: query_hash and database_name break a tie on the count, so two statements equal at the cut of 100 are kept in one order
+               on every read, and the table read and the raw read keep the same ones. */
+            ORDER BY SUM(exec_count) DESC, query_hash, database_name
+            LIMIT 100
+        ),
+        top_baseline AS (
+            SELECT database_name, query_hash
+            FROM baseline_ids
+            GROUP BY database_name, query_hash
+            /* #11493: query_hash and database_name break a tie on the count, so two statements equal at the cut of 100 are kept in one order
+               on every read, and the table read and the raw read keep the same ones. */
+            ORDER BY SUM(exec_count) DESC, query_hash, database_name
+            LIMIT 100
+        ),
+        top_hashes AS (
+            SELECT DISTINCT database_name, query_hash
+            FROM (
+                SELECT * FROM top_current
+                UNION ALL
+                SELECT * FROM top_baseline
+            ) AS combined
         ),
         current_kept AS MATERIALIZED (
             SELECT i.*
@@ -1750,18 +1761,6 @@ public sealed partial class ViewerDataService
               AND x.database_name = k.database_name
               AND x.query_id = k.query_id
             GROUP BY k.database_name, k.query_hash
-        ),
-        baseline_ids AS (
-            SELECT qs.database_name, qs.query_hash, qs.query_id,
-                   SUM(qs.execution_count) AS exec_count,
-                   SUM(qs.execution_count * qs.avg_duration_us::double precision) AS duration_weight,
-                   SUM(qs.execution_count * qs.avg_cpu_time_us::double precision) AS cpu_weight,
-                   SUM(qs.execution_count * qs.avg_logical_io_reads::double precision) AS reads_weight,
-                   MAX(qs.query_text) AS inline_text
-            FROM deduped_baseline qs
-            WHERE qs.rn = 1
-            AND   qs.execution_count > 0
-            GROUP BY qs.database_name, qs.query_hash, qs.query_id
         ),
         baseline_kept AS MATERIALIZED (
             SELECT i.*
@@ -1830,10 +1829,10 @@ public sealed partial class ViewerDataService
         var dev = QueryStoreComparisonSql;
         var currentAt = dev.IndexOf("deduped_current AS (", StringComparison.Ordinal);
         var baselineAt = dev.IndexOf("deduped_baseline AS (", StringComparison.Ordinal);
-        var topAt = dev.IndexOf("top_current AS (", StringComparison.Ordinal);
+        var topAt = dev.IndexOf("current_ids AS (", StringComparison.Ordinal);
         if (currentAt < 0 || baselineAt < currentAt || topAt < baselineAt)
         {
-            throw new InvalidOperationException("QueryStoreComparisonSql no longer has the deduped_current, deduped_baseline and top_current markers.");
+            throw new InvalidOperationException("QueryStoreComparisonSql no longer has the deduped_current, deduped_baseline and current_ids markers.");
         }
 
         var rawCurrent = dev[currentAt..baselineAt].TrimEnd().TrimEnd(',');
