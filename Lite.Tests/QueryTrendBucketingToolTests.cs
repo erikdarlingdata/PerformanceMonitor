@@ -102,7 +102,7 @@ public sealed class QueryTrendBucketingToolTests : IClassFixture<SharedDuckDbFix
 
         /* The first point sits at the window's start, and effective_start is the first collection the store held. */
         Assert.Equal(DateTime.SpecifyKind(asOf.AddHours(-24), DateTimeKind.Utc).ToString("o"), points[0].GetProperty("collection_time").GetString());
-        Assert.Equal(DateTime.SpecifyKind(first, DateTimeKind.Unspecified).ToString("o"), root.GetProperty("effective_start").GetString());
+        Assert.Equal(DateTime.SpecifyKind(first, DateTimeKind.Utc).ToString("o"), root.GetProperty("effective_start").GetString());
         Assert.Contains("bucket", root.GetProperty("aggregate_note").GetString()!, StringComparison.Ordinal);
     }
 
@@ -267,7 +267,7 @@ public sealed class QueryTrendBucketingToolTests : IClassFixture<SharedDuckDbFix
         Assert.Equal(43, points[0].GetProperty("collection_count").GetInt64());
         Assert.Equal(60, points[1].GetProperty("collection_count").GetInt64());
         Assert.Equal(17, points[^1].GetProperty("collection_count").GetInt64());
-        Assert.Equal(DateTime.SpecifyKind(first, DateTimeKind.Unspecified).ToString("o"), root.GetProperty("effective_start").GetString());
+        Assert.Equal(DateTime.SpecifyKind(first, DateTimeKind.Utc).ToString("o"), root.GetProperty("effective_start").GetString());
     }
 
     private async Task<string> Invoke(MethodInfo method, LocalDataService service, int hoursBack, DateTime asOf, int bucketMinutes)

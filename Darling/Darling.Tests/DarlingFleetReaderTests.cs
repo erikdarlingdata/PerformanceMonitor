@@ -375,9 +375,9 @@ public sealed class DarlingFleetDtoJsonTests
         JsonAssert.Contains("\"band\": \"Critical\"", json);
         JsonAssert.Contains("\"cpu_severity\": \"Critical\"", json);
         JsonAssert.Contains("\"threads_severity\": \"Unknown\"", json);
-        /* last_collection is a UTC instant ending in Z (#11216). deadlock_last_seen keeps its naive form (frame not confirmed). */
+        /* last_collection and deadlock_last_seen are UTC instants ending in Z (#11216, #11469): the deadlock graph's own timestamp is the store's naive UTC. */
         JsonAssert.Contains("\"last_collection\": \"2026-07-18T03:30:00.0000000Z\"", json);
-        JsonAssert.Contains("\"deadlock_last_seen\": \"2026-07-18T03:15:00\"", json);
+        JsonAssert.Contains("\"deadlock_last_seen\": \"2026-07-18T03:15:00.0000000Z\"", json);
         JsonAssert.DoesNotContain("\"cpu_severity\": 3", json);
     }
 
