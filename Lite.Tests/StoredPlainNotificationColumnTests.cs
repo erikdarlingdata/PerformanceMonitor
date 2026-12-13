@@ -9,6 +9,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
@@ -138,6 +140,100 @@ VALUES (1, TIMESTAMP '2026-01-01 00:00:00', 1, 'S1', TIMESTAMP '2026-01-01 00:00
         /* Zero rewrite: the row kept its values and its column reads NULL, which the read counts by reading its XML. */
         Assert.Equal(1L, await CountAsync(upgraded, "SELECT COUNT(*) FROM v_system_health_events"));
         Assert.Equal(1L, await CountAsync(upgraded, "SELECT COUNT(*) FROM v_system_health_events WHERE plain_notification IS NULL AND event_xml = '<event/>'"));
+    }
+
+    /// <summary>
+    /// The broker read names <c>plain_notification</c>, a column a store lacks until its start adds it: an add that failed is logged, the start goes on
+    /// and the next start retries it. The read asks the catalog once, inside its snapshot, and answers such a store as it answers the same events with
+    /// the column NULL: the same counts and the same XMLs, a stored copy of an event counted once and a store with no copy read the same way.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheBrokerRead_OfAStoreWithoutTheColumn_AnswersWhatItAnswersWithTheColumnNull_11244(bool withACopy)
+    {
+        const int serverId = 4242;
+        var initializer = await InitAsync();
+        var fixture = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "SystemHealth", "memory_broker.xml"));
+        var oneLine = Regex.Replace(fixture.Trim(), @">\s+<", "><");
+        string[] notifications = ["STABLE", "GROW", "SHRINK", "SHRINK", "STABLE", "SHRINK"];
+        var now = DateTime.UtcNow;
+
+        async Task InsertAsync(DuckDBConnection connection, long id, DateTime collectionTime, DateTime eventTime, string xml)
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = @"
+INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
+VALUES ($1, $2, $3, 'TestSrv', $4, $5, $6)";
+            cmd.Parameters.Add(new DuckDBParameter { Value = id });
+            cmd.Parameters.Add(new DuckDBParameter { Value = collectionTime });
+            cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = eventTime });
+            cmd.Parameters.Add(new DuckDBParameter { Value = BrokerEvent });
+            cmd.Parameters.Add(new DuckDBParameter { Value = xml });
+            await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        }
+
+        using (var connection = await OpenAsync(_dbPath))
+        {
+            for (var i = 0; i < notifications.Length; i++)
+            {
+                await InsertAsync(connection, i + 1, now, now.AddHours(-(i + 1)), oneLine.Replace(">STABLE<", $">{notifications[i]}<", StringComparison.Ordinal));
+            }
+
+            /* The copy of the newest event: the same server, event time and XML, collected a minute later. */
+            if (withACopy)
+            {
+                await InsertAsync(connection, 100, now.AddMinutes(1), now.AddHours(-1), oneLine.Replace(">STABLE<", $">{notifications[0]}<", StringComparison.Ordinal));
+            }
+        }
+
+        var service = new LocalDataService(initializer);
+
+        async Task<(Dictionary<string, int> Counts, List<(string Xml, bool IsPlainShrink)> Xmls)> ReadAsync(int? limit)
+        {
+            var (counted, xmls) = await service.ReadBrokerEventsForCountingAsync(serverId, now.AddHours(-24), now.AddMinutes(5), limit);
+            return (counted.ToDictionary(c => c.Notification, c => c.Events), xmls);
+        }
+
+        /* The column is NULL on every row here (no insert names it): the answer a store without the column has to give. */
+        var columnNull = await ReadAsync(null);
+        var columnNullCapped = await ReadAsync(2);
+
+        /* The shape of a store whose column add failed: no column in the table, and the views built over the table without it. DuckDB refuses
+           DROP COLUMN on an indexed table, so the indexes go and come straight back. */
+        using (var connection = await OpenAsync(_dbPath))
+        {
+            var indexes = await StringsAsync(connection, "SELECT index_name FROM duckdb_indexes() WHERE table_name = 'system_health_events'");
+            foreach (var index in indexes) await ExecAsync(connection, $"DROP INDEX IF EXISTS {index}");
+            await ExecAsync(connection, "DROP VIEW IF EXISTS v_system_health_events");
+            await ExecAsync(connection, "DROP VIEW IF EXISTS vh_system_health_events");
+            await ExecAsync(connection, "ALTER TABLE system_health_events DROP COLUMN plain_notification");
+            foreach (var statement in Schema.GetAllIndexStatements()) await ExecAsync(connection, statement);
+        }
+
+        await initializer.CreateArchiveViewsAsync();
+
+        using (var connection = await OpenAsync(_dbPath))
+        {
+            Assert.DoesNotContain("plain_notification", await StringsAsync(connection, "SELECT column_name FROM (DESCRIBE SELECT * FROM v_system_health_events)"));
+        }
+
+        var noColumn = await ReadAsync(null);
+        var noColumnCapped = await ReadAsync(2);
+
+        /* Six events, a copy of one of them stored or not, each counted once, and the plain SHRINK XMLs capped at the newest two. */
+        var expected = new Dictionary<string, int> { ["STABLE"] = 2, ["GROW"] = 1, ["SHRINK"] = 3 };
+        Assert.Equal(expected, noColumn.Counts);
+        Assert.Equal(expected, noColumnCapped.Counts);
+        Assert.Equal(3, noColumn.Xmls.Count);
+        Assert.Equal(2, noColumnCapped.Xmls.Count);
+        Assert.All(noColumn.Xmls, x => Assert.True(x.IsPlainShrink));
+
+        Assert.Equal(columnNull.Counts, noColumn.Counts);
+        Assert.Equal(columnNull.Xmls, noColumn.Xmls);
+        Assert.Equal(columnNullCapped.Counts, noColumnCapped.Counts);
+        Assert.Equal(columnNullCapped.Xmls, noColumnCapped.Xmls);
     }
 
     /// <summary>

@@ -4035,6 +4035,20 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>The system_health_events column that holds an event's plain notification value, or the sentinel for an event with none.</summary>
     internal const string StoredPlainNotificationColumn = "plain_notification";
 
+    /// <summary>
+    /// Whether <paramref name="table"/> (a table or a view) has <paramref name="column"/>, from one catalog read. A store whose column add failed
+    /// (<see cref="AddMissingColumnsAsync"/> logs it and the start goes on, so the next start retries it) lacks <see cref="StoredPlainNotificationColumn"/>
+    /// until that start, so the collector's write and the broker read each ask it of the relation they bind before they name the column.
+    /// </summary>
+    internal static bool TableHasColumn(DuckDBConnection connection, string table, string column)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'main' AND table_name = $1 AND column_name = $2";
+        command.Parameters.Add(new DuckDBParameter { Value = table });
+        command.Parameters.Add(new DuckDBParameter { Value = column });
+        return Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) > 0;
+    }
+
     /* #5990: set when a migration step failed in a way that must be retried at the next start; the stamp then stops at this
        version instead of CurrentSchemaVersion. */
     private int? _versionHeldBackAt;

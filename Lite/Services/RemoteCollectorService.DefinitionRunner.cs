@@ -1793,7 +1793,7 @@ public partial class RemoteCollectorService
                Darling. The column is there on every store that finished its start; a store without it (an add that failed and retries next
                start) takes the payload alone, because the appender wants exactly the table's columns. */
             var storePlainNotification = definition is SystemHealthEventsCollector
-                && TableHasColumn(duckConnection, definition.TargetTable, DuckDbInitializer.StoredPlainNotificationColumn);
+                && DuckDbInitializer.TableHasColumn(duckConnection, definition.TargetTable, DuckDbInitializer.StoredPlainNotificationColumn);
 
             using (var appender = duckConnection.CreateAppender(definition.TargetTable))
             {
@@ -1856,16 +1856,6 @@ public partial class RemoteCollectorService
 
             rowsWritten++;
         }
-    }
-
-    /// <summary>Whether <paramref name="table"/> has <paramref name="column"/>, from one catalog read.</summary>
-    private static bool TableHasColumn(DuckDBConnection connection, string table, string column)
-    {
-        using var command = connection.CreateCommand();
-        command.CommandText = "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'main' AND table_name = $1 AND column_name = $2";
-        command.Parameters.Add(new DuckDBParameter { Value = table });
-        command.Parameters.Add(new DuckDBParameter { Value = column });
-        return Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) > 0;
     }
 
     /// <summary>

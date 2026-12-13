@@ -535,6 +535,9 @@ ORDER BY event_time DESC";
     /// two rows. An identity group of the copies rule is inside its (server, event time) group, so when none does the rule can drop nothing.
     /// <para>With a possible copy, one statement reads the window through the copies rule (<see cref="StoredEventCopies.SystemHealthEvents"/>),
     /// so a stored copy is counted once, and takes an event's notification from its stored column when the row has one.</para>
+    /// <para>With no <c>plain_notification</c> column in the view (a store whose column add failed, which the next start retries), the catalog read
+    /// says so once at the top of the snapshot, the window's rows get a NULL column, and the one statement reads the whole window: through the
+    /// copies rule when the probe found a copy, over the view's rows otherwise.</para>
     /// <para>With none, the rows are read by what they store. A row with a notification value in <c>plain_notification</c> is counted by it with no read
     /// of its XML; the XML of the newest <paramref name="limit"/> of those that are SHRINK comes from a top-N. A row the collector marked with
     /// <see cref="SystemHealthSignificance.NoStoredPlainNotification"/> has no plain notification, so its XML comes back to be shredded, as the
@@ -544,6 +547,8 @@ ORDER BY event_time DESC";
     private async Task<(List<(string Notification, int Events)> Counted, List<(string Xml, bool IsPlainShrink)> Xmls)> ReadBrokerEventsInSnapshotAsync(
         LockedConnection connection, int serverId, DateTime startUtc, DateTime endUtc, int? limit)
     {
+        var hasStoredColumn = DuckDbInitializer.TableHasColumn(connection.Connection, "v_system_health_events", DuckDbInitializer.StoredPlainNotificationColumn);
+
         bool anyTimeHoldsTwoRows;
         using (var probe = connection.CreateCommand())
         {
@@ -566,9 +571,15 @@ FROM
 
         AfterBrokerCopiesProbeForTests?.Invoke();
 
-        if (anyTimeHoldsTwoRows)
+        var windowRows = $"SELECT * FROM v_system_health_events WHERE {BrokerWindowWhere}";
+
+        if (anyTimeHoldsTwoRows || !hasStoredColumn)
         {
-            var whole = await ReadBrokerStatementAsync(connection, StoredEventCopies.SystemHealthEvents(BrokerWindowWhere), serverId, startUtc, endUtc, limit);
+            var window = anyTimeHoldsTwoRows ? StoredEventCopies.SystemHealthEvents(BrokerWindowWhere) : $"({windowRows})";
+
+            /* Without the column the relation projects it as NULL, so the statement keeps its one text and every row takes the XML path. */
+            var relation = hasStoredColumn ? window : $"(SELECT r.*, CAST(NULL AS VARCHAR) AS {DuckDbInitializer.StoredPlainNotificationColumn} FROM {window} AS r)";
+            var whole = await ReadBrokerStatementAsync(connection, relation, serverId, startUtc, endUtc, limit);
             return (whole.Counted, whole.Xmls.Select(x => (x.Xml, x.IsPlainShrink)).ToList());
         }
 
@@ -592,7 +603,7 @@ GROUP BY plain_notification";
         }
 
         var unkept = await ReadBrokerStatementAsync(
-            connection, $"(SELECT * FROM v_system_health_events WHERE {BrokerWindowWhere} AND plain_notification IS NULL)", serverId, startUtc, endUtc, limit);
+            connection, $"({windowRows} AND plain_notification IS NULL)", serverId, startUtc, endUtc, limit);
         foreach (var (notification, events) in unkept.Counted)
             Add(notification, events);
 
