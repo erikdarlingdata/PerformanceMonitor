@@ -278,22 +278,22 @@ ON CONFLICT (id) DO UPDATE SET
         return version is int known && known >= LongRunningJobMaxMinutesSetting.Version;
     }
 
-    /* #1119 (V361): the Report Failure switch and lookback, APPENDED after the Long-Running Job limit the same way (a store at V361 has V352's column):
+    /* #1119 (V363): the Report Failure switch and lookback, APPENDED after the Long-Running Job limit the same way (a store at V363 has V352's column):
        ordinals 113-114 in the read, $114-$115 in the upsert. */
     private const string ReportFailureColumns = "report_failure_enabled, report_failure_lookback_minutes";
 
-    /// <summary>The alert-settings read for a store at V361 or newer: <see cref="AlertSettingsSelectSqlV352"/> plus the Report Failure settings at ordinals 113-114.</summary>
-    public const string AlertSettingsSelectSqlV361 =
+    /// <summary>The alert-settings read for a store at V363 or newer: <see cref="AlertSettingsSelectSqlV352"/> plus the Report Failure settings at ordinals 113-114.</summary>
+    public const string AlertSettingsSelectSqlV363 =
         "SELECT " + AlertSettingsColumns + ", " + LongRunningJobMaxMinutesColumn + ", " + ReportFailureColumns + " FROM config_alert_settings WHERE id = 1";
 
-    /// <summary>The alert-settings upsert for a store at V361 or newer: <see cref="AlertSettingsUpsertSqlV352"/> plus the Report Failure settings at $114-$115.</summary>
-    public static readonly string AlertSettingsUpsertSqlV361 = AlertSettingsUpsertSql
+    /// <summary>The alert-settings upsert for a store at V363 or newer: <see cref="AlertSettingsUpsertSqlV352"/> plus the Report Failure settings at $114-$115.</summary>
+    public static readonly string AlertSettingsUpsertSqlV363 = AlertSettingsUpsertSql
         .Replace(", modified_at)", ", " + LongRunningJobMaxMinutesColumn + ", " + ReportFailureColumns + ", modified_at)", StringComparison.Ordinal)
         .Replace("(now() AT TIME ZONE 'UTC'))", "$113, $114, $115, (now() AT TIME ZONE 'UTC'))", StringComparison.Ordinal)
         .Replace("modified_at = (now()", LongRunningJobMaxMinutesColumn + " = EXCLUDED." + LongRunningJobMaxMinutesColumn
             + ", report_failure_enabled = EXCLUDED.report_failure_enabled, report_failure_lookback_minutes = EXCLUDED.report_failure_lookback_minutes, modified_at = (now()", StringComparison.Ordinal);
 
-    /// <summary>Whether the store has the Report Failure settings (V361, #1119). A probe that cannot tell reads as "no", the rule above.</summary>
+    /// <summary>Whether the store has the Report Failure settings (V363, #1119). A probe that cannot tell reads as "no", the rule above.</summary>
     public async Task<bool> StoreHasReportFailureSettingsAsync(CancellationToken cancellationToken = default)
     {
         var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
@@ -311,7 +311,7 @@ ON CONFLICT (id) DO UPDATE SET
     {
         var withMaxMinutes = await StoreHasLongRunningJobMaxMinutesAsync(cancellationToken);
         var withReportFailure = await StoreHasReportFailureSettingsAsync(cancellationToken);
-        await using var command = _dataSource.CreateCommand(withReportFailure ? AlertSettingsSelectSqlV361 : withMaxMinutes ? AlertSettingsSelectSqlV352 : AlertSettingsSelectSql);
+        await using var command = _dataSource.CreateCommand(withReportFailure ? AlertSettingsSelectSqlV363 : withMaxMinutes ? AlertSettingsSelectSqlV352 : AlertSettingsSelectSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         return await reader.ReadAsync(cancellationToken) ? ReadAlertSettingsRow(reader) : null;
@@ -325,7 +325,7 @@ ON CONFLICT (id) DO UPDATE SET
 
         var withMaxMinutes = await StoreHasLongRunningJobMaxMinutesAsync(cancellationToken);
         var withReportFailure = await StoreHasReportFailureSettingsAsync(cancellationToken);
-        await using var command = _dataSource.CreateCommand(withReportFailure ? AlertSettingsUpsertSqlV361 : withMaxMinutes ? AlertSettingsUpsertSqlV352 : AlertSettingsUpsertSql);
+        await using var command = _dataSource.CreateCommand(withReportFailure ? AlertSettingsUpsertSqlV363 : withMaxMinutes ? AlertSettingsUpsertSqlV352 : AlertSettingsUpsertSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         BindAlertSettings(command, row);
         if (withMaxMinutes)
@@ -337,7 +337,7 @@ ON CONFLICT (id) DO UPDATE SET
 
         if (withReportFailure)
         {
-            /* #1119 (V361): $114-$115, bound only when the statement names the columns. The lookback is clamped to the bounds the service reads it with. */
+            /* #1119 (V363): $114-$115, bound only when the statement names the columns. The lookback is clamped to the bounds the service reads it with. */
             command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = row.ReportFailureEnabled });                                  // $114
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ReportFailureLookback.Clamp(row.ReportFailureLookbackMinutes) });     // $115
         }
@@ -634,7 +634,7 @@ ON CONFLICT (id) DO UPDATE SET
         WaitPileupWindowMinutes = reader.GetInt32(111),
         /* #10165 (V352): the Long-Running Job limit at ordinal 112, present only when the V352 SELECT ran. */
         LongRunningJobMaxMinutes = reader.FieldCount > 112 ? reader.GetInt32(112) : 0,
-        /* #1119 (V361): the Report Failure switch and lookback at ordinals 113-114, present only when the V361 SELECT ran. */
+        /* #1119 (V363): the Report Failure switch and lookback at ordinals 113-114, present only when the V363 SELECT ran. */
         ReportFailureEnabled = reader.FieldCount > 113 && reader.GetBoolean(113),
         ReportFailureLookbackMinutes = reader.FieldCount > 114 ? reader.GetInt32(114) : ReportFailureLookback.DefaultMinutes,
     };
@@ -715,8 +715,8 @@ public sealed class AlertSettingsRow
     /// <summary>#10165 (V352): the Long-Running Job absolute limit in minutes, 0 = off. Read and written only when the store is at V352 or newer
     /// (<see cref="ViewerDataService.StoreHasLongRunningJobMaxMinutesAsync"/>), so a row read from an older store holds the default 0.</summary>
     public int LongRunningJobMaxMinutes { get; set; }
-    /// <summary>#1119 (V361): the Report Failure alert switch (off by default) and its lookback in minutes (default 60, 1 to 1440). Read and written only when
-    /// the store is at V361 or newer (<see cref="ViewerDataService.StoreHasReportFailureSettingsAsync"/>); the defaults mirror the V361 DDL defaults.</summary>
+    /// <summary>#1119 (V363): the Report Failure alert switch (off by default) and its lookback in minutes (default 60, 1 to 1440). Read and written only when
+    /// the store is at V363 or newer (<see cref="ViewerDataService.StoreHasReportFailureSettingsAsync"/>); the defaults mirror the V363 DDL defaults.</summary>
     public bool ReportFailureEnabled { get; set; }
     public int ReportFailureLookbackMinutes { get; set; } = ReportFailureLookback.DefaultMinutes;
     public int CollectionStaleMinutes { get; set; } = 30;

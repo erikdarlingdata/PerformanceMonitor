@@ -1868,7 +1868,7 @@ ON CONFLICT (id) DO NOTHING", connection) { CommandTimeout = ServiceCommandDeadl
         command.Parameters.AddWithValue(a.WaitPileupCriticalRequests);
         command.Parameters.AddWithValue(a.WaitPileupWindowMinutes);
         command.Parameters.AddWithValue(a.LongRunningJobMaxMinutes);
-        /* #1119 (V361), bound last in the order the columns were appended. The switch seeds FALSE (darling.json's default): the alert ships off. */
+        /* #1119 (V363), bound last in the order the columns were appended. The switch seeds FALSE (darling.json's default): the alert ships off. */
         command.Parameters.AddWithValue(a.ReportFailureEnabled);
         command.Parameters.AddWithValue(a.ReportFailureLookbackMinutes);
         await command.ExecuteNonQueryAsync(ct);
@@ -2776,7 +2776,7 @@ FROM config_alert_settings WHERE id = 1", connection) { CommandTimeout = Service
             WaitPileupCriticalRequests = reader.GetInt32(110),
             WaitPileupWindowMinutes = reader.GetInt32(111),
             LongRunningJobMaxMinutes = reader.GetInt32(112),
-            /* #1119 (V361): the Report Failure switch and its lookback at 113-114. */
+            /* #1119 (V363): the Report Failure switch and its lookback at 113-114. */
             ReportFailureEnabled = reader.GetBoolean(113),
             ReportFailureLookbackMinutes = reader.GetInt32(114),
         };

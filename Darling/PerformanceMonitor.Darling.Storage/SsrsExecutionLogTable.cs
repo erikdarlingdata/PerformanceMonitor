@@ -11,7 +11,7 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V361 (#1119): <c>collect.ssrs_execution_log</c>, one row per report server execution, written by <see cref="SsrsExecutionLogCollector"/>,
+/// V363 (#1119): <c>collect.ssrs_execution_log</c>, one row per report server execution, written by <see cref="SsrsExecutionLogCollector"/>,
 /// and the Report Failure alert's two settings on <c>config.config_alert_settings</c>.
 ///
 /// <para><b>The table</b> is generated from the definition's payload columns by <see cref="PgSchemaGenerator"/>, so a store upgraded by this
@@ -37,7 +37,7 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class SsrsExecutionLogTable
 {
     /// <summary>The rung that creates the table and the settings.</summary>
-    public const int Version = 361;
+    public const int Version = 363;
 
     /// <summary>The switch column, and the viewer probe's sentinel.</summary>
     public const string EnabledColumn = "report_failure_enabled";
@@ -50,7 +50,7 @@ public static class SsrsExecutionLogTable
 
     /// <summary>The table and its three indexes, resolved in <c>collect</c> through the migration's search path, then the settings.</summary>
     public static readonly string MigrationSql =
-        "/* V361: ssrs_execution_log collector and the Report Failure alert's settings (#1119). The table is generated from the collector definition. */\n"
+        "/* V363: ssrs_execution_log collector and the Report Failure alert's settings (#1119). The table is generated from the collector definition. */\n"
         + PgSchemaGenerator.CreateTable(SsrsExecutionLogCollector.Instance) + "\n"
         + (PgSchemaGenerator.CreateIndex(SsrsExecutionLogCollector.Instance) ?? string.Empty) + "\n"
         + $"CREATE INDEX IF NOT EXISTS {FailedIndexName} ON ssrs_execution_log (server_id, collection_time) WHERE status <> '{SsrsExecutionLogCollector.SuccessStatus}';\n"
