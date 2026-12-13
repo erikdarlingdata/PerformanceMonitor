@@ -104,7 +104,9 @@ public static class QueryStatsWindow
     /// rollup and key queries group and min/max text-bearing columns, and this is the one
     /// place every consumer of the window (query_stats_hourly, plan_shape, query_text) passes
     /// through, so checking here means every consumer is covered without repeating the check.
-    /// Caller owns and must delete the returned temp file path.
+    /// The window is an in-memory database (<see cref="DuckDbSession.CreateWindowDatabase(string)"/>) that every consumer opens
+    /// through <see cref="DuckDbSession.Open"/> with the returned path. Caller owns and must delete it
+    /// (<see cref="TryDeleteTempFile"/>); a failed build deletes it here.
     /// </summary>
     public static async Task<string> BuildRawWindowFileAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder, ExportOptions options, CancellationToken ct)
@@ -129,17 +131,26 @@ public static class QueryStatsWindow
 
         await using var reader = await command.ExecuteReaderAsync(RawWindowAppender.Behavior, ct).ConfigureAwait(false);
 
-        using var duckConnection = DuckDbSession.Open(tempDbPath);
-
-        var columnDefs = string.Join(", ", RawColumns.Select(c => $"\"{c}\" {DuckDbTypeFor(c)}"));
-        using (var createCommand = duckConnection.CreateCommand())
+        try
         {
-            createCommand.CommandText = $"CREATE TABLE query_stats_raw ({columnDefs})";
-            createCommand.ExecuteNonQuery();
-        }
+            using var duckConnection = DuckDbSession.CreateWindowDatabase(tempDbPath, options.ToUtc - options.FromUtc);
 
-        await RawWindowAppender.AppendAllAsync(reader, duckConnection, "query_stats_raw",
-            RawColumns.Select(DuckDbTypeFor).ToArray(), ct).ConfigureAwait(false);
+            var columnDefs = string.Join(", ", RawColumns.Select(c => $"\"{c}\" {DuckDbTypeFor(c)}"));
+            using (var createCommand = duckConnection.CreateCommand())
+            {
+                createCommand.CommandText = $"CREATE TABLE query_stats_raw ({columnDefs})";
+                createCommand.ExecuteNonQuery();
+            }
+
+            await RawWindowAppender.AppendAllAsync(reader, duckConnection, "query_stats_raw",
+                RawColumns.Select(DuckDbTypeFor).ToArray(), ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            // The window is held in memory until deleted, and the cache only owns it once this returns.
+            TryDeleteTempFile(tempDbPath);
+            throw;
+        }
 
         return tempDbPath;
     }

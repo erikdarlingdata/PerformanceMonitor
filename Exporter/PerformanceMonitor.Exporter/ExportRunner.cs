@@ -32,15 +32,58 @@ public sealed class ExportRunner
 
         var connectionStringBuilder = StoreConnectionFactory.Build(options);
 
-        var stragglerResult = await RunStragglerGuardAsync(connectionStringBuilder, options, output, ct).ConfigureAwait(false);
+        // The pre-flight below runs before the first table's log line and used to be untimed: one line with each
+        // step's wall time (and the time since process start) shows where a slow start goes.
+        var sinceStartMs = MsSinceProcessStart();
+        double stragglerMs = 0, schemaVersionMs = 0, chunkGuardMs = 0;
+        var chunkGuardTables = 0;
+        var preflightStep = 0;
+        StragglerGuardResult stragglerResult;
+        int? darlingSchemaVersion;
+        var stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        // A step that throws still gets its time in the line (the slow start is the case this line is for); a step that
+        // did not run shows 0.
+        try
+        {
+            stragglerResult = await RunStragglerGuardAsync(connectionStringBuilder, options, output, ct).ConfigureAwait(false);
+            stragglerMs = System.Diagnostics.Stopwatch.GetElapsedTime(stepStart).TotalMilliseconds;
+            preflightStep = 1;
 
-        int? darlingSchemaVersion = await ReadDarlingSchemaVersionAsync(connectionStringBuilder, ct).ConfigureAwait(false);
+            stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            darlingSchemaVersion = await ReadDarlingSchemaVersionAsync(connectionStringBuilder, ct).ConfigureAwait(false);
+            schemaVersionMs = System.Diagnostics.Stopwatch.GetElapsedTime(stepStart).TotalMilliseconds;
+            preflightStep = 2;
 
-        // the chunk guard now runs as a pre-flight, before ANY store read of a core table's data. This replaces
-        // the per-read guard calls inside the window caches / TableExporter / OptionalTableRunner's core-table path;
-        // there is exactly one guard call per requested core hypertable now, run here, before the schema-version
-        // read's connection is even reused for data.
-        await RunChunkGuardPreflightAsync(connectionStringBuilder, options, ct).ConfigureAwait(false);
+            // the chunk guard now runs as a pre-flight, before ANY store read of a core table's data. This replaces
+            // the per-read guard calls inside the window caches / TableExporter / OptionalTableRunner's core-table path;
+            // there is exactly one guard call per requested core hypertable now, run here, before the schema-version
+            // read's connection is even reused for data.
+            stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            chunkGuardTables = await RunChunkGuardPreflightAsync(connectionStringBuilder, options, ct).ConfigureAwait(false);
+            chunkGuardMs = System.Diagnostics.Stopwatch.GetElapsedTime(stepStart).TotalMilliseconds;
+        }
+        catch
+        {
+            // preflightStep is the step that threw: 0 straggler guard, 1 schema version read, 2 chunk guard
+            var failedStepMs = System.Diagnostics.Stopwatch.GetElapsedTime(stepStart).TotalMilliseconds;
+            if (preflightStep == 0)
+            {
+                stragglerMs = failedStepMs;
+            }
+            else if (preflightStep == 1)
+            {
+                schemaVersionMs = failedStepMs;
+            }
+            else
+            {
+                chunkGuardMs = failedStepMs;
+            }
+
+            output.WriteLine(PreflightTimingLine(sinceStartMs, stragglerMs, schemaVersionMs, chunkGuardMs, chunkGuardTables));
+            throw;
+        }
+
+        output.WriteLine(PreflightTimingLine(sinceStartMs, stragglerMs, schemaVersionMs, chunkGuardMs, chunkGuardTables));
 
         // A registry optional name given to --tables is an optional table: it runs through OptionalTableRunner below,
         // with its column policy, schema gate and chunk guard, and lands in the optional manifest. Only core names run
@@ -144,6 +187,13 @@ public sealed class ExportRunner
 
             output.WriteLine($"  {entry.RowCount} rows, {entry.ByteSize} bytes -> {entry.OutputFile}");
         }
+
+        // The core loop above is the windows' last reader. Release them now (Dispose is idempotent, so the `using`
+        // disposals at the end of the run do nothing), so their memory is free for the manifest, the upload and the
+        // optional tables' own DuckDB instances.
+        rawWindowCache.Dispose();
+        queryStatsWindowCache.Dispose();
+        procedureStatsWindowCache.Dispose();
 
         // A --tables list of optional names only has no core export, so no core manifest: the optional manifest below
         // is the run's record.
@@ -462,13 +512,13 @@ public sealed class ExportRunner
     /// System_health tables and dimension-only reads that don't touch a raw hypertable (query_text/plan_shape under a
     /// query_stats-only origin) have no entry in <see cref="CoreGuardTargets"/> and are skipped, same as today.
     /// </summary>
-    private static async Task RunChunkGuardPreflightAsync(
+    private static async Task<int> RunChunkGuardPreflightAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder, ExportOptions options, CancellationToken ct)
     {
         var targets = CoreGuardTargets(options);
         if (targets.Count == 0)
         {
-            return;
+            return 0;
         }
 
         await using var connection = await StoreConnectionFactory.OpenAsync(connectionStringBuilder, ct).ConfigureAwait(false);
@@ -486,11 +536,31 @@ public sealed class ExportRunner
 
         if (offenders.Count == 0 || options.AllowCompressed)
         {
-            return;
+            return targets.Count;
         }
 
         throw new StoreCapabilities.CompressedChunkException(offenders);
     }
+
+    /// <summary>Wall ms from this process's start to now, or null when the OS will not say.</summary>
+    private static double? MsSinceProcessStart()
+    {
+        try
+        {
+            using var self = System.Diagnostics.Process.GetCurrentProcess();
+            return (DateTime.Now - self.StartTime).TotalMilliseconds;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The one log line that times the run's pre-flight steps, before the first table is read.</summary>
+    internal static string PreflightTimingLine(double? sinceStartMs, double stragglerMs, double schemaVersionMs, double chunkGuardMs, int chunkGuardTables) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"Pre-flight: process start to export {(sinceStartMs is { } s ? $"{s:F0} ms" : "unknown")}, straggler guard {stragglerMs:F0} ms, " +
+            $"schema version {schemaVersionMs:F0} ms, chunk guard {chunkGuardMs:F0} ms ({chunkGuardTables} table(s))");
 
     /// <summary>
     /// The (table, scanTo) pairs the pre-flight guard checks for this run: every requested raw table (<see

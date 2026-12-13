@@ -135,7 +135,7 @@ public static class DimensionTableExporter
             }
 
             var mergedCount = byKey.Count;
-            using var stateStore = StateStore.Open(options.StateDir);
+            using var stateStore = timings.Phase(ExportPhases.StateOpenMs, () => StateStore.Open(options.StateDir));
             var survivingKeys = options.IgnoreState
                 ? byKey.Keys.ToHashSet()
                 : timings.Phase(ExportPhases.StateFilterMs, () => stateStore.FilterUnknownPlanKeys(options.Store, byKey.Keys)!);
@@ -669,7 +669,7 @@ public static class DimensionTableExporter
             }
 
             var mergedCount = byKey.Count;
-            using var stateStore = StateStore.Open(options.StateDir);
+            using var stateStore = timings.Phase(ExportPhases.StateOpenMs, () => StateStore.Open(options.StateDir));
             var survivingKeys = options.IgnoreState
                 ? byKey.Keys.ToHashSet()
                 : timings.Phase(ExportPhases.StateFilterMs, () => stateStore.FilterUnknownTextKeys(options.Store, byKey.Keys)!);

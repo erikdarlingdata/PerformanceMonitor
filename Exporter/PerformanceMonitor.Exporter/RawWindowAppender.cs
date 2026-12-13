@@ -13,7 +13,7 @@ namespace PerformanceMonitor.Exporter;
 /// </summary>
 internal static class RawWindowAppender
 {
-    private enum Kind
+    internal enum Kind
     {
         Int32, Int64, Text, Timestamp, Blob, Bool,
         BoxedInt32, BoxedInt64, BoxedText, BoxedBool,
@@ -24,7 +24,7 @@ internal static class RawWindowAppender
     /// <summary>The reader behaviour every raw window read uses.</summary>
     internal const System.Data.CommandBehavior Behavior = System.Data.CommandBehavior.SequentialAccess;
 
-    private static Kind Resolve(string duckDbType, Type fieldType) => duckDbType switch
+    internal static Kind Resolve(string duckDbType, Type fieldType) => duckDbType switch
     {
         "INTEGER" => fieldType == typeof(int) ? Kind.Int32 : Kind.BoxedInt32,
         "BIGINT" => fieldType == typeof(long) ? Kind.Int64 : Kind.BoxedInt64,
@@ -52,7 +52,7 @@ internal static class RawWindowAppender
     /// <summary>Batches that may sit between the drain task and the append task (bounds memory at ~64 x 8192 rows).</summary>
     internal const int QueuedBatches = 64;
 
-    private sealed class Batch
+    internal sealed class Batch
     {
         public int Rows;
         public readonly long[]?[] Longs;
@@ -214,7 +214,7 @@ internal static class RawWindowAppender
         return totalRows;
     }
 
-    private static void AppendBatch(DuckDBAppender appender, Batch b, Kind[] kinds, string? leadingText)
+    internal static void AppendBatch(DuckDBAppender appender, Batch b, Kind[] kinds, string? leadingText)
     {
         for (var r = 0; r < b.Rows; r++)
         {

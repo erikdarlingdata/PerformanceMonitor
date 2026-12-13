@@ -82,6 +82,11 @@ public class ArchivableTableBareReadSweepTests
         /* Not a table read: "deadlocks" there is a CTE over v_deadlocks. */
         [("LocalDataService.DailySummary.cs", "deadlocks")] = 2,
 
+        /* #11500: the Daily Summary's unique-queries arm reads the hot table beside a read_parquet over only the archive files that can
+           hold the window (DailyQueriesSource), in place of the view that binds every file. The archive arm is the cut list, so the
+           hot table is read on purpose. */
+        [("LocalDataService.DailySummary.cs", "query_stats")] = 2,
+
         /* A current-state read: the collector's last run and the server's last and first collection are read
            together from one table, so they never come from different sources. */
         [("LocalDataService.RuntimePrecondition.cs", "collection_log")] = 4,

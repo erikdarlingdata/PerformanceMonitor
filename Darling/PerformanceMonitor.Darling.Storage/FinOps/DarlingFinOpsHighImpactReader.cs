@@ -661,11 +661,14 @@ edges AS MATERIALIZED
 ),
 hours AS
 (
-    -- The span's whole hours below the ceiling: each hour's picks.
+    -- The span's whole hours below the ceiling: each hour's picks. The rollup has one index per GROUP BY column: (bucket), (query_hash, bucket)
+    -- and (server_id, bucket) (#11483). A bare query_hash test lets the planner take the (query_hash, bucket) index, which reads every server's rows
+    -- of each kept hash and drops the other servers afterwards. The test on query_hash || '' is a test no index serves, so the planner reads this
+    -- server's rows of the bucket range through (server_id, bucket) and tests each row as the scan returns it, with nothing held in memory.
     SELECT p.query_hash, p.text_pick, p.plan_pick
     FROM collect.{PickHourlyRollup.View} AS p
     WHERE p.server_id = $1
-    AND   p.query_hash = ANY($3::text[])
+    AND   p.query_hash || '' = ANY($3::text[])
     AND   p.bucket >= date_trunc('hour', $4) + INTERVAL '1 hour'
     AND   p.bucket <  $6
 ),
