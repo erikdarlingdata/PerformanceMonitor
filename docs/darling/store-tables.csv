@@ -167,6 +167,7 @@ query_store_clutter_day_built,internal,no,which Query Store clutter days are bui
 query_store_clutter_hour_built,internal,no,which hours are built
 query_store_clutter_plan_daily,derived,derived,daily first and last sighting of each Query Store plan
 query_store_clutter_plan_hourly,derived,derived,hourly first and last sighting of each Query Store plan
+query_store_comparison_hourly,derived,derived,per-hour Query Store statement comparison rollup
 query_store_compose_fleet,derived,derived,fleet rollup of the compose stamp
 query_store_compose_stamp,derived,derived,rollup of the Query Store interval rows by stamp
 query_store_compose_stamp_built,internal,no,which stamps are built
