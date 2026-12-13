@@ -62,6 +62,7 @@ public sealed class AnalysisHistoryGateBoundedReadLiveTests
             new Shape("rows straddle the range edge and the total falls short", 11356006, 50, 30, false, 0, ExpectPass: false, ExpectExact: true),
             new Shape("as_of ten days back on a thirty day history", 11356001, 30 * 24, 0, false, 10 * 24, ExpectPass: true, ExpectExact: false),
             new Shape("as_of back to the first half day of a thirty day history", 11356001, 30 * 24, 0, false, (29 * 24) + 12, ExpectPass: false, ExpectExact: true),
+            new Shape("ten days that stopped thirty hours before the end", 11356009, 10 * 24, 30, false, 0, ExpectPass: true, ExpectExact: true),
             new Shape("postgres target, thirty days", 11356007, 30 * 24, 0, true, 0, ExpectPass: true, ExpectExact: false),
             new Shape("postgres target, ten hours", 11356008, 10, 0, true, 0, ExpectPass: false, ExpectExact: true),
         };
@@ -183,6 +184,54 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
             /* The statement the gate ran before: no lower bound, so the plan names every chunk. */
             var unbounded = await GateStore.ChunksNamedByPlanAsync(connection, engine.DataSpanSql, serverId, now, null, bind: false, chunks.Select(c => c.Name), ct);
             Assert.True(chunks.Select(c => c.Name).ToHashSet().SetEquals(unbounded), $"{table}: the unbounded statement names {unbounded.Count} of {chunks.Count} chunks");
+        }
+    }
+
+    /// <summary>
+    /// A long window must not lengthen the gate's range: a cold backend loads each named chunk's catalog, so a 168 hour call's gate
+    /// planned seven or eight chunks where the minimum plus one chunk needs two or three.
+    /// </summary>
+    [Fact]
+    public async Task TheGateRange_OfAOneWeekWindow_NamesOnlyTheChunksOfTheFixedRange()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = await GateStore.BuildAsync(scratch, ct);
+        var now = LiveClock.Now();
+
+        foreach (var (table, serverId) in new[] { ("wait_stats", 11356030), ("pg_database_stats", 11356031) })
+        {
+            await GateStore.SeedAsync(connection, table, serverId, now.AddDays(-14), now, 60, ct);
+        }
+
+        await GateStore.CompressOlderThanAsync(connection, now.AddDays(-2), ct);
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var service = new DarlingAnalysisService(postgres);
+
+        /* The range the gate reads: the minimum plus one chunk interval back from the window's end, spelled out here so the test
+           holds the rule and not the helper. The window is a week. */
+        var window = TimeSpan.FromHours(168);
+        var fixedLower = now - TimeSpan.FromHours(service.MinimumDataHours) - TimeSpan.FromDays(TimescaleSupport.ChunkIntervalDays);
+        var lower = now - DarlingAnalysisService.HistoryGateRange(service.MinimumDataHours, window);
+
+        foreach (var (table, serverId, engine) in new[]
+        {
+            ("wait_stats", 11356030, service.EngineFor(MonitoredEngineKind.SqlServer)),
+            ("pg_database_stats", 11356031, service.EngineFor(MonitoredEngineKind.Postgres)),
+        })
+        {
+            var chunks = await GateStore.ChunksAsync(connection, table, ct);
+            var inFixedRange = chunks.Where(c => c.End > fixedLower && c.Start <= now).Select(c => c.Name).ToHashSet();
+            var inWindow = chunks.Where(c => c.End > now - window && c.Start <= now).Select(c => c.Name).ToHashSet();
+            Assert.True(inFixedRange.Count is >= 2 and <= 3, $"{table}: {inFixedRange.Count} chunks are in the fixed range");
+            Assert.True(inWindow.Count >= 7, $"{table}: {inWindow.Count} chunks are in the window");
+
+            var named = await GateStore.ChunksNamedByPlanAsync(connection, engine.BoundedDataSpanSql, serverId, now, lower, bind: true, chunks.Select(c => c.Name), ct);
+            Assert.True(inFixedRange.SetEquals(named), $"{table}: a one week window's gate plans {named.Count} chunks, the fixed range holds {inFixedRange.Count}");
         }
     }
 }
