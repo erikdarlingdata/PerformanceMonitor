@@ -4313,6 +4313,10 @@ END $$;";
            docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
         new Migration(QueryStoreComparisonHourly.Version, "query-store-comparison-hourly",
             "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreComparisonHourly.MigrationSql),
+        /* V362 (#11516): the routed plan content. Catalog-only: a nullable content_day on collect.query_plan_dim_seen, the empty collect.plan_content partitioned by day with its digest index, a DEFAULT partition
+           and the day partitions around today, and v_query_stats re-emitted with the routed read. Every stamp keeps a NULL content_day, so every read still finds its content in collect.query_plan_dim. An older
+           build reads and writes collect.query_plan_dim only: docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
+        new Migration(PlanContentPartitions.Version, "plan-content-routing", PlanContentPartitions.MigrationSql),
     };
 
     /// <summary>

@@ -741,6 +741,11 @@ public sealed class ViewerSchemaVersionGateTests
         var allTrue = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, allTrue)!);
 
+        /* #11516: a store that has every sentinel but V362's (collect.plan_content and the stamp table's content_day) is a V361 store and maps to
+           361, not 362. */
+        var allButV362 = AllTrueExcept(map, "hasRoutedPlanContent");
+        Assert.Equal(361, (int)map.Invoke(null, allButV362)!);
+
         /* #11493: the V361 sentinel (collect.query_store_comparison_hourly and the ledger's comparison columns) maps a store that has every sentinel but that one to 360, not 361. */
         var allButV361 = AllTrueExcept(map, "hasQueryStoreComparisonHourly");
         Assert.Equal(360, (int)map.Invoke(null, allButV361)!);

@@ -282,7 +282,7 @@ public static class DimensionTableExporter
                         // that digest resolved to real content or an empty Query Store shell (a shell
                         // still gets its one no_statements feature row, because features are keyed by content, not
                         // by whether plan_shape wrote a row for it).
-                        // A digest with no content in the store (its query_plan_dim row was purged, or never written) has
+                        // A digest with no content in the store (its content row was purged, or never written) has
                         // nothing to parse: it gets no feature row and is not recorded, so it is not mistaken for a plan
                         // that failed to parse.
                         if (content is not null && unknownDigests.Contains(hex))
@@ -1061,12 +1061,60 @@ public static class DimensionTableExporter
         }
     }
 
+    /// <summary>The connections already probed for the routed plan content layout, and the answer for each.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NpgsqlConnection, object> RoutedPlanContentByConnection = new();
+
+    /// <summary>
+    /// Whether the store behind <paramref name="connection"/> keeps plan content in the routed layout (<c>collect.plan_content</c> and the
+    /// stamp column <c>content_day</c>). Asked once per connection: the layout does not change inside a run. A routed store reads
+    /// <c>collect.query_plan_dim_seen</c> and <c>collect.plan_content</c>, so a login that cannot SELECT from either fails here with an
+    /// <see cref="InvalidOperationException"/> naming each missing table and the grant. The legacy read is never a fallback for a missing
+    /// grant: it would leave out every routed plan's content without a word. The failure is not cached, so each fetch reports it again.
+    /// </summary>
+    internal static async Task<bool> HasRoutedPlanContentAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        if (RoutedPlanContentByConnection.TryGetValue(connection, out var known))
+        {
+            return (bool)known;
+        }
+
+        bool routed;
+        bool canReadSeen;
+        bool canReadContent;
+        await using (var probe = new NpgsqlCommand(SqlBuilder.PlanContentRoutedProbeSql, connection))
+        await using (var reader = await probe.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        {
+            await reader.ReadAsync(ct).ConfigureAwait(false);
+            routed = reader.GetBoolean(0);
+            canReadSeen = reader.GetBoolean(1);
+            canReadContent = reader.GetBoolean(2);
+        }
+
+        if (routed)
+        {
+            var missing = new List<string>();
+            if (!canReadSeen) { missing.Add("collect.query_plan_dim_seen"); }
+            if (!canReadContent) { missing.Add("collect.plan_content"); }
+            if (missing.Count > 0)
+            {
+                var tables = string.Join(", ", missing);
+                throw new InvalidOperationException(
+                    $"The store keeps plan content in the routed layout, and the export login cannot SELECT from {tables}. " +
+                    $"Grant it with: GRANT SELECT ON {tables} TO <export_login>;");
+            }
+        }
+
+        RoutedPlanContentByConnection.AddOrUpdate(connection, routed);
+        return routed;
+    }
+
     internal static async Task<Dictionary<string, (string?, byte[]?)>> FetchPlanContentAsync(
         NpgsqlConnection connection, List<byte[]> digests, CancellationToken ct)
     {
         var result = new Dictionary<string, (string?, byte[]?)>();
 
-        await using var command = new NpgsqlCommand(SqlBuilder.PlanDimBatchSql, connection);
+        var sql = await HasRoutedPlanContentAsync(connection, ct).ConfigureAwait(false) ? SqlBuilder.PlanDimRoutedBatchSql : SqlBuilder.PlanDimBatchSql;
+        await using var command = new NpgsqlCommand(sql, connection);
         command.Parameters.Add(new NpgsqlParameter("digests", NpgsqlDbType.Array | NpgsqlDbType.Bytea) { Value = digests });
 
         await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);

@@ -107,15 +107,15 @@ public static partial class DarlingHeadroomReader
     /// zero gzip bytes, are passed over the same way, as is a digest in $7. The test reads the first 64 characters of the xml and reads the
     /// whole text only when those are all blank. The 64-character read is a slice for an uncompressed out-of-line or pglz value; an
     /// lz4 value is fetched whole. It sits in the select list and the probe's filter, so the LIMIT read on the index is unchanged. Its
-    /// content is the plan dimension's row by digest, one primary key probe per digest row, or, for an inline row, one exact lookup of that
-    /// row.</item>
+    /// content is read where the digest's stamp routes it (<see cref="PayloadDimensions.RoutedPlanContentLateral"/>), one probe per digest row, or, for an inline
+    /// row, one exact lookup of that row.</item>
     /// <item>too_large: the rows among them whose plan was over the capture cap. For a hash with no picked row, the distinct backlog keys of
     /// those rows are probed on oversized_plan_backlog's primary key, captured in ($5, $3], and the newest captured copy that holds content
     /// wins (a copy with no content is passed over, #10992). The backlog is never scanned by query_hash.</item>
     /// <item>largest_grant_kb: the highest max_grant_kb over every candidate's recent rows, context only.</item>
     /// </list>
     /// </summary>
-    internal const string PlanRiskPlanReadSql = @"
+    internal static readonly string PlanRiskPlanReadSql = $@"
 WITH recent AS MATERIALIZED (
     SELECT
         h.query_hash,
@@ -190,10 +190,9 @@ picked AS (
     OR    EXISTS
           (
               SELECT 1
-              FROM collect.query_plan_dim AS c
-              WHERE c.digest = r.query_plan_digest
-              AND   (substr(c.query_plan_xml, 1, 64) ~ '[^ \t\r\n\uFEFF]' OR c.query_plan_xml ~ '[^ \t\r\n\uFEFF]' OR octet_length(c.query_plan_gz) > 0)
-              AND   NOT (c.digest = ANY($7::bytea[]))
+              FROM (SELECT 1 AS one) AS o{PayloadDimensions.RoutedPlanContentLateral("cs", "r.query_plan_digest", "c")}
+              WHERE (substr(c.query_plan_xml, 1, 64) ~ '[^ \t\r\n\uFEFF]' OR c.query_plan_xml ~ '[^ \t\r\n\uFEFF]' OR octet_length(c.query_plan_gz) > 0)
+              AND   NOT (r.query_plan_digest = ANY($7::bytea[]))
           )
     ORDER BY r.query_hash, r.collection_time DESC, r.max_grant_kb DESC NULLS LAST, r.query_plan_digest DESC NULLS LAST, r.collection_id DESC
 ),
@@ -240,9 +239,7 @@ SELECT
 FROM unnest($2::text[]) AS h(query_hash)
 LEFT JOIN picked AS p
   ON p.query_hash = h.query_hash
-LEFT JOIN collect.query_plan_dim AS d
-  ON  NOT p.has_inline
-  AND d.digest = p.query_plan_digest
+{PayloadDimensions.RoutedPlanContentLateral("ds", "CASE WHEN NOT p.has_inline THEN p.query_plan_digest END", "d")}
 LEFT JOIN LATERAL (
     SELECT s.query_plan_xml
     FROM collect.query_stats AS s

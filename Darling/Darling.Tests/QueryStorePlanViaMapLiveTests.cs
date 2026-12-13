@@ -65,7 +65,7 @@ public sealed class QueryStorePlanViaMapLiveTests
         foreach (var sql in new[] { DarlingStoredPlanReader.QueryStorePlanViaMapSql, ViewerDataService.QueryStorePlanViaMapSql })
         {
             Assert.Contains("FROM collect.query_store_plan_map", sql, StringComparison.Ordinal);
-            Assert.Contains("LEFT JOIN query_plan_dim", sql, StringComparison.Ordinal);
+            Assert.Contains("LEFT JOIN collect.query_plan_dim_seen", sql, StringComparison.Ordinal);
             Assert.Contains("m.plan_id = $3", sql, StringComparison.Ordinal);
             /* Two index lookups: the fact table is never read once a plan_id is known. */
             Assert.DoesNotContain("query_store_stats", sql, StringComparison.Ordinal);

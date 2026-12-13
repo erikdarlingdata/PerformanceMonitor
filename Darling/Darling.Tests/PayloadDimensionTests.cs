@@ -444,36 +444,10 @@ public sealed class PayloadDimensionTests
            reach ON CONFLICT. Both branches must carry this. */
         Assert.Contains("ORDER BY u.digest", sql, StringComparison.Ordinal);
 
-        /* The plan dimension upserts gzip BYTES into query_plan_gz (#2069) — same statement shape,
-           same conflict semantics, bytea payload array instead of text. The text column is never
-           written on new rows; pre-V54 rows keep theirs until the GC retires them. */
-        Assert.Equal(
-            "INSERT INTO query_plan_dim (digest, query_plan_gz, last_seen)\n" +
-            "SELECT u.digest, u.payload, $3\n" +
-            "FROM unnest($1::bytea[], $2::bytea[]) AS u(digest, payload)\n" +
-            "WHERE NOT EXISTS (\n" +
-            "    SELECT 1 FROM query_plan_dim_seen s\n" +
-            "    WHERE s.digest = u.digest\n" +
-            "    AND   s.last_seen >= $3 - INTERVAL '6 hours')\n" +
-            "ORDER BY u.digest\n" +
-            "ON CONFLICT (digest) DO UPDATE SET last_seen = EXCLUDED.last_seen\n" +
-            "WHERE query_plan_dim.last_seen < EXCLUDED.last_seen - interval '24 hours'",
-            PayloadDimensions.UpsertSql(PayloadDimensions.QueryPlanDimTable));
-
-        /* #2171: compressContent false routes the plan dim through the TEXT branch - query_plan_xml
-           written, query_plan_gz untouched (stays NULL on new rows) - which is plan_xml_compression =
-           'none'. Same statement shape, same conflict semantics, text payload array. */
-        Assert.Equal(
-            "INSERT INTO query_plan_dim (digest, query_plan_xml, last_seen)\n" +
-            "SELECT u.digest, u.payload, $3\n" +
-            "FROM unnest($1::bytea[], $2::text[]) AS u(digest, payload)\n" +
-            "WHERE NOT EXISTS (\n" +
-            "    SELECT 1 FROM query_plan_dim_seen s\n" +
-            "    WHERE s.digest = u.digest\n" +
-            "    AND   s.last_seen >= $3 - INTERVAL '6 hours')\n" +
-            "ORDER BY u.digest\n" +
-            "ON CONFLICT (digest) DO UPDATE SET last_seen = EXCLUDED.last_seen\n" +
-            "WHERE query_plan_dim.last_seen < EXCLUDED.last_seen - interval '24 hours'",
+        /* The plan dimension's statement is the two-step stamp-and-content insert (PlanContentWriterLiveTests); the
+           codec switch (#2171) picks the content column and the payload array type. */
+        Assert.NotEqual(
+            PayloadDimensions.UpsertSql(PayloadDimensions.QueryPlanDimTable, compressContent: true),
             PayloadDimensions.UpsertSql(PayloadDimensions.QueryPlanDimTable, compressContent: false));
 
         /* Explicit true is byte-identical to the default - the parameter cannot drift the gzip shape. */
@@ -775,9 +749,11 @@ public sealed class PayloadDimensionTests
            query_plan_xml_bytes, by the same DROP-then-re-emit route and for the same reason. V128
            (#3540) re-defines it a fourth time for statement_start_offset / statement_end_offset — the
            delta key's two halves — again DROP-then-re-emit, because the offsets land ahead of the digest
-           columns. The literal is deliberate: a rung that redefines this view has to change this line,
-           which is what brings a human to the paragraph above. */
-        Assert.Equal(128, definers[^1].Version);
+           columns. V362 (#11516) re-emits it a fifth time with CREATE OR REPLACE, the same columns and the plan
+           dimension joined through the routed read (PayloadDimensions.RoutedPlanContentLateral). The literal is
+           deliberate: a rung that redefines this view has to change this line, which is what brings a human to
+           the paragraph above. */
+        Assert.Equal(362, definers[^1].Version);
         Assert.Contains(
             "COALESCE(f.query_text, qtd.query_text) AS query_text",
             definers[^1].Sql,

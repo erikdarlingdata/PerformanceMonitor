@@ -53,7 +53,7 @@ Opening a server from the Overview cards shows these tabs. This list is Lite's. 
 | **tempdb** | Space usage breakdown and tempdb file I/O |
 | **Blocking** | Sub-tabs: Trends, Current Waits, Blocked Process Reports, Deadlocks, and Blocking Stats. It has the visual block-chain and deadlock-graph viewers |
 | **Perfmon** | Selectable SQL Server performance counters over time |
-| **Running Jobs** | SQL Agent jobs that are running now, with start time, current duration, average and P95 duration, and percent of average. It needs access to `msdb` |
+| **Running Jobs** | SQL Agent jobs that are running now, with start time, current duration, average and P95 duration, and percent of average. It needs access to `msdb`. If the first load lands while the store is finishing a write, the empty grid says "Waiting for a store write to finish. The running jobs show when it ends." |
 | **Configuration** | Sub-tabs: Server Configuration, Database Configuration, Scoped Configuration, Query Store, Automatic Tuning, and Trace Flags |
 | **Daily Summary** | A composite health summary for each day (times in UTC). Click a day for detail and drill-in. Its alert count is the alerts that paged someone: alerts held back from paging (including the analysis singles in the Daily Digest), dismissed alerts and resolution notices are not in it |
 | **Latches & Spinlocks** | Latch classes from the latest snapshot, with wait deltas and wait times |
@@ -73,7 +73,7 @@ In the Darling viewer, the tabs for one server differ from Lite in these ways:
 
 Both feature auto-refresh, chart drill-down to Active Queries, right-click CSV export, system tray integration, Dark, Light and Cool Breeze themes with user-adjustable palette colors (see [Appearance](lite-guide.md#appearance)), and timezone display options (server time, local time, or UTC).
 
-Both also share one time range picker with the web pages. It has presets, calendar periods, and typed ranges such as `last 3 days` or `since 9am`. A text column's filter lists its values to tick, like Excel, and stays set across refreshes and restarts.
+Both also share one time range picker with the web pages. It has presets, calendar periods, and typed ranges such as `last 3 days` or `since 9am`. A text column's filter lists its values to tick, like Excel, and stays set across refreshes and restarts. On the web, if you clear the start or end box, Apply stays off. The preview and the Apply button say "Enter a start time." or "Enter an end time."
 
 A column's text filter has a Match list. **Contains** and **Does not contain** are offered on every filterable column, in the desktop apps and on the web dashboard. A comma separates alternatives, so `db1, db2` means either one. **Contains** keeps a row when its cell holds any of them. **Does not contain** keeps a row only when its cell holds none of them. A blank cell holds nothing, so it passes **Does not contain**. Both ignore case. A number typed with thousands separators, such as `1,000`, is one value, not a list. A filter set to **Does not contain** is kept in a field that older builds do not read, so after a rollback the filter is dropped, never turned into **Contains**.
 

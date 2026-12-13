@@ -638,6 +638,29 @@ SELECT
     NULL::bigint";
 
     /// <summary>
+    /// The plan dimension's row grows by the day partitions of <c>collect.plan_content</c> (#11516): the legacy table's figures
+    /// <see cref="DimensionInsertSql"/> wrote plus every leaf of the partition tree (the DEFAULT partition included), under the one
+    /// <c>query_plan_dim</c> row and name so the history lines up and the growth alert follows it. Run right after the dimension INSERT
+    /// for the same metric time. A store without the table adds nothing. $1 metric_time.
+    /// </summary>
+    public const string PlanContentSizeUpdateSql = $@"
+UPDATE collect.store_metrics AS m
+SET    total_bytes = m.total_bytes + p.total_bytes,
+       row_count = CASE WHEN m.row_count IS NULL AND p.row_count IS NULL THEN NULL ELSE coalesce(m.row_count, 0) + coalesce(p.row_count, 0) END,
+       toast_bytes = CASE WHEN m.toast_bytes IS NULL AND p.toast_bytes IS NULL THEN NULL ELSE coalesce(m.toast_bytes, 0) + coalesce(p.toast_bytes, 0) END
+FROM (
+    SELECT coalesce(sum(pg_total_relation_size(t.relid)), 0)::bigint AS total_bytes,
+           sum(CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint END) AS row_count,
+           sum(pg_relation_size(NULLIF(c.reltoastrelid, 0))) AS toast_bytes
+    FROM pg_partition_tree(to_regclass($${PlanContentPartitions.ParentTable}$$)) AS t
+    JOIN pg_class AS c ON c.oid = t.relid
+    WHERE t.isleaf
+) AS p
+WHERE m.metric_time = $1
+AND   m.object_kind = '{DimensionObjectKind}'
+AND   m.object_name = '{PayloadDimensions.QueryPlanDimTable}'";
+
+    /// <summary>
     /// The contrib module whose presence lets the sweep measure <c>toast_live_bytes</c> honestly (#3783).
     /// Named ONCE: the probe (<see cref="ExtensionInstalledSql"/>'s $1) and the sentence the MCP reader
     /// prints when the column is NULL both spell it, and a retyped copy that drifted would make the probe
@@ -1104,7 +1127,7 @@ AND   NOT (c.relispartition AND EXISTS (
     /// relation name contains a dot, so the concatenation is unambiguous. Aliases <c>c</c> and <c>n</c> as
     /// on <see cref="CensusRelationPredicateSql"/>.
     /// </summary>
-    public const string NamedRelationPredicateSql = $@"(n.nspname || '.' || c.relname) IN (
+    public const string NamedRelationPredicateSql = $@"((n.nspname || '.' || c.relname) IN (
         'collect.{PayloadDimensions.QueryTextDimTable}',
         'collect.{PayloadDimensions.QueryPlanDimTable}',
         '{QueryStoreTextStore.TableName}',
@@ -1114,7 +1137,8 @@ AND   NOT (c.relispartition AND EXISTS (
         'collect.{QueryStoreIntervalLatest.PendingTableName}',
         'collect.{QueryStoreIntervalWide.TableName}',
         'collect.{QueryStoreIntervalWide.PendingTableName}',
-        '{OversizedPlanBacklog.TableName}')";
+        '{OversizedPlanBacklog.TableName}')
+       OR c.oid IN (SELECT t.relid FROM pg_partition_tree(to_regclass($${PlanContentPartitions.ParentTable}$$)) AS t))";
 
     /// <summary>
     /// The relations the TimescaleDB rows already size, as a fragment (#3582, reshaped by #3918): every
@@ -1688,6 +1712,13 @@ WHERE metric_time < $1";
         {
             dimensions.Parameters.AddWithValue(metricTime);
             written += await dimensions.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        /* #11516: the plan dimension's row also carries the day partitions of plan_content. */
+        using (var planContent = new NpgsqlCommand(PlanContentSizeUpdateSql, connection) { CommandTimeout = SweepTimeoutSeconds })
+        {
+            planContent.Parameters.AddWithValue(metricTime);
+            await planContent.ExecuteNonQueryAsync(cancellationToken);
         }
 
         /* #3783: toast_live_bytes, ONLY where the maintainer has installed pg_freespacemap. Two statements

@@ -281,6 +281,8 @@ public sealed class PgFactCollectorTests
             /* JOIN LATERAL (subquery) names no relation; the subquery's own FROM is scanned in its place (as the
                drill-down guard does, #5794). */
             scanSql = Regex.Replace(scanSql, @"\bLATERAL\b", " ", RegexOptions.IgnoreCase);
+            /* #11516: the routed plan content read names its relations with the schema (collect.plan_content, collect.query_plan_dim_seen), as every shared fragment does. */
+            scanSql = Regex.Replace(scanSql, @"\bcollect\.", "", RegexOptions.IgnoreCase);
             /* #9492: EXTRACT(epoch FROM col) is a function's argument syntax, so its FROM names a column, not a relation. */
             scanSql = Regex.Replace(scanSql, @"\bEXTRACT\s*\(\s*\w+\s+FROM\b", "EXTRACT(", RegexOptions.IgnoreCase);
 
@@ -303,6 +305,9 @@ public sealed class PgFactCollectorTests
                            dimension row for presence, rather than reading v_query_stats, whose join carried every
                            row's plan into the rank's sort. */
                         || target == PayloadDimensions.QueryPlanDimTable
+                        /* #11516: the routed read reaches the plan's content through its stamp and the day-partitioned content table. */
+                        || target == PayloadDimensionSeen.TableName(PayloadDimensions.QueryPlanDimTable).Split('.')[^1]
+                        || target == PlanContentPartitions.ParentTable.Split('.')[^1]
                         /* #5448: the daily-totals twin reads the per-day table beside it. */
                         || target == "plan_regression_daily"
                         /* #10262: the daily read tests the server's build stamps for a day still marked for its

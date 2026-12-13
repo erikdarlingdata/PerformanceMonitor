@@ -159,7 +159,7 @@ LIMIT 1";
         }
     }
 
-    public const string PlanAdvisoryXmlSql = PgFactCollector.PlanAdvisorySql;
+    public static string PlanAdvisoryXmlSql => PgFactCollector.PlanAdvisorySql;
 
     /// <summary>What a pass has read for its findings so far, so findings that need the same figure read it once (#11353).</summary>
     private sealed class PassReads

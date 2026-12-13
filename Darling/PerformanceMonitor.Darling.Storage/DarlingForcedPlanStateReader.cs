@@ -151,17 +151,16 @@ public static class DarlingForcedPlanStateReader
     /// <summary>
     /// The stored plan XML of the plans of one database that ran after a force, through the plan map. $1 server, $2 database array, $3 plan_id
     /// array (parallel). A plan with no map row is absent from the result; a row with NULL XML and NULL gzip is a map row whose content is not
-    /// there (a NULL digest, or a digest the dimension no longer holds). The same two index lookups as the stored-plan read by plan_id.
+    /// there (a NULL digest, or a digest whose content is no longer stored). The content is read where the digest's stamp routes it (<see cref="PayloadDimensions.RoutedPlanContentLateral"/>).
     /// </summary>
-    public const string StoredPlansSql = @"
+    public static readonly string StoredPlansSql = @"
 WITH t AS (
     SELECT * FROM unnest($2::text[], $3::bigint[]) AS x(database_name, plan_id))
 SELECT t.database_name, t.plan_id, d.query_plan_xml, d.query_plan_gz
 FROM t
 JOIN collect.query_store_plan_map AS m
-  ON m.server_id = $1 AND m.database_name = t.database_name AND m.plan_id = t.plan_id
-LEFT JOIN query_plan_dim AS d
-  ON d.digest = m.digest";
+  ON m.server_id = $1 AND m.database_name = t.database_name AND m.plan_id = t.plan_id"
+        + PayloadDimensions.RoutedPlanContentLateral("ds", "m.digest", "d");
 
     private enum PlanKind { Unknown, Variant, Guided, Plain }
 

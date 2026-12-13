@@ -183,7 +183,7 @@ public sealed class StatementScrubQueryStatsLiveTests
 
         foreach (var digest in planDigests)
         {
-            await using var dim = new NpgsqlCommand("WITH stamps AS (DELETE FROM query_plan_dim_seen WHERE digest = $1) DELETE FROM query_plan_dim WHERE digest = $1", cleanup);
+            await using var dim = new NpgsqlCommand("WITH stamps AS (DELETE FROM query_plan_dim_seen WHERE digest = $1), routed AS (DELETE FROM plan_content WHERE digest = $1) DELETE FROM query_plan_dim WHERE digest = $1", cleanup);
             dim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = digest });
             await dim.ExecuteNonQueryAsync(ct);
         }
@@ -241,10 +241,10 @@ public sealed class StatementScrubQueryStatsLiveTests
             Assert.Equal(0L, await CountByDigestAsync(
                 connection, "query_text_dim", PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(StatementScrubCanary.CanaryStatement)), ct));
             Assert.Equal(0L, await CountByDigestAsync(
-                connection, "query_plan_dim", PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(rawPlan)), ct));
+                connection, "plan_content", PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(rawPlan)), ct));
             Assert.Equal(1L, await CountByDigestAsync(
                 connection, "query_text_dim", PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(SensitiveStatements.PlaceholderText)), ct));
-            Assert.Equal(1L, await CountByDigestAsync(connection, "query_plan_dim", digests[0], ct));
+            Assert.Equal(1L, await CountByDigestAsync(connection, "plan_content", digests[0], ct));
 
             bodySucceeded = true;
         }
