@@ -218,4 +218,29 @@ public sealed class PlanRegressionDailyPartitionLiveTests
         Assert.Equal(before, await RowsHashAsync(connection, ct));
         await LiveStoreCleanup.RunAsync(scratch.ConnectionString, true, (_, _) => Task.CompletedTask);
     }
+
+    [Fact]
+    public async Task TheHourlyMaintenancePass_PromotesTheDailyTable_AndMakesItsDaysAhead()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11220 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        var logger = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+
+        /* The migrated store holds the daily table partitioned with its legacy partition. The background loop arms and validates it, and the hourly pass the service runs then promotes it and makes the days ahead. */
+        Assert.Equal("p", await KindAsync(connection, ct));
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, (await QueryStoreIntervalPartitions.ArmAsync(connection, Daily, _clock, logger, NoDelay, ct)).Outcome);
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, (await QueryStoreIntervalPartitions.ValidateAsync(connection, Daily, _clock, logger, ct)).Outcome);
+        await QueryStoreIntervalPartitions.RunMaintenancePassAsync(connection, _clock, logger, ct);
+
+        Assert.True((await QueryStoreIntervalPartitions.ReadStateAsync(connection, Daily, ct)).Promoted);
+        foreach (var offset in new[] { 0, 1, 2, 3 })
+        {
+            Assert.NotEqual(string.Empty, await TextAsync(connection, $"SELECT to_regclass('{Daily.DayPartition(Today.AddDays(offset))}')::text", ct));
+        }
+
+        await LiveStoreCleanup.RunAsync(scratch.ConnectionString, true, (_, _) => Task.CompletedTask);
+    }
 }

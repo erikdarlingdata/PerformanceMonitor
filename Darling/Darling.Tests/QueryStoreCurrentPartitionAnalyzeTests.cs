@@ -121,6 +121,56 @@ public sealed class QueryStoreCurrentPartitionAnalyzeTests
         Assert.True(Volatile.Read(ref summarized) >= 2);
         Assert.True(logger.Has(LogLevel.Warning, "current partition analyze step failed (the ANALYZE was refused)"));
     }
+
+    /* #11220: the daily table is promoted by the loop and is not an interval table, so no ANALYZE, BRIN or current-partition step runs on it. */
+    [Fact]
+    public async Task TheDailyTable_IsPromotedByTheLoop_AndNeverAnalyzedOrSummarizedAsAnIntervalTable()
+    {
+        var logger = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+        var nothing = new QueryStoreIntervalPartitions.StepResult(QueryStoreIntervalPartitions.StepOutcome.NothingToDo, "test");
+        var promoted = new List<string>();
+        var otherSteps = new List<string>();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+
+        Task<QueryStoreIntervalPartitions.StepResult> Record(string step, QueryStoreIntervalPartitions.IntervalTable table)
+        {
+            lock (otherSteps)
+            {
+                otherSteps.Add(step + ":" + table.Name);
+            }
+
+            return Task.FromResult(nothing);
+        }
+
+        await QueryStoreIntervalPartitions.RunDelayedAsync(
+            logger,
+            TimeSpan.Zero,
+            TimeSpan.FromMilliseconds(20),
+            QueryStoreIntervalPartitions.All,
+            (table, _) =>
+            {
+                lock (promoted)
+                {
+                    promoted.Add(table.Name);
+                    if (promoted.Count >= QueryStoreIntervalPartitions.DayPartitioned.Count)
+                    {
+                        cts.Cancel();
+                    }
+                }
+
+                return Task.FromResult(nothing);
+            },
+            (table, _) => Record("analyze", table),
+            _ => Task.CompletedTask,
+            cts.Token,
+            (table, _) => Record("brin", table),
+            (table, _) => Record("current", table),
+            QueryStoreIntervalPartitions.DayPartitioned);
+
+        Assert.Equal(new[] { QueryStoreIntervalPartitions.Wide.Name, QueryStoreIntervalPartitions.Latest.Name, QueryStoreIntervalPartitions.Daily.Name }, promoted);
+        Assert.Equal(6, otherSteps.Count);
+        Assert.DoesNotContain(otherSteps, step => step.EndsWith(QueryStoreIntervalPartitions.Daily.Name, StringComparison.Ordinal));
+    }
 }
 
 /// <summary>
