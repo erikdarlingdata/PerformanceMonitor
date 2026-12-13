@@ -187,6 +187,53 @@ public partial class DuckDbInitializer
         return files;
     }
 
+    /// <summary>
+    /// The files of <paramref name="table"/>'s archive that can hold a row at or after <paramref name="windowStartUtc"/> (#11500): the
+    /// listing of <see cref="ArchiveParquetFiles"/> through <see cref="CutArchiveFilesBefore"/>. The listing throws when the folder
+    /// cannot be read, and the caller reads the archive view then.
+    /// </summary>
+    internal List<ArchiveFileStamp> ArchiveFilesFrom(string table, DateTime windowStartUtc) =>
+        CutArchiveFilesBefore(ArchiveParquetFiles(table), table, windowStartUtc);
+
+    /// <summary>
+    /// Drops the day files of a daily-compaction table that cannot hold a row at or after <paramref name="windowStartUtc"/> (#11500).
+    /// A day file is named <c>YYYYMMDD_{table}.parquet</c> or <c>YYYYMMDD_{table}_ptNNN.parquet</c> for the UTC day of the archive
+    /// pass, which is never earlier than the newest row the file holds, so a file named before the start's day cannot hold a row at or
+    /// after the start. A file named the day before the start's day is kept, a margin for a pass that runs on the next UTC day. Any
+    /// other name (a monthly rollup, a per-cycle file, an imported file) is kept, and so is every file when the listing cannot be
+    /// judged. The cut is a lower bound only: a file named after the window end can hold rows inside the window.
+    /// </summary>
+    internal static List<ArchiveFileStamp> CutArchiveFilesBefore(IReadOnlyList<ArchiveFileStamp> files, string table, DateTime windowStartUtc)
+    {
+        try
+        {
+            var firstKeptDay = windowStartUtc.Date.AddDays(-1);
+            var dayFile = new System.Text.RegularExpressions.Regex(
+                $@"^(\d{{8}})_{System.Text.RegularExpressions.Regex.Escape(table)}(_pt\d{{3}})?\.parquet$",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+            var kept = new List<ArchiveFileStamp>(files.Count);
+            foreach (var file in files)
+            {
+                var match = dayFile.Match(file.Name);
+                if (match.Success
+                    && DateTime.TryParseExact(match.Groups[1].Value, "yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.None, out var nameDay)
+                    && nameDay < firstKeptDay)
+                {
+                    continue;
+                }
+
+                kept.Add(file);
+            }
+
+            return kept;
+        }
+        catch (Exception)
+        {
+            return files.ToList();
+        }
+    }
+
     private async Task<LockedConnection> OpenSpanConnectionAsync(CancellationToken cancellationToken)
     {
         var readLock = AcquireReadLock(cancellationToken);
