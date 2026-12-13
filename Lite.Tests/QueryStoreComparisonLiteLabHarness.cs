@@ -79,7 +79,7 @@ SELECT ROW_NUMBER() OVER (ORDER BY ct, qid), ct, {ServerId}, 'lab', 'db' || d, q
        st, ct - to_minutes(3), st + INTERVAL 1 HOUR, 1000 + (h_total - h),
        'SELECT o.a, o.b FROM dbo.T' || qid || ' AS o JOIN dbo.U ON o.id = U.id WHERE o.c = @p /* ' || repeat('x', 150) || ' */',
        CASE WHEN q >= 145 AND q < 150 THEN '0xU' || qid WHEN q >= 140 AND q < 145 THEN '0xB' || qid ELSE '0x' || upper(hex(qid % 400)) END,
-       (snap + 1) * (1 + q % 5) * (1 + (h % 3)), 300 + q * 2 + snap, 100 + q + h % 7 + snap, 50 + q + snap,
+       (snap + 1) * (1 + q % 5) * (1 + (h % 3)) + (hash(qid, h) % 40), 300 + q * 2 + snap, 100 + q + h % 7 + snap, 50 + q + snap,
        '0xP' || (qid * 10), false, 0, NULL
 FROM (
     SELECT d, q, d * 1000 + q + 1 AS qid, h, {hours} AS h_total, snap,
