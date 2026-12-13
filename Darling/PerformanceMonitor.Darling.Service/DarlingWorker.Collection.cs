@@ -3204,7 +3204,7 @@ public sealed partial class DarlingWorker
     /// </summary>
     internal static async Task RunWithCatalogRaceRetryAsync(
         NpgsqlConnection connection, Func<CancellationToken, Task> write, ILogger logger, string relation,
-        CancellationToken cancellationToken, Func<TimeSpan, CancellationToken, Task>? delay = null)
+        CancellationToken cancellationToken, Func<TimeSpan, CancellationToken, Task>? delay = null, string? sessionName = null)
     {
         delay ??= Task.Delay;
         for (var attempt = 0; ; attempt++)
@@ -3221,6 +3221,13 @@ public sealed partial class DarlingWorker
                     try
                     {
                         await connection.OpenAsync(cancellationToken);
+
+                        /* #11529: the reopen starts from the pool's name, so the session is named again, or the rest of the repair
+                           shows in pg_stat_activity under the service's default name. */
+                        if (sessionName is not null)
+                        {
+                            await StoreSessionNames.NameAsync(connection, sessionName, cancellationToken);
+                        }
                     }
                     catch (Exception reopen) when (reopen is not OperationCanceledException)
                     {
@@ -3328,7 +3335,7 @@ public sealed partial class DarlingWorker
                             await using var stamp = new NpgsqlCommand(stampSql, connection);
                             stamp.Parameters.AddWithValue(postmasterEpoch);
                             await stamp.ExecuteNonQueryAsync(token);
-                        }, _logger, relation, stoppingToken);
+                        }, _logger, relation, stoppingToken, sessionName: StoreSessionNames.HoleRepair);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {

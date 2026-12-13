@@ -351,6 +351,9 @@ public sealed partial class DarlingCollectorRunner
                regardless, and this is one short reconnect, not a loop. */
             await storeConnection.OpenAsync(CancellationToken.None);
 
+            /* #11529: the reopen starts from the pool's name. Every borrowed connection is the Query Store collector's own. */
+            await StoreSessionNames.NameAsync(storeConnection, StoreSessionNames.ForCollector(QueryStoreCollector.Instance.Name), CancellationToken.None);
+
             _logger?.LogWarning(
                 "Reopened the shared store connection after a Query Store fetch fault on '{Server}' database [{Database}] — the fetch borrows the collector body's connection, and leaving it broken would fail this item's runtime-stats write and abort the rest of the sweep.",
                 server.Config.DisplayName, databaseName);
