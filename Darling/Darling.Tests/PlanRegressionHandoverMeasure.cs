@@ -86,7 +86,7 @@ SELECT $1, 'MeasDb' || (q % 4), q, 'SELECT ' || q || ' FROM dbo.T', $2 FROM gene
             lines.Add($"seeded {Queries} queries x 2 plans x 28 intervals in {sw.ElapsedMilliseconds} ms, {Regressed} regressed");
 
             await using var postgres = NpgsqlDataSource.Create(cs!);
-            for (var run = 1; run <= 4; run++)
+            for (var run = 1; run <= 8; run++)
             {
                 var context = new AnalysisContext { ServerId = ServerId, ServerName = "MeasSrv", TimeRangeStart = start, TimeRangeEnd = end, ServerUtcOffset = TimeSpan.Zero };
                 sw.Restart();
