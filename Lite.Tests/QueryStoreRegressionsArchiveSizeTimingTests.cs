@@ -575,6 +575,90 @@ FROM ({source}) s";
         }
     }
 
+    /* Appends one line to PM_TIMING_OUT only (no stdout), for a long report the run prints with sed. */
+    private static void Note(string line)
+    {
+        var path = Environment.GetEnvironmentVariable("PM_TIMING_OUT");
+        if (!string.IsNullOrEmpty(path)) File.AppendAllText(path, line + "\n");
+    }
+
+    /// <summary>#11245: why a by-key text statement of one UTC day scans files outside its day: the same statement over the view, over the files directly, with literals and with parameters, under EXPLAIN ANALYZE.</summary>
+    [Fact]
+    public async Task ArchivedQueryStore_TextPushdownDiagnosis()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
+        var token = TestContext.Current.CancellationToken;
+        var report = new StringBuilder();
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(new ServerConnection { Id = "x", ServerName = ServerName }));
+        await SeedArchiveAsync(serverId, EnvInt("PM_QS_DAYS", 10), EnvInt("PM_QS_ROWS", 3000), report);
+        await QueryStoreDerivedFiles.ReconcileAsync(_duckDb!.ArchivePath, logger: null, token);
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(token);
+        var parquet = DuckDbInitializer.ParquetSourceSql(_duckDb.ArchiveParquetGlobs("query_store_stats"));
+        var day = DateTime.UtcNow.Date.AddDays(-3);
+        var keys = new List<(long Id, DateTime Time)>();
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = "SELECT collection_id, collection_time FROM v_query_store_stats WHERE collection_time >= $1 AND collection_time < $2 AND query_id = 5 ORDER BY collection_id LIMIT 8";
+            cmd.Parameters.Add(new DuckDBParameter { Value = day });
+            cmd.Parameters.Add(new DuckDBParameter { Value = day.AddDays(1) });
+            using var reader = await cmd.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token)) keys.Add((reader.GetInt64(0), reader.GetDateTime(1)));
+        }
+
+        var ids = string.Join(",", keys.Select(k => k.Id));
+        var lo = keys.Min(k => k.Time).ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
+        var hi = keys.Max(k => k.Time).ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
+        Note($"day {day:yyyy-MM-dd}, keys {keys.Count}, {lo} to {hi}, files {Directory.GetFiles(_archiveDir, "*.parquet").Length}, {report.ToString().Trim().Replace('\n', ' ')}");
+        var variants = new (string Name, string Sql, bool Params)[]
+        {
+            ("A view, parameters (the read)", LocalDataService.TextByRowSql(keys.Select(k => k.Id)), true),
+            ("B view, literals", $"SELECT collection_id, collection_time, query_text FROM v_query_store_stats WHERE server_id = {serverId} AND collection_time >= TIMESTAMP '{lo}' AND collection_time <= TIMESTAMP '{hi}' AND collection_id IN ({ids})", false),
+            ("C parquet union_by_name, literals", $"SELECT collection_id, collection_time, query_text FROM read_parquet({parquet}, union_by_name=true) WHERE server_id = {serverId} AND collection_time >= TIMESTAMP '{lo}' AND collection_time <= TIMESTAMP '{hi}' AND collection_id IN ({ids})", false),
+            ("D parquet plain, literals", $"SELECT collection_id, collection_time, query_text FROM read_parquet({parquet}) WHERE server_id = {serverId} AND collection_time >= TIMESTAMP '{lo}' AND collection_time <= TIMESTAMP '{hi}' AND collection_id IN ({ids})", false),
+            ("E view, time bounds only", $"SELECT collection_id, collection_time, query_text FROM v_query_store_stats WHERE collection_time >= TIMESTAMP '{lo}' AND collection_time <= TIMESTAMP '{hi}'", false),
+            ("F view, ids only", $"SELECT collection_id, collection_time, query_text FROM v_query_store_stats WHERE collection_id IN ({ids})", false),
+            ("G view, one statement for all keys' ids and bounds", $"SELECT collection_id, collection_time, query_text FROM v_query_store_stats WHERE server_id = {serverId} AND (collection_id, collection_time) IN ({string.Join(",", keys.Select(k => $"({k.Id}, TIMESTAMP '{k.Time:yyyy-MM-dd HH:mm:ss.ffffff}')"))})", false),
+        };
+        foreach (var (name, sql, withParams) in variants)
+        {
+            var ms = new List<long>();
+            for (var rep = 0; rep < 3; rep++)
+                ms.Add(await TimeAsync(async () =>
+                {
+                    using var cmd = connection.CreateCommand();
+                    cmd.CommandText = sql;
+                    if (withParams) AddTextParams(cmd, serverId, keys);
+                    using var reader = await cmd.ExecuteReaderAsync(token);
+                    while (await reader.ReadAsync(token)) { }
+                }));
+            Note($"== {name}: {string.Join(", ", ms)} ms");
+            using var explain = connection.CreateCommand();
+            explain.CommandText = "EXPLAIN ANALYZE " + sql;
+            if (withParams) AddTextParams(explain, serverId, keys);
+            using var er = await explain.ExecuteReaderAsync(token);
+            while (await er.ReadAsync(token))
+            {
+                for (var c = 0; c < er.FieldCount; c++)
+                {
+                    foreach (var raw in er.GetValue(c)?.ToString()?.Split('\n') ?? [])
+                    {
+                        var line = new string(raw.Where(ch => ch < 0x2500 || ch > 0x257F).ToArray()).Trim();
+                        if (line.Length > 0) Note("  " + line);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void AddTextParams(DuckDBCommand cmd, int serverId, List<(long Id, DateTime Time)> keys)
+    {
+        cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = keys.Min(k => k.Time) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = keys.Max(k => k.Time) });
+    }
+
     /// <summary>#11245: ways to rank the newest snapshot per interval over the regressions source, alternating, on the seeded store.</summary>
     [Fact]
     public async Task ArchivedQueryStore_DedupeVariants()
