@@ -159,8 +159,9 @@ VALUES ($1, $2, $3, 'TestSrv', $4, $5, $6)",
 
     /// <summary>
     /// An event whose first notification node is not directly followed by a value reads its notification through the pattern: a type element
-    /// before the value, an empty value followed by a later notification node, and a value that is empty. An event that is not in the plain
-    /// shape (an entity reference) comes back as XML and is counted by none. Passes on the code before the change too.
+    /// before the value, an empty self-closing value followed by a later notification node (#11452: the first node is the event's notification and
+    /// it is empty, so the later node's value is never read in its place), and a value that is empty. An event that is not in the plain shape
+    /// (an entity reference) comes back as XML and is counted by none.
     /// </summary>
     [Fact]
     public async Task EventsOutsideTheDirectValueShape_ReadTheirNotificationThroughThePattern()
@@ -177,7 +178,7 @@ VALUES ($1, $2, $3, 'TestSrv', $4, $5, $6)",
 
         var (counted, xmls) = await ReadAsync();
 
-        Assert.Equal(new Dictionary<string, int> { ["GROW"] = 2, [""] = 1, ["STABLE"] = 1, ["SHRINK"] = 1 }, counted);
+        Assert.Equal(new Dictionary<string, int> { ["GROW"] = 1, [""] = 2, ["STABLE"] = 1, ["SHRINK"] = 1 }, counted);
         Assert.Equal(new[] { (false, "4"), (true, "6") }, xmls);
     }
 

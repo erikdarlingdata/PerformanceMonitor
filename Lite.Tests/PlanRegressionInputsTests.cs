@@ -10,6 +10,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -849,19 +850,19 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
     /// <summary>A cheap plan that ran five days back and a costlier one still running at the window's end.</summary>
     private async Task SeedRegressionAsync(
         long queryId, string? text, double factor, string? replicaRole = null, long? cheapPlanId = null, long? costlyPlanId = null,
-        long?[]? cheapRows = null, long?[]? costlyRows = null, string? queryHash = null)
+        long?[]? cheapRows = null, long?[]? costlyRows = null, string? queryHash = null, string? database = null)
     {
         var cheap = cheapPlanId ?? CheapPlanId(queryId);
         var costly = costlyPlanId ?? CostlyPlanId(queryId);
         await SeedPlanAsync(queryId, cheap, "0xCHEAP" + cheap, text, cpuUs: 100_000,
-            firstIntervalId: 1, lastExec: PeriodStart.AddDays(-5), replicaRole, rowsByInterval: cheapRows, queryHash: queryHash);
+            firstIntervalId: 1, lastExec: PeriodStart.AddDays(-5), replicaRole, rowsByInterval: cheapRows, queryHash: queryHash, database: database);
         await SeedPlanAsync(queryId, costly, "0xCOSTLY" + costly, text, cpuUs: 100_000 * factor,
-            firstIntervalId: 11, lastExec: PeriodEnd, replicaRole, rowsByInterval: costlyRows, queryHash: queryHash);
+            firstIntervalId: 11, lastExec: PeriodEnd, replicaRole, rowsByInterval: costlyRows, queryHash: queryHash, database: database);
     }
 
     private async Task SeedPlanAsync(
         long queryId, long planId, string planHash, string? text, double cpuUs, long firstIntervalId, DateTime lastExec,
-        string? replicaRole = null, long?[]? rowsByInterval = null, string? queryHash = null)
+        string? replicaRole = null, long?[]? rowsByInterval = null, string? queryHash = null, string? database = null)
     {
         using var readLock = _duckDb.AcquireReadLock();
         if (_seedConn is null)
@@ -888,7 +889,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
                 cmd.Parameters.Add(new DuckDBParameter { Value = PeriodEnd.AddMinutes(-10 + collection) });
                 cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
-                cmd.Parameters.Add(new DuckDBParameter { Value = Database });
+                cmd.Parameters.Add(new DuckDBParameter { Value = database ?? Database });
                 cmd.Parameters.Add(new DuckDBParameter { Value = queryId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = planId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = firstExec });
@@ -1646,5 +1647,247 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
         Assert.Equal((queries - (DuckDbFactCollector.MaxPlanInputFetches / 2)) * 2, source.Fetched.Count);
         Assert.Equal(0, second!.Metadata["inputs_unverified_count"]);
         Assert.Equal(queries, second.Metadata["offender_count"]);
+    }
+
+    /* #11485: a plan fetch a pass calls off (the sibling plan's failure, the pass's own cancel, a time limit) can still end in an exception
+       after nothing waits for it. Each such fault is observed when it happens, so none reaches the unobserved task handler, which logs an
+       Error with the whole exception at the next collection. */
+
+    /// <summary>
+    /// A plan source whose fetches stay pending until the test ends them, as a command in flight on the monitored server does. The task
+    /// it hands out is the one a pass abandons, so it is still running when the pass has returned.
+    /// </summary>
+    private sealed class HeldPlanSource : IQueryStorePlanSource
+    {
+        private readonly ConcurrentDictionary<long, TaskCompletionSource<string?>> _held = new();
+        private readonly ConcurrentDictionary<long, TaskCompletionSource> _started = new();
+
+        private TaskCompletionSource Started(long planId) =>
+            _started.GetOrAdd(planId, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+
+        /// <summary>Ends when the pass has asked for the plan.</summary>
+        public Task StartedAsync(long planId) => Started(planId).Task.WaitAsync(TimeSpan.FromMinutes(2));
+
+        public Task<string?> FetchQueryStorePlanXmlAsync(int serverId, string databaseName, long planId, CancellationToken cancellationToken)
+        {
+            var held = _held.GetOrAdd(planId, _ => new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously));
+            Started(planId).TrySetResult();
+            return held.Task;
+        }
+
+        /// <summary>Ends the held fetch of the plan in the exception and keeps no reference to its task, so a fault nobody observes is left to the finalizer.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public void Fault(long planId, Exception fault)
+        {
+            if (_held.TryRemove(planId, out var held)) held.TrySetException(fault);
+        }
+    }
+
+    private static string RestoreMessage => "Database 'Sales' cannot be opened. It is in the middle of a restore.";
+
+    /// <summary>
+    /// Runs <paramref name="whileWatching"/>, forces a finalizer pass, and returns the messages of the unobserved task exceptions that
+    /// carry <paramref name="marker"/>. The marker keeps another test's unobserved fault out of the answer.
+    /// </summary>
+    private static async Task<List<string>> UnobservedWithAsync(string marker, Func<Task> whileWatching)
+    {
+        var seen = new List<string>();
+
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs e)
+        {
+            foreach (var inner in e.Exception.Flatten().InnerExceptions)
+            {
+                if (inner.Message.Contains(marker, StringComparison.Ordinal))
+                    lock (seen) seen.Add(inner.Message);
+            }
+        }
+
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            await whileWatching();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+
+        lock (seen) return [.. seen];
+    }
+
+    /// <summary>
+    /// One pass over one candidate whose two plan fetches the source holds. The newer plan's fetch fails with the restore error, which
+    /// calls off the older plan's fetch. That one is still running when the pass has returned, and then ends in a command fault. Not
+    /// inlined, so the pass's tasks are out of reach of every local when the caller collects.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private async Task<(Fact? Fact, AnalysisContext Pass)> RunAPassWhoseCalledOffFetchFaultsAfterItAsync(HeldPlanSource source, string marker)
+    {
+        var pass = NewContext();
+        var run = new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass);
+        await source.StartedAsync(CheapPlanId(1));
+
+        source.Fault(CostlyPlanId(1), SqlExceptionFactory.Create(927, 14, RestoreMessage));
+        var fact = (await run).SingleOrDefault(f => f.Key == "PLAN_REGRESSION");
+
+        source.Fault(CheapPlanId(1), SqlExceptionFactory.Create(0, 20, "A severe error occurred on the current command. " + marker));
+        return (fact, pass);
+    }
+
+    [Fact]
+    public async Task AFetchCalledOffByItsSiblingsFailure_IsNeverAnUnobservedTask_WhenItFaultsAfterThePassReturned()
+    {
+        await SeedRegressionAsync(1, PlainText, factor: 40, cheapRows: Rows(10), costlyRows: Rows(10));
+        var marker = "unobserved-probe-" + Guid.NewGuid().ToString("N");
+        Fact? fact = null;
+        AnalysisContext? pass = null;
+
+        var unobserved = await UnobservedWithAsync(marker, async () =>
+        {
+            (fact, pass) = await RunAPassWhoseCalledOffFetchFaultsAfterItAsync(new HeldPlanSource(), marker);
+        });
+
+        /* The pass ends as a failed fetch ends it: the candidate stays, counted unverified, and the family reports no failure. */
+        Assert.Equal(1, Convert.ToInt32(fact!.Metadata["offender_count"]));
+        Assert.Equal(1, Convert.ToInt32(fact.Metadata["inputs_unverified_count"]));
+        Assert.DoesNotContain(pass!.CollectionFailures, f => f.Read == nameof(DuckDbFactCollector.CollectPlanRegressionFactsAsync));
+        Assert.Empty(unobserved);
+    }
+
+    /// <summary>The pass is cancelled while both plan fetches of a pair are in flight, and both end in a command fault after it has thrown. Not inlined, as above.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private async Task<Exception?> RunACancelledPassWhoseFetchesFaultAfterItAsync(HeldPlanSource source, string marker)
+    {
+        using var cancel = new CancellationTokenSource();
+        var pass = NewContext();
+        pass.CancellationToken = cancel.Token;
+        var run = new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass);
+        await source.StartedAsync(CostlyPlanId(1));
+        await source.StartedAsync(CheapPlanId(1));
+
+        cancel.Cancel();
+        var thrown = await Record.ExceptionAsync(() => run);
+
+        source.Fault(CostlyPlanId(1), SqlExceptionFactory.Create(0, 20, "A severe error occurred on the current command. " + marker));
+        source.Fault(CheapPlanId(1), SqlExceptionFactory.Create(0, 20, "The request failed to run because the batch is aborted. " + marker));
+        return thrown;
+    }
+
+    [Fact]
+    public async Task ACancelledPass_LeavesNoUnobservedTask_WhenItsTwoFetchesFaultAfterItThrew()
+    {
+        await SeedRegressionAsync(1, PlainText, factor: 40, cheapRows: Rows(10), costlyRows: Rows(10));
+        var marker = "unobserved-probe-" + Guid.NewGuid().ToString("N");
+        Exception? thrown = null;
+
+        var unobserved = await UnobservedWithAsync(marker, async () =>
+        {
+            thrown = await RunACancelledPassWhoseFetchesFaultAfterItAsync(new HeldPlanSource(), marker);
+        });
+
+        Assert.IsAssignableFrom<OperationCanceledException>(thrown);
+        Assert.Empty(unobserved);
+    }
+
+    [Theory]
+    [InlineData(921, true)]
+    [InlineData(927, true)]
+    [InlineData(942, true)]
+    [InlineData(952, true)]
+    [InlineData(208, false)]
+    [InlineData(18456, false)]
+    [InlineData(0, false)]
+    public void TheErrorsOfARestoringRecoveringOfflineOrTransitionDatabase_AreTheOnesThatMeanTheDatabaseIsUnavailable(int number, bool unavailable)
+    {
+        var sql = SqlExceptionFactory.Create(number, 14, "message");
+
+        Assert.Equal(unavailable, DuckDbFactCollector.IsDatabaseUnavailable(sql));
+        Assert.Equal(unavailable, DuckDbFactCollector.IsDatabaseUnavailable(new InvalidOperationException("wrapped", sql)));
+    }
+
+    /// <summary>
+    /// #11485: a database the monitored server reports as restoring or in transition is a state, not a fault. Its plans are not fetched,
+    /// the pass logs one Information line with the count and no Error, its candidates stay in the fact counted unverified, and the
+    /// healthy database's candidate is judged as it is when nothing is restoring.
+    /// </summary>
+    [Fact]
+    public async Task ARestoringDatabase_IsAnExpectedSkip_LoggedOnceAtInformation_AndTheHealthyDatabasesFactsAreUnchanged()
+    {
+        const string restoringA = "RestoringA";
+        const string restoringB = "RestoringB";
+        const string healthy = "HealthyDb";
+        const long firstInA = 1, healthyQuery = 2, inB = 3, secondInA = 4;
+        var source = new FixturePlanSource();
+        await SeedRegressionAsync(firstInA, PlainText, factor: 40, cheapRows: Rows(10), costlyRows: Rows(10), database: restoringA);
+        await SeedRegressionAsync(secondInA, PlainText, factor: 35, cheapRows: Rows(10), costlyRows: Rows(10), database: restoringA);
+        await SeedRegressionAsync(healthyQuery, PlainText, factor: 30, cheapRows: Rows(10), costlyRows: Rows(10), database: healthy);
+        await SeedRegressionAsync(inB, PlainText, factor: 25, cheapRows: Rows(10), costlyRows: Rows(10), database: restoringB);
+        foreach (var q in new[] { firstInA, healthyQuery, inB, secondInA })
+        {
+            source.Add(CheapPlanId(q), "7");
+            source.Add(CostlyPlanId(q), "7");
+        }
+
+        /* The same store with every database up: the reference for the healthy database's facts. */
+        var (upFact, upPass) = await RunAsync(source);
+        Assert.Equal(4, Convert.ToInt32(upFact.Metadata["offender_count"]));
+        Assert.Equal(0, Convert.ToInt32(upFact.Metadata["inputs_unverified_count"]));
+        source.Fetched.Clear();
+
+        /* Database A answers its first fetch with the restore error, database B with the in-transition error. */
+        source.Behavior = (planId, _) =>
+            planId == CostlyPlanId(firstInA) ? Task.FromException(SqlExceptionFactory.Create(927, 14, RestoreMessage))
+            : planId == CostlyPlanId(inB) ? Task.FromException(SqlExceptionFactory.Create(952, 14, "Database 'Sales' is in transition. Try the statement later."))
+            : Task.CompletedTask;
+
+        AppLogger.DrainBufferedLines();
+        var (fact, pass) = await RunAsync(source);
+        var lines = AppLogger.DrainBufferedLines();
+
+        var ownServer = " on " + ServerName + " (server " + ServerId + ") ";
+        var skipLine = Assert.Single(lines, l => l.Contains("left out", StringComparison.Ordinal) && l.Contains(ownServer, StringComparison.Ordinal));
+        Assert.Contains("left out 2 databases" + ownServer, skipLine, StringComparison.Ordinal);
+        Assert.Contains("restoring, in recovery, offline or in transition", skipLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("ERROR", skipLine, StringComparison.Ordinal);
+        Assert.DoesNotContain(lines, l => l.Contains("CollectPlanRegressionFactsAsync failed for " + ServerName, StringComparison.Ordinal));
+        Assert.DoesNotContain(pass.CollectionFailures, f => f.Read == nameof(DuckDbFactCollector.CollectPlanRegressionFactsAsync));
+
+        /* A's second candidate and B's are not fetched: the pass makes no further fetch into a database it knows is unavailable. */
+        Assert.Equal([CostlyPlanId(firstInA), CostlyPlanId(healthyQuery), CheapPlanId(healthyQuery), CostlyPlanId(inB)], source.Fetched.ToArray());
+
+        /* The restoring databases' candidates stay, counted unverified, and the healthy database's is judged as before. */
+        Assert.Equal(4, Convert.ToInt32(fact.Metadata["offender_count"]));
+        Assert.Equal(3, Convert.ToInt32(fact.Metadata["inputs_unverified_count"]));
+        Assert.Equal(
+            upPass.PlanRegressionOffenders!.Where(o => o.DatabaseName == healthy),
+            pass.PlanRegressionOffenders!.Where(o => o.DatabaseName == healthy));
+        Assert.Equal(
+            upPass.PlanRegressionOffenders!.Select(o => o.DatabaseName).OrderBy(n => n, StringComparer.Ordinal),
+            pass.PlanRegressionOffenders!.Select(o => o.DatabaseName).OrderBy(n => n, StringComparer.Ordinal));
+    }
+
+    /// <summary>A fault of the plan source that is not a database state keeps its Error line and is no skip: the restoring-database skip is not a catch-all.</summary>
+    [Fact]
+    public async Task AFaultThatIsNoDatabaseState_IsStillLoggedAsAnError_AndLogsNoSkipLine()
+    {
+        var source = new FixturePlanSource();
+        await SeedRegressionAsync(1, PlainText, factor: 40, cheapRows: Rows(10), costlyRows: Rows(10));
+        source.Add(CheapPlanId(1), "7");
+        source.Add(CostlyPlanId(1), "7");
+        source.Behavior = (planId, _) => planId == CostlyPlanId(1)
+            ? Task.FromException(SqlExceptionFactory.Create(18456, 14, "Login failed for user 'app'."))
+            : Task.CompletedTask;
+
+        AppLogger.DrainBufferedLines();
+        var (fact, _) = await RunAsync(source);
+        var lines = AppLogger.DrainBufferedLines();
+
+        Assert.Contains(lines, l => l.Contains("CollectPlanRegressionFactsAsync failed for " + ServerName, StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, l => l.Contains("left out", StringComparison.Ordinal) && l.Contains(" on " + ServerName + " (server " + ServerId + ") ", StringComparison.Ordinal));
+        Assert.Equal(1, Convert.ToInt32(fact.Metadata["inputs_unverified_count"]));
     }
 }
