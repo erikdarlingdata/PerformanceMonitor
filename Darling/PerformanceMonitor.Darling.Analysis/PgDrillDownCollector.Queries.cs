@@ -137,7 +137,7 @@ LIMIT 5";
             {
                 items.Add(new
                 {
-                    time = reader.IsDBNull(0) ? "" : reader.GetDateTime(0).ToString("o"),
+                    time = reader.IsDBNull(0) ? "" : McpHelpers.FormatUtcInstant(reader.GetDateTime(0)),
                     session_id = reader.IsDBNull(1) ? 0 : reader.GetInt32(1),
                     database = reader.IsDBNull(2) ? "" : reader.GetString(2),
                     status = reader.IsDBNull(3) ? "" : reader.GetString(3),
@@ -156,7 +156,7 @@ LIMIT 5";
         {
             finding.DrillDown!["spike_peak"] = new
             {
-                time = peakTime.Value.ToString("o"),
+                time = McpHelpers.FormatUtcInstant(peakTime.Value),
                 cpu_percent = peakCpu
             };
             finding.DrillDown!["queries_at_spike"] = items;
@@ -1849,7 +1849,7 @@ LIMIT 5";
         {
             items.Add(new
             {
-                time = reader.IsDBNull(0) ? "" : reader.GetDateTime(0).ToString("o"),
+                time = reader.IsDBNull(0) ? "" : McpHelpers.FormatUtcInstant(reader.GetDateTime(0)),
                 target_memory_mb = reader.IsDBNull(1) ? 0.0 : Convert.ToDouble(reader.GetValue(1)),
                 total_memory_mb = reader.IsDBNull(2) ? 0.0 : Convert.ToDouble(reader.GetValue(2)),
                 available_memory_mb = reader.IsDBNull(3) ? 0.0 : Convert.ToDouble(reader.GetValue(3)),

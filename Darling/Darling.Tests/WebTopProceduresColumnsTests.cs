@@ -142,8 +142,8 @@ public sealed class WebTopProceduresColumnsTests
     public void TheTimestampsAreConvertedFromTheServerClock_AndTheHourlyTierSaysItCarriesNoDetail()
     {
         var src = Tools();
-        Assert.Contains("last_execution_time = d.LastExecutionTime?.ToString(\"o\")", src, StringComparison.Ordinal);
-        Assert.Contains("cached_time = d.CachedTime?.ToString(\"o\")", src, StringComparison.Ordinal);
+        Assert.Contains("last_execution_time = McpHelpers.FormatUtcInstant(d.LastExecutionTime)", src, StringComparison.Ordinal);
+        Assert.Contains("cached_time = McpHelpers.FormatUtcInstant(d.CachedTime)", src, StringComparison.Ordinal);
         Assert.Contains("if (value is not null)", src, StringComparison.Ordinal);
         Assert.Contains("if (!full || d is null)", src, StringComparison.Ordinal);
         Assert.Contains("detail=full was asked, but the hourly rollup does not carry the detail fields (last_execution_time, cached_time,", src, StringComparison.Ordinal);

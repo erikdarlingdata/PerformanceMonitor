@@ -1282,8 +1282,8 @@ public sealed class DarlingMcpDataTools
 
         var times = new
         {
-            last_execution_time = d.LastExecutionTime?.ToString("o"),
-            creation_time = d.CreationTime?.ToString("o"),
+            last_execution_time = McpHelpers.FormatUtcInstant(d.LastExecutionTime),
+            creation_time = McpHelpers.FormatUtcInstant(d.CreationTime),
         };
         Put("last_execution_time", times.last_execution_time);
         Put("creation_time", times.creation_time);
@@ -1330,8 +1330,8 @@ public sealed class DarlingMcpDataTools
 
         var times = new
         {
-            last_execution_time = d.LastExecutionTime?.ToString("o"),
-            cached_time = d.CachedTime?.ToString("o"),
+            last_execution_time = McpHelpers.FormatUtcInstant(d.LastExecutionTime),
+            cached_time = McpHelpers.FormatUtcInstant(d.CachedTime),
         };
         Put("last_execution_time", times.last_execution_time);
         Put("cached_time", times.cached_time);
