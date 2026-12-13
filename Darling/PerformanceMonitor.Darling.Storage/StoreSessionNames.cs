@@ -181,20 +181,31 @@ public static class StoreSessionNames
         var connection = await source.OpenConnectionAsync(cancellationToken);
         try
         {
-            if (connection.PostgresParameters.TryGetValue("application_name", out var current)
-                && current.StartsWith(ServicePrefix, StringComparison.Ordinal))
-            {
-                await using var command = new NpgsqlCommand("SELECT pg_catalog.set_config('application_name', $1, false)", connection) { CommandTimeout = SetNameTimeoutSeconds };
-                command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = applicationName });
-                await command.ExecuteNonQueryAsync(cancellationToken);
-            }
-
+            await NameAsync(connection, applicationName, cancellationToken);
             return connection;
         }
         catch
         {
             await connection.DisposeAsync();
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Names an open connection <paramref name="applicationName"/>, under the rules of <see cref="OpenConnectionAsync"/>. A caller that
+    /// reopens a connection it leased through that method names it again here, because the reopen starts from the pool's name (#11529).
+    /// </summary>
+    public static async Task NameAsync(NpgsqlConnection connection, string applicationName, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentException.ThrowIfNullOrEmpty(applicationName);
+
+        if (connection.PostgresParameters.TryGetValue("application_name", out var current)
+            && current.StartsWith(ServicePrefix, StringComparison.Ordinal))
+        {
+            await using var command = new NpgsqlCommand("SELECT pg_catalog.set_config('application_name', $1, false)", connection) { CommandTimeout = SetNameTimeoutSeconds };
+            command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = applicationName });
+            await command.ExecuteNonQueryAsync(cancellationToken);
         }
     }
 }

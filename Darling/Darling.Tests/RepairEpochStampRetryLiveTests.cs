@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
@@ -70,6 +71,42 @@ public sealed class RepairEpochStampRetryLiveTests
         /* The caller's next statements (the other relations' stamps, the partial-daily heal) run on this session. */
         Assert.Equal(ConnectionState.Open, run.Connection.State);
         await ExecuteAsync(run.Connection, "SELECT 1", TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>
+    /// #11529: the reopen after the XX-class close starts from the pool's name, so the session is named again. The first and the
+    /// reopened session carry the same <c>application_name</c>, read from the server.
+    /// </summary>
+    [Fact]
+    public async Task TheReopenedSession_KeepsTheHoleRepairApplicationName()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live #11529 test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, plainPostgres: true, emptyStore: true);
+        var builder = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { ApplicationName = StoreSessionNames.ServicePrefix };
+        await using var source = NpgsqlDataSource.Create(builder.ConnectionString);
+        await using var connection = await source.OpenConnectionAsync(StoreSessionNames.HoleRepair, ct);
+
+        var firstName = await NameAsync(connection, ct);
+        Assert.Equal(StoreSessionNames.HoleRepair, firstName);
+
+        var attempts = 0;
+        await DarlingWorker.RunWithCatalogRaceRetryAsync(
+            connection,
+            token => ExecuteAsync(connection, ++attempts == 1 ? RaceSql : "SELECT 1", token),
+            new CapturingTestLogger(), "query_store_stats", ct, (_, _) => Task.CompletedTask, StoreSessionNames.HoleRepair);
+
+        Assert.Equal(2, attempts);
+        Assert.Equal(ConnectionState.Open, connection.State);
+        Assert.Equal(firstName, await NameAsync(connection, ct));
+    }
+
+    private static async Task<string?> NameAsync(NpgsqlConnection connection, CancellationToken token)
+    {
+        await using var command = new NpgsqlCommand("SELECT current_setting('application_name')", connection);
+        return (string?)await command.ExecuteScalarAsync(token);
     }
 
     [Theory]
