@@ -311,7 +311,7 @@ public class AnomalyDetector
     /// The relation that reads <paramref name="files"/> beside the hot table, the way <c>v_index_object_stats</c> does (#11246): the hot
     /// table <c>UNION ALL BY NAME</c> a <c>read_parquet</c> of the listed files with <c>union_by_name</c>. No files read the hot table alone.
     /// </summary>
-    private static string ObjectStatsSource(IReadOnlyList<ArchiveFileStamp> files)
+    private static string ObjectStatsSource(List<ArchiveFileStamp> files)
     {
         var hot = LiteTextDimensions.HotSource(ObjectStatsTable);
         return files.Count == 0
@@ -333,7 +333,7 @@ public class AnomalyDetector
     /// </summary>
     private async Task<ObjectSnapshotPair?> FindObjectSnapshotsAsync(
         DuckDBConnection connection, AnalysisContext context, long archiveGeneration, ArchiveSpan? archiveSpan,
-        IReadOnlyList<ArchiveFileStamp>? archiveFiles)
+        List<ArchiveFileStamp>? archiveFiles)
     {
         var times = await ReadSnapshotTimesAsync(connection, context, ObjectStatsTable);
         var generationHolds = archiveGeneration == _duckDb.ArchiveViewGeneration;
@@ -370,7 +370,7 @@ public class AnomalyDetector
 
     /// <summary>The archive files a statement reads for the snapshot at <paramref name="time"/>: none when the span shows the archive
     /// holds no row at that time, else every file whose name allows one.</summary>
-    private static List<ArchiveFileStamp> FilesForSnapshot(ArchiveSpan span, IReadOnlyList<ArchiveFileStamp> files, DateTime time) =>
+    private static List<ArchiveFileStamp> FilesForSnapshot(ArchiveSpan span, List<ArchiveFileStamp> files, DateTime time) =>
         span.Newest is not DateTime newest || time > newest || (span.Oldest is DateTime oldest && time < oldest)
             ? []
             : DuckDbInitializer.ArchiveFilesThatCanHoldAfter(files, ObjectStatsTable, time);
@@ -381,7 +381,7 @@ public class AnomalyDetector
     /// only when its name allows a row after the second time found, so those files are added and the read repeated, twice at most.
     /// </summary>
     private static async Task<List<DateTime>?> ReadSnapshotTimesFromFilesAsync(
-        DuckDBConnection connection, AnalysisContext context, IReadOnlyList<ArchiveFileStamp> files)
+        DuckDBConnection connection, AnalysisContext context, List<ArchiveFileStamp> files)
     {
         var bounds = files.Select(f => DuckDbInitializer.ArchiveFileNewestPossibleRow(f.Name, ObjectStatsTable)).ToList();
         var newestBound = bounds.Max();
@@ -436,7 +436,7 @@ public class AnomalyDetector
 
             /* #11246: the archive files of the table, listed once for the phase (after the generation is sampled, so a move that
                lands between the two is seen under the lock). Each statement below reads only the files that can hold its snapshot. */
-            IReadOnlyList<ArchiveFileStamp>? archiveFiles = null;
+            List<ArchiveFileStamp>? archiveFiles = null;
             try
             {
                 archiveFiles = _duckDb.ArchiveParquetFiles(ObjectStatsTable);
