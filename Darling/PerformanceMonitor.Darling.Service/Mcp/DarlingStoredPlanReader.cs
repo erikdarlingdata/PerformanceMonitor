@@ -641,7 +641,8 @@ internal static class DarlingStoredPlanReader
     /// database_name, query_id, plan_id, collection_time) answers it there. That index covers the uncompressed
     /// chunks only (a compressed chunk keeps an empty index shell, see PgTableTuning), so an unbounded read
     /// would decompress every batch of the server. $1 server_id, $2 database_name, $3 query_id, $4 the
-    /// lower bound on collection_time.
+    /// lower bound on collection_time: the unpinned read runs this statement with the newest
+    /// <see cref="UnpinnedNewestSlice"/> as the bound, then with <see cref="UnpinnedLookbackDays"/> days.
     /// </summary>
     public const string QueryStorePlanCandidatesSql = """
         SELECT plan_id, MAX(collection_time) AS last_collected
@@ -754,6 +755,13 @@ internal static class DarlingStoredPlanReader
     /// How far back the unpinned Query Store plan read looks before it gives up on the newest chunks.
     /// </summary>
     public const int UnpinnedLookbackDays = 7;
+
+    /// <summary>
+    /// The newest stretch the unpinned Query Store plan read looks at first (#11556). Query Store runtime rows younger than this are on
+    /// uncompressed chunks, so the candidate read over it is answered from the index; the read over <see cref="UnpinnedLookbackDays"/>
+    /// follows only when no plan in this stretch has content.
+    /// </summary>
+    public static readonly TimeSpan UnpinnedNewestSlice = TimeSpan.FromHours(24);
 
     /// <summary>
     /// The stored execution plan XML for a query (query_stats), or null when no plan was captured for the
@@ -941,7 +949,9 @@ internal static class DarlingStoredPlanReader
     /// <para>
     /// <b>Unpinned</b>: the plan_ids the query ran under in the last <see cref="UnpinnedLookbackDays"/> days
     /// (counted back from <paramref name="asOf"/>, default now), newest first, each resolved as above until one
-    /// has content. Only if nothing resolves inside the bound does ONE unbounded pass run, for a query that
+    /// has content. The list is read in two tiers, the newest <see cref="UnpinnedNewestSlice"/> first and the
+    /// whole bound only when no plan in that slice has content (a plan already tried is skipped), which walks
+    /// the same order as one read over the bound. Only if nothing resolves inside the bound does ONE unbounded pass run, for a query that
     /// has not run for longer than that. The bound is what keeps the read on the newest hypertable chunks; see
     /// <see cref="QueryStorePlanCandidatesSql"/>.
     /// </para>
@@ -966,15 +976,29 @@ internal static class DarlingStoredPlanReader
             return plan is null ? null : new QueryStorePlanRead(plan, pinned);
         }
 
-        var since = DateTime.SpecifyKind((asOf ?? DateTime.UtcNow).AddDays(-UnpinnedLookbackDays), DateTimeKind.Unspecified);
+        /* #11556: the bounded candidate read runs twice, first over the newest UnpinnedNewestSlice and then over the whole
+           UnpinnedLookbackDays. A plan with any row in the slice has the same MAX(collection_time) in both reads, and a plan with none
+           has a MAX below every slice plan's, so the slice's list is a prefix of the full list in the same order. Walking the slice,
+           then the rest of the full list, then the unbounded list visits the candidates in the order one 7-day read gives and stops
+           on the same plan. The slice sits on the uncompressed chunks, where the read is answered from the index; the 7-day read
+           (decompressing the older chunks) runs only when nothing in the slice has content. */
+        var now = asOf ?? DateTime.UtcNow;
         var tried = new HashSet<long>();
-        foreach (var candidate in await ReadCandidatePlanIdsAsync(postgres, QueryStorePlanCandidatesSql, serverId, databaseName, queryId, since, cancellationToken))
+        foreach (var floor in new[] { now - UnpinnedNewestSlice, now.AddDays(-UnpinnedLookbackDays) })
         {
-            tried.Add(candidate);
-            var plan = await ReadQueryStorePlanByIdRawAsync(postgres, serverId, databaseName, queryId, candidate, cancellationToken);
-            if (plan is not null)
+            var since = DateTime.SpecifyKind(floor, DateTimeKind.Unspecified);
+            foreach (var candidate in await ReadCandidatePlanIdsAsync(postgres, QueryStorePlanCandidatesSql, serverId, databaseName, queryId, since, cancellationToken))
             {
-                return new QueryStorePlanRead(plan, candidate);
+                if (!tried.Add(candidate))
+                {
+                    continue;
+                }
+
+                var plan = await ReadQueryStorePlanByIdRawAsync(postgres, serverId, databaseName, queryId, candidate, cancellationToken);
+                if (plan is not null)
+                {
+                    return new QueryStorePlanRead(plan, candidate);
+                }
             }
         }
 
