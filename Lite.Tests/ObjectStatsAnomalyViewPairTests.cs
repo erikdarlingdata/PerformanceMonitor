@@ -36,7 +36,13 @@ public sealed class ObjectStatsAnomalyViewPairTests : IDisposable
     private readonly string _tempDir;
     private readonly string _archiveDir;
     private readonly DuckDbInitializer _duckDb;
-    private readonly DateTime _now = new(DateTime.UtcNow.Ticks - DateTime.UtcNow.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+    private readonly DateTime _now = WholeSecondNow();
+    private static DateTime WholeSecondNow()
+    {
+        var now = DateTime.UtcNow;
+        return new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+    }
+
     private long _nextId = -7_000_000_000;
 
     public ObjectStatsAnomalyViewPairTests()
@@ -159,15 +165,7 @@ ORDER BY growth_mb DESC LIMIT 1".Replace("/*SRC*/", relation, StringComparison.O
             cmd.Parameters.Add(new DuckDBParameter { Value = latest });
             cmd.Parameters.Add(new DuckDBParameter { Value = prior });
             using var reader = await cmd.ExecuteReaderAsync(ct);
-            if (!await reader.ReadAsync(ct))
-            {
-                using var dbg = connection.CreateCommand();
-                dbg.CommandText = $"SELECT strftime(collection_time, '%Y-%m-%d %H:%M:%S') || ' ' || COUNT(*) FROM {relation} WHERE server_id = {ServerId} GROUP BY collection_time ORDER BY 1";
-                var seen = new List<string>();
-                using var dr = await dbg.ExecuteReaderAsync(ct);
-                while (await dr.ReadAsync(ct)) seen.Add(dr.GetString(0));
-                Assert.Fail($"no growth row for {latest:O} / {prior:O}, stored: {string.Join(", ", seen)}");
-            }
+            Assert.True(await reader.ReadAsync(ct), "the reference growth statement returned no row");
             var table = reader.IsDBNull(2) ? null : reader.GetString(2);
             var schema = reader.IsDBNull(1) ? null : reader.GetString(1);
             var name = string.IsNullOrEmpty(schema) ? table : $"{schema}.{table}";
