@@ -788,6 +788,23 @@ public sealed class PgTargetVacuumTests
         }
     }
 
+    /// <summary>
+    /// #11520: the card suggests a 2 ms delay to throttle one table, which a Windows server sleeps a whole timer tick. The card has no
+    /// platform among its facts, so it names the tick under its own condition and gives the table's pair for a Windows server.
+    /// </summary>
+    [Fact]
+    public void TheDisabledCard_NamesTheWindowsTickAndThePairToSetOnAWindowsTarget()
+    {
+        var disabled = Disabled(4.2, 6, hours: 6);
+        new FactScorer().ScoreAll([disabled]);
+
+        var card = FactAdvice.Compose(PgTargetFactKeys.ConfigAutovacuumDisabled, Lookup(disabled))!;
+
+        Assert.Contains("SET (autovacuum_vacuum_cost_delay = 2);", card.Remediation, StringComparison.Ordinal);
+        Assert.Contains("On a Windows server a delay below the timer tick (about 16 ms) sleeps one whole tick", card.Remediation, StringComparison.Ordinal);
+        Assert.Contains("ALTER TABLE public.hot SET (autovacuum_vacuum_cost_delay = 20, autovacuum_vacuum_cost_limit = 2000);", card.Remediation, StringComparison.Ordinal);
+    }
+
     /* ── CONFIG_PG_AUTOVACUUM_DISABLED (#3691 step 22, design §3.1) ── */
 
     /// <summary>

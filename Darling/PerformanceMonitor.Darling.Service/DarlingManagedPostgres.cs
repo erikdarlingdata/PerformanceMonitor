@@ -25,6 +25,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
+using WindowsVacuumTick = PerformanceMonitor.Common.WindowsVacuumTick;
 
 namespace PerformanceMonitor.Darling.Service;
 
@@ -2717,6 +2718,40 @@ public sealed class DarlingManagedPostgres
         return builder.ToString();
     }
 
+    /* ===================== autovacuum throttle on Windows (#11520) ===================== */
+
+    /// <summary>
+    /// The autovacuum throttle block (#11520): <see cref="WindowsVacuumTick.CostDelaySetting"/> and
+    /// <see cref="WindowsVacuumTick.CostLimitSetting"/>, written only for a store that runs on Windows
+    /// (<see cref="ManagedConfFile.RenderInputs.IsWindowsHost"/>). Rendered into <c>darling-managed.conf</c> by
+    /// <see cref="ManagedConfFile.RenderBody"/> and not appended to <c>postgresql.conf</c> as a numbered legacy block: it has no marker,
+    /// like the lock-wait logging line, and it reaches an existing store the same way (<see cref="ManagedConfFile.ManagedOnlyKeys"/>),
+    /// with the same guard for an operator's own line above the include (<see cref="ManagedConfFile.FindOperatorLinesAboveInclude"/>).
+    ///
+    /// <para><b>Why.</b> PostgreSQL sleeps a vacuum cost delay on a timer that wakes at the Windows tick, so a delay below one tick
+    /// sleeps about one tick. Measured on PostgreSQL 18.7 on Windows Server 2025, a 2 ms delay slept 15.1 ms per sleep, and a vacuum
+    /// that took 7.2 s unthrottled took 404 s at the default 2 ms per 200 cost units. A delay of 20 ms with a limit of 2000 is the same
+    /// nominal 100,000 cost units a second, the rate a Linux store already gets. A 20 ms delay slept 27.9 ms on the same kind of server,
+    /// so the pair runs at about three quarters of nominal, about five times the real rate of the default. The values are
+    /// <see cref="WindowsVacuumTick.CostDelayValue"/> and <see cref="WindowsVacuumTick.CostLimitValue"/>, and
+    /// <see cref="WindowsVacuumTick.CostLimitValue"/> says why the limit is not raised to make up the rest. The cost is the autovacuum
+    /// I/O of a worker that is no longer slept away: in the lab a vacuum beside a read load took 45.3 s at the pair against 140.8 s at
+    /// the default, so it did the same I/O about three times as fast while it ran.</para>
+    ///
+    /// <para><b>Context and precedence.</b> Both settings are <c>sighup</c>-context, so a reload applies them. A value set with
+    /// <c>ALTER SYSTEM</c> lives in <c>postgresql.auto.conf</c>, which is read after this file and wins. Nothing here reads or writes
+    /// that file. The maintenance <c>VACUUM</c> sessions of <c>TimescaleSupport</c> copy autovacuum's delay and limit, so they follow
+    /// these values.</para>
+    /// </summary>
+    public static string BuildWindowsVacuumTickConfAppend()
+    {
+        var builder = new StringBuilder();
+        builder.Append('\n');
+        builder.Append(WindowsVacuumTick.CostDelaySetting).Append(" = ").Append(WindowsVacuumTick.CostDelayValue).Append('\n');
+        builder.Append(WindowsVacuumTick.CostLimitSetting).Append(" = ").Append(WindowsVacuumTick.CostLimitValue).Append('\n');
+        return builder.ToString();
+    }
+
     /* ===================== TimescaleDB telemetry (#7446) ===================== */
 
     /// <summary>TimescaleDB's usage-report setting. <c>basic</c> (the extension's default) sends a report to
@@ -4758,7 +4793,8 @@ FROM (
             diskAuthoritative,
             _config.Port,
             effectivePreload,
-            OperatorPinned: operatorPinned);
+            OperatorPinned: operatorPinned,
+            IsWindowsHost: OperatingSystem.IsWindows());
     }
 
     /// <summary>
