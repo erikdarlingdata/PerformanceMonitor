@@ -1839,7 +1839,7 @@ SELECT EXTRACT(EPOCH FROM (MAX(collection_time) - MIN(collection_time))) / 3600.
 FROM wait_stats
 WHERE server_id = $1
 AND   collection_time <= $2
-AND   $3::timestamp IS NOT NULL";
+AND   collection_time > $3";
 
     /// <summary>The PostgreSQL-target twin of <see cref="BoundedDataSpanSql"/> (#11356), over <c>pg_database_stats</c>.</summary>
     public const string PgTargetBoundedDataSpanSql = @"
@@ -1847,7 +1847,7 @@ SELECT EXTRACT(EPOCH FROM (MAX(collection_time) - MIN(collection_time))) / 3600.
 FROM pg_database_stats
 WHERE server_id = $1
 AND   collection_time <= $2
-AND   $3::timestamp IS NOT NULL";
+AND   collection_time > $3";
 
     /// <summary>
     /// #11356: set in the same round trip as the bounded probe, so the planner takes the bound values and drops the chunks outside
