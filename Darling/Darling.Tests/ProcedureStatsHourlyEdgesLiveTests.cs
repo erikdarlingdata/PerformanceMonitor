@@ -28,6 +28,7 @@ namespace PerformanceMonitor.Darling.Tests;
 /// reads raw for a window edge, an hour the rollup has not built and an hour the guard fails. The proof that the middle came from the rollup is
 /// that its raw rows are deleted and the fact still returns the full sums. A row with CPU and no completed execution counts.
 /// </summary>
+[Collection("timing")] /* #11356: a test here compares the guard's time with the call's, a clock the census keeps out of the parallel classes. */
 public sealed class ProcedureStatsHourlyEdgesLiveTests
 {
     private const int ServerId = -1135601;
