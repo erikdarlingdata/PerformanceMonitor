@@ -229,8 +229,10 @@ public static class QueryStoreIntervalPartitions
     /// <summary>
     /// <c>collect.plan_regression_daily</c> (#11220), partitioned by <c>day</c> (a date) by V360 with the same steps as the interval
     /// tables. Its horizon is the hourly cleanup's (<see cref="PlanRegressionDaily.MarkLateWindowDays"/>), so a day partition is dropped
-    /// only after the cleanup has removed that day's built row. The legacy table's newest day is read per server through the
-    /// <c>(server_id, day)</c> btree, because no index of the table leads with <c>day</c>.
+    /// only after the cleanup has removed that day's built row. The legacy table's newest day is read through its own
+    /// <c>(server_id, day)</c> btree, because no index of the table leads with <c>day</c>: a recursive skip-scan walks the distinct
+    /// <c>server_id</c> values of the legacy table itself (never <c>plan_regression_daily_built</c>'s, which a server with rows and no built row
+    /// is missing from) and takes one backward <c>max(day)</c> probe per server.
     /// </summary>
     public static readonly IntervalTable Daily = new(
         "plan_regression_daily",
@@ -239,13 +241,26 @@ public static class QueryStoreIntervalPartitions
         KeyIsDate: true,
         BoundIndexName: "ix_plan_regression_daily_server_day",
         BoundIndexLeadColumn: "server_id",
-        NewestKeySql: "SELECT max(m.newest) FROM (SELECT (SELECT max(l.day) FROM collect.plan_regression_daily_legacy AS l WHERE l.server_id = s.server_id) AS newest "
-            + "FROM (SELECT DISTINCT b.server_id FROM collect.plan_regression_daily_built AS b) AS s) AS m",
+        NewestKeySql: "WITH RECURSIVE s AS ("
+            + "(SELECT l.server_id FROM collect.plan_regression_daily_legacy AS l ORDER BY l.server_id LIMIT 1) "
+            + "UNION ALL "
+            + "SELECT (SELECT l.server_id FROM collect.plan_regression_daily_legacy AS l WHERE l.server_id > s.server_id ORDER BY l.server_id LIMIT 1) "
+            + "FROM s WHERE s.server_id IS NOT NULL) "
+            + "SELECT max((SELECT max(l.day) FROM collect.plan_regression_daily_legacy AS l WHERE l.server_id = s.server_id)) FROM s WHERE s.server_id IS NOT NULL",
         CheckNameOverride: "ck_plan_regression_daily_legacy",
         PartitionOptions: "autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000");
 
-    /// <summary>The tables, in the order the background steps run them.</summary>
-    public static readonly IReadOnlyList<IntervalTable> All = new[] { Wide, Latest, Daily };
+    /// <summary>
+    /// The two Query Store interval tables, in the order the background steps run them. The steps that belong to those tables (the BRIN
+    /// steps, the covering index, the ANALYZEs, the floor warm-up, the store metrics) loop over this list and never see the daily table.
+    /// </summary>
+    public static readonly IReadOnlyList<IntervalTable> All = new[] { Wide, Latest };
+
+    /// <summary>
+    /// Every table the day-partition steps run on (#11220): arm, validate, promote, create days ahead with the DEFAULT drain, and drop
+    /// expired days. It is <see cref="All"/> plus the daily table, and only those steps use it.
+    /// </summary>
+    public static readonly IReadOnlyList<IntervalTable> DayPartitioned = new[] { Wide, Latest, Daily };
 
     /// <summary>
     /// What the catalogs say about one table. <see cref="Promoted"/> means the parent is partitioned and the legacy table,
@@ -1723,11 +1738,12 @@ WHERE s.relid = to_regclass($1);";
     /// run on the background loop, off the sweep loop (#5571 review H1, M1). One table's failure is logged and counted and
     /// never stops the other table; a lock timeout (55P03) is <see cref="StepOutcome.RetryLater"/>, already logged once by
     /// the step, and is not a failure. If a failure closed the connection it is reopened for the next table. Shutdown
-    /// (cancellation) propagates.
+    /// (cancellation) propagates. It runs on <see cref="DayPartitioned"/>, and the BRIN and covering-index steps only on the
+    /// tables of <see cref="All"/> (#11220).
     /// </summary>
     public static Task<PassResult> RunMaintenancePassAsync(
         NpgsqlConnection connection, DateTime utcNow, ILogger logger, CancellationToken cancellationToken) =>
-        RunMaintenancePassAsync(connection, All, utcNow, logger, cancellationToken);
+        RunMaintenancePassAsync(connection, DayPartitioned, utcNow, logger, cancellationToken);
 
     internal static async Task<PassResult> RunMaintenancePassAsync(
         NpgsqlConnection connection,
@@ -1740,26 +1756,32 @@ WHERE s.relid = to_regclass($1);";
         var failed = 0;
         foreach (var table in tables)
         {
-            /* #5594: first, before any partition work, so the cancel loop ends even when the rest of the pass finds nothing to
-               do or fails. Its own catch: a BRIN step that cannot run (a lock, a permission) is counted as a failure but never
-               stops the table's partitions from being maintained. */
-            try
-            {
-                var brin = await QueryStoreIntervalBrin.TurnOffAutosummarizeAsync(connection, table, logger, cancellationToken).ConfigureAwait(false);
+            /* #11220: the BRIN and covering-index steps are the interval tables' own; the daily table has neither. */
+            var intervalTable = All.Contains(table);
 
-                /* RetryLater still altered the indexes it got to (a lock timeout or a skipped index does not undo the others). */
-                if (brin.Outcome is StepOutcome.Done or StepOutcome.RetryLater)
-                {
-                    changed += brin.Count;
-                }
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            if (intervalTable)
             {
-                failed++;
-                logger.LogWarning(
-                    "Query Store interval table {Table}: turning BRIN autosummarize off failed ({Message}); the partitions are still maintained and the next pass retries.",
-                    table.Parent, ex.Message);
-                await ReopenAsync(connection, logger, cancellationToken).ConfigureAwait(false);
+                /* #5594: first, before any partition work, so the cancel loop ends even when the rest of the pass finds nothing to
+                   do or fails. Its own catch: a BRIN step that cannot run (a lock, a permission) is counted as a failure but never
+                   stops the table's partitions from being maintained. */
+                try
+                {
+                    var brin = await QueryStoreIntervalBrin.TurnOffAutosummarizeAsync(connection, table, logger, cancellationToken).ConfigureAwait(false);
+
+                    /* RetryLater still altered the indexes it got to (a lock timeout or a skipped index does not undo the others). */
+                    if (brin.Outcome is StepOutcome.Done or StepOutcome.RetryLater)
+                    {
+                        changed += brin.Count;
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    failed++;
+                    logger.LogWarning(
+                        "Query Store interval table {Table}: turning BRIN autosummarize off failed ({Message}); the partitions are still maintained and the next pass retries.",
+                        table.Parent, ex.Message);
+                    await ReopenAsync(connection, logger, cancellationToken).ConfigureAwait(false);
+                }
             }
 
             try
@@ -1780,24 +1802,27 @@ WHERE s.relid = to_regclass($1);";
                 await ReopenAsync(connection, logger, cancellationToken).ConfigureAwait(false);
             }
 
-            /* #8549: after the partitions are maintained (a day dropped at retention is not built on, a new one is seen), the covering
-               index on the wide table's closed day leaves. Its own catch, like the BRIN step: a build that cannot run never fails
-               the partition work above, and a lock timeout is RetryLater, not a failure. */
-            try
+            if (intervalTable)
             {
-                var cover = await QueryStoreIntervalWideCoverIndex.EnsureAsync(connection, table, utcNow, logger, cancellationToken).ConfigureAwait(false);
-                if (cover.Outcome is StepOutcome.Done or StepOutcome.RetryLater)
+                /* #8549: after the partitions are maintained (a day dropped at retention is not built on, a new one is seen), the covering
+                   index on the wide table's closed day leaves. Its own catch, like the BRIN step: a build that cannot run never fails
+                   the partition work above, and a lock timeout is RetryLater, not a failure. */
+                try
                 {
-                    changed += cover.Count;
+                    var cover = await QueryStoreIntervalWideCoverIndex.EnsureAsync(connection, table, utcNow, logger, cancellationToken).ConfigureAwait(false);
+                    if (cover.Outcome is StepOutcome.Done or StepOutcome.RetryLater)
+                    {
+                        changed += cover.Count;
+                    }
                 }
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                failed++;
-                logger.LogWarning(
-                    "Query Store interval table {Table}: building the covering index on its closed day leaves failed ({Message}); the next pass retries.",
-                    table.Parent, ex.Message);
-                await ReopenAsync(connection, logger, cancellationToken).ConfigureAwait(false);
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    failed++;
+                    logger.LogWarning(
+                        "Query Store interval table {Table}: building the covering index on its closed day leaves failed ({Message}); the next pass retries.",
+                        table.Parent, ex.Message);
+                    await ReopenAsync(connection, logger, cancellationToken).ConfigureAwait(false);
+                }
             }
         }
 
@@ -1834,7 +1859,8 @@ WHERE s.relid = to_regclass($1);";
     /// ANALYZE of each table's current day partition (<see cref="AnalyzeCurrentPartitionAsync"/>, #7353). The
     /// VALIDATE and a concurrent <c>CREATE INDEX CONCURRENTLY</c> on the legacy table conflict, so the indexes wait for
     /// Phase A. The loop is serial, so one VALIDATE runs at a time per table, and none of it ever runs inside a
-    /// convergence step's budget (#5571 review H1, M1).
+    /// convergence step's budget (#5571 review H1, M1). Promotion runs on <see cref="DayPartitioned"/> (the daily table too, #11220);
+    /// every other step runs on <see cref="All"/>.
     /// </summary>
     public static Task RunDelayedAsync(
         NpgsqlDataSource postgres,
@@ -1868,9 +1894,14 @@ WHERE s.relid = to_regclass($1);";
             {
                 await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.QueryStorePartitions, token).ConfigureAwait(false);
                 return await AnalyzeCurrentPartitionAsync(connection, table, DateTime.UtcNow, logger, token).ConfigureAwait(false);
-            });
+            },
+            DayPartitioned);
 
-    /// <summary><see cref="RunDelayedAsync(NpgsqlDataSource, ILogger, TimeSpan, IReadOnlyList{QueryStoreBackgroundIndexes.IndexSpec}, CancellationToken)"/> with the three actions injected, so the order, the repetition and the isolation run without a store.</summary>
+    /// <summary>
+    /// <see cref="RunDelayedAsync(NpgsqlDataSource, ILogger, TimeSpan, IReadOnlyList{QueryStoreBackgroundIndexes.IndexSpec}, CancellationToken)"/> with the three actions injected, so the order, the repetition and the isolation run without a store.
+    /// <paramref name="promoteTables"/> (#11220) is the tables the promotion step runs on, the daily table among them; null runs it on <paramref name="tables"/>,
+    /// which every other step uses.
+    /// </summary>
     internal static async Task RunDelayedAsync(
         ILogger logger,
         TimeSpan delay,
@@ -1881,7 +1912,8 @@ WHERE s.relid = to_regclass($1);";
         Func<CancellationToken, Task> ensureIndexes,
         CancellationToken cancellationToken,
         Func<IntervalTable, CancellationToken, Task<StepResult>>? summarize = null,
-        Func<IntervalTable, CancellationToken, Task<StepResult>>? analyzeCurrent = null)
+        Func<IntervalTable, CancellationToken, Task<StepResult>>? analyzeCurrent = null,
+        IReadOnlyList<IntervalTable>? promoteTables = null)
     {
         try
         {
@@ -1892,7 +1924,7 @@ WHERE s.relid = to_regclass($1);";
             {
                 var quiet = pass > 0;
                 var refused = new List<IntervalTable>();
-                foreach (var table in tables)
+                foreach (var table in promoteTables ?? tables)
                 {
                     if (await TryStepAsync(logger, table, "promotion", promote, quiet, cancellationToken).ConfigureAwait(false) == StepOutcome.Refused)
                     {

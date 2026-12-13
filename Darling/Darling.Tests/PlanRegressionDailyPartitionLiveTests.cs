@@ -182,4 +182,40 @@ public sealed class PlanRegressionDailyPartitionLiveTests
         Assert.True(partitions.Count >= 3);
         await LiveStoreCleanup.RunAsync(scratch.ConnectionString, true, (_, _) => Task.CompletedTask);
     }
+
+    [Fact]
+    public async Task TheNewestLegacyDay_IsTheLegacyTablesOwn_EvenForAServerWithNoBuiltRow()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11220 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        await MakePlainAndSeedAsync(connection, ct);
+
+        /* Server 1 has a built row (the seed). Servers 2 and 3 have rows and none: the second holds the newest day of the table, above every built server's, with a
+           third server whose id sorts after it, so the walk over the distinct server ids has to go past it. A newest day taken from the built table alone stops at day 3 of server 1. */
+        await ExecAsync(
+            connection,
+            $@"INSERT INTO collect.plan_regression_daily (server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash, execs)
+               VALUES (2, DATE '{D(Today.AddDays(9))}', 'db', 777, 777, 'PRIMARY', 'm', 1),
+                      (2, DATE '{D(Today.AddDays(-4))}', 'db', 778, 778, 'PRIMARY', 'm', 1),
+                      (3, DATE '{D(Today.AddDays(6))}', 'db', 779, 779, 'PRIMARY', 'n', 1);",
+            ct);
+        Assert.Equal("1", await TextAsync(connection, "SELECT count(*) FROM collect.plan_regression_daily_built", ct));
+        var before = await RowsHashAsync(connection, ct);
+        var logger = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+
+        await ExecAsync(connection, PlanRegressionDailyPartitions.MigrationSql, ct);
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, (await QueryStoreIntervalPartitions.ArmAsync(connection, Daily, _clock, logger, NoDelay, ct)).Outcome);
+        var armed = await QueryStoreIntervalPartitions.ReadStateAsync(connection, Daily, ct);
+        Assert.Equal(Today.AddDays(10), armed.CheckBound);
+
+        /* The VALIDATE would refuse a bound at or below a row, and the re-attach is bounded by the same day. */
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, (await QueryStoreIntervalPartitions.ValidateAsync(connection, Daily, _clock, logger, ct)).Outcome);
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, (await QueryStoreIntervalPartitions.PromoteAsync(connection, Daily, _clock, logger, ct)).Outcome);
+        Assert.Equal(Today.AddDays(10), (await QueryStoreIntervalPartitions.ReadStateAsync(connection, Daily, ct)).LegacyUpper);
+        Assert.Equal(before, await RowsHashAsync(connection, ct));
+        await LiveStoreCleanup.RunAsync(scratch.ConnectionString, true, (_, _) => Task.CompletedTask);
+    }
 }
