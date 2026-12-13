@@ -59,4 +59,41 @@ public sealed class RawDataClipsLateStartTests
         Assert.Contains(RawDataClips.QueryStatsFamily, clip.Families);
         Assert.Equal(144, clip.HoursCovered, 1);
     }
+
+    /// <summary>
+    /// #11443: a family stamps its first raw row when its read starts, so a family the time budget then stopped has a stamp and no
+    /// facts. The clause and the structured block name only the families that ran: a left-out family is already named in the left-out list.
+    /// </summary>
+    [Fact]
+    public void AFamilyLeftOutForTime_IsNotNamedAsCoveringHours()
+    {
+        var context = ContextWith(waitFirst: End.AddHours(-168), rawFirst: End.AddHours(-91));
+        foreach (var family in new[] { RawDataClips.BadActorFamily, RawDataClips.ParameterSensitivityFamily, RawDataClips.PlanAdvisoryFamily })
+        {
+            context.RawFirstRows[family] = End.AddHours(-91);
+        }
+
+        context.FamiliesLeftOutForTime.Add(RawDataClips.ParameterSensitivityFamily);
+        context.FamiliesLeftOutForTime.Add(RawDataClips.PlanAdvisoryFamily);
+
+        var clip = Assert.Single(RawDataClips.For(context));
+        Assert.Equal([RawDataClips.QueryStatsFamily, RawDataClips.BadActorFamily], clip.Families);
+        var clause = RawDataClips.Describe([clip]);
+        Assert.Contains("query_stats, bad_actor cover 91 h", clause, StringComparison.Ordinal);
+        Assert.DoesNotContain(RawDataClips.ParameterSensitivityFamily, clause, StringComparison.Ordinal);
+        Assert.DoesNotContain(RawDataClips.PlanAdvisoryFamily, clause, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EveryRawFamilyLeftOutForTime_WritesNoClause()
+    {
+        var context = ContextWith(waitFirst: End.AddHours(-168), rawFirst: End.AddHours(-91));
+        context.FamiliesLeftOutForTime.Add(RawDataClips.QueryStatsFamily);
+
+        var clips = RawDataClips.For(context);
+
+        Assert.Empty(clips);
+        Assert.Null(RawDataClips.Describe(clips));
+        Assert.Null(RawDataClips.ToPayload(clips));
+    }
 }
