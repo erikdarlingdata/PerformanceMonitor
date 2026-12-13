@@ -663,7 +663,7 @@ public sealed class TimescaleContinuousAggregateTests
             count => !TimescaleSupport.LightBandHoldsUnboundedRefreshCount(count));
 
         /* AND THE DEGRADED CASE, which is what the map does instead of refusing. Reached through the
-           order-taking seam at the registry's unbounded members ALONE: duplicating the whole registry
+           order-taking seam at the band's unbounded members ALONE: duplicating the whole registry
            cannot reach it, because one light member in four is unbounded today and that is exactly the
            density the separation admits — a doubled list doubles the positions as fast as the members. A
            band that is all unbounded is the shape that does not fit, and it is the shape a run of heavy
@@ -674,10 +674,10 @@ public sealed class TimescaleContinuousAggregateTests
            life of the process. Measured, not assumed: mutating the GROUP BY recovery to return nothing
            makes every view classify unbounded, and with a throwing map that took 72 tests red across four
            unrelated files. */
-        var allUnbounded = TimescaleSupport.HourlyRefreshPhaseOrder
-            .Where(view => !string.Equals(
-                view, TimescaleSupport.HeaviestHourlyRefreshView, StringComparison.Ordinal))
-            .Where(view => !HourlyRefreshLineage.IsHierarchical(view))
+        /* #11477: the band's unbounded members are the unbounded views the shipped map places in the band (lightViews). A view the map
+           answers by identity past the band, the query_stats io hourly, is not one of them: handed to the order-taking seam it keeps
+           its own minute whatever the band does, so it would be a member the degradation cannot move. */
+        var allUnbounded = lightViews
             .Where(TimescaleSupport.IsUnboundedCardinalityRefresh)
             .ToArray();
 
@@ -712,11 +712,17 @@ public sealed class TimescaleContinuousAggregateTests
            measures the smallest distance between two of a class's minutes on the shipped map and holds the
            member to it, so a layout change that stopped delivering the gap that member names is red here
            rather than reported against a figure the band never honoured. */
+        /* #11477: the band lays the query_stats io hourly out as one of its members and the map answers it past the band, so the position
+           it would have taken stays in the band as the hole. That position belongs to the io hourly's class and keeps the gap the band
+           gives that class, which is measured with the band's own members. */
+        var holeIsUnbounded = TimescaleSupport.IsUnboundedCardinalityRefresh(TimescaleSupport.QueryStatsIoHourlyView);
+
         foreach (var isUnbounded in new[] { true, false })
         {
             var minutes = lightViews
                 .Where(view => TimescaleSupport.IsUnboundedCardinalityRefresh(view) == isUnbounded)
                 .Select(TimescaleSupport.RefreshPhaseMinutesFor)
+                .Concat(holeIsUnbounded == isUnbounded ? TimescaleSupport.LightBandHoleMinutes : Array.Empty<int>())
                 .OrderBy(minute => minute)
                 .ToArray();
 
