@@ -29,7 +29,7 @@ public static class DailySummarySql
     /// Grouped per-day daily-summary aggregate. $1 server_id, $2 range start, $3 range end (naive UTC,
     /// half-open <c>[start, end)</c>), $4 the <see cref="EventWindowFloor"/> for $2 (the deadlock and blocked-report
     /// CTEs window on the event's own time, so they need the partition-column floor beside it; bind it at every
-    /// caller). $5 is the Azure master-scope list, bound only by the master-scoped routes, and $6 to $8 are the coll family's plain bounds the caller reads first with <see cref="CollectionLogDaily.ReadRunAsync"/>: $6 the oldest hour the hourly rollup can hold, $7 the first stored day inside the window, $8 the end of the contiguous run of stored days from it (bind all of them at every caller). Deadlocks and blocked-process reports count on the day they happened; every other source on the
+    /// caller). $5 is the Azure master-scope list, bound only by the master-scoped routes, and $6 to $8 are the coll family's plain bounds the caller reads first with <see cref="CollectionLogDaily.ReadRunAsync"/>: $6 the oldest hour the hourly rollup can hold, $7 the first stored day inside the window, $8 the end of the contiguous run of stored days from it (bind all of them at every caller). The text <see cref="RangeReadFor"/> returns also names $9, the raw tail's floor, and $10, the stored-count read boundary, only where its route carries them (<see cref="DailySummaryRangeRead.Binds(string)"/>), and the caller reads both in the same transaction (<see cref="DailySummaryRangeRead.ReadBoundsAsync"/>); <see cref="RangeSqlFor(RetentionTier, RollupCoverage, DateTime)"/> is the same statement with both read inside it. Deadlocks and blocked-process reports count on the day they happened; every other source on the
     /// day it was collected. Postgres dialect: <c>date_trunc('day', ...)</c> day bucketing,
     /// <c>DISTINCT ON (d)</c> for the per-day top wait, <c>FILTER</c> conditional
     /// counts, and a day spine (UNION of every source's days) LEFT JOINed so a quiet-but-collected day still
@@ -514,6 +514,34 @@ public static class DailySummarySql
         """;
 
     /// <summary>
+    /// The credited <c>(day, query_hash)</c> pairs of the raw tail, read in one grouped pass (#11482). <see cref="CreditedPairs"/> reads the tail's rows three
+    /// times (the distinct pairs, the distinct restart pairs, and one probe per restart pair for a credited row of the same hash and day). Here one
+    /// <c>GROUP BY</c> over (day, hash) holds every row of the pair, and the <c>HAVING</c> drops the pair the three-pass form drops: a pair with a hash
+    /// whose rows on the day all carry <c>sample_interval_seconds = 0</c>. A NULL interval is credited (<c>IS NOT DISTINCT FROM 0</c> is false for it, so
+    /// <c>bool_and</c> is false), a NULL hash is never dropped (the three-pass form's equality joins never match it, and the count skips it), and a hash that
+    /// has any credited row on the day stays. <paramref name="rowPredicate"/> must hold <c>server_id = $1</c>, and its columns are unqualified.
+    /// </summary>
+    private static string CreditedPairsOnce(string relation, string rowPredicate) => $"""
+        SELECT date_trunc('day', collection_time) AS d, query_hash
+                FROM {relation}
+                WHERE {rowPredicate}
+                GROUP BY date_trunc('day', collection_time), query_hash
+                HAVING NOT (query_hash IS NOT NULL AND bool_and(sample_interval_seconds IS NOT DISTINCT FROM 0))
+        """;
+
+    /// <summary>
+    /// The raw tail's lower bound as <see cref="QueriesCteForCagg"/> writes it: the day the rollup does not hold whole, or the window start when the rollup
+    /// holds nothing for the server. <see cref="RangeReadFor"/> binds it (#11482).
+    /// </summary>
+    private const string QueriesRawFloorSql = "COALESCE((SELECT raw_from FROM queries_ceiling), $2)";
+
+    /// <summary>The raw tail's lower bound once it is bound: <c>$9</c> is the day <see cref="QueriesRawFloorSql"/> reads, NULL when the rollup holds nothing for the server.</summary>
+    private const string BoundRawFloorSql = "COALESCE($9::timestamp, $2)";
+
+    /// <summary>The bound parameter of the stored-count read boundary (<see cref="QueryStatsIoDailyCount.ReadBoundarySql"/>).</summary>
+    private const string BoundReadBoundarySql = "$10::timestamp";
+
+    /// <summary>
     /// The queries CTE for a store with no TimescaleDB rollups, where every chunk is uncompressed and the restart rows have their
     /// partial index (#8651). Same result as <see cref="QueriesCteRaw"/>, with the index-only pair read of <see cref="CreditedPairs"/>.
     /// </summary>
@@ -677,7 +705,7 @@ public static class DailySummarySql
         var rawTailGate = hourlySource is null ? string.Empty : "\n                  AND (SELECT raw_from FROM queries_ceiling) IS NULL";
 
         var tailRowPredicate =
-            $"server_id = $1 AND collection_time >= $2 AND collection_time < $3 AND collection_time >= COALESCE((SELECT raw_from FROM queries_ceiling), $2){rawTailGate}";
+            $"server_id = $1 AND collection_time >= $2 AND collection_time < $3 AND collection_time >= {QueriesRawFloorSql}{rawTailGate}";
 
         /* #8549: the rollup half's (day, query_hash) pairs. With a daily to read, the closed days it holds come from it. */
         var held = heldDaily is null
@@ -740,10 +768,9 @@ public static class DailySummarySql
             UNION ALL
             SELECT x.d, COUNT(x.query_hash) AS c
             FROM (
-                /* #8651: raw counts only queries with credited executions, as the interval rollups do. The open day and the hours
-                   neither rollup holds are uncompressed, so the pairs are read index-only and the restart-only ones taken away.
-                   See CreditedPairs. */
-                {CreditedPairs("collect.query_stats", tailRowPredicate)}{closedHours}
+                /* #8651: raw counts only queries with credited executions, as the interval rollups do. #11482: the raw tail is read once,
+                   one grouped pass that drops the restart-only pairs. See CreditedPairsOnce. */
+                {CreditedPairsOnce("collect.query_stats", tailRowPredicate)}{closedHours}
             ) AS x
             GROUP BY x.d
             UNION ALL
@@ -1279,7 +1306,7 @@ public static class DailySummarySql
             SELECT x.d, COUNT(x.query_hash) AS c
             FROM (
                 /* #8651: raw counts only queries with credited executions, as the interval rollups do. See QueriesCteForCagg. */
-                {CreditedPairs("collect.query_stats", tailRowPredicate)}{closedHours}
+                {CreditedPairsOnce("collect.query_stats", tailRowPredicate)}{closedHours}
             ) AS x
             GROUP BY x.d
             UNION ALL
@@ -1418,9 +1445,12 @@ public static class DailySummarySql
     /// name <see cref="RollupCoverage.StitchedRelationSql"/> splits to, rather than a second lookup that could
     /// drift from it.
     /// </summary>
-    private static string RangeSqlForQueries(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc)
+    private static string RangeSqlForQueries(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc, out string? rawFloorRelation)
     {
         ArgumentNullException.ThrowIfNull(coverage);
+
+        /* #11482: set only on the one-relation route, the one whose raw tail floor is the relation's own ceiling (queries_ceiling). */
+        rawFloorRelation = null;
 
         if (tier != RetentionTier.Hourly && tier != RetentionTier.Daily)
         {
@@ -1503,6 +1533,7 @@ public static class DailySummarySql
                     "Daily-summary CAGG routing found no queries CTE to replace. QueriesCteRaw has drifted from RangeSql (#1661).");
             }
 
+            rawFloorRelation = relationName;
             return singleRouted;
         }
 
@@ -1698,8 +1729,72 @@ public static class DailySummarySql
     /// got before: the existence probe decides, so the read can never name a relation that is not there.
     /// </summary>
     public static string RangeSqlFor(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc)
+        => RangeSqlRouted(tier, coverage, windowStartUtc, out _);
+
+    /// <summary>
+    /// <see cref="RangeSqlFor(RetentionTier, RollupCoverage, DateTime)"/> with two values bound that the text otherwise reads inside the statement (#11482): <c>$9</c>
+    /// the raw tail's floor (<c>COALESCE((SELECT raw_from FROM queries_ceiling), $2)</c>, three copies in the credited-pair read) and <c>$10</c> the stored-count read
+    /// boundary (<see cref="QueryStatsIoDailyCount.ReadBoundarySql"/>, five copies in the io daily's count CTE). A scalar subquery floor is not a constant at plan
+    /// time, so TimescaleDB keeps every raw chunk in the plan and excludes them one by one when the statement runs, and the boundary's policy-job lookup is planned
+    /// with its catalog joins in every copy. Bound, the floor excludes the chunks below it at plan time and the boundary is one value. The statement's text names
+    /// <c>$9</c> and <c>$10</c> only where it carries the expression: the stitched and raw routes name neither, so <see cref="DailySummaryRangeRead.Binds(string)"/>
+    /// tells a caller what to bind. The caller reads the values with <see cref="DailySummaryRangeRead.ReadBoundsAsync"/> in the transaction that holds the statement,
+    /// so both see one snapshot and one <c>now()</c>.
+    /// </summary>
+    public static DailySummaryRangeRead RangeReadFor(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc)
     {
-        var routed = RangeSqlForQueries(tier, coverage, windowStartUtc);
+        var sql = RangeSqlRouted(tier, coverage, windowStartUtc, out var rawFloorRelation);
+
+        string? rawFloorProbe = null;
+        if (rawFloorRelation is not null)
+        {
+            var bound = sql.Replace(QueriesRawFloorSql, BoundRawFloorSql, StringComparison.Ordinal);
+            if (string.Equals(bound, sql, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    "Daily-summary raw floor binding found no raw tail floor to replace. QueriesRawFloorSql has drifted from QueriesCteForCagg (#11482).");
+            }
+
+            sql = bound;
+            rawFloorProbe = RawFloorProbeSql(rawFloorRelation);
+        }
+
+        var readBoundary = QueryStatsIoDailyCount.ReadBoundarySql();
+        var readsBoundary = sql.Contains(readBoundary, StringComparison.Ordinal);
+        if (readsBoundary)
+        {
+            sql = sql.Replace(readBoundary, BoundReadBoundarySql, StringComparison.Ordinal);
+        }
+
+        var boundsSql = rawFloorProbe is null && !readsBoundary
+            ? null
+            : $"SELECT {rawFloorProbe ?? "NULL::timestamp"}, {(readsBoundary ? readBoundary : "NULL::timestamp")}";
+        return new DailySummaryRangeRead(sql, boundsSql);
+    }
+
+    /// <summary>
+    /// The scalar read of the day <c>queries_ceiling</c> calls <c>raw_from</c> for <paramref name="relation"/>, for the server bound to <c>$1</c>: the day in which the
+    /// newest bucket ends (NULL when the server has none). The same expression <see cref="QueriesCteForCagg"/> writes into its ceiling CTE, from the same
+    /// registered bucket width.
+    /// </summary>
+    private static string RawFloorProbeSql(string relation)
+    {
+        var target = TimescaleSupport.RollupCoverageProbeTargets
+            .FirstOrDefault(t => string.Equals(t.View, relation, StringComparison.Ordinal));
+        if (target.View is null)
+        {
+            throw new ArgumentException(
+                $"'{relation}' is not a registered continuous aggregate (TimescaleSupport.RollupCoverageProbeTargets), so its raw floor cannot be read (#11482).",
+                nameof(relation));
+        }
+
+        var width = (long)target.BucketWidth.TotalSeconds;
+        return $"(SELECT date_trunc('day', max(bucket) + INTERVAL '{width} seconds') FROM collect.{relation} WHERE server_id = $1)";
+    }
+
+    private static string RangeSqlRouted(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc, out string? rawFloorRelation)
+    {
+        var routed = RangeSqlForQueries(tier, coverage, windowStartUtc, out rawFloorRelation);
         if (tier == RetentionTier.Raw || !coverage.HasWaitStatsDaily)
         {
             return routed;

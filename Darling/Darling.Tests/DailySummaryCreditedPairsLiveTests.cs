@@ -45,7 +45,7 @@ public sealed class DailySummaryCreditedPairsLiveTests
         new Dictionary<string, DateTime>(StringComparer.Ordinal), new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.None);
 
     [Fact]
-    public async Task TheRoutedRawTail_ReadsThePairsIndexOnly_AndTheRestartReadUsesThePartialIndex_OnAnUncompressedChunk()
+    public async Task TheRoutedRawTail_ReadsTheOpenDayOnceInOneGroupedPass_AndNoRestartRowProbeRuns_OnAnUncompressedChunk()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
@@ -87,29 +87,16 @@ public sealed class DailySummaryCreditedPairsLiveTests
         Assert.True(allToday > expectedToday, "the seed holds restart-only hashes, so the credited count is lower than the all-rows count");
         Assert.Equal(expectedToday, await DayCountAsync(connection, sql, start, end, today, ct));
 
-        /* The plan. Heap paths off: with them on the planner may still pick a bitmap scan on a chunk this small, which is its costing, not the
-           shape's. With them off, the pair read can only take the index-only scan if no column outside the index is named. */
+        /* The plan. #11482: the routed raw tail is one grouped pass over (day, hash) that reads sample_interval_seconds from the rows, so the open
+           day's rows are read once and the pair read takes the interval from the heap. The restart-row partial index belonged to the second distinct
+           pass and the per-pair credit probe, which the grouped pass replaces, so no node reads it. Heap paths off: with them on the planner may still
+           pick a bitmap scan on a chunk this small, which is its costing, not the shape's. */
         await ExecuteAsync(connection, "SET enable_seqscan = off; SET enable_bitmapscan = off", ct);
         var plan = await PlanAsync(connection, sql, start, end, ct);
         var nodes = new List<(string Type, string Index, double Loops, double Rows)>();
         Collect(plan.RootElement[0].GetProperty("Plan"), nodes);
-        /* #9943: the index-only pair read needs PostgreSQL 18's btree skip scan. The index is (server_id, query_hash, collection_time), and
-           the read has no query_hash bound, so before 18 an index-only scan has to walk the server's whole index range with the time test
-           inside it. The 17 planner costs that above the (server_id, collection_time) index scan and heap fetches for the same rows (the
-           plan on 17.12: Index Scan on idx_query_stats_time, 60,005 rows, with every heap path but that one switched off), so on 17 the
-           pair read is that scan and the shape the plan can show is the restart read's. */
-        if (connection.PostgreSqlVersion.Major >= 18)
-        {
-            Assert.Contains(nodes, n => n.Type == "Index Only Scan" && n.Index.EndsWith("idx_query_stats_server_hash_time", StringComparison.Ordinal)
-                && n.Loops > 0 && n.Rows >= 30000);
-        }
-        else
-        {
-            Assert.Contains(nodes, n => n.Type == "Index Scan" && n.Index.EndsWith("idx_query_stats_time", StringComparison.Ordinal)
-                && n.Loops > 0 && n.Rows >= 30000);
-        }
-
-        Assert.Contains(nodes, n => n.Index.EndsWith(PgTableTuning.QueryStatsServerRestartRowIndexName, StringComparison.Ordinal) && n.Loops > 0);
+        Assert.Contains(nodes, n => n.Loops > 0 && n.Rows >= 30000);
+        Assert.DoesNotContain(nodes, n => n.Index.EndsWith(PgTableTuning.QueryStatsServerRestartRowIndexName, StringComparison.Ordinal) && n.Loops > 0);
         await ExecuteAsync(connection, "RESET enable_seqscan; RESET enable_bitmapscan", ct);
     }
 

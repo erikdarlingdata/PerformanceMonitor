@@ -57,10 +57,16 @@ public sealed class DailySummaryReadShapeSqlTests
             var counted = tier == RetentionTier.Raw ? 1 : 2;
             Assert.Equal(counted, sql.Split("SELECT x.d, COUNT(x.query_hash) AS c").Length - 1);
             Assert.Equal(counted, sql.Split("GROUP BY x.d").Length - 1);
-            Assert.Contains("SELECT DISTINCT date_trunc('day', collection_time) AS d, query_hash", sql, StringComparison.Ordinal);
-            if (tier != RetentionTier.Raw)
+            if (tier == RetentionTier.Raw)
             {
+                Assert.Contains("SELECT DISTINCT date_trunc('day', collection_time) AS d, query_hash", sql, StringComparison.Ordinal);
+            }
+            else
+            {
+                // The raw tail reads the credited pairs in one grouped pass (#11482), the rollup half still hashes distinct pairs.
                 Assert.Contains("SELECT DISTINCT date_trunc('day', bucket) AS d, query_hash", sql, StringComparison.Ordinal);
+                Assert.Contains("GROUP BY date_trunc('day', collection_time), query_hash", sql, StringComparison.Ordinal);
+                Assert.Contains("HAVING NOT (query_hash IS NOT NULL AND bool_and(sample_interval_seconds IS NOT DISTINCT FROM 0))", sql, StringComparison.Ordinal);
             }
         }
     }
