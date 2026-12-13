@@ -2377,7 +2377,7 @@ def _rung_viewer(base: str, head: str, resolve, added: "list[int]") -> None:
         raise _NoRung("ViewerDataService.cs adds or removes a string, or the probe's SQL was not found")
     for i, (x, y) in enumerate(zip(litb, lith)):
         if i == probe:
-            if not y.startswith(x + ","):
+            if y != x and not y.startswith(x + ","):
                 raise _NoRung("the probe SQL changes beyond text appended after a comma")
         elif x != y:
             raise _NoRung("ViewerDataService.cs edits a string")
