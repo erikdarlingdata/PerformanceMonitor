@@ -164,12 +164,22 @@ WHERE (q + k) % 2 = 0", ct);
         foreach (var name in new[] { "dbobj", "hash" })
         {
             var lines = File.ReadAllLines($"plan_{name}.txt");
+            Out($"  plan {name} lines={lines.Length}");
             foreach (var l in lines)
             {
-                var m = System.Text.RegularExpressions.Regex.Match(l, @"actual time=[\d.]+\.\.([\d.]+) rows=(\d+) loops=(\d+)");
-                if (m.Success && double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) * double.Parse(m.Groups[3].Value) >= 150)
+                var at = l.IndexOf("actual time=", StringComparison.Ordinal);
+                if (at < 0) { continue; }
+                var rest = l.Substring(at + 12);
+                var dots = rest.IndexOf("..", StringComparison.Ordinal);
+                var sp = rest.IndexOf(' ');
+                if (dots < 0 || sp < dots) { continue; }
+                var total = double.Parse(rest.Substring(dots + 2, sp - dots - 2), System.Globalization.CultureInfo.InvariantCulture);
+                var li = rest.IndexOf("loops=", StringComparison.Ordinal);
+                var loops = li < 0 ? 1.0 : double.Parse(new string(rest.Substring(li + 6).TakeWhile(char.IsDigit).ToArray()));
+                if (total * loops >= 120)
                 {
-                    Out("    " + name + ": " + l.Trim().Substring(0, Math.Min(170, l.Trim().Length)));
+                    var t = l.Replace("  ", " ").TrimStart();
+                    Out("    " + name + ": " + (l.Length - l.TrimStart().Length) + "| " + t.Substring(0, Math.Min(190, t.Length)));
                 }
             }
         }
