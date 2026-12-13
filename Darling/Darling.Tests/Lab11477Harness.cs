@@ -70,6 +70,9 @@ SELECT 2000000000 + ((s * 10000 + q) * 200 + k), '{t0:yyyy-MM-dd HH:mm:ss}'::tim
        10 + q + k, 3 * (q + k) + 1, 1 + (q % 7), 900
 FROM generate_series(1, {Servers}) s CROSS JOIN generate_series(1, {QueriesPerServer}) q CROSS JOIN generate_series(0, 123) k
 WHERE (q + k) % 2 = 0", ct);
+        // restart rows: about 1 percent of the rows, scattered
+        await Exec(connection, "UPDATE collect.query_stats SET sample_interval_seconds = 0, delta_worker_time = NULL, delta_elapsed_time = NULL, delta_execution_count = NULL WHERE (collection_id % 97) = 0", ct);
+        Out($"tuning {await PgTableTuning.ApplyAsync(connection, null, ct)}");
         Out($"plant {sw.ElapsedMilliseconds} ms");
         await DarlingModuleMap.RefreshRecentAsync(connection, null, now, ct);
         var names = new List<string>();
@@ -139,7 +142,7 @@ WHERE (q + k) % 2 = 0", ct);
             var (compiled, cerr) = ComposeCompiler.Compile(plan!, ctx);
             Assert.Null(cerr);
             Out($"explain {name} verdict={verdict is not null} tier={compiled!.Route.Tier}");
-            if (name == "dbobj")
+            if (name == "none")
             {
                 var flat = System.Text.RegularExpressions.Regex.Replace(compiled.Sql, @"\s+", " ");
                 for (var i = 0; i < flat.Length; i += 170) { Out("SQL| " + flat.Substring(i, Math.Min(170, flat.Length - i))); }
@@ -182,9 +185,9 @@ WHERE (q + k) % 2 = 0", ct);
                 var total = double.Parse(rest.Substring(dots + 2, sp - dots - 2), System.Globalization.CultureInfo.InvariantCulture);
                 var li = rest.IndexOf("loops=", StringComparison.Ordinal);
                 var loops = li < 0 ? 1.0 : double.Parse(new string(rest.Substring(li + 6).TakeWhile(char.IsDigit).ToArray()));
-                if (total * loops >= 250)
+                if (total * loops >= 60)
                 {
-                    var t = l.Replace("  ", " ").TrimStart();
+                    var t = System.Text.RegularExpressions.Regex.Replace(l.Replace("  ", " ").TrimStart(), @"\(cost=[^)]*\) ", "");
                     Out("    " + name + ": " + (l.Length - l.TrimStart().Length) + "| " + t.Substring(0, Math.Min(190, t.Length)));
                 }
             }
