@@ -61,7 +61,20 @@ public sealed class QueryStoreComparisonRound2Lab
         var curStart = top.AddHours(-24);
         var window = (S: curStart, E: top, BS: curStart.AddDays(-1), BE: curStart);
 
-        if (part == "table")
+        if (part == "confirm")
+        {
+            /* One process, one variant at a time and nothing else running on the box: the baseline and the winners of the two parallel parts. */
+            await Exec(seed, "CREATE INDEX ix_query_store_interval_wide_server_first_exec ON collect.query_store_interval_wide (server_id, first_execution_time); CREATE INDEX ix_query_store_interval_wide_collection_time_brin ON collect.query_store_interval_wide USING brin (collection_time) WITH (autosummarize = off); ANALYZE collect.query_store_interval_wide", ct);
+            var tableRows = new List<string>();
+            await Variant("T0 table baseline", table0, cs, baseCs!, window, tableRows, ct);
+            await Variant("T2 table one pass", OnePass(table0), cs, baseCs!, window, tableRows, ct);
+            await Variant("T3 table one pass, BRIN not usable for the window bound", NoBrin(OnePass(table0)), cs, baseCs!, window, tableRows, ct);
+            var rawRows = new List<string>();
+            await Variant("R0 raw baseline", raw0, cs, baseCs!, window, rawRows, ct);
+            await Variant("R2 raw one pass", OnePass(raw0), cs, baseCs!, window, rawRows, ct);
+            await Variant("R2b raw one pass + materialized", Materialize(OnePass(raw0)), cs, baseCs!, window, rawRows, ct);
+        }
+        else if (part == "table")
         {
             var baseRows = new List<string>();
             /* The indexes a store builds in the background after the service is up: the BRIN on collection_time (QueryStoreIntervalWideBrinIndex)
@@ -158,6 +171,21 @@ public sealed class QueryStoreComparisonRound2Lab
             """;
         return sql[..topCurrent] + sql[currentIds..currentKept] + sql[baselineIds..baselineKept] + tops + sql[topHashes..currentIds]
             + sql[currentKept..baselineIds] + sql[baselineKept..];
+    }
+
+    /* The table's own bound on the window in a form the BRIN index on collection_time cannot match, so only the (server_id, first_execution_time) btree
+       serves the arm. The rows are the same: the predicate is the same, written as an expression. */
+    private static string NoBrin(string sql)
+    {
+        var rx = new Regex(@"collection_time > (\$\d) AND collection_time <= (\$\d)(\s+AND   first_execution_time >=)");
+        var count = 0;
+        var result = rx.Replace(sql, m =>
+        {
+            count++;
+            return $"collection_time + interval '0 seconds' > {m.Groups[1].Value} AND collection_time + interval '0 seconds' <= {m.Groups[2].Value}{m.Groups[3].Value}";
+        });
+        Assert.Equal(2, count);
+        return result;
     }
 
     private static string Reorder(string sql)
