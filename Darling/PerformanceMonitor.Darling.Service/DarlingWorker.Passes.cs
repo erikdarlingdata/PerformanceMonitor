@@ -1362,6 +1362,11 @@ public sealed partial class DarlingWorker
            its built table are plain tables), so it sits outside the gate, directly after the I/O rollup: a builder
            that runs out its budget never makes the cheaper tenants above it wait, and a fault here skips nothing. */
         await BuildPlanRegressionDailyAsync(stoppingToken);
+
+        /* #11499: the index rebuild, after every hourly builder of this tick (the host and heatmap rollups inside the TimescaleDB gate above, the
+           PostgreSQL I/O rollup before the PLAN_REGRESSION builder), so it never rebuilds an index a builder is deleting from and inserting into. It
+           takes the builders' gate, which keeps it from a catch-up run. Its own method, its own catch-all. */
+        await RebuildBloatedStoreIndexesAsync(stoppingToken);
     }
 
     /// <summary>
@@ -1598,6 +1603,37 @@ public sealed partial class DarlingWorker
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning("Query stats io daily counts could not run; the next hourly tick retries: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// #11499: rebuilds the bloated indexes of the tables the hourly builders clear and fill again (<see cref="StoreIndexRebuild"/>). It runs
+    /// after every hourly builder of the tick, and under the builders' own gate so it never overlaps a catch-up run: a catch-up run that holds the gate
+    /// makes this pass record itself as skipped, and the next hourly tick takes it. Its own catch-all: nothing here can fail the tick.
+    /// </summary>
+    private async Task RebuildBloatedStoreIndexesAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "store_index_rebuild", async () =>
+            {
+                var result = default(StoreIndexRebuild.Result);
+                var ran = await _queryStatsCatchUp.TryRunExclusiveAsync(
+                    async () => result = await StoreIndexRebuild.RunAsync(_postgres!, _logger, StoreIndexRebuild.RebuildThresholdBytes, stoppingToken),
+                    stoppingToken);
+                if (!ran)
+                {
+                    return new StorePassSteps.StepCounts(Skipped: true, Detail: HourlyBuilderCatchUp.BusyDetail);
+                }
+
+                return new StorePassSteps.StepCounts(
+                    Built: result.Rebuilt, Removed: result.Dropped, Failed: result.Failed,
+                    Detail: result.LockSkipped > 0 ? $"{result.LockSkipped} left for the next tick, a lock was not available" : null);
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Store index rebuild could not run; the next hourly tick retries: {Message}", ex.Message);
         }
     }
 
