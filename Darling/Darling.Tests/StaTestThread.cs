@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -73,19 +72,6 @@ using Xunit;
 internal static class StaTestThread
 {
     private static readonly StaHost s_host = new() { CreatesApplication = true };
-    internal static volatile string? BodyTest;
-    static StaTestThread()
-    {
-        PerformanceMonitor.Darling.Viewer.ViewerTimeHelper.StrayProbe = what =>
-        {
-            if (Thread.CurrentThread.Name != "StaTestThread") { return; }
-            var origin = TestContext.Current.Test?.TestDisplayName ?? "?";
-            var body = BodyTest;
-            if (body is not null && body == origin) { return; }
-            var frames = new System.Diagnostics.StackTrace(false).GetFrames().Select(f => f.GetMethod()).Where(m => m is not null).Select(m => m!.DeclaringType?.Name + "." + m.Name).Take(9);
-            System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "stray-statics.log"), $"STRAY {what} origin=[{origin}] body=[{body}] {string.Join(" | ", frames)}{Environment.NewLine}");
-        };
-    }
 
     /// <summary>How long a body (and its drain) may take before the calling test fails. Settable so a test can shorten it.</summary>
     internal static TimeSpan HangGuard { get => s_host.HangGuard; set => s_host.HangGuard = value; }
@@ -607,7 +593,6 @@ internal sealed class StaHost
             }
 
             var began = Environment.TickCount64;
-            StaTestThread.BodyTest = CurrentTestName();
             Interlocked.Exchange(ref _bodyBegan, began);
             var opsAtStart = Interlocked.Read(ref _opsStarted);
             var engineLoadedAtStart = StaThreadProbe.RenderEngineLoaded();
@@ -647,7 +632,6 @@ internal sealed class StaHost
         }
         finally
         {
-            StaTestThread.BodyTest = null;
             Interlocked.Exchange(ref _bodyBegan, 0);
             _gate.Release();
         }

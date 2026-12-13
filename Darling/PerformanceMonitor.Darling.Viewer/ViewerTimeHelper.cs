@@ -62,7 +62,7 @@ public static class ViewerTimeHelper
     public static ServerClock ActiveServerClock
     {
         get => _serverClock;
-        set { StrayProbe?.Invoke("clock"); _serverClock = value ?? ServerClock.Utc; }
+        set => _serverClock = value ?? ServerClock.Utc;
     }
 
     /// <summary>The active server's UTC offset in minutes right now (UTC + this = the server's local time).
@@ -70,13 +70,11 @@ public static class ViewerTimeHelper
     public static int UtcOffsetMinutes
     {
         get => _serverClock.OffsetMinutesAt(DateTime.UtcNow);
-        set { StrayProbe?.Invoke("offset"); _serverClock = ServerClock.FixedOffset(value); }
+        set => _serverClock = ServerClock.FixedOffset(value);
     }
 
     /// <summary>The global timestamp display mode; the default (Server-time) mirrors Lite's default.</summary>
-    public static Action<string>? StrayProbe { get; set; }
-    private static TimeDisplayMode _mode = TimeDisplayMode.ServerTime;
-    public static TimeDisplayMode CurrentDisplayMode { get => _mode; set { StrayProbe?.Invoke("mode"); _mode = value; } }
+    public static TimeDisplayMode CurrentDisplayMode { get; set; } = TimeDisplayMode.ServerTime;
 
     /// <summary>
     /// Converts a stored naive-UTC timestamp to the current display mode + active server offset — the one
