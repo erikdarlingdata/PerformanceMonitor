@@ -947,14 +947,17 @@ public static class PgTableTuning
            two days earlier, while its own TOAST table (which has its own thresholds against 57 M chunks) had
            been vacuumed 152 times. The parent is the half that matters here, because the dead rows a purge
            leaves behind are precisely the index entries the NEXT purge has to visit and test for visibility
-           before discarding (from V298, #9304, those are the idx_query_plan_dim_seen_last_seen entries of the
-           narrow stamp table, whose rows the GC deletes with the row; the wide row's own last_seen is no longer indexed).
+           before discarding. Since V298 (#9304) those are the idx_query_plan_dim_seen_last_seen entries of the narrow
+           stamp table collect.query_plan_dim_seen, so the stamp table takes the same trigger. A guarded last_seen refresh
+           updates the stamp row and not the wide one, last_seen is indexed on the two dimension stamps so no such update is
+           HOT, and the GC deletes the stamps with their rows: every refresh and every purge leaves dead tuples there.
            Untuned, each purge makes the following one slower and then waits days for cleanup.
 
            0.02 + 10000 sizes the trigger to roughly one purge's worth of deletions rather than to the
            table's total size, so cleanup follows the work that created it. */
         "ALTER TABLE collect.query_plan_dim SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 10000)",
-        /* #8790: five more plain tables that are written like queues and ran on the stock settings. None is a hypertable, so
+        "ALTER TABLE collect.query_plan_dim_seen SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 10000)",
+        /* #8790: more plain tables that are written like queues and ran on the stock settings. None is a hypertable, so
            each ALTER here tunes the table itself. Fillfactor only affects pages written from now on, so a table that is
            already mostly empty space needs one rewrite before the settings show (the store health page flags it, #8787).
 
@@ -982,16 +985,25 @@ public static class PgTableTuning
              an unchanged statement is no longer rewritten each hour. last_seen is indexed twice, so the updates that remain can
              never be HOT; retention deletes the rest. Autovacuum settings only, for the reason given for query_text_dim.
 
+           - query_text_dim_seen and query_store_text_seen: the narrow stamp tables, DELETE-heavy like the dimensions they stamp
+             (query_plan_dim_seen is set beside query_plan_dim above). The GC deletes a stamp with its row. query_text_dim_seen
+             also takes a refresh update that is never HOT, because its last_seen is indexed, and it takes query_text_dim's
+             0.02 + 1000. query_store_text_seen keeps its last_seen unindexed, so its refresh updates stay heap-only where the
+             page has room, but its deletes leave dead rows that wait days at the stock 0.2. Its text table, query_store_text,
+             stays on the stock trigger (left alone below), so the stamp's 0.02 + 1000 is its own setting, sized for its
+             deletes and the same as the other text tables this list tunes. Both stamps are created at fillfactor 90 (V298,
+             #9304 and V281, #9043), which the ALTER leaves as it is.
+
            Left alone on purpose: query_store_watermarks inserts one row per collection and retention deletes the oldest rows
            in key order, so whole pages empty out and VACUUM recycles them (its upsert updates an existing row only when a
-           batch is retried). query_store_text and query_store_plan_map have had fillfactor 90 since V149 (#4250).
-           query_store_text_seen is created at fillfactor 90 (V281, #9043): its last_seen is not indexed, so the guarded
-           stamp stays heap-only where the page has room, and its rows are deleted with their text row. */
+           batch is retried). query_store_text and query_store_plan_map have had fillfactor 90 since V149 (#4250). */
         "ALTER TABLE collect.oversized_plan_backlog SET (fillfactor = 80, autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         "ALTER TABLE collect.query_stats_hour_ledger SET (fillfactor = 80, autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         "ALTER TABLE collect.procedure_stats_hour_ledger SET (fillfactor = 80, autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         "ALTER TABLE collect.collector_state SET (fillfactor = 80)",
         "ALTER TABLE collect.query_text_dim SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
+        "ALTER TABLE collect.query_text_dim_seen SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
+        "ALTER TABLE collect.query_store_text_seen SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         "ALTER TABLE collect.pg_statement_text SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         /* #11275: query_stats_collection is a plain table that takes mostly inserts. It also takes some updates (the ON CONFLICT ... DO UPDATE
            arm of QueryStatsCollectionSummary.UpsertSql rewrites a row when a repeated batch changes a collection) and a daily slice of

@@ -27,14 +27,39 @@ public sealed class PlanContentRoutedExportReadTests : IClassFixture<PlanContent
 
         public NpgsqlConnectionStringBuilder? Legacy { get; }
 
+        /// <summary>The server's superuser connection when the tests use DARLING_TEST_PG instead of a Docker container, else null.</summary>
+        private readonly NpgsqlConnectionStringBuilder? shared;
+
+        private readonly string routedName = "routed_store_" + Guid.NewGuid().ToString("N")[..8];
+
+        private readonly string legacyName = "legacy_store_" + Guid.NewGuid().ToString("N")[..8];
+
         public Stores()
         {
-            if (pg.Builder is null) { return; }
+            // Without Docker, the PostgreSQL server DARLING_TEST_PG names is used (#11571), so the class asserts where Docker is missing.
+            var env = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+            if (pg.Builder is null && !string.IsNullOrWhiteSpace(env))
+            {
+                shared = new NpgsqlConnectionStringBuilder(env) { Pooling = false };
+            }
 
-            var created = pg.Psql("CREATE DATABASE routed_store; CREATE DATABASE legacy_store;");
-            Assert.True(created.code == 0, created.output);
+            var admin = pg.Builder ?? shared;
+            if (admin is null) { return; }
 
-            var routed = new NpgsqlConnectionStringBuilder(pg.Builder.ConnectionString) { Database = "routed_store" };
+            if (shared is not null)
+            {
+                using var connection = new NpgsqlConnection(shared.ConnectionString);
+                connection.Open();
+                Exec(connection, $"CREATE DATABASE {routedName}");
+                Exec(connection, $"CREATE DATABASE {legacyName}");
+            }
+            else
+            {
+                var created = pg.Psql($"CREATE DATABASE {routedName}; CREATE DATABASE {legacyName};");
+                Assert.True(created.code == 0, created.output);
+            }
+
+            var routed = new NpgsqlConnectionStringBuilder(admin.ConnectionString) { Database = routedName };
             using (var connection = new NpgsqlConnection(routed.ConnectionString))
             {
                 connection.Open();
@@ -42,7 +67,7 @@ public sealed class PlanContentRoutedExportReadTests : IClassFixture<PlanContent
                 Exec(connection, SeedRoutedSql);
             }
 
-            var legacy = new NpgsqlConnectionStringBuilder(pg.Builder.ConnectionString) { Database = "legacy_store" };
+            var legacy = new NpgsqlConnectionStringBuilder(admin.ConnectionString) { Database = legacyName };
             using (var connection = new NpgsqlConnection(legacy.ConnectionString))
             {
                 connection.Open();
@@ -53,7 +78,18 @@ public sealed class PlanContentRoutedExportReadTests : IClassFixture<PlanContent
             Legacy = legacy;
         }
 
-        public void Dispose() => pg.Dispose();
+        public void Dispose()
+        {
+            if (shared is not null)
+            {
+                using var connection = new NpgsqlConnection(shared.ConnectionString);
+                connection.Open();
+                Exec(connection, $"DROP DATABASE IF EXISTS {routedName} WITH (FORCE)");
+                Exec(connection, $"DROP DATABASE IF EXISTS {legacyName} WITH (FORCE)");
+            }
+
+            pg.Dispose();
+        }
     }
 
     private static string Dg(int n) => $"decode('{n.ToString("x32", CultureInfo.InvariantCulture)}', 'hex')";
@@ -273,13 +309,19 @@ public sealed class PlanContentRoutedExportReadTests : IClassFixture<PlanContent
     /// Runs <paramref name="body"/> on a connection of a new non-superuser login that holds SELECT on the legacy plan table (and on the
     /// tables named in <paramref name="grantedTables"/>) and USAGE on the collect schema, then drops the login.
     /// </summary>
-    private async Task WithLoginAsync(string[] grantedTables, Func<NpgsqlConnection, Task> body, CancellationToken ct)
+    private Task WithLoginAsync(string[] grantedTables, Func<NpgsqlConnection, Task> body, CancellationToken ct) =>
+        WithGrantsAsync(role => grantedTables.Length == 0 ? "" : $"GRANT SELECT ON {string.Join(", ", grantedTables)} TO {role};", body, ct);
+
+    /// <summary>
+    /// Runs <paramref name="body"/> on a connection of a new non-superuser login with USAGE on the collect schema, table-level SELECT on
+    /// the legacy plan table, and the grants <paramref name="grantSql"/> returns for the login (a column-level grant, for one).
+    /// </summary>
+    private async Task WithGrantsAsync(Func<string, string> grantSql, Func<NpgsqlConnection, Task> body, CancellationToken ct)
     {
         var role = "export_login_" + Guid.NewGuid().ToString("N")[..10];
-        var tables = string.Join(", ", new[] { "collect.query_plan_dim" }.Concat(grantedTables));
         await using var admin = await OpenRoutedAsync(ct);
         await using (var create = new NpgsqlCommand(
-            $"CREATE ROLE {role} LOGIN NOSUPERUSER PASSWORD 'pw'; GRANT USAGE ON SCHEMA collect TO {role}; GRANT SELECT ON {tables} TO {role};", admin))
+            $"CREATE ROLE {role} LOGIN NOSUPERUSER PASSWORD 'pw'; GRANT USAGE ON SCHEMA collect TO {role}; GRANT SELECT ON collect.query_plan_dim TO {role}; {grantSql(role)}", admin))
         {
             await create.ExecuteNonQueryAsync(ct);
         }
@@ -343,6 +385,57 @@ public sealed class PlanContentRoutedExportReadTests : IClassFixture<PlanContent
 
             Assert.Equal("-|0b0b", Show(content, 1));
             Assert.Equal("legacy-2|-", Show(content, 2));
+        }, ct);
+    }
+
+    private const string SeenColumns = "digest, content_day";
+
+    private const string ContentColumns = "digest, day, query_plan_xml, query_plan_gz";
+
+    [Fact]
+    public async Task ARoutedStore_ALoginWithColumnGrantsOnExactlyTheColumnsTheReadUses_ReadsTheContent()
+    {
+        if (_stores.Routed is null) { return; }
+        var ct = TestContext.Current.CancellationToken;
+
+        // #11571: no table-level SELECT on either routed table, only the columns the routed read touches.
+        await WithGrantsAsync(role =>
+            $"GRANT SELECT ({SeenColumns}) ON collect.query_plan_dim_seen TO {role}; GRANT SELECT ({ContentColumns}) ON collect.plan_content TO {role};",
+            async connection =>
+        {
+            var content = await DimensionTableExporter.FetchPlanContentAsync(connection, [Digest(1), Digest(2)], ct);
+
+            Assert.Equal("-|0b0b", Show(content, 1));
+            Assert.Equal("legacy-2|-", Show(content, 2));
+        }, ct);
+    }
+
+    [Theory]
+    [InlineData("collect.query_plan_dim_seen", "content_day")]
+    [InlineData("collect.query_plan_dim_seen", "digest")]
+    [InlineData("collect.plan_content", "digest")]
+    [InlineData("collect.plan_content", "day")]
+    [InlineData("collect.plan_content", "query_plan_xml")]
+    [InlineData("collect.plan_content", "query_plan_gz")]
+    public async Task ARoutedStore_ALoginMissingOneColumnTheReadUses_FailsTheFetchNamingThatTable(string table, string missingColumn)
+    {
+        if (_stores.Routed is null) { return; }
+        var ct = TestContext.Current.CancellationToken;
+
+        string Columns(string name, string all) =>
+            name != table ? all : string.Join(", ", all.Split(", ").Where(column => column != missingColumn));
+
+        await WithGrantsAsync(role =>
+            $"GRANT SELECT ({Columns("collect.query_plan_dim_seen", SeenColumns)}) ON collect.query_plan_dim_seen TO {role}; " +
+            $"GRANT SELECT ({Columns("collect.plan_content", ContentColumns)}) ON collect.plan_content TO {role};",
+            async connection =>
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => DimensionTableExporter.FetchPlanContentAsync(connection, [Digest(1)], ct));
+
+            Assert.Contains(table, error.Message);
+            var other = table == "collect.plan_content" ? "collect.query_plan_dim_seen" : "collect.plan_content";
+            Assert.DoesNotContain(other, error.Message);
         }, ct);
     }
 

@@ -26,6 +26,9 @@ namespace Darling.Tests;
 /// the DROP), and the dangling-stamp sweep. Every test passes its own clock, so none reads one.
 /// </summary>
 /* #1776 own-store: every test works inside its own ScratchPostgres database. */
+/* #11554: the collection runs alone. The class asserts PlanContentLifecycleReadings, process-wide statics every retention pass in the
+   assembly writes, so no other class may run a pass while it reads them. */
+[Collection(PlanContentLifecycleReadingsCollection.Name)]
 public sealed class PlanContentPartitionLifecycleLiveTests
 {
     private const string SkipReason = "Set DARLING_TEST_PG to a Postgres connection string to run the #11516 live tests.";
@@ -461,6 +464,35 @@ public sealed class PlanContentPartitionLifecycleLiveTests
         Assert.Equal("<W/>", read[Convert.ToHexString(a)]);
         Assert.Equal("<O/>", read[Convert.ToHexString(b)]);
         Assert.False(await PlanContentPartitions.DefaultHoldsRowsAsync(connection, ct));
+    }
+
+    /// <summary>
+    /// A writer commits a row for a window day into DEFAULT after the walk's DEFAULT scan and before that day's plain CREATE (#11554). The
+    /// CREATE fails with 23514, and the same pass builds the day again through the move path, so the day ends the pass with its own
+    /// partition holding the row, no failure is reported and DEFAULT is empty.
+    /// </summary>
+    [Fact]
+    public async Task ARowThatReachesDefaultAfterTheScan_IsMovedIntoItsDay_InTheSamePass()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        await using var writer = await OpenAsync(scratch, ct);
+        var clock = D(5, 4);
+        var inWindow = D(5, 6);
+        var a = Dg(450);
+        Assert.False(await PlanContentPartitions.DefaultHoldsRowsAsync(connection, ct));
+
+        var walk = await PlanContentPartitions.CreateAheadAsync(
+            connection, At(clock), NullLogger.Instance, ct, afterDefaultScan: () => SeedAsync(writer, a, "<L/>", inWindow, At(clock), ct));
+
+        Assert.Null(walk.Failure);
+        Assert.Equal(PlanContentPartitions.PartitionName(inWindow), await PartitionOfAsync(connection, a, ct));
+        Assert.Equal(inWindow, await StampDayAsync(connection, a, ct));
+        Assert.False(await PlanContentPartitions.DefaultHoldsRowsAsync(connection, ct));
+        var read = await RoutedReadAsync(connection, [a], ct);
+        Assert.Equal("<L/>", read[Convert.ToHexString(a)]);
     }
 
     /// <summary>
