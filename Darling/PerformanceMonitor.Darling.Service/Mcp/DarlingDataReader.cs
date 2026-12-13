@@ -6405,6 +6405,8 @@ FROM config.config_collector_schedules";
             AND   collection_time > $2
             AND   collection_time <= $3
             AND   wait_type IS NOT NULL
+            AND   upper(rtrim(wait_type)) <> ALL($5)
+            AND   wait_type NOT LIKE '%SP_SERVER_DIAGNOSTICS%'
             GROUP BY
                 collection_time,
                 rtrim(wait_type)
@@ -6457,7 +6459,17 @@ FROM config.config_collector_schedules";
         AND   collection_time > $2
         AND   collection_time <= $3
         AND   wait_type IS NOT NULL
+        AND   upper(rtrim(wait_type)) <> ALL($4)
+        AND   wait_type NOT LIKE '%SP_SERVER_DIAGNOSTICS%'
         """;
+
+    /// <summary>#11474: the idle waits the trend leaves out, bound as one <c>text[]</c> (upper case, as the clean wait names are stored). It is
+    /// <see cref="IgnoredWaitDefaults.All"/>, the list wait statistics ignores at collection, so a row stored before an entry was added is
+    /// still hidden, and the two reads cannot drift. The sp_server_diagnostics match is in the SQL text.</summary>
+    private static readonly string[] TrendIgnoredWaitTypes = IgnoredWaitDefaults.All.Select(w => w.ToUpperInvariant()).ToArray();
+
+    private static void AddIgnoredWaitTypes(NpgsqlCommand command) =>
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = TrendIgnoredWaitTypes });
 
     /// <summary>
     /// Whether the waiting-task collector has EVER sampled this server, ignoring any window.
@@ -6491,6 +6503,7 @@ FROM config.config_collector_schedules";
         AddInt(command, serverId);
         AddTimestamp(command, startUtc);
         AddTimestamp(command, endUtc);
+        AddIgnoredWaitTypes(command);
         return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken) ?? 0);
     }
 
@@ -6506,6 +6519,7 @@ FROM config.config_collector_schedules";
         AddTimestamp(command, startUtc);
         AddTimestamp(command, endUtc);
         AddInt(command, bucketMinutes);
+        AddIgnoredWaitTypes(command);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
