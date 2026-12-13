@@ -190,9 +190,9 @@ public sealed class RetentionDimensionGcLastLiveTests
         Assert.Equal((long)(BacklogRows - DarlingRetention.PlanDimDeleteRowCap), await RowsAsync(store, PlanDim));
         Assert.True(stopped.Summary.StoppedOnBudget, stopped.Log.Joined);
 
-        /* Only the routed stamp GC runs after the plan dimension: it is the one table not reached, and the stop line names it. */
-        Assert.Equal(2, stopped.Yield.TablesLeft);
-        Assert.Equal(1, stopped.Yield.TablesNotReached);
+        /* Only the routed stamp GC and the plan content drain run after the plan dimension: they are the two tables not reached, and the stop line names the first. */
+        Assert.Equal(3, stopped.Yield.TablesLeft);
+        Assert.Equal(2, stopped.Yield.TablesNotReached);
         Assert.Equal(DarlingRetention.RoutedStampGcName, stopped.Yield.FirstTableNotReached);
         var line = StopLineOf(stopped.Log);
         Assert.Contains("in " + PayloadDimensions.QueryPlanDimTable, line, StringComparison.Ordinal);
@@ -229,9 +229,9 @@ public sealed class RetentionDimensionGcLastLiveTests
         Assert.True(0L == await ExpiredLogRowsAsync(store), stopped.Log.Joined);
         Assert.True("in " + PayloadDimensions.QueryTextDimTable == stopped.Yield.StoppedPlace, stopped.Log.Joined);
 
-        /* The plan dimension and the routed stamp GC after it are the two statements after the text dimension, and the only tables not reached. */
+        /* The plan dimension, the routed stamp GC and the plan content drain are the three statements after the text dimension, and the only tables not reached. */
         Assert.Equal((long)FewRows, await RowsAsync(store, PlanDim));
-        Assert.True(2 == stopped.Yield.TablesNotReached, stopped.Log.Joined);
+        Assert.True(3 == stopped.Yield.TablesNotReached, stopped.Log.Joined);
         Assert.Equal(PayloadDimensions.QueryPlanDimTable, stopped.Yield.FirstTableNotReached);
         Assert.Contains(PayloadDimensions.QueryPlanDimTable, StopLineOf(stopped.Log), StringComparison.Ordinal);
     }
