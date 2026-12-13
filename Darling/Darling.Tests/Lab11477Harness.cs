@@ -17,9 +17,9 @@ namespace Darling.Tests;
 /* LAB ONLY (#11477), removed before the PR is ready. */
 public sealed class Lab11477Harness
 {
-    private const int Servers = 6;
-    private const int QueriesPerServer = 3000;
-    private const int ModulesPerServer = 800;
+    private const int Servers = 8;
+    private const int QueriesPerServer = 4000;
+    private const int ModulesPerServer = 1500;
 
     private static string Out(string line)
     {
@@ -73,7 +73,7 @@ WHERE (q + k) % 2 = 0", ct);
         Out($"plant {sw.ElapsedMilliseconds} ms");
         await DarlingModuleMap.RefreshRecentAsync(connection, null, now, ct);
         var names = new List<string>();
-        await using (var cmd = new NpgsqlCommand("SELECT view_name FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND (view_name LIKE 'query_stats%hourly%' OR view_name LIKE 'procedure_stats%hourly%')", connection))
+        await using (var cmd = new NpgsqlCommand("SELECT view_name FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND (view_name IN ('query_stats_interval_hourly','query_stats_io_hourly','procedure_stats_interval_hourly','procedure_stats_io_hourly') OR view_name LIKE '%sample%')", connection))
         await using (var rd = await cmd.ExecuteReaderAsync(ct))
         {
             while (await rd.ReadAsync(ct)) { names.Add(rd.GetString(0)); }
@@ -117,6 +117,59 @@ WHERE (q + k) % 2 = 0", ct);
                 if (run == 0)
                 {
                     Out($"sql {name} len={sql.Length} hourly={sql.Contains("interval_hourly") || sql.Contains("io_hourly")} :: " + sql.Replace("\r", " ").Replace("\n", " "));
+                }
+            }
+        }
+
+        var dsx = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(dsx, ct);
+        var watermark = await DarlingModuleMap.ReadWatermarkAsync(connection, ct);
+        foreach (var (name, json) in panels)
+        {
+            var (plan, perr) = ComposeSpec.TryParsePanel((JsonObject)JsonNode.Parse(json)!, Array.Empty<string>());
+            Assert.Null(perr);
+            var start = now.AddHours(-24);
+            ComposeHourlyEdgesVerdict? verdict = null;
+            if (ComposeSourceRouter.HourlyRawEdgesCandidate(plan!, now, start, now, rollups, coverage, true, out _) is { } cand)
+            {
+                verdict = new ComposeHourlyEdgesVerdict(cand.SourceTable, cand.HourStartUtc, cand.HourEndUtc, null);
+            }
+
+            var ctx = new ComposeRunContext(null, start, now, ComposeRunContext.NoVariables, rollups, now, coverage, HourlyEdges: verdict, ModuleMapThrough: watermark, ScopeByResolvedIds: true);
+            var (compiled, cerr) = ComposeCompiler.Compile(plan!, ctx);
+            Assert.Null(cerr);
+            Out($"explain {name} verdict={verdict is not null} tier={compiled!.Route.Tier}");
+            for (var pass = 0; pass < 4; pass++)
+            {
+                await using var c2 = new NpgsqlConnection(scratch.ConnectionString);
+                await c2.OpenAsync(ct);
+                for (var rep = 0; rep < (pass == 0 ? 1 : 2); rep++)
+                {
+                    await using var cmd = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, SUMMARY) " + compiled.Sql, c2) { CommandTimeout = 300 };
+                    foreach (var p in compiled.Parameters) { cmd.Parameters.Add(p.Clone()); }
+                    var lines = new List<string>();
+                    await using var rd = await cmd.ExecuteReaderAsync(ct);
+                    while (await rd.ReadAsync(ct)) { lines.Add(rd.GetString(0)); }
+                    var plan_t = lines.FirstOrDefault(l => l.StartsWith("Planning Time")) ?? "";
+                    var exec_t = lines.FirstOrDefault(l => l.StartsWith("Execution Time")) ?? "";
+                    Out($"  {name} {(pass == 0 ? "cold-conn" : "warm")} {plan_t.Trim()} | {exec_t.Trim()}");
+                    if (pass == 0)
+                    {
+                        File.WriteAllText($"plan_{name}.txt", string.Join("\n", lines));
+                    }
+                }
+            }
+        }
+
+        foreach (var name in new[] { "dbobj", "hash" })
+        {
+            var lines = File.ReadAllLines($"plan_{name}.txt");
+            foreach (var l in lines)
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(l, @"actual time=[\d.]+\.\.([\d.]+) rows=(\d+) loops=(\d+)");
+                if (m.Success && double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) * double.Parse(m.Groups[3].Value) >= 150)
+                {
+                    Out("    " + name + ": " + l.Trim().Substring(0, Math.Min(170, l.Trim().Length)));
                 }
             }
         }
