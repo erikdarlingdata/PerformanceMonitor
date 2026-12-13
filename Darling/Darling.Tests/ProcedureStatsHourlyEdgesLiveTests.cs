@@ -8,7 +8,6 @@
 
 using System;
 using Darling.Tests;
-using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
@@ -137,7 +136,7 @@ public sealed class ProcedureStatsHourlyEdgesLiveTests
     private static async Task<RouteNote> RouteAsync(NpgsqlConnection c, DateTime from, DateTime to, CancellationToken ct)
     {
         await using var postgres = NpgsqlDataSource.Create(c.ConnectionString);
-        var timeline = new ReadTimeline(Stopwatch.GetTimestamp());
+        var timeline = new ReadTimeline(AnalysisPassClock.Start().StartTimestamp);
         await new PgFactCollector(postgres).CollectFactsAsync(new AnalysisContext
         {
             ServerId = ServerId,

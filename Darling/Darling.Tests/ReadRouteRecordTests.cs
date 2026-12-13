@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using Npgsql;
@@ -23,7 +22,7 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ReadRouteRecordTests
 {
-    private static ReadTimeline NewTimeline() => new(Stopwatch.GetTimestamp());
+    private static ReadTimeline NewTimeline() => new(AnalysisPassClock.Start().StartTimestamp);
 
     [Fact]
     public void ARouteNote_IsOnTheFamilysTiming_AndOnTheLoggedLine()

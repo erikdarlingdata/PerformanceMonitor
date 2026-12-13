@@ -378,7 +378,7 @@ VALUES ($1, $2, $3, 'route-11357', 'max degree of parallelism', 12, 12, true, fa
 
         async Task<IReadOnlyList<RouteNote>> NotesAsync(string family, DateTime end)
         {
-            var timeline = new ReadTimeline(System.Diagnostics.Stopwatch.GetTimestamp());
+            var timeline = new ReadTimeline(AnalysisPassClock.Start().StartTimestamp);
             await collector.CollectFactsAsync(new AnalysisContext
             {
                 ServerId = ServerId,
