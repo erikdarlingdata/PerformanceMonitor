@@ -34,28 +34,28 @@ namespace Darling.Tests;
    through ScratchPostgres and works entirely inside it, so it cannot race live collection. */
 public sealed class QueryStoreComparisonTableLiveTests
 {
-    private const int ServerId = -11493;
+    internal const int ServerId = -11493;
 
     /// <summary>A current window ending twenty minutes into an hour, so the interval of that hour is open at the end.</summary>
-    private static readonly DateTime End = new(2026, 9, 20, 20, 20, 0, DateTimeKind.Unspecified);
+    internal static readonly DateTime End = new(2026, 9, 20, 20, 20, 0, DateTimeKind.Unspecified);
 
-    private static readonly DateTime SeedFrom = new(2026, 9, 10, 0, 0, 0, DateTimeKind.Unspecified);
-    private static readonly DateTime SeedThrough = new(2026, 9, 21, 0, 0, 0, DateTimeKind.Unspecified);
+    internal static readonly DateTime SeedFrom = new(2026, 9, 10, 0, 0, 0, DateTimeKind.Unspecified);
+    internal static readonly DateTime SeedThrough = new(2026, 9, 21, 0, 0, 0, DateTimeKind.Unspecified);
 
     /* 70 statements in each of two databases put 140 groups in a period, so the top-100 cut falls among statements tied on the count (#11493). */
     private const int StatementsPerDatabase = 70;
 
-    private static readonly string[] Databases = ["dbA", "dbB"];
+    internal static readonly string[] Databases = ["dbA", "dbB"];
 
-    private sealed record Item(
+    internal sealed record Item(
         string Db, string Hash, string Text, long Exec, double Dur, double Cpu, double Reads,
         long BExec, double BDur, double BCpu, double BReads);
 
-    private static Item Of(QueryStatsComparisonItem i) => new(
+    internal static Item Of(QueryStatsComparisonItem i) => new(
         i.DatabaseName, i.QueryHash, i.QueryText, i.ExecutionCount, i.AvgDurationMs, i.AvgCpuMs, i.AvgReads,
         i.BaselineExecutionCount, i.BaselineAvgDurationMs, i.BaselineAvgCpuMs, i.BaselineAvgReads);
 
-    private static List<Item> Sorted(IEnumerable<QueryStatsComparisonItem> rows) =>
+    internal static List<Item> Sorted(IEnumerable<QueryStatsComparisonItem> rows) =>
         rows.Select(Of).OrderBy(i => i.Db, StringComparer.Ordinal).ThenBy(i => i.Hash, StringComparer.Ordinal).ToList();
 
     [Theory]
@@ -267,7 +267,7 @@ GROUP BY database_name, query_hash", connection);
         return sums;
     }
 
-    private static async Task<List<QueryStatsComparisonItem>> ReadReferenceAsync(
+    internal static async Task<List<QueryStatsComparisonItem>> ReadReferenceAsync(
         NpgsqlConnection connection, DateTime currentStart, DateTime currentEnd, DateTime baselineStart, DateTime baselineEnd,
         string[]? databaseFilter, CancellationToken ct)
     {
@@ -376,7 +376,7 @@ GROUP BY database_name, query_hash", connection);
     /// Statement 18 exists only in the 24 hours before <see cref="End"/> and statement 19 only in the 24 hours before that and in the day a week
     /// earlier, so each pick has statements in one period only.
     /// </summary>
-    private static async Task SeedAsync(NpgsqlDataSource postgres, CancellationToken ct)
+    internal static async Task SeedAsync(NpgsqlDataSource postgres, CancellationToken ct)
     {
         var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
         var context = new CollectorContext { ServerId = ServerId, ServerName = "srv", CollectionTime = DateTime.UtcNow, Deltas = new CollectorDeltaCalculator() };
@@ -435,7 +435,7 @@ FROM collect.query_store_stats
 WHERE server_id = @server_id AND query_id % 3 = 0", ct, ("server_id", ServerId));
     }
 
-    private static QueryStoreCollector.Row MemberRow(int d, int q, int qid, int h, DateTime start, DateTime collectedAt, int snap) => new()
+    internal static QueryStoreCollector.Row MemberRow(int d, int q, int qid, int h, DateTime start, DateTime collectedAt, int snap) => new()
     {
         QueryText = "inline text of " + qid.ToString(System.Globalization.CultureInfo.InvariantCulture),
         DatabaseName = Databases[d], QueryId = qid, PlanId = qid * 10, ExecutionTypeDesc = "Regular",
@@ -447,7 +447,7 @@ WHERE server_id = @server_id AND query_id % 3 = 0", ct, ("server_id", ServerId))
         ReplicaRole = null, RuntimeStatsIntervalId = 1000 + h, IntervalStartTimeUtc = start, IntervalEndTimeUtc = start.AddHours(1),
     };
 
-    private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct, params (string Name, object Value)[] parameters)
+    internal static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct, params (string Name, object Value)[] parameters)
     {
         await using var command = new NpgsqlCommand(sql, connection);
         foreach (var (name, value) in parameters)
