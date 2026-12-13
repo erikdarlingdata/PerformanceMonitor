@@ -100,13 +100,13 @@ FROM generate_series(0, 29999) AS k WHERE k % 50 <> 0");
 
             var times = new List<double>();
             var plan = new List<string>();
-            for (var run = 0; run < 3; run++)
+            for (var run = 0; run < 5; run++)
             {
                 plan = await ExplainAnalyzeAsync(fresh, transaction, variant.Sql, variant.Server, end, ct);
                 times.Add(double.Parse(Regex.Match(string.Join("\n", plan), @"Execution Time: ([0-9.]+) ms").Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
             }
 
-            Say($"VARIANT {variant.Name}: first run {times[0]:F0} ms, then {times[1]:F0} and {times[2]:F0} ms");
+            Say($"VARIANT {variant.Name}: first run {times[0]:F0} ms, then {times[1]:F0}, {times[2]:F0}, {times[3]:F0} and {times[4]:F0} ms");
             if (show.Contains(Array.IndexOf(variants, variant)))
             {
                 foreach (var node in Nodes(plan))
@@ -129,9 +129,9 @@ FROM generate_series(0, 29999) AS k WHERE k % 50 <> 0");
     {
         var order = new List<string>();
         var counts = new Dictionary<string, (int Count, double Slowest)>();
-        foreach (var line in plan.Where(l => Regex.IsMatch(l, @"->|Planning Time|Execution Time|Sort Method: external|Disk Usage")))
+        foreach (var line in plan.Where(l => Regex.IsMatch(l, @"->|Planning Time|Execution Time|Sort Method: external|Disk Usage|Batches")))
         {
-            var keep = Regex.IsMatch(line, @"Aggregate|Gather|Merge Append|Sort|Scan|WindowAgg|Planning Time|Execution Time|Disk Usage");
+            var keep = Regex.IsMatch(line, @"Aggregate|Gather|Merge Append|Sort|Custom Scan|Bitmap Heap Scan|Seq Scan on _hyper_\d+_\d+_chunk f|Seq Scan on query_stats|WindowAgg|Planning Time|Execution Time|Disk Usage|Batches");
             if (!keep)
             {
                 continue;
@@ -141,6 +141,7 @@ FROM generate_series(0, 29999) AS k WHERE k % 50 <> 0");
             var end = Regex.Match(text, @"actual time=[0-9.]+\.\.([0-9.]+)") is { Success: true } m ? double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : 0;
             text = Regex.Replace(text, @"\s*\(actual.*$", "");
             text = Regex.Replace(text, @"^\s+", match => new string(' ', match.Length / 6));
+            text = Regex.Replace(Regex.Replace(Regex.Replace(text, @"_hyper_\d+_\d+_chunk", "chunk"), @" f_\d+", " f"), @"(Disk|Disk Usage|Memory Usage): \d+kB", "$1");
             if (!counts.TryGetValue(text, out var seen))
             {
                 order.Add(text);
