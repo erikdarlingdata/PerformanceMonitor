@@ -537,11 +537,12 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
     }
 
     [Fact]
-    public async Task OneCall_ScansTheRawCpuRowsOnce()
+    public async Task OneCall_ReadsTheHourListOnceAndTheCpuHoursOnce_AndRanksOverTheGivenHours()
     {
-        /* #11048: the plan_risk ranking takes the hours the CPU read found holding a CPU sample, so its statement is the one over the
-           given hours and the call reads the raw CPU rows only in the CPU read. A Wednesday 14:00 CPU peak with hourly query CPU gives
-           the ranking a query to rank. Counted through the statement capture every MCP read runs under. */
+        /* #11048: the plan_risk ranking takes the hours holding a CPU sample, so its statement is the one over the given hours and
+           it never scans the raw CPU rows. #11404: the hours come from a statement of their own that lists them beside the CPU hours
+           read, so the call reads the raw CPU rows twice, once for the CPU hours and once for the hour list. A Wednesday 14:00 CPU peak
+           with hourly query CPU gives the ranking a query to rank. Counted through the statement capture every MCP read runs under. */
         await WithStoreAsync(tagged: true, PeakAndQueryCpuAsync, async (postgres, ct) =>
         {
             ReadStatementCapture.Register();
@@ -556,6 +557,7 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
             Assert.True(planRisk.GetProperty("queries_checked").GetInt32() > 0, planRisk.ToString());
             var statements = scope.Snapshot();
             Assert.Equal(1, statements.Count(s => s.Hash == StatementLabel.Hash(DarlingHeadroomReader.CpuHoursSql)));
+            Assert.Equal(1, statements.Count(s => s.Hash == StatementLabel.Hash(DarlingHeadroomReader.CpuSampleHoursSql)));
             Assert.Equal(1, statements.Count(s => s.Hash == StatementLabel.Hash(DarlingHeadroomReader.PlanRiskRankRawGivenHoursSql)));
             Assert.Equal(0, statements.Count(s => s.Hash == StatementLabel.Hash(DarlingHeadroomReader.PlanRiskRankRawSql)));
         });
