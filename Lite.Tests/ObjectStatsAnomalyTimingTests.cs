@@ -144,6 +144,47 @@ FROM range(0, {(ArchivedDays + HotDays) * 24}) AS hh(h)");
         return (ms < 0 ? elapsed : ms, fingerprint);
     }
 
+    /// <summary>One statement under DuckDB's JSON operator profile: a line per operator (name, rows, ms, scan filters).</summary>
+    private async Task<string> ProfileAsync(DuckDBConnection connection, string label, string sql, int serverId, DateTime latest, DateTime prior)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var path = Path.Combine(_tempDir, label.Replace(' ', '_') + ".json").Replace('\\', '/');
+        async Task SetAsync(string text)
+        {
+            using var set = connection.CreateCommand();
+            set.CommandText = text;
+            await set.ExecuteNonQueryAsync(ct);
+        }
+        await SetAsync("SET enable_profiling = 'json'");
+        await SetAsync($"SET profiling_output = '{path}'");
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = sql;
+            cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = latest });
+            cmd.Parameters.Add(new DuckDBParameter { Value = prior });
+            using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct)) { }
+        }
+        await SetAsync("PRAGMA disable_profiling");
+        var text = new StringBuilder($"profile {label}:");
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+        void Walk(System.Text.Json.JsonElement node)
+        {
+            string Str(string name) => node.TryGetProperty(name, out var p) ? p.ToString() : "";
+            var name = Str("operator_type") is { Length: > 0 } t ? t : Str("operator_name");
+            if (name.Length > 0 && name != "EXPLAIN_ANALYZE")
+            {
+                var filters = node.TryGetProperty("extra_info", out var extra) && extra.ValueKind == System.Text.Json.JsonValueKind.Object && extra.TryGetProperty("Filters", out var f) ? f.ToString().Replace("\n", " ") : "";
+                text.Append(string.Create(CultureInfo.InvariantCulture, $" [{name} rows={Str("operator_cardinality")} ms={(double.TryParse(Str("operator_timing"), NumberStyles.Float, CultureInfo.InvariantCulture, out var s) ? s * 1000 : -1):F0}{(filters.Length > 0 ? " filters=" + filters : "")}]"));
+            }
+            if (node.TryGetProperty("children", out var kids))
+                foreach (var kid in kids.EnumerateArray()) Walk(kid);
+        }
+        Walk(doc.RootElement);
+        return text.ToString();
+    }
+
     /// <summary>The shapes' own steps, on one connection: each returns the step's milliseconds.</summary>
     private async Task<string> ShapesAsync(Window window, string pass, int runs)
     {
@@ -241,10 +282,41 @@ FROM v_index_object_stats WHERE server_id = $1 AND collection_time IN ($2, $3)";
             var g3 = await RunAsync(Growth(cut));
             var c3 = await RunAsync(Contention(cut));
 
+            /* #11246 candidates, on the relation the detector would pick: S4 growth from one scan of both snapshots (conditional
+               aggregation), S5 one statement with one scan of the pair feeding growth and contention. */
+            var src = archiveCannotBeNewer && (span!.Value.Newest is not DateTime archivedNewest || archivedNewest < prior) ? "index_object_stats" : "v_index_object_stats";
+            string GrowthOne(string s) => $@"
+SELECT database_name, MAX(schema_name) FILTER (WHERE collection_time = $2) schema_name, MAX(table_name) FILTER (WHERE collection_time = $2) table_name,
+       SUM(reserved_mb) FILTER (WHERE collection_time = $3) prior_mb, SUM(reserved_mb) FILTER (WHERE collection_time = $2) current_mb
+FROM {s} WHERE server_id = $1 AND collection_time IN ($2, $3) GROUP BY database_name, object_id
+HAVING COUNT(*) FILTER (WHERE collection_time = $2) > 0 AND COUNT(*) FILTER (WHERE collection_time = $3) > 0
+   AND SUM(reserved_mb) FILTER (WHERE collection_time = $2) - SUM(reserved_mb) FILTER (WHERE collection_time = $3) >= 1024
+ORDER BY SUM(reserved_mb) FILTER (WHERE collection_time = $2) - SUM(reserved_mb) FILTER (WHERE collection_time = $3) DESC LIMIT 1";
+            string Combined(string s) => $@"
+WITH pair AS MATERIALIZED (SELECT collection_time, database_name, object_id, index_id, schema_name, table_name, reserved_mb, COALESCE(row_lock_wait_in_ms,0) ms
+        FROM {s} WHERE server_id = $1 AND collection_time IN ($2, $3)),
+growth AS (SELECT database_name, SUM(reserved_mb) FILTER (WHERE collection_time = $2) - SUM(reserved_mb) FILTER (WHERE collection_time = $3) AS v
+        FROM pair GROUP BY database_name, object_id
+        HAVING COUNT(*) FILTER (WHERE collection_time = $2) > 0 AND COUNT(*) FILTER (WHERE collection_time = $3) > 0 AND v >= 1024 ORDER BY v DESC LIMIT 1),
+contention AS (SELECT cur.database_name, cur.ms - prv.ms AS v FROM pair cur JOIN pair prv ON cur.database_name = prv.database_name AND cur.object_id = prv.object_id AND cur.index_id = prv.index_id
+        WHERE cur.collection_time = $2 AND prv.collection_time = $3 AND cur.ms >= prv.ms ORDER BY v DESC LIMIT 1)
+SELECT 'g', database_name, v FROM growth UNION ALL SELECT 'c', database_name, v FROM contention";
+            var g4 = await RunAsync(GrowthOne(src));
+            var c4 = await RunAsync(Contention(src));
+            var s5 = await RunAsync(Combined(src));
+
+            if (run == runs - 1 && Environment.GetEnvironmentVariable("PM_OBJ_PROFILE") == "1")
+            {
+                foreach (var (label, sql) in new[] { ("growth view", Growth("v_index_object_stats")), ("growth hot", Growth("index_object_stats")),
+                                                     ("contention hot", Contention("index_object_stats")), ("growth-one", GrowthOne(src)), ("combined", Combined(src)) })
+                    report.AppendLine(await ProfileAsync(connection, label, sql, ServerId, latest, prior));
+            }
+
             report.AppendLine(string.Create(CultureInfo.InvariantCulture,
-                $"{pass} {window.Name} run {run}: span {spanMs} ms (gen {generation}), hot probe {hotMs}, view probe {viewMs} (used {(archiveCannotBeNewer ? "hot only" : "view")}) | " +
+                $"{pass} {window.Name} run {run}: span {spanMs} ms (gen {generation}), hot probe {hotMs}, view probe {viewMs} (used {(archiveCannotBeNewer ? "hot only" : "view")}, src {src}) | " +
                 $"S1 growth {g1} + contention {c1} = {g1 + c1} | S2 read {read2} + growth {g2} + contention {c2} = {read2 + g2 + c2} | " +
-                $"S3 list {listMs} ({files.Count} files) growth {g3} + contention {c3} = {listMs + g3 + c3}"));
+                $"S3 list {listMs} ({files.Count} files) growth {g3} + contention {c3} = {listMs + g3 + c3} | " +
+                $"S4 growth-one {g4} + contention {c4} = {g4 + c4} | S5 combined {s5}"));
         }
         return report.ToString();
     }
