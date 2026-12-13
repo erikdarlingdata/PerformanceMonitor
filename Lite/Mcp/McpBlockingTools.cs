@@ -267,7 +267,7 @@ public sealed class McpBlockingTools
                ServerTimeHelper — that surface has its own frame defect and its own issue, and folding the
                two together would fix one by breaking the other. */
             var serverClock = await McpServerLocalWindow.ClockForAsync(dataService, resolved.ServerId);
-            string? UtcOrNull(DateTime? serverLocal) => serverLocal is { } stamp ? serverClock.ToUtc(stamp).ToString("o") : null;
+            string? UtcOrNull(DateTime? serverLocal) => serverLocal is { } stamp ? McpHelpers.FormatUtcInstant(serverClock.ToUtc(stamp)) : null;
 
             /* #3541 A3: the caller's limit + 1 as the fetch, the extra row as the OBSERVED truncation
                signal. The reader capped at 200 newest-first whatever `limit` said, so a 24-hour request on a
@@ -607,7 +607,7 @@ public sealed class McpBlockingTools
                     emptyLoss, database != null);
             }
 
-            var result = points.Select(p => new { time = p.Time.ToString("o"), count = p.Count });
+            var result = points.Select(p => new { time = McpHelpers.FormatUtcInstant(p.Time), count = p.Count });
 
             /* #8146: the blocked-process-report collector's ring-buffer loss over the window, a top-level key when there was any. */
             return RingBufferLossAnswer.Attach(await McpQueryTools.WithDataWindowNoticeAsync(JsonSerializer.Serialize(new
@@ -680,7 +680,7 @@ public sealed class McpBlockingTools
                     emptyLoss);
             }
 
-            var result = points.Select(p => new { time = p.Time.ToString("o"), count = p.Count });
+            var result = points.Select(p => new { time = McpHelpers.FormatUtcInstant(p.Time), count = p.Count });
 
             /* #8146: the deadlock collector's ring-buffer loss over the window, a top-level key when there was any. */
             return RingBufferLossAnswer.Attach(await McpQueryTools.WithDataWindowNoticeAsync(JsonSerializer.Serialize(new

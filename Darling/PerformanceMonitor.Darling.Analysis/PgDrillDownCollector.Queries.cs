@@ -223,7 +223,7 @@ LIMIT 5";
                 query_text = reader.IsDBNull(6) ? "" : StatementPreview(reader.GetString(6)),
                 plan_count = planCount,
                 max_dop_any_plan = maxDopAnyPlan,
-                max_dop_any_plan_last_seen = maxDopAnyPlanLastSeen?.ToString("o"),
+                max_dop_any_plan_last_seen = McpHelpers.FormatUtcInstant(maxDopAnyPlanLastSeen),
                 dop_note = QueryDopProvenance.Note(maxDop, maxDopAnyPlan, maxDopAnyPlanLastSeen, planCount)
             });
         }
@@ -1814,7 +1814,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 max_dop = maxDop,
                 plan_count = planCount,
                 max_dop_any_plan = maxDopAnyPlan,
-                max_dop_any_plan_last_seen = maxDopAnyPlanLastSeen?.ToString("o"),
+                max_dop_any_plan_last_seen = McpHelpers.FormatUtcInstant(maxDopAnyPlanLastSeen),
                 dop_note = QueryDopProvenance.Note(maxDop, maxDopAnyPlan, maxDopAnyPlanLastSeen, planCount)
             };
         }

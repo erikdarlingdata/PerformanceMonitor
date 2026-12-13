@@ -1698,7 +1698,7 @@ public sealed class McpQueryTools
     /// the prose a rolled-up point owes its reader — null on a series that is not time-bucketed. Darling's
     /// <c>TrendDisclosure</c> carries the same three facts under the same keys.
     /// </summary>
-    private sealed record TrendGrain(string Bucket, int? Minutes, string? AggregateNote);
+    internal sealed record TrendGrain(string Bucket, int? Minutes, string? AggregateNote);
 
     /// <summary>The grain of a bucketed plan-cache trend (#3897).</summary>
     private static TrendGrain Bucketed(int bucketMinutes, bool requested, int autoPoints) =>
@@ -1987,7 +1987,7 @@ public sealed class McpQueryTools
             node["window_truncated"] = notice.WindowTruncated;
             if (node.ContainsKey("effective_start"))
             {
-                node["effective_start"] = notice.EffectiveStart ?? DateTime.SpecifyKind(requestedStart, DateTimeKind.Unspecified).ToString("o");
+                node["effective_start"] = notice.EffectiveStart ?? McpHelpers.FormatEffectiveStart(requestedStart);
             }
 
             /* Written in the block that writes window_truncated (the payload census reads the floor's spelling by block); the instant is read back with the invariant round-trip form FormatEffectiveStart writes. */
@@ -2390,9 +2390,9 @@ public sealed class McpQueryTools
     {
         var effectiveStart = firstPointUtc ?? startUtc;
         envelope["source"] = "raw";
-        /* The store's own frame (naive UTC, Kind=Unspecified), so it prints exactly like the points' `time`
-           beside it — the requested start arrives Kind=Utc and would otherwise carry a trailing Z. */
-        envelope["effective_start"] = DateTime.SpecifyKind(effectiveStart, DateTimeKind.Unspecified).ToString("o");
+        /* #11487: UTC with the trailing Z on both paths (the first stored point arrives Kind=Unspecified, the requested start
+           Kind=Utc), like every other effective_start and like the points' `time` beside it. */
+        envelope["effective_start"] = McpHelpers.FormatEffectiveStart(effectiveStart);
         envelope["effective_hours_back"] = Math.Round((windowEndUtc - effectiveStart).TotalHours, 1);
         /* #3653 item 17: the window floor under its own key, at the same position Darling's TrendDisclosure.WriteTo
            writes it. Darling.Tests' McpPayloadContractCensusTests sweeps this file too and fails a bare
@@ -2444,11 +2444,11 @@ public sealed class McpQueryTools
     private static JsonObject WithIntervalEnd(object point, DateTime? intervalEnd)
     {
         var node = JsonSerializer.SerializeToNode(point, McpHelpers.JsonOptions)!.AsObject();
-        node["interval_end"] = intervalEnd?.ToString("o");
+        node["interval_end"] = McpHelpers.FormatUtcInstant(intervalEnd);
         return node;
     }
 
-    private static string SerializeTrend(
+    internal static string SerializeTrend(
         string serverName, int hours_back, DateTime startUtc, DateTime windowEndUtc, List<QueryTrendPoint> points, TrendGrain grain,
         IReadOnlyList<BaselineDiscontinuity> discontinuities, string? database, bool queryStoreIntervals = false)
     {
@@ -2485,7 +2485,7 @@ public sealed class McpQueryTools
         {
             var point = new
             {
-                time = p.CollectionTime.ToString("o"),
+                time = McpHelpers.FormatUtcInstant(p.CollectionTime),
                 /* #8572: the rates go through the one rate rounding rule the perfmon trends use (13 decimals of float noise otherwise). */
                 value = TrendPayloads.RoundRate(p.Value, 6),
                 elapsed_ms_per_second = TrendPayloads.RoundRate(p.Value, 6),

@@ -840,9 +840,9 @@ internal static class TrendPayloads
         return JsonSerializer.Serialize(head, McpHelpers.JsonOptions);
     }
 
-    /// <summary>A point's stamp in the store's own frame (naive UTC, printed like every collection time).</summary>
-    private static string Stamp(DateTime value) =>
-        DateTime.SpecifyKind(value, DateTimeKind.Unspecified).ToString("o", CultureInfo.InvariantCulture);
+    /// <summary>A point's stamp: the store's naive UTC bucket start, printed as UTC with the trailing Z like every collection time
+    /// (#11487, #11469: a zone-less stamp read as local time is off by the reader's offset).</summary>
+    private static string Stamp(DateTime value) => McpHelpers.FormatUtcInstant(value);
 
     private static double? Round2(double? value) => value.HasValue ? Math.Round(value.Value, 2) : null;
 }

@@ -186,7 +186,7 @@ public sealed partial class McpAlertTools
                 var attachedTo = AlertContextSerializer.TryReadAttachedTo(r.ContextJson);
                 return new
                 {
-                    alert_time = r.AlertTime.ToString("o"),
+                    alert_time = McpHelpers.FormatUtcInstant(r.AlertTime),
                     server_id = r.ServerId,
                     server_name = r.ServerName,
                     metric_name = r.MetricName,

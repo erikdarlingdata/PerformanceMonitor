@@ -290,7 +290,7 @@ public sealed class DarlingMcpStoreHostTools
                     /* #6245: true when the stored figure is the hourly catalog estimate (reads a little low and lags the
                        files), false for the once-a-day exact one, null when read live or on a row from before the marker. */
                     size_estimated = profile.Store.StoreSizeEstimated,
-                    size_as_of = profile.Store.StoreSizeAsOfUtc,
+                    size_as_of = McpHelpers.FormatUtcInstant(profile.Store.StoreSizeAsOfUtc),
                     size_age_seconds = sizeAgeSeconds,
                     size_unavailable_reason = profile.Store.StoreSizeUnavailableReason,
                     buffer_hit_ratio_percent = profile.Store.BufferHitRatioPercent is { } hit ? Math.Round(hit, 1) : (double?)null,
@@ -325,11 +325,9 @@ public sealed class DarlingMcpStoreHostTools
                 }),
                 planner_cost_warning = DarlingStoreHostProfile.DescribeRandomPageCostMismatch(profile.PlannerCosts),
                 any_stale = anyStale,
-                /* Round-1 review, correcting the original plan: naive-UTC (no trailing Z), matching every
-                   other "_at" timestamp on an MCP payload in this codebase (DarlingFleetReader.GeneratedAt,
-                   DarlingAgReader, DarlingMcpConfigHistoryTools's NaiveUtc helper, DarlingMcpTrendTools) —
-                   not a DateTimeKind.Utc value, which would serialize with a trailing Z instead. */
-                gathered_at = DateTime.SpecifyKind(gatheredAtUtc, DateTimeKind.Unspecified),
+                /* #11469: UTC with the trailing Z, like every other instant an MCP reply carries (the stored value is
+                   naive UTC, so a zone-less print read as local time is off by the reader's offset). */
+                gathered_at = McpHelpers.FormatUtcInstant(gatheredAtUtc),
             }, McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
