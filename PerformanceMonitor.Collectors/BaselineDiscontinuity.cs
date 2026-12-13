@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json.Serialization;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Collectors;
 
@@ -28,7 +29,7 @@ public sealed record BaselineDiscontinuity(DateTime At, string Reason, string De
 /// <summary>
 /// The wire shape of one entry in a trend payload's <c>discontinuities[]</c> — the same three keys on both SKUs,
 /// spelled once here so <c>get_query_duration_trend</c> on Lite and on Darling cannot name them differently.
-/// <c>at</c> is the store's naive-UTC instant in round-trip form with no zone suffix, exactly as the points'
+/// <c>at</c> is the store's naive-UTC instant printed as UTC with the trailing Z (#11487), exactly as the points'
 /// <c>time</c> beside it prints, so the two read as one frame.
 /// </summary>
 public sealed record BaselineDiscontinuityPayload(
@@ -221,7 +222,7 @@ public static class BaselineDiscontinuities
         _ => "Collection started again",
     };
 
-    /// <summary>The payload projection — <see cref="BaselineDiscontinuityPayload"/> per item, oldest first, the store's frame with no zone suffix.</summary>
+    /// <summary>The payload projection — <see cref="BaselineDiscontinuityPayload"/> per item, oldest first, each <c>at</c> UTC with the trailing Z (#11487).</summary>
     public static IReadOnlyList<BaselineDiscontinuityPayload> ToPayload(IReadOnlyList<BaselineDiscontinuity> items)
     {
         ArgumentNullException.ThrowIfNull(items);
@@ -229,7 +230,7 @@ public static class BaselineDiscontinuities
         for (var i = 0; i < items.Count; i++)
         {
             payload[i] = new BaselineDiscontinuityPayload(
-                DateTime.SpecifyKind(items[i].At, DateTimeKind.Unspecified).ToString("o", CultureInfo.InvariantCulture),
+                McpHelpers.FormatUtcInstant(items[i].At),
                 items[i].Reason,
                 items[i].Detail);
         }

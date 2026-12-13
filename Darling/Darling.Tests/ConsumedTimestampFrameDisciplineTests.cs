@@ -632,7 +632,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     /// <summary>A payload field stamped by <c>ToString("o")</c>. On a <c>DateTimeKind.Unspecified</c> value
     /// that renders NO offset suffix, so a server-local and a naive-UTC field serialise identically and the
     /// payload carries no in-band signal a caller could key on. Lite's blocking and version store tools stamp
-    /// through a file-local <c>UtcOrNull(r.X)</c> (#4793), whose body holds the <c>ToString("o")</c>, so a call
+    /// through a file-local <c>UtcOrNull(r.X)</c> (#4793), whose body holds the stamp (<c>McpHelpers.FormatUtcInstant</c> since #11469), so a call
     /// to it counts as the stamp too.</summary>
     private static Regex McpPayloadEmission(string field) =>
         s_mcpPayloadEmissions.GetOrAdd(field, static f =>
@@ -840,22 +840,9 @@ public sealed class ConsumedTimestampFrameDisciplineTests
             "last_user_access", "index_object_stats", 1,
             "get_index_usage, and the only offending payload with NO UTC field beside it, so nothing in the "
             + "object contradicted the wrong reading; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPvsTools.cs",
-            "aborted_version_cleaner_start_time", "pvs_stats", 1, "get_pvs_stats; as_of in the same object is UTC; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPvsTools.cs",
-            "aborted_version_cleaner_end_time", "pvs_stats", 1, "get_pvs_stats; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPvsTools.cs",
-            "offrow_version_cleaner_start_time", "pvs_stats", 1,
-            "get_pvs_stats; the tool's own description says a start without an end means mid-run, so the "
-            + "phantom staleness lands on the question it exists to answer; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPvsTools.cs",
-            "offrow_version_cleaner_end_time", "pvs_stats", 1, "get_pvs_stats; de-skewed at the read by #3206"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
-            "creation_time", "query_stats", 1,
-            "get_top_queries_by_cpu detail=full; converted per row through the server's clock at the read (DarlingDataReader.ReadTopQueryDetail)"),
-        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
-            "cached_time", "procedure_stats", 1,
-            "get_top_procedures_by_cpu detail=full; converted per row through the server's clock at the read (DarlingDataReader.ReadTopProcedureDetail)"),
+        /* #11469: Darling's get_pvs_stats cleaner times print through McpHelpers.FormatUtcInstant off the *Utc
+           properties the reader already converted, so no ToString("o") emission is left here to inventory. Lite's
+           four stay below: they still reach the payload through UtcOrNull. */
         (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
             "sqlserver_start_time", "index_object_stats+server_properties", 1,
             "get_server_properties (#11197); converted through the snapshot's own zone, else offset, in ServerPropertiesPayload, and null when the row has neither"),
@@ -1076,7 +1063,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
        at cb208f6a4: 130 MCP source files across both SKUs, 131 ToString("o") sites over 27 files in
        Darling's Mcp/ alone, and 459 production .cs files across the Darling viewer and Lite. */
     private const int MinimumMcpFiles = 100;
-    private const int MinimumMcpEmissionSites = 110;
+    private const int MinimumMcpEmissionSites = 80; /* #11469: reads that print a UTC instant moved to McpHelpers.FormatUtcInstant, so fewer ToString("o") sites remain (96 after that move). */
     private const int MinimumRenderFiles = 380;
 
     /* The render sites the scan JUDGES - resolved to one frame and compared against their renderer.
@@ -1149,7 +1136,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
         Assert.True(files.Length >= MinimumMcpFiles, $"only {files.Length} MCP files scanned — check the globs");
         Assert.True(emissions >= MinimumMcpEmissionSites, $"only {emissions} ToString(\"o\") sites in Darling's Mcp/");
-        Assert.True(darlingEmissionFiles.Count >= 25, $"only {darlingEmissionFiles.Count} Darling Mcp/ files emit one");
+        Assert.True(darlingEmissionFiles.Count >= 20, $"only {darlingEmissionFiles.Count} Darling Mcp/ files emit one");
 
         var register = FrameRegister();
         var found = new Dictionary<(string File, string Column, string Tables), int>();
@@ -1220,7 +1207,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     /// </summary>
     private static readonly (string File, string Column, int Sites)[] DeclinedAmbiguousMcpSites =
     [
-        ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs", "last_execution_time", 3),
         ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgCpuUtilizationTools.cs", "sample_time", 1),
         ("Lite/Mcp/McpBlockingTools.cs", "event_time", 2),
         ("Lite/Mcp/McpDefaultTraceTools.cs", "event_time", 1),
@@ -1775,18 +1761,6 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                 "clock.ToUtc(reader.GetDateTime(4))"),
             ("last_user_access", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingObjectStatsReader.cs",
                 "DarlingServerClockReader.ToUtc(clock, reader, 12),"),
-            ("aborted_version_cleaner_start_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingPvsReader.cs",
-                "DarlingServerClockReader.ToUtc(clock, reader, 8),"),
-            ("aborted_version_cleaner_end_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingPvsReader.cs",
-                "DarlingServerClockReader.ToUtc(clock, reader, 9),"),
-            ("offrow_version_cleaner_start_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingPvsReader.cs",
-                "DarlingServerClockReader.ToUtc(clock, reader, 10),"),
-            ("offrow_version_cleaner_end_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingPvsReader.cs",
-                "DarlingServerClockReader.ToUtc(clock, reader, 11),"),
-            ("creation_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs",
-                "DateTime? Time(int i) => DarlingServerClockReader.ToUtc(clock, reader, first + i);"),
-            ("cached_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs",
-                "DateTime? Time(int i) => DarlingServerClockReader.ToUtc(clock, reader, first + i);"),
             ("tran_start_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingSessionReader.cs",
                 "TranStartTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 34),"),
             ("blocking_login_time", "Lite/Mcp/McpBlockingTools.cs",
@@ -1835,15 +1809,24 @@ public sealed class ConsumedTimestampFrameDisciplineTests
            that converts through the server's clock, and both are written with the "o" format. */
         var topQueriesReader = SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs"));
         Assert.Contains("Time(0), Time(1),", topQueriesReader, StringComparison.Ordinal);
-        Assert.Contains("last_execution_time = d.LastExecutionTime?.ToString(\"o\")",
+        Assert.Contains("last_execution_time = McpHelpers.FormatUtcInstant(d.LastExecutionTime)",
             SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs")), StringComparison.Ordinal);
 
         /* get_top_procedures_by_cpu detail=full emits last_execution_time beside cached_time, declined for the same reason
            and pinned the same way: one reader converts both through the server's clock. */
         var topProceduresReader = SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs"));
         Assert.Contains("ReadTopProcedureDetail(reader, 17, clock)", topProceduresReader, StringComparison.Ordinal);
-        Assert.Contains("last_execution_time = d.LastExecutionTime?.ToString(\"o\")",
+        Assert.Contains("last_execution_time = McpHelpers.FormatUtcInstant(d.LastExecutionTime)",
             SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs")), StringComparison.Ordinal);
+
+        /* #11469: Darling's four get_pvs_stats cleaner times left the emission inventory when they moved to
+           McpHelpers.FormatUtcInstant, but the reader still converts each through the server's clock, so that
+           conversion is held here instead of in the counted rows. */
+        var pvsReader = SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingPvsReader.cs"));
+        foreach (var index in new[] { 8, 9, 10, 11 })
+        {
+            Assert.Contains($"DarlingServerClockReader.ToUtc(clock, reader, {index}),", pvsReader, StringComparison.Ordinal);
+        }
 
         foreach (var (column, readerFile, conversion) in evidence)
         {
@@ -1857,7 +1840,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         foreach (var liteFile in new[] { "Lite/Mcp/McpBlockingTools.cs", "Lite/Mcp/McpPvsTools.cs", "Lite/Mcp/McpSessionTools.cs" })
         {
             Assert.Contains(
-                "UtcOrNull(DateTime? serverLocal) => serverLocal is { } stamp ? serverClock.ToUtc(stamp).ToString(\"o\") : null",
+                "UtcOrNull(DateTime? serverLocal) => serverLocal is { } stamp ? McpHelpers.FormatUtcInstant(serverClock.ToUtc(stamp)) : null",
                 SourceText(RepoPath(liteFile)),
                 StringComparison.Ordinal);
         }

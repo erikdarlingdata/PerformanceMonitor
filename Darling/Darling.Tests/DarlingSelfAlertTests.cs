@@ -7564,7 +7564,7 @@ VALUES ($1, $2, $3, $4, $5, 0, $6, NULL, 0, 0, 0)", connection);
     [Fact]
     public void RefreshPolicies_PassTheScheduleIntervalAsTheEndOffsetToo_WhichThePredicateReports()
     {
-        foreach (var view in TimescaleSupport.HourlyRefreshPhaseOrder)
+        foreach (var view in TimescaleSupport.HourlyRefreshPhaseOrder.Where(v => !TimescaleSupport.HasOwnRefreshEndOffset(v)))
         {
             AssertEndOffsetEqualsScheduleInterval(TimescaleSupport.AddHourlyRefreshPolicySql(view));
         }
@@ -7592,6 +7592,85 @@ VALUES ($1, $2, $3, $4, $5, 0, $6, NULL, 0, 0, 0)", connection);
         /* Prefix, not substring: a hypertable named after the policy must not borrow its answer. */
         Assert.False(TimescaleSupport.ScheduleIntervalDoublesAsEndOffset(
             "policy_compression " + TimescaleSupport.RefreshPolicyProcName));
+    }
+
+    /// <summary>
+    /// #11477: the query_stats io hourly's end offset (and its sample-count child's) is its own, so its job's advice names that end offset and does not tell
+    /// the operator that the schedule interval is the end offset. Asserted as a difference against another hourly refresh in the same run, which keeps the
+    /// original advice, so the test fails both if the io hourly's text is still the interval-doubles text and if every refresh's text changed.
+    /// </summary>
+    [Fact]
+    public async Task JobOverCadence_TheIoHourlysRemedyNamesItsOwnEndOffset_AndAnotherRefreshKeepsTheIntervalAdvice()
+    {
+        var ioLabel = TimescaleSupport.RefreshPolicyProcName + " " + TimescaleSupport.QueryStatsIoHourlyView;
+        var childLabel = TimescaleSupport.RefreshPolicyProcName + " " + IoHourlySampleCounts.QueryStatsView;
+        var otherLabel = TimescaleSupport.RefreshPolicyProcName + " " + TimescaleSupport.ProcedureStatsIoHourlyView;
+
+        var ownEndOffset = TimescaleSupport.HourlyRefreshEndOffsetFor(TimescaleSupport.QueryStatsIoHourlyView);
+        Assert.NotEqual(TimescaleSupport.HourlyRefreshScheduleInterval, ownEndOffset);
+        Assert.Equal(ownEndOffset, TimescaleSupport.OwnRefreshEndOffsetOfLabel(ioLabel));
+        Assert.Equal(ownEndOffset, TimescaleSupport.OwnRefreshEndOffsetOfLabel(childLabel + " [1060]"));
+        Assert.Null(TimescaleSupport.OwnRefreshEndOffsetOfLabel(otherLabel));
+        Assert.Null(TimescaleSupport.OwnRefreshEndOffsetOfLabel(TimescaleSupport.RefreshPolicyProcName));
+        Assert.Null(TimescaleSupport.OwnRefreshEndOffsetOfLabel("policy_compression " + TimescaleSupport.QueryStatsIoHourlyView));
+
+        /* The interval doubles as the end offset for every refresh policy but the two with their own. */
+        Assert.False(TimescaleSupport.ScheduleIntervalDoublesAsEndOffset(ioLabel));
+        Assert.False(TimescaleSupport.ScheduleIntervalDoublesAsEndOffset(childLabel + " [1060]"));
+        Assert.True(TimescaleSupport.ScheduleIntervalDoublesAsEndOffset(otherLabel));
+
+        var h = new Harness();
+        var e = h.Build();
+        await e.ApplyStoreJobCadenceAsync(new[] { CadenceJob(id: 1061, name: ioLabel) }, Ct);
+        var io = Assert.Single(h.Deliverer.Outcomes);
+
+        var h2 = new Harness();
+        var e2 = h2.Build();
+        await e2.ApplyStoreJobCadenceAsync(new[] { CadenceJob(id: 1062, name: otherLabel) }, Ct);
+        var other = Assert.Single(h2.Deliverer.Outcomes);
+
+        Assert.Contains(ownEndOffset, io.DetailText, StringComparison.Ordinal);
+        Assert.DoesNotContain(ownEndOffset, other.DetailText, StringComparison.Ordinal);
+        Assert.DoesNotContain("extend the job's schedule_interval", io.DetailText, StringComparison.Ordinal);
+        Assert.DoesNotContain("extend the job's schedule_interval", other.DetailText, StringComparison.Ordinal);
+        Assert.Contains("Do NOT widen this job's schedule_interval", io.DetailText, StringComparison.Ordinal);
+        Assert.Contains("Do NOT widen this job's schedule_interval", other.DetailText, StringComparison.Ordinal);
+        Assert.NotEqual(io.DetailText, other.DetailText);
+    }
+
+    /// <summary>
+    /// #11477: the end offset a window reads is the view's own: the io hourly's is shorter than the cadence and every other hourly's is the cadence. The
+    /// text a policy statement carries and the span a window is computed from are twins, so the two answers agree for every view on the grid.
+    /// </summary>
+    [Fact]
+    public void TheEndOffsetOfAHourlyRefreshIsTheViewsOwn_InTextAndInSpan()
+    {
+        foreach (var view in TimescaleSupport.HourlyRefreshPhaseOrder.Append(IoHourlySampleCounts.QueryStatsView).Append(IoHourlySampleCounts.ProcedureStatsView))
+        {
+            var span = TimescaleSupport.HourlyRefreshEndSpanFor(view);
+            var text = TimescaleSupport.HourlyRefreshEndOffsetFor(view);
+
+            if (TimescaleSupport.HasOwnRefreshEndOffset(view))
+            {
+                Assert.True(span < TimescaleSupport.HourlyRefreshScheduleSpan, view);
+                Assert.NotEqual(TimescaleSupport.HourlyRefreshScheduleInterval, text);
+                var parts = text.Split(' ');
+                Assert.Equal(2, parts.Length);
+                Assert.Equal(span, TimeSpan.FromMinutes(int.Parse(parts[0], CultureInfo.InvariantCulture)));
+                Assert.StartsWith("minute", parts[1], StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Equal(TimescaleSupport.HourlyRefreshScheduleSpan, span);
+                Assert.Equal(TimescaleSupport.HourlyRefreshScheduleInterval, text);
+            }
+        }
+
+        Assert.True(TimescaleSupport.HasOwnRefreshEndOffset(TimescaleSupport.QueryStatsIoHourlyView));
+        Assert.True(TimescaleSupport.HasOwnRefreshEndOffset(IoHourlySampleCounts.QueryStatsView));
+        Assert.False(TimescaleSupport.HasOwnRefreshEndOffset(TimescaleSupport.ProcedureStatsIoHourlyView));
+        Assert.False(TimescaleSupport.HasOwnRefreshEndOffset(IoHourlySampleCounts.ProcedureStatsView));
+        Assert.False(TimescaleSupport.HasOwnRefreshEndOffset(null));
     }
 
     private static void AssertEndOffsetEqualsScheduleInterval(string policySql)

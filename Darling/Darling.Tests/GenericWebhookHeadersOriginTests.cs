@@ -129,41 +129,48 @@ public sealed class GenericWebhookHeadersOriginTests
                 while (!_stop.IsCancellationRequested)
                 {
                     using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
-                    using var stream = client.GetStream();
-                    var received = new List<byte>();
-                    var buffer = new byte[16 * 1024];
-                    var head = "";
-
-                    while (true)
+                    try
                     {
-                        var read = await stream.ReadAsync(buffer, _stop.Token);
-                        if (read == 0)
+                        using var stream = client.GetStream();
+                        var received = new List<byte>();
+                        var buffer = new byte[16 * 1024];
+                        var head = "";
+
+                        while (true)
                         {
-                            break;
+                            var read = await stream.ReadAsync(buffer, _stop.Token);
+                            if (read == 0)
+                            {
+                                break;
+                            }
+
+                            received.AddRange(new ArraySegment<byte>(buffer, 0, read));
+                            head = Encoding.ASCII.GetString(received.ToArray());
+                            if (head.Contains("\r\n\r\n", StringComparison.Ordinal))
+                            {
+                                break;
+                            }
                         }
 
-                        received.AddRange(new ArraySegment<byte>(buffer, 0, read));
-                        head = Encoding.ASCII.GetString(received.ToArray());
-                        if (head.Contains("\r\n\r\n", StringComparison.Ordinal))
-                        {
-                            break;
-                        }
+                        _lastHead = head;
+                        Interlocked.Increment(ref _requests);
+
+                        var response = Encoding.ASCII.GetBytes(_redirectTo is null
+                            ? "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            : $"HTTP/1.1 302 Found\r\nLocation: {_redirectTo}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        await stream.WriteAsync(response, _stop.Token);
+                        await stream.FlushAsync(_stop.Token);
                     }
-
-                    _lastHead = head;
-                    Interlocked.Increment(ref _requests);
-
-                    var response = Encoding.ASCII.GetBytes(_redirectTo is null
-                        ? "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        : $"HTTP/1.1 302 Found\r\nLocation: {_redirectTo}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                    await stream.WriteAsync(response, _stop.Token);
-                    await stream.FlushAsync(_stop.Token);
+                    catch (System.IO.IOException)
+                    {
+                        /* #11537: one client that resets or closes mid-exchange is that client's loss. The loop goes on to the next
+                           accept, as a real receiver does, so a later post to this endpoint is still answered. */
+                    }
                 }
             }
             catch (OperationCanceledException) { /* Dispose */ }
             catch (SocketException) { /* listener stopped */ }
             catch (ObjectDisposedException) { /* listener stopped */ }
-            catch (System.IO.IOException) { /* client went away */ }
         }
 
         public void Dispose()

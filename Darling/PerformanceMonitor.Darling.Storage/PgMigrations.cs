@@ -4306,7 +4306,18 @@ END $$;";
            two renames, an empty parent, an ATTACH the column's NOT NULL lets skip its scan, and the parent's two indexes attached to the legacy table's. The background steps (QueryStoreIntervalPartitions,
            Daily) bound and promote the legacy table and make the day partitions. An older build keeps writing the parent (a day with no partition lands in DEFAULT): docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
         new Migration(PlanRegressionDailyPartitions.Version, "plan-regression-daily-partitioned", PlanRegressionDailyPartitions.MigrationSql),
-        /* V361 (#1119): collect.ssrs_execution_log, the report server executions, a new plain table, and config.config_alert_settings.report_failure_enabled
+        /* V361 (#11493): collect.query_store_comparison_hourly, the per-id hourly rollup of the Query Store wide table, its (hour, server_id) index, and cmp_built_seq, cmp_fe_min and cmp_fe_max on
+           collect.query_store_compose_stamp_built. One new empty table, one index on it, and three nullable columns with no default on the small ledger: nothing scans, and the ledger ALTER runs under V296's
+           lock timeout. NULL on every pair built before the rung, so the ordinary tick rebuilds the comparison rows of every retained hour (comparison-only, newest first, inside the extra-backlog budget).
+           An older build never reads the table or the columns and leaves cmp_built_seq as it was, which trails for every pair it rewrites, so rolling forward again rebuilds those hours:
+           docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
+        new Migration(QueryStoreComparisonHourly.Version, "query-store-comparison-hourly",
+            "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreComparisonHourly.MigrationSql),
+        /* V362 (#11516): the routed plan content. Catalog-only: a nullable content_day on collect.query_plan_dim_seen, the empty collect.plan_content partitioned by day with its digest index, a DEFAULT partition
+           and the day partitions around today, and v_query_stats re-emitted with the routed read. Every stamp keeps a NULL content_day, so every read still finds its content in collect.query_plan_dim. An older
+           build reads and writes collect.query_plan_dim only: docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
+        new Migration(PlanContentPartitions.Version, "plan-content-routing", PlanContentPartitions.MigrationSql),
+        /* V363 (#1119): collect.ssrs_execution_log, the report server executions, a new plain table, and config.config_alert_settings.report_failure_enabled
            (NOT NULL DEFAULT FALSE) and report_failure_lookback_minutes (NOT NULL DEFAULT 60), the Report Failure alert's settings. An older build never names
            any of them, so no rollback line. */
         new Migration(SsrsExecutionLogTable.Version, "ssrs-execution-log", SsrsExecutionLogTable.MigrationSql),

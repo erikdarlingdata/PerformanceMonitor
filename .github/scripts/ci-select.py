@@ -44,6 +44,7 @@ import argparse
 import concurrent.futures
 import datetime
 import gzip
+import importlib.util
 import json
 import os
 import re
@@ -2173,6 +2174,343 @@ def text_pattern_classes(test_map: object, changed: list[str], doc_patterns: "tu
     return out
 
 
+# ---------------------------------------------------------------------------------------------------------
+# #11437: the rung-only rule. A pull request whose only edits to PgMigrations.cs, StorageVersion.cs and ViewerDataService.cs
+# are a new migration rung (an entry at the end of the ladder, its SQL declaration, the version constant, a new probe sentinel
+# and probe arm) selects a fixed set of store classes for those three files instead of every class the map says ran them.
+# Any file that fails its shape sends the whole pull request back to the map walk. The detector reads the file before and
+# after the change, so a parse it is unsure of answers "no".
+# ---------------------------------------------------------------------------------------------------------
+
+RUNG_STORAGE_DIR = "Darling/PerformanceMonitor.Darling.Storage/"
+RUNG_MIGRATIONS = RUNG_STORAGE_DIR + "PgMigrations.cs"
+RUNG_VERSION = RUNG_STORAGE_DIR + "StorageVersion.cs"
+RUNG_VIEWER = "Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.cs"
+RUNG_FILES = (RUNG_MIGRATIONS, RUNG_VERSION, RUNG_VIEWER)
+RUNG_NAME_SETS = (
+    re.compile(r"\b(?:MapProbedSchemaVersion|StoreSchemaProbeSql|GetStoreSchemaVersionAsync)\b"),  # probe
+    re.compile(r"\bStorageVersion\.SchemaVersion\b"),                                                # version
+    re.compile(r"\bPgMigrations\.(?:Scripts|All|Migrations)\b"),                                      # ladder
+)
+_RUNG_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_RUNG_ENTRY = re.compile(r'^\s*new\s+Migration\(\s*(\d+|[A-Za-z_]\w*\.\w+)\s*,\s*"[^"]*"\s*,\s*[A-Za-z_][\w.]*\s*\),\s*$')
+_RUNG_DECL = re.compile(r"^\s*(?:(?:private|internal)\s+)?static\s+readonly\s+string\s+V(\d+)Sql\s*=\s*;?\s*$")
+_RUNG_VERSION_LINE = re.compile(r"(\bconst\s+int\s+SchemaVersion\s*=\s*)([^;]+)(;)")
+_RUNG_ARM_RET = re.compile(r"\s*\{\s*return\s+([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*;\s*\}")
+
+
+class _NoRung(Exception):
+    """The change does not fit the rung shape: the reason says which part."""
+
+
+def _rung_hunks(diff: str) -> "list[tuple[int, int, int, int, list[str], list[str]]]":
+    """(old_start, old_count, new_start, new_count, removed, added) of each hunk of one file's `-U0` diff."""
+    out: list = []
+    for ln in diff.split("\n"):
+        m = _RUNG_HUNK.match(ln)
+        if m:
+            o, oc, n, nc = int(m.group(1)), m.group(2), int(m.group(3)), m.group(4)
+            out.append((o, 1 if oc is None else int(oc), n, 1 if nc is None else int(nc), [], []))
+        elif out and ln.startswith("-") and not ln.startswith("---"):
+            out[-1][4].append(ln[1:])
+        elif out and ln.startswith("+") and not ln.startswith("+++"):
+            out[-1][5].append(ln[1:])
+    return out
+
+
+def _rung_line_starts(text: str) -> "list[int]":
+    starts, pos = [0], 0
+    for ln in text.split("\n"):
+        pos += len(ln) + 1
+        starts.append(pos)
+    return starts
+
+
+def _rung_paren_end(code: str, i: int) -> int:
+    """Index just past the parenthesis that opens at code[i]; -1 when it never closes."""
+    depth = 0
+    for k in range(i, len(code)):
+        if code[k] == "(":
+            depth += 1
+        elif code[k] == ")":
+            depth -= 1
+            if depth == 0:
+                return k + 1
+    return -1
+
+
+def _rung_args(text: str) -> "list[str]":
+    out, depth, cur = [], 0, ""
+    for ch in text:
+        if ch in "([{<" and ch != "<":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        if ch == "," and depth == 0:
+            out.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        out.append(cur.strip())
+    return out
+
+
+def _rung_migrations(diff: str, base: str, head: str, resolve, base_high: int) -> "list[int]":
+    """The versions the diff of PgMigrations.cs adds, oldest first. Raises _NoRung unless every hunk only adds comments, new
+    `V<n>Sql` declarations, or `new Migration(...)` entries at the very end of the ladder."""
+    hunks = _rung_hunks(diff)
+    if not hunks:
+        raise _NoRung("PgMigrations.cs has no readable hunk")
+    base_lines, head_lines = base.split("\n"), head.split("\n")
+    start = next((i for i, ln in enumerate(base_lines) if re.search(r"IReadOnlyList<Migration>\s+Scripts\s*\{\s*get;\s*\}\s*=\s*new\[\]", ln)), -1)
+    close = next((i for i in range(start + 1, len(base_lines)) if base_lines[i].rstrip() == "    };"), -1) if start >= 0 else -1
+    if close < 0:
+        raise _NoRung("the ladder's closing line was not found in PgMigrations.cs")
+    base_code, base_bodies = cs_code_and_literals(base)
+    head_code, _hb = cs_code_and_literals(head)
+    base_spans = [(s, s + len(b)) for s, b in base_bodies]
+    b_starts, h_code_lines = _rung_line_starts(base), head_code.split("\n")
+    if len(h_code_lines) != len(head_lines):
+        raise _NoRung("PgMigrations.cs lines do not align")
+    added_heads: set[int] = set()
+    versions: list[int] = []
+    for old_start, old_count, new_start, new_count, removed, added in hunks:
+        if old_count or removed:
+            raise _NoRung("PgMigrations.cs removes a line")
+        at_end = old_start == close  # inserted after 1-based line `close`, which is the line before `    };` (0-based close)
+        off = b_starts[old_start] if old_start < len(b_starts) else len(base)
+        if any(s < off <= e for s, e in base_spans):
+            raise _NoRung("PgMigrations.cs: an addition lands inside a string")
+        for k in range(new_count):
+            hn = new_start - 1 + k
+            added_heads.add(hn)
+            code_line, line = h_code_lines[hn].strip(), head_lines[hn]
+            if not code_line:
+                continue  # blank, a comment, or the body of a string a declaration above opened
+            if at_end:
+                m = _RUNG_ENTRY.match(line)
+                if not m or not code_line.startswith("new Migration("):
+                    raise _NoRung("PgMigrations.cs adds more than a migration entry at the end of the ladder")
+                v = resolve("head", m.group(1))
+                if v is None or v <= base_high or (versions and v <= versions[-1]):
+                    raise _NoRung("a migration entry's version is not above the base's highest")
+                versions.append(v)
+            else:
+                m = _RUNG_DECL.match(code_line)
+                if m:
+                    n = int(m.group(1))
+                    if n <= base_high or re.search(rf"\bV{n}Sql\b", base):
+                        raise _NoRung("a new V<n>Sql declaration is not above the base's highest or its name exists")
+                elif code_line != ";":
+                    raise _NoRung("PgMigrations.cs adds code that is not a V<n>Sql declaration")
+    kept_h = [c for i, c in enumerate(h_code_lines) if i not in added_heads]
+    if kept_h != base_code.split("\n"):
+        raise _NoRung("an addition to PgMigrations.cs changes how the lines around it read")
+    return versions
+
+
+def _rung_version(base: str, head: str, resolve) -> "tuple[int, int]":
+    """(base's SchemaVersion, head's). Raises _NoRung unless the SchemaVersion line is the only edit."""
+    mb, mh = _RUNG_VERSION_LINE.search(base), _RUNG_VERSION_LINE.search(head)
+    if not mb or not mh:
+        raise _NoRung("StorageVersion.cs has no SchemaVersion line")
+    fix = lambda m: m.group(1) + "@" + m.group(3)  # noqa: E731
+    if _RUNG_VERSION_LINE.sub(fix, base) != _RUNG_VERSION_LINE.sub(fix, head):
+        raise _NoRung("StorageVersion.cs changes more than its SchemaVersion line")
+    vb, vh = resolve("base", mb.group(2)), resolve("head", mh.group(2))
+    if vb is None or vh is None:
+        raise _NoRung("SchemaVersion's value is not a rung's version")
+    return vb, vh
+
+
+def _rung_viewer_parts(text: str) -> "tuple[str, list[str], list[str], list[str], list[tuple[str, str, str]], list[str], int]":
+    """(file with the call's arguments, the signature's parameters and the probe's arm bodies set aside, the call's arguments, the
+    parameters, the ladder body with each probe arm replaced by a mark, the arms (condition, class, member), the string bodies)."""
+    code, bodies = cs_code_and_literals(text)
+    norm = lambda s: re.sub(r"\s+", " ", s).strip()  # noqa: E731
+    sig = re.search(r"\binternal\s+static\s+int\s+MapProbedSchemaVersion\s*\(", code)
+    call = re.search(r"\breturn\s+MapProbedSchemaVersion\s*\(", code)
+    if not sig or not call or len(re.findall(r"\bMapProbedSchemaVersion\s*\(", code)) != 2:
+        raise _NoRung("ViewerDataService.cs: the probe's call or signature was not found")
+    p_open, c_open = sig.end() - 1, call.end() - 1
+    p_end, c_end = _rung_paren_end(code, p_open), _rung_paren_end(code, c_open)
+    brace = code.find("{", p_end)
+    if p_end < 0 or c_end < 0 or brace < 0 or code[p_end:brace].strip():
+        raise _NoRung("ViewerDataService.cs: the probe's signature does not parse")
+    b_end = _rc_brace_end(code, brace)
+    if b_end >= len(code) and not code.rstrip().endswith("}"):
+        raise _NoRung("ViewerDataService.cs: the probe's body does not close")
+    body = code[brace:b_end]
+    arms: list[tuple[str, str, str]] = []
+    pieces, last = [], 0
+    for m in re.finditer(r"\bif\s*\(", body):
+        if m.start() < last:
+            continue
+        e = _rung_paren_end(body, m.end() - 1)
+        r = _RUNG_ARM_RET.match(body, e) if e > 0 else None
+        if r:
+            arms.append((norm(body[m.end():e - 1]), r.group(1), r.group(2)))
+            pieces.append(body[last:m.start()])
+            last = r.end()
+    pieces.append(body[last:])
+    decl = re.search(r"\bStoreSchemaProbeSql\s*=", code)
+    # The probe's SQL is one declaration of several literals joined by `+ X.ProbeSentinelSql +`: the text a rung appends goes at the
+    # end of the last of them, so that is the one literal that may grow.
+    semi = code.find(";", decl.end()) if decl else -1
+    probe = max((i for i, (s, _b) in enumerate(bodies) if decl and decl.end() < s < semi), default=-1)
+    spans = sorted([(p_open, p_end), (c_open, c_end), (brace, b_end)])
+    rest, prev = "", 0
+    for a, b in spans:
+        rest += code[prev:a] + "@"
+        prev = b
+    rest += code[prev:]
+    return (norm(rest), _rung_args(code[c_open + 1:c_end - 1]), _rung_args(code[p_open + 1:p_end - 1]),
+            pieces, arms, [b for _s, b in bodies], probe)
+
+
+def _rung_viewer(base: str, head: str, resolve, added: "list[int]") -> None:
+    """Raises _NoRung unless ViewerDataService.cs differs only by comments, probe text appended to StoreSchemaProbeSql, reader
+    arguments and signature parameters appended to the probe call, and new `if (...) { return X.Version; }` arms above the old top arm."""
+    rb, ab, pb, piecesb, armsb, litb, probe = _rung_viewer_parts(base)
+    rh, ah, ph, piecesh, armsh, lith, probe_h = _rung_viewer_parts(head)
+    if rb != rh:
+        raise _NoRung("ViewerDataService.cs changes code beside the probe's call, signature and ladder")
+    if len(lith) != len(litb) or probe < 0 or probe != probe_h:
+        raise _NoRung("ViewerDataService.cs adds or removes a string, or the probe's SQL was not found")
+    for i, (x, y) in enumerate(zip(litb, lith)):
+        if i == probe:
+            if y != x and not y.startswith(x + ","):
+                raise _NoRung("the probe SQL changes beyond text appended after a comma")
+        elif x != y:
+            raise _NoRung("ViewerDataService.cs edits a string")
+    if ah[:len(ab)] != ab or ph[:len(pb)] != pb or len(ah) - len(ab) != len(ph) - len(pb):
+        raise _NoRung("the probe call or signature changes beyond appended arguments")
+    for k, a in enumerate(ah[len(ab):]):
+        if a.replace(" ", "") != f"reader.GetBoolean({len(ab) + k})":
+            raise _NoRung("the probe call gains an argument that is not the next reader column")
+    # a parameter is `bool hasX = false`: the default keeps every older caller compiling.
+    names = {re.sub(r"\s*=.*$", "", re.sub(r"^bool\s+", "", p)) for p in pb}
+    for p in ph[len(pb):]:
+        m = re.fullmatch(r"bool\s+(has\w+)(?:\s*=\s*false)?", p)
+        if not m or m.group(1) in names:
+            raise _NoRung("the probe signature gains something other than a new bool hasX")
+        names.add(m.group(1))
+    n_new = len(armsh) - len(armsb)
+    if n_new < 0 or armsh[n_new:] != armsb:
+        raise _NoRung("an old probe arm changed or the new arms are not above the old top arm")
+    squeeze = lambda t: re.sub(r"\s+", "", t)  # noqa: E731
+    head_body = "".join(piecesh[:n_new + 1]) + "".join("@ARM@" + p for p in piecesh[n_new + 1:])
+    if squeeze(head_body) != squeeze("@ARM@".join(piecesb)):
+        raise _NoRung("the probe ladder changes beyond new arms")
+    for cond, cls, mem in armsh[:n_new]:
+        if not re.fullmatch(r"[\w\s&|!()]+", cond) or not {w for w in re.findall(r"\w+", cond)} <= names | {"true", "false"}:
+            raise _NoRung("a new probe arm reads something other than the probe's bool parameters")
+        v = resolve("head", f"{cls}.{mem}")
+        if v is None or v not in added:
+            raise _NoRung("a new probe arm returns a version no new migration entry adds")
+
+
+def rung_rule(changed: "list[str]", diffs: "dict[str, str]", base: "dict[str, str]", head: "dict[str, str]", resolve) -> dict:
+    """{"ok": bool, "reason": str, "files": [the rung files the change holds], "versions": [rungs added]}. `diffs`, `base` and `head`
+    are the `-U0` diff text and the text before and after of each rung file; `resolve(side, expr)` gives the int an expression
+    (a literal or `Class.Const`) names on the "base" or "head" side, or None. Any file that fails its shape, or any doubt, is "ok": False
+    and the whole pull request goes through the map walk as before."""
+    files = [f for f in RUNG_FILES if f in changed]
+    if not files:
+        return {"ok": False, "reason": "no rung file changed", "files": [], "versions": []}
+    try:
+        norm = lambda d: {k: (v or "").replace("\r\n", "\n") for k, v in d.items()}  # noqa: E731
+        diffs, base, head = norm(diffs), norm(base), norm(head)
+        for f in RUNG_FILES:
+            if f not in base or f not in head or (f in files and f not in diffs):
+                raise _NoRung(f"the text of {f} was not read")
+        vb, vh = _rung_version(base[RUNG_VERSION], head[RUNG_VERSION], resolve)
+        added: list[int] = []
+        if RUNG_MIGRATIONS in files:
+            added = _rung_migrations(diffs[RUNG_MIGRATIONS], base[RUNG_MIGRATIONS], head[RUNG_MIGRATIONS], resolve, vb)
+        if (RUNG_VERSION in files) != bool(added) or (added and vh != max(added)):
+            raise _NoRung("SchemaVersion does not name the newest added rung")
+        if not added and vh != vb:
+            raise _NoRung("SchemaVersion moves with no rung added")
+        if RUNG_VIEWER in files:
+            _rung_viewer(base[RUNG_VIEWER], head[RUNG_VIEWER], resolve, added)
+        return {"ok": True, "reason": "", "files": files, "versions": added}
+    except _NoRung as exc:
+        return {"ok": False, "reason": str(exc), "files": files, "versions": []}
+    except Exception as exc:  # unsure means no
+        return {"ok": False, "reason": f"the rung check failed ({type(exc).__name__})", "files": files, "versions": []}
+
+
+def rung_resolver(root: str, base_rev: str, head_rev: str):
+    """resolve(side, expr) for rung_rule(): an integer literal, or `Class.Const` read from the class's source in the Storage project."""
+    def resolve(side: str, expr: str) -> "int | None":
+        expr = expr.strip()
+        if re.fullmatch(r"\d+", expr):
+            return int(expr)
+        m = re.fullmatch(r"([A-Za-z_]\w*)\.([A-Za-z_]\w*)", expr)
+        if not m:
+            return None
+        cls, member = m.groups()
+        rev = base_rev if side == "base" else head_rev
+        text = _git(root, "show", f"{rev}:{RUNG_STORAGE_DIR}{cls}.cs")
+        if text is None:
+            hit = [ln for ln in (_git(root, "grep", "-l", "-E", rf"\bclass {cls}\b", rev, "--", RUNG_STORAGE_DIR) or "").split("\n") if ln.strip()]
+            text = _git(root, "show", hit[0]) if len(hit) == 1 else None
+        if text is None:
+            return None
+        found = re.findall(rf"\bconst\s+int\s+{member}\s*=\s*(\d+)\s*;", cs_code_and_literals(text)[0])
+        return int(found[0]) if len(found) == 1 else None
+    return resolve
+
+
+def rung_check(root: str, base_rev: str = "HEAD^1", head_rev: str = "HEAD", changed: "list[str] | None" = None) -> dict:
+    """rung_rule() over a git range of `root`. `changed` is the range's file list (None reads it)."""
+    names = changed if changed is not None else (_git(root, "diff", "--name-only", "--no-renames", base_rev, head_rev) or "").split("\n")
+    names = [n.strip() for n in names if n.strip()]
+    if not any(f in names for f in RUNG_FILES):
+        return {"ok": False, "reason": "no rung file changed", "files": [], "versions": []}
+    diffs, base, head = {}, {}, {}
+    for f in RUNG_FILES:
+        base[f] = _git(root, "show", f"{base_rev}:{f}") or ""
+        head[f] = _git(root, "show", f"{head_rev}:{f}") or ""
+        if f in names:
+            diffs[f] = _git(root, "diff", "-U0", "--no-renames", base_rev, head_rev, "--", f) or ""
+    return rung_rule(names, diffs, base, head, rung_resolver(root, base_rev, head_rev))
+
+
+def bootstrap_classes() -> "tuple[str, ...]":
+    """test-map.py's BOOTSTRAP_CLASSES: the live smoke classes of the cloned template."""
+    spec = importlib.util.spec_from_file_location("test_map_rung", os.path.join(os.path.dirname(os.path.abspath(__file__)), "test-map.py"))
+    mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    sys.modules.setdefault("test_map_rung", mod)
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return tuple(mod.BOOTSTRAP_CLASSES)
+
+
+def rung_classes(root: str = ROOT, bootstrap: "tuple[str, ...] | None" = None) -> "dict[str, list[str]]":
+    """{suite: [class names]} the rung rule selects, built from the tree: the classes whose test source names the probe, the version
+    constant or the ladder, and the bootstrap classes."""
+    found: "list[tuple[str, str]]" = []
+    for suite in SYMBOL_SUITES:
+        for dp, dn, fn in os.walk(os.path.join(root, SUITE_DIRS[suite])):
+            dn[:] = [d for d in dn if d not in ("bin", "obj")]
+            found += [(suite, os.path.join(dp, f)) for f in fn if f.endswith(".cs")]
+    prefetch_sources([p for _s, p in found], "replace")
+    out: dict[str, set[str]] = {s: set() for s in SYMBOL_SUITES}
+    for suite, path in found:
+        try:
+            text = read_source(path, "replace")
+        except OSError:
+            continue
+        if _TEST_ATTRIBUTE.search(text) is None and not any(_TEST_ATTRIBUTE.match(ln.strip()) for ln in text.split("\n")):
+            continue
+        if any(rx.search(text) for rx in RUNG_NAME_SETS):
+            out[suite] |= {m.group(1) for m in (_CLASS_DECL.match(ln) for ln in text.split("\n")) if m}
+    out["darling"] |= set(bootstrap if bootstrap is not None else bootstrap_classes())
+    return {s: sorted(v) for s, v in out.items()}
+
+
 def map_select(test_map: object, changed: list[str], drift: "list[str] | None", discovered: dict,
                *, event: str = "pull_request", keep_full: "tuple[str, ...] | list[str]" = KEEP_FULL,
                doc_patterns: "tuple[str, ...] | list[str]" = DOC_PATTERNS,
@@ -2181,7 +2519,7 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
                named: "dict[str, set[str]] | None" = None, guard_stage_separate: bool = False,
                shared_diff: "str | None" = None, shared_dirs: "tuple[str, ...]" = SHARED_PROJECT_DIRS,
                listed: "Callable[[str, str], bool] | None" = None, quiet: "set[str] | None" = None,
-               compiled: "dict | None" = None) -> dict:
+               compiled: "dict | None" = None, rung: "dict | None" = None) -> dict:
     """Which test classes a pull request runs, from a class-to-file map. Pure: no file, git or clock access
     (`now` is the clock; `max_age_days=None` turns the age check off, for a replay of old runs).
 
@@ -2228,6 +2566,9 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
     change is not FULL: it selects by the map's edges as any shared change does, plus every class `compiled` names and every
     class that covers a file in `compiled["files"]` (a file the value is compiled into). A registration file or a diff that
     cannot be read stays FULL. None keeps the const and enum rule FULL.
+    `rung` (#11437) is {"files": [...], "classes": {suite: [Class, ...]}} once rung_check() has found that the change to
+    PgMigrations.cs, StorageVersion.cs and ViewerDataService.cs only adds a migration rung: those files select no class by the map's
+    edges (their text patterns and own classes still count) and the fixed `classes` run instead. None walks them as any other file.
 
     Returns `{"full": bool, "reason": str, "selected": {suite: [Class, ...]}, "why": {suite: {Class: reason}},
     "reach": {suite: {Class: reason}} (#10590: the first QUARANTINE_REACH reason that reaches each class, kept whatever `why` shows, so a class `why` explains by "reads the tree", the guard stage or the environment gate still shows the change that reaches it),
@@ -2272,7 +2613,8 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
     for f in changed:
         if any(matches(p, f) for p in keep_full):
             return _full(f"{f} is a keep-full file")
-    shared = [f for f in changed if f.startswith(shared_dirs) and not f.endswith(".md")]
+    rung_files = set((rung or {}).get("files", ()))
+    shared = [f for f in changed if f.startswith(shared_dirs) and not f.endswith(".md") and f not in rung_files]
     compiled_why = ""
     if shared:
         why_shared = shared_change_reason(shared, shared_diff)
@@ -2313,6 +2655,7 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
     effective = list(dict.fromkeys(list(changed) + (list(drift) if drift_applies else [])))
     live = [f for f in effective if not any(matches(p, f) for p in doc_patterns)]
     live_names = set(live)
+    walk = [f for f in live if f not in rung_files]  # #11437: the rung files select by their own classes and patterns, not the edges
     docs_changed = [f for f in effective if f not in live_names]
 
     def text_hit(cls: str) -> bool:
@@ -2360,7 +2703,7 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
         if entries and not discovered.get(suite):
             return _full(f"no test class was found in the tree for suite {suite}")
 
-    live_set = set(live)
+    live_set, walk_set = set(live), set(walk)
     via: dict[str, dict[str, str]] = {}
     selected: dict[str, list[str]] = {}
     why: dict[str, dict[str, str]] = {}
@@ -2384,10 +2727,10 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
         for cls, (own, covered) in mapped.items():
             if live_set & own:
                 give(cls, "own file changed")
-            elif live_set & covered:
+            elif walk_set & covered:
                 give(cls, "covers a changed file")
                 # #5872: the changed file (a shared base class, fixture or product file) the dependency walk came from.
-                via.setdefault(suite, {})[cls] = sorted(live_set & covered)[0]
+                via.setdefault(suite, {})[cls] = sorted(walk_set & covered)[0]
             elif text_hit(cls):
                 give(cls, "reads the tree" if globs.get(cls) == "tree" else "text pattern")
         for cls, traits in ([] if docs_only else found.items()):
@@ -2418,6 +2761,10 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
         for cls in sorted({} if docs_only else (named or {}).get(suite, ())):
             if cls in mapped or cls in found:
                 give(cls, "names a changed symbol")
+        # #11437: the fixed classes of a change that only adds a migration rung.
+        for cls in sorted((rung or {}).get("classes", {}).get(suite, ())):
+            if cls in mapped or cls in found:
+                give(cls, "migration rung rule")
         # #10543: a changed shared const or enum is compiled into each caller, so its readers run: the classes whose source
         # names it, and the classes that ran code from a file that names it.
         if compiled_why:

@@ -954,7 +954,7 @@ GROUP BY server_id, date_trunc('day', collection_time), wait_type";
 
     /// <summary><see cref="WaitStatsDailyView"/>'s refresh policy (#8549): the daily tier's four days of window, and the HOURLY tier's
     /// <see cref="HourlyRefreshScheduleInterval"/> as BOTH <c>schedule_interval</c> and <c>end_offset</c>, never the end offset alone
-    /// (<see cref="ScheduleIntervalDoublesAsEndOffset"/>: every refresh policy here passes one value for both). A day is materialized
+    /// (<see cref="ScheduleIntervalDoublesAsEndOffset"/>: every refresh policy here passes one value for both, except the query_stats io hourly's and its sample-count child's own end offset). A day is materialized
     /// once it is a whole day inside <c>[now - 4 days, now - 1 hour]</c>, so yesterday lands at the first run after 01:00 UTC. With the
     /// daily tier's own one-day end offset a refresh over that window wrote the day before yesterday and left yesterday raw for the
     /// whole of the next day. Four days minus one hour is still more than the two buckets TimescaleDB requires. The open day is never
@@ -2550,6 +2550,23 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
             /* A Broken connection must be closed before it can open again; closing a Closed one is a no-op. */
             await connection.CloseAsync();
             await connection.OpenAsync(cancellationToken);
+
+            /* #11529: the reopen starts from the pool's name, so a connection that was named when it was leased is named again, or the
+               rest of the pass shows in pg_stat_activity under the service's default name. A failed naming is a failed reopen: the
+               connection is closed again so the caller's next check reopens and names it, instead of carrying on unnamed. */
+            if (StoreSessionNames.NameOf(connection) is { } applicationName)
+            {
+                try
+                {
+                    await StoreSessionNames.NameAsync(connection, applicationName, cancellationToken);
+                }
+                catch
+                {
+                    await connection.CloseAsync();
+                    throw;
+                }
+            }
+
             return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -4814,6 +4831,45 @@ WITH NO DATA";
     public static readonly TimeSpan HourlyRefreshScheduleSpan = TimeSpan.FromHours(1);
 
     /// <summary>
+    /// The <c>end_offset</c> of <see cref="QueryStatsIoHourlyView"/>'s refresh policy and of its sample-count child
+    /// (<see cref="IoHourlySampleCounts.QueryStatsView"/>): 15 minutes, in place of the one hour every other hourly
+    /// policy carries (<see cref="HourlyRefreshEndOffsetFor"/>) (#11477).
+    ///
+    /// <para><b>What it buys.</b> A refresh materializes the whole buckets that end at or before <c>now - end_offset</c>. With the
+    /// offset at one hour and the refresh on a fixed minute of the hour, bucket B lands at (B+2):minute, so a read reaches an
+    /// hour of raw rows past the rollup's ceiling that a 15-minute offset does not. With 15 minutes and a refresh minute of 15 or
+    /// later (<see cref="QueryStatsIoHourlyRefreshMinute"/>) the run still stops at the hour just closed, and bucket B lands at
+    /// (B+1):minute.</para>
+    ///
+    /// <para><b>Why 15 and not less.</b> The collector commits each batch seconds after the batch's stamp, far inside a quarter of an
+    /// hour, so a refresh that materializes an hour 15 minutes after it closed finds every batch of the hour committed. A batch committed after the run is not in the rollup, the hour's sample count no longer
+    /// matches the hour ledger, and the count guard sends that cell to raw until the next refresh. The refresh minute must stay at or
+    /// after this offset's minutes, or the run stops an hour earlier than the bucket it is meant to reach.</para>
+    /// </summary>
+    public const string QueryStatsIoHourlyEndOffset = "15 minutes";
+
+    /// <summary><see cref="TimeSpan"/> twin of <see cref="QueryStatsIoHourlyEndOffset"/>.</summary>
+    public static readonly TimeSpan QueryStatsIoHourlyEndSpan = TimeSpan.FromMinutes(15);
+
+    /// <summary>
+    /// The <c>end_offset</c> text of <paramref name="view"/>'s hourly refresh policy: <see cref="QueryStatsIoHourlyEndOffset"/> for
+    /// <see cref="QueryStatsIoHourlyView"/> and its query_stats sample-count child, <see cref="HourlyRefreshScheduleInterval"/> for
+    /// every other hourly aggregate, so the still-filling current bucket is the only one left unmaterialized for those.
+    /// </summary>
+    public static string HourlyRefreshEndOffsetFor(string view)
+        => HasOwnRefreshEndOffset(view) ? QueryStatsIoHourlyEndOffset : HourlyRefreshScheduleInterval;
+
+    /// <summary><see cref="TimeSpan"/> twin of <see cref="HourlyRefreshEndOffsetFor"/>.</summary>
+    public static TimeSpan HourlyRefreshEndSpanFor(string view)
+        => HasOwnRefreshEndOffset(view) ? QueryStatsIoHourlyEndSpan : HourlyRefreshScheduleSpan;
+
+    /// <summary>Whether <paramref name="view"/>'s refresh policy carries an <c>end_offset</c> of its own rather than its
+    /// <c>schedule_interval</c>: the query_stats io hourly and its sample-count child.</summary>
+    public static bool HasOwnRefreshEndOffset(string? view)
+        => string.Equals(view, QueryStatsIoHourlyView, StringComparison.Ordinal)
+            || string.Equals(view, IoHourlySampleCounts.QueryStatsView, StringComparison.Ordinal);
+
+    /// <summary>
     /// The DAILY refresh window: 4 days.
     ///
     /// <para>The daily tier is NOT the tier #3012 was about and must not be "made consistent" with the hourly
@@ -4931,7 +4987,8 @@ WITH NO DATA";
     /// <para><b>The grid is four bands, read left to right across the hour.</b> First the LIGHT refreshes,
     /// one per minute, <see cref="LightRefreshStepMinutes"/> apart. Then <see cref="CompressionPhaseGuardMinutes"/>
     /// of clear, so the last of them has finished. Then the HEAVIEST refresh's window,
-    /// <see cref="HeaviestRefreshWindowMinutes"/> wide, which no other refresh starts inside. Then the
+    /// <see cref="HeaviestRefreshWindowMinutes"/> wide, which no other refresh starts inside until that refresh's recorded run has ended
+    /// (<see cref="QueryStatsIoHourlyRefreshMinute"/>, #11477). Then the
     /// compression band, <see cref="CompressionPhaseBandMinutes"/> wide. Then the TAIL (#8053): the hourly
     /// refreshes built from another hourly refresh, one per minute in the hour's last
     /// <see cref="HierarchicalHourlyRefreshCount"/> minutes, after every parent's slot and window have closed.
@@ -5034,7 +5091,7 @@ WITH NO DATA";
     /// the hour is the one that waits behind it. Opening with the light band puts that wait on a policy whose
     /// whole recorded ceiling is <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> and which has no
     /// window to fit inside, and leaves the heaviest refresh — the one whose runtime has to stay under
-    /// <see cref="RefreshSlotWarningSeconds"/> — starting a full light band clear of the previous hour's
+    /// <see cref="HeaviestRefreshWatchLineSeconds"/> — starting a full light band clear of the previous hour's
     /// compression.</para>
     /// </summary>
     public static int HeaviestRefreshStartMinute =>
@@ -5069,6 +5126,39 @@ WITH NO DATA";
         MinutesInHourlyCadence - HeaviestRefreshStartMinute - CompressionPhaseBandMinutes - HierarchicalHourlyRefreshCount;
 
     /// <summary>
+    /// The minute <see cref="QueryStatsIoHourlyView"/>'s refresh starts on (#11477): the first whole minute at or past the end of
+    /// <see cref="HeaviestHourlyRefreshView"/>'s recorded run, <see cref="HeaviestRefreshStartMinute"/> plus
+    /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> rounded up to minutes.
+    ///
+    /// <para><b>Why this minute.</b> The io hourly's <c>end_offset</c> is <see cref="QueryStatsIoHourlyEndOffset"/>, so a run reaches
+    /// the hour just closed only from 15 minutes past the hour on, and the light band (:00 to :10) ends before that. Every minute
+    /// from there to the end of <see cref="HeaviestRefreshWindowMinutes"/> is the heaviest refresh's, and a start inside its run
+    /// would put two long aggregations on one CPU and one disk (#3185). The first minute past that run is the earliest start that
+    /// overlaps no other refresh. It sits inside the window, which the compression grid already excludes whole, and its own
+    /// <see cref="CompressionPhaseGuardMinutes"/> ends before the compression band opens, so the band keeps its minutes and the
+    /// tiling of the hour is unchanged.</para>
+    ///
+    /// <para><b>The margin is 4 s, and the live watch is placed on it.</b> The recorded run is 896 s and the minute is 900 s past
+    /// the heaviest refresh's start (<see cref="QueryStatsIoHourlyStartOffsetSeconds"/>), so a run of 900 s or more is still going
+    /// when the io hourly starts. <see cref="HeaviestRefreshWatchLineSeconds"/> is that offset, so such a run classifies
+    /// <see cref="RefreshSlotHeadroom.ApproachingSlot"/> and logs a Warning that names the io hourly, while the wall
+    /// (<see cref="RefreshPhaseSlotSeconds"/>) stays where the compression grid's precondition is false.</para>
+    ///
+    /// <para><b>The light band keeps the position the io hourly would have taken.</b> The band is laid out as if the io hourly
+    /// were a member of it, so every other aggregate keeps its minute, and the position it leaves is a gap
+    /// (<see cref="LightBandHoleMinutes"/>), the only unused minute of the band.</para>
+    /// </summary>
+    public static int QueryStatsIoHourlyRefreshMinute =>
+        HeaviestRefreshStartMinute + (int)Math.Ceiling(HeaviestHourlyRefreshObservedCeilingSeconds / 60.0);
+
+    /// <summary>The minute of the light band the io hourly's slot left unused (#11477): where
+    /// <see cref="RefreshPhaseMinutesFor(IReadOnlyList{string}, string)"/> would have put it were it a light member.</summary>
+    public static IReadOnlyList<int> LightBandHoleMinutes =>
+        HourlyRefreshPhaseOrder.Contains(QueryStatsIoHourlyView)
+            ? new[] { LightBandMinuteOf(HourlyRefreshPhaseOrder, QueryStatsIoHourlyView) }
+            : Array.Empty<int>();
+
+    /// <summary>
     /// One refresh slot as a percent of the hourly cadence — the value #2136's Store Job Over Cadence warning
     /// knob ships as its default (<c>AlertsConfig.StoreJobCadenceWarnPercent</c>).
     ///
@@ -5100,7 +5190,7 @@ WITH NO DATA";
     /// clamped [5, 100] and a value above this one fires later — deliberately, because the knob judges
     /// families that have no window, and silently retuning a live fleet's setting would be a worse trade than
     /// the alert arriving late for one family. The heaviest refresh's window is watched independently of this
-    /// knob, on the grid's own terms, by #3044's <see cref="RefreshSlotWarningSeconds"/> line — so raising
+    /// knob, on the grid's own terms, by #3044's <see cref="HeaviestRefreshWatchLineSeconds"/> line — so raising
     /// the knob cannot leave the grid's precondition unattended, which is what makes leaving the clamp alone
     /// the cheaper trade.</para>
     /// </summary>
@@ -5566,6 +5656,16 @@ WITH NO DATA";
         => RefreshPhaseMinutesFor(HourlyRefreshPhaseOrder, view);
 
     /// <summary>
+    /// The minute an existing hourly refresh policy converges onto (#11477): <see cref="RefreshPhaseMinutesFor(string)"/> for a view on the
+    /// grid, and <see cref="IoHourlySampleCounts.QueryStatsRefreshMinute"/> for the query_stats io sample-count child, which sits off the grid
+    /// (<see cref="OffGridAggregates"/>) and takes the minute its own policy statement names.
+    /// </summary>
+    public static int RefreshPhaseMinuteOf(string view)
+        => string.Equals(view, IoHourlySampleCounts.QueryStatsView, StringComparison.Ordinal)
+            ? IoHourlySampleCounts.QueryStatsRefreshMinute
+            : RefreshPhaseMinutesFor(view);
+
+    /// <summary>
     /// The phase map itself, over an EXPLICIT order — the seam that lets the injectivity claim be tested
     /// against the shipped algorithm rather than against a copy of its rule.
     ///
@@ -5615,11 +5715,30 @@ WITH NO DATA";
     /// aggregate. It is reported by that predicate at build time rather than by an exception at run time,
     /// and a build it is false on does not ship.</para>
     ///
+    /// <para><b>One member is answered by identity at <see cref="QueryStatsIoHourlyRefreshMinute"/> (#11477):</b>
+    /// <see cref="QueryStatsIoHourlyView"/>, whose <c>end_offset</c> asks for a minute of 15 or later. The band is
+    /// laid out as though it were a light member (<see cref="LightBandMinuteOf"/>), so every other member keeps the
+    /// minute it has, and the io hourly's own band position is the band's one hole.</para>
+    ///
     /// <para><c>internal</c> rather than public: the product must always reach the map through the overload
     /// that supplies its own list, or a caller could phase a policy against an order the converge does not
     /// share.</para>
     /// </summary>
     internal static int RefreshPhaseMinutesFor(IReadOnlyList<string> order, string view)
+    {
+        var layoutMinute = LightBandMinuteOf(order, view);
+
+        return string.Equals(view, QueryStatsIoHourlyView, StringComparison.Ordinal)
+            ? QueryStatsIoHourlyRefreshMinute
+            : layoutMinute;
+    }
+
+    /// <summary>
+    /// The minute <paramref name="view"/> takes in the grid's layout of <paramref name="order"/>: its light-band position, the
+    /// heaviest refresh's start or its tail minute. <see cref="QueryStatsIoHourlyView"/> is laid out as a light member here, which
+    /// keeps every other member where it is, and <see cref="RefreshPhaseMinutesFor(IReadOnlyList{string}, string)"/> moves it.
+    /// </summary>
+    private static int LightBandMinuteOf(IReadOnlyList<string> order, string view)
     {
         if (order is null)
         {
@@ -6097,9 +6216,17 @@ WITH NO DATA";
     public const int WindowWatchLeadDenominator = 6;
 
     /// <summary>
-    /// The line at which the heaviest hourly refresh's LIVE runtime is worth a warning — five sixths of
-    /// <see cref="RefreshPhaseSlotSeconds"/>, so 950 s against today's 1,140 s window (1,050 s against
-    /// the 1,260 s of #3174 and #3653's A6 freeze, before #5329's two io hourlies re-derived it).
+    /// The lead-time line of the heaviest hourly refresh's slot — five sixths of
+    /// <see cref="RefreshPhaseSlotSeconds"/>, so 1,050 s against today's 1,260 s window.
+    ///
+    /// <para><b>The live watch does not speak at this line alone.</b> <see cref="ClassifyRefreshSlotHeadroom"/> reads
+    /// <see cref="HeaviestRefreshWatchLineSeconds"/>, the smaller of this line and
+    /// <see cref="QueryStatsIoHourlyStartOffsetSeconds"/>, because the io hourly's refresh starts 900 s after the
+    /// heaviest one's and a run of 900 s or more overlaps it (#11477). This line stays the five-sixths expression
+    /// because the slot geometry is stated over it: <see cref="RefreshSlotWarningSecondsForGuardMinutes"/> and
+    /// <see cref="RefreshSlotWarningSecondsForLightBandAndGuard"/> evaluate it at a hypothetical guard or band, the
+    /// compression watch shares its fraction (<see cref="WindowWatchLeadNumerator"/>), and the io hourly's start
+    /// does not depend on either.</para>
     ///
     /// <para><b>Why this exists at all, which is the whole of #3044.</b> The assertion on
     /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> bounds a CONSTANT, and the thing it bounds is
@@ -6114,7 +6241,7 @@ WITH NO DATA";
     /// 293 s — 26.6% to 47.1% of the window — so a line at 83.3% leaves the peak of THAT set more than a
     /// third of the window below it, which is what keeps it off the load those five represent. And it must
     /// leave usable lead
-    /// time: the remaining sixth is 190 s here, while the walk that carries this job through the hour advances
+    /// time: the remaining sixth is 210 s here, while the walk that carries this job through the hour advances
     /// by its own runtime each cycle (see the finish-to-start note on
     /// <see cref="SetCompressionSchedulePhaseSql"/>), so the warning lands while the job still finishes inside
     /// its slot and the grid's stated precondition is still TRUE.</para>
@@ -6141,29 +6268,51 @@ WITH NO DATA";
     /// <c>step / 2</c> and both lines were functions of the same step, which is exactly why the argument had
     /// to be about ordering back then and can be about coupling now.</para>
     ///
-    /// <para><b>This line sits ABOVE <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/>, and that is
+    /// <para><b>The watch line sits ABOVE <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/>, and that is
     /// what makes a crossing mean something.</b> The census re-derivation (#3166) put that constant at
     /// <b>896 s</b>, which INVERTED the ordering against the 750 s line a 15-minute slot produced — and
-    /// restoring it is one of the two things the re-derived grid is for. Against the window the hour can
-    /// spare, this line is 950 s and the ceiling is 54 s below it (#3653's 18-minute window had it at 900 s
-    /// and 4 s; #3653's A6 freeze restored #3174's 21-minute window, 1,050 s and 154 s; #5329's two io
-    /// hourlies took it to the 19-minute window), so a
-    /// reading in this band is again past the whole of the record the compression grid is sized against: a
-    /// different signal calling for a different response, rather than a restatement of the grid's own
-    /// sizing. <b>The relationship is what is pinned, not the two numbers</b> — a ceiling that rose past
-    /// this line would put the grid's own sizing figure inside the warning band, and TimescaleSupportTests
-    /// says so by going RED rather than leaving a reader to notice. That pin has now fired once and been
-    /// answered by re-deriving the geometry instead of by renumbering the band, which is the only answer
-    /// that changes anything — and at four seconds of margin the next re-derivation has no geometry left to
-    /// give and has to take a member OFF the grid or a minute off the compression band.</para>
+    /// restoring it is one of the two things the re-derived grid is for. Against the 1,260 s window this lead-time
+    /// line is 1,050 s and the ceiling is 154 s below it. The live watch line,
+    /// <see cref="HeaviestRefreshWatchLineSeconds"/>, is the io hourly's start at 900 s, and the ceiling is
+    /// <b>4 s</b> below that: the rounding of 896 s up to a whole minute is the whole of the margin the io hourly's
+    /// minute leaves. So a reading in the warning band is past the whole of the record the compression grid is
+    /// sized against, and past the point where the io hourly's refresh starts beside it: a different signal
+    /// calling for a different response, rather than a restatement of the grid's own sizing. <b>The relationship
+    /// is what is pinned, not the numbers</b> — a ceiling that rose past the watch line would put the grid's own
+    /// sizing figure inside the warning band, and TimescaleSupportTests says so by going RED rather than leaving a
+    /// reader to notice. A ceiling re-derived past a whole minute moves the io hourly's minute one minute later with it
+    /// (<see cref="QueryStatsIoHourlyRefreshMinute"/>), and the watch line follows.</para>
     ///
-    /// <para><b>The alternative's ordering is ABOVE the ceiling at #5329</b>: 1,140 - 240 = 900 s
-    /// sits only 4 s above the 896 s constant (124 s at the 21-minute window), so coupling stands as the
-    /// reason for the rejection and the ordering argument is available again only by a hair. TimescaleSupportTests pins both
-    /// reasons and says which one remains if a narrower window re-takes the ordering.</para>
+    /// <para><b>The alternative's ordering is ABOVE the ceiling</b>: 1,260 - 240 = 1,020 s sits 124 s above the
+    /// 896 s constant, so coupling stands as the reason for the rejection and the ordering argument is not
+    /// available. TimescaleSupportTests pins both reasons and says which one remains if a narrower window
+    /// re-takes the ordering.</para>
     /// </summary>
     public static int RefreshSlotWarningSeconds =>
         RefreshPhaseSlotSeconds * WindowWatchLeadNumerator / WindowWatchLeadDenominator;
+
+    /// <summary>
+    /// Seconds from <see cref="HeaviestRefreshStartMinute"/> to <see cref="QueryStatsIoHourlyRefreshMinute"/> (#11477): how long
+    /// the heaviest refresh can run before <see cref="QueryStatsIoHourlyView"/>'s refresh starts beside it.
+    ///
+    /// <para>The io hourly's minute is the first whole minute past <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/>, so this
+    /// offset is that ceiling rounded up to a whole minute: 900 s for the 896 s ceiling, a margin of 4 s. A heaviest run of 900 s or
+    /// more is running when the io hourly starts, which is the overlap the io hourly's minute exists to avoid (#3185), and
+    /// <see cref="HeaviestRefreshWatchLineSeconds"/> speaks from here.</para>
+    /// </summary>
+    public static int QueryStatsIoHourlyStartOffsetSeconds =>
+        (QueryStatsIoHourlyRefreshMinute - HeaviestRefreshStartMinute) * 60;
+
+    /// <summary>
+    /// The line at which the heaviest hourly refresh's LIVE runtime is worth a warning (#3044): the smaller of
+    /// <see cref="RefreshSlotWarningSeconds"/> and <see cref="QueryStatsIoHourlyStartOffsetSeconds"/>. A run that has
+    /// reached the io hourly's start has no lead time left on it, whatever the five-sixths line says, so the watch speaks
+    /// from there. <see cref="ClassifyRefreshSlotHeadroom"/> and the watch's log lines read this line; the wall
+    /// (<see cref="RefreshPhaseSlotSeconds"/>) stays where the grid's precondition is false, because a run past the io hourly's
+    /// start does not make that precondition false.
+    /// </summary>
+    public static int HeaviestRefreshWatchLineSeconds =>
+        Math.Min(RefreshSlotWarningSeconds, QueryStatsIoHourlyStartOffsetSeconds);
 
     /// <summary>
     /// Where one live reading of <see cref="HeaviestHourlyRefreshView"/>'s runtime sits against the slot it
@@ -6172,13 +6321,16 @@ WITH NO DATA";
     /// </summary>
     public enum RefreshSlotHeadroom
     {
-        /// <summary>Under <see cref="RefreshSlotWarningSeconds"/> — the routine band, and therefore inside
-        /// the slot the refresh has to fit in. Not worth a line above Debug.</summary>
+        /// <summary>Under <see cref="HeaviestRefreshWatchLineSeconds"/> — the routine band, and therefore inside
+        /// the slot the refresh has to fit in and finished before the io hourly's refresh starts. Not worth a
+        /// line above Debug.</summary>
         InsideSlot,
 
-        /// <summary>At or past <see cref="RefreshSlotWarningSeconds"/> but still inside
+        /// <summary>At or past <see cref="HeaviestRefreshWatchLineSeconds"/> but still inside
         /// <see cref="RefreshPhaseSlotSeconds"/>: the grid's precondition still holds, and there is still
-        /// time to re-derive it deliberately.</summary>
+        /// time to re-derive it deliberately. The run has either used up the slot's lead time
+        /// (<see cref="RefreshSlotWarningSeconds"/>) or reached the io hourly's start
+        /// (<see cref="QueryStatsIoHourlyStartOffsetSeconds"/>), whichever comes first.</summary>
         ApproachingSlot,
 
         /// <summary>At or past <see cref="RefreshPhaseSlotSeconds"/>. The refresh no longer fits inside its
@@ -6209,6 +6361,13 @@ WITH NO DATA";
     /// <c>&gt;=</c> the same width: the runtime watch and the constant's assertion agree on where the wall is
     /// by construction, which is the property a second hand-written comparison could not offer.</para>
     ///
+    /// <para><b>The wall and the watch line answer different questions (#11477).</b> The wall is where the
+    /// compression grid's precondition is false, and a run past the io hourly's start does not make it false, so the wall
+    /// stays at <see cref="RefreshPhaseSlotSeconds"/>. The watch line is <see cref="HeaviestRefreshWatchLineSeconds"/>:
+    /// the smaller of the five-sixths lead line and the io hourly's start, so a run that is still going when the io hourly's
+    /// refresh starts is <see cref="RefreshSlotHeadroom.ApproachingSlot"/> and logs a Warning. The recorded ceiling sits 4 s
+    /// under that line (896 s against 900 s), and TimescaleSupportTests holds that ordering.</para>
+    ///
     /// <para>Negative and NaN readings classify as <see cref="RefreshSlotHeadroom.InsideSlot"/> rather than
     /// throwing: this feeds a log line on an observability sweep, and a catalog that hands back something
     /// impossible must cost the line, never the sweep.</para>
@@ -6220,7 +6379,7 @@ WITH NO DATA";
             return RefreshSlotHeadroom.SlotExceeded;
         }
 
-        return observedSeconds >= RefreshSlotWarningSeconds
+        return observedSeconds >= HeaviestRefreshWatchLineSeconds
             ? RefreshSlotHeadroom.ApproachingSlot
             : RefreshSlotHeadroom.InsideSlot;
     }
@@ -7427,13 +7586,14 @@ WITH NO DATA";
 
     /// <summary>
     /// An HOURLY continuous aggregate's refresh policy: <see cref="HourlyRefreshStartOffset"/> of window, an
-    /// <see cref="HourlyRefreshScheduleInterval"/> cadence, and this view's own slot on the phase grid.
+    /// <see cref="HourlyRefreshScheduleInterval"/> cadence, this view's own <c>end_offset</c>
+    /// (<see cref="HourlyRefreshEndOffsetFor"/>: the cadence, except for the io hourly) and its own slot on the phase grid.
     /// </summary>
     public static string AddHourlyRefreshPolicySql(string view)
         => AddContinuousAggregatePolicySql(
             view,
             HourlyRefreshStartOffset,
-            HourlyRefreshScheduleInterval,
+            HourlyRefreshEndOffsetFor(view),
             HourlyRefreshScheduleInterval,
             RefreshPhaseMinutesFor(view));
 
@@ -7463,11 +7623,16 @@ WITH NO DATA";
     /// Whether a background job's <c>schedule_interval</c> is ALSO its <c>end_offset</c>, decided from the
     /// job label the store telemetry names it by.
     ///
-    /// <para><b>It is the same argument twice for every refresh policy this product creates.</b>
+    /// <para><b>It is the same argument twice for every refresh policy this product creates except the
+    /// query_stats io hourly's and its sample-count child's.</b>
     /// <see cref="AddHourlyRefreshPolicySql"/> passes <see cref="HourlyRefreshScheduleInterval"/> as both,
     /// and <see cref="AddDailyRefreshPolicySql"/> passes <see cref="DailyRefreshScheduleInterval"/> as both;
     /// TimescaleContinuousAggregateTests pins that equality out of the EMITTED statement, so this predicate
-    /// cannot outlive the fact it reports.</para>
+    /// cannot outlive the fact it reports. The two views with their own end offset
+    /// (<see cref="HasOwnRefreshEndOffset"/>) are answered false: their <c>end_offset</c> is
+    /// <see cref="QueryStatsIoHourlyEndOffset"/> whatever the interval is, so widening the interval does not move
+    /// it. The view is the second token of the label (<see cref="JobCadenceReadSql"/> builds the label as
+    /// <c>proc_name</c> then <c>hypertable_name</c>); a label that names no view keeps the default answer.</para>
     ///
     /// <para><b>Which makes "widen the interval" a collection change here, not a relaxed deadline</b> — the
     /// half of #3060 an operator actually hits. On the hourly tier it does three things at once: the refresh
@@ -7484,9 +7649,40 @@ WITH NO DATA";
     /// policy.</para>
     /// </summary>
     public static bool ScheduleIntervalDoublesAsEndOffset(string? jobLabel)
+        => IsRefreshPolicyLabel(jobLabel) && !HasOwnRefreshEndOffset(ViewOfRefreshPolicyLabel(jobLabel));
+
+    /// <summary>Whether <paramref name="jobLabel"/> is a continuous-aggregate refresh policy's label: the policy proc,
+    /// alone or followed by a space and the view.</summary>
+    public static bool IsRefreshPolicyLabel(string? jobLabel)
         => jobLabel is not null
             && (jobLabel.Equals(RefreshPolicyProcName, StringComparison.Ordinal)
                 || jobLabel.StartsWith(RefreshPolicyProcName + " ", StringComparison.Ordinal));
+
+    /// <summary>The view a refresh policy's label names (its second token: a telemetry label's <c>[job_id]</c> suffix is not part of it), or null when <paramref name="jobLabel"/> is not a refresh label or names none.</summary>
+    public static string? ViewOfRefreshPolicyLabel(string? jobLabel)
+    {
+        if (!IsRefreshPolicyLabel(jobLabel) || jobLabel!.Length <= RefreshPolicyProcName.Length + 1)
+        {
+            return null;
+        }
+
+        var view = jobLabel[(RefreshPolicyProcName.Length + 1)..].Trim();
+        var end = view.IndexOf(' ', StringComparison.Ordinal);
+        if (end >= 0)
+        {
+            view = view[..end];
+        }
+
+        return view.Length == 0 ? null : view;
+    }
+
+    /// <summary>The <c>end_offset</c> text of the refresh policy <paramref name="jobLabel"/> names when that policy has one of its own
+    /// (<see cref="HasOwnRefreshEndOffset"/>), otherwise null: the label of every other policy, and of a policy that names no view.</summary>
+    public static string? OwnRefreshEndOffsetOfLabel(string? jobLabel)
+    {
+        var view = ViewOfRefreshPolicyLabel(jobLabel);
+        return view is not null && HasOwnRefreshEndOffset(view) ? HourlyRefreshEndOffsetFor(view) : null;
+    }
 
     /// <summary>
     /// The refresh policy for a continuous aggregate: materialize
@@ -7941,7 +8137,7 @@ WITH NO DATA";
     /// This was a real defect caught by the live test rather than a hypothetical: the materialization-only
     /// form shipped first and read back nothing at all.</para>
     ///
-    /// <para>Emitted as NUMBERS, not text: <c>start_offset</c> comes back as seconds so a C# comparison cannot
+    /// <para>Emitted as NUMBERS, not text: <c>start_offset</c> and <c>end_offset</c> come back as seconds so a C# comparison cannot
     /// be fooled by <c>1 day</c> / <c>1 day 00:00:00</c> / <c>24:00:00</c> all meaning the same interval, and
     /// the phase comes back as a minute-of-hour already converted to UTC (a bare
     /// <c>EXTRACT(MINUTE FROM initial_start)</c> would read the SESSION time zone). A policy created with a
@@ -7957,7 +8153,8 @@ SELECT
     CASE
         WHEN j.initial_start IS NULL THEN NULL
         ELSE EXTRACT(MINUTE FROM j.initial_start AT TIME ZONE 'UTC')::int
-    END AS phase_minutes
+    END AS phase_minutes,
+    EXTRACT(EPOCH FROM (j.config->>'end_offset')::interval)::bigint AS end_offset_seconds
 FROM timescaledb_information.jobs AS j
 JOIN timescaledb_information.continuous_aggregates AS ca
   ON  (ca.view_schema = j.hypertable_schema AND ca.view_name = j.hypertable_name)
@@ -7969,7 +8166,7 @@ AND   ca.view_schema = 'collect'";
     /// Moves one EXISTING hourly refresh policy onto the shipped window and phase. <c>$1</c> the job id
     /// (<c>::integer</c> — <c>alter_job</c> takes <c>job_id INTEGER</c> and PostgreSQL does not down-cast
     /// bigint during function resolution, the #1586 trap), <c>$2</c> the <c>start_offset</c> text, <c>$3</c>
-    /// the minute of the hour.
+    /// the minute of the hour, <c>$4</c> the <c>end_offset</c> text (#11477) or NULL to leave the job's own <c>end_offset</c> as it is.
     ///
     /// <para><b>Why this has to exist, and why it is worse than the sibling cases.</b>
     /// <see cref="ConvergeRetentionHorizonSql"/> and <see cref="ConvergeCompressionScheduleAsync"/> exist
@@ -7984,7 +8181,7 @@ AND   ca.view_schema = 'collect'";
     /// into the same convoy.</para>
     ///
     /// <para><c>config</c> is updated with <c>jsonb_set</c> against the job's OWN config so the other keys
-    /// (<c>end_offset</c>, <c>mat_hypertable_id</c>) are preserved untouched, which is why this is a
+    /// (<c>mat_hypertable_id</c>, and <c>end_offset</c> when <c>$4</c> is NULL) are preserved untouched, which is why this is a
     /// <c>SELECT ... FROM timescaledb_information.jobs</c> rather than a bare function call. <c>scheduled</c>
     /// is deliberately not named: every un-named <c>alter_job</c> parameter means "leave unchanged", so this
     /// cannot arm a paused job.</para>
@@ -7992,7 +8189,7 @@ AND   ca.view_schema = 'collect'";
     public const string SetContinuousAggregateRefreshSql = @"
 SELECT alter_job(
     j.job_id,
-    config => jsonb_set(j.config, '{start_offset}', to_jsonb($2::text)),
+    config => jsonb_set(jsonb_set(j.config, '{start_offset}', to_jsonb($2::text)), '{end_offset}', COALESCE(to_jsonb($4::text), j.config->'end_offset')),
     fixed_schedule => true,
     initial_start => date_trunc('hour', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' + INTERVAL '1 hour' + ($3::int * INTERVAL '1 minute'))
 FROM timescaledb_information.jobs AS j
@@ -8021,6 +8218,12 @@ WHERE j.job_id = $1::integer";
     /// obvious future regression — a "make every refresh window consistent" edit — arriving through the
     /// converge path instead of through the create path.</para>
     ///
+    /// <para><b>The io hourly's own end offset (#11477).</b> <see cref="QueryStatsIoHourlyView"/> and its sample-count child
+    /// (<see cref="IoHourlySampleCounts.QueryStatsView"/>, off the grid) are also stale when their <c>end_offset</c> is not
+    /// <see cref="QueryStatsIoHourlyEndOffset"/>, and are rewritten to it together with their minute in one <c>alter_job</c>. Every other
+    /// view's <c>end_offset</c> is neither compared nor written. The first start after deploy rewrites the two policies and the
+    /// next start finds them current and returns 0.</para>
+    ///
     /// <para>Failure-isolated PER JOB, the #1775 shape: one <c>alter_job</c> that fails (most often because a
     /// least-privilege bring-your-own store's login does not own the job) leaves that one policy on its old
     /// window and the rest still converge. Returns how many it moved.</para>
@@ -8036,7 +8239,7 @@ WHERE j.job_id = $1::integer";
         var hourly = new HashSet<string>(HourlyRefreshPhaseOrder, StringComparer.Ordinal);
         var desiredSeconds = (long)HourlyRefreshStartSpan.TotalSeconds;
 
-        var stale = new List<(int JobId, string View, long? WasSeconds, bool WasFixed, int? WasPhase)>();
+        var stale = new List<(int JobId, string View, long? WasSeconds, bool WasFixed, int? WasPhase, long? WasEndSeconds)>();
         try
         {
             using var probe = new NpgsqlCommand(ContinuousAggregateRefreshStateSql, connection) { CommandTimeout = SetupTimeoutSeconds };
@@ -8044,7 +8247,7 @@ WHERE j.job_id = $1::integer";
             while (await reader.ReadAsync(cancellationToken))
             {
                 var view = reader.GetString(1);
-                if (!hourly.Contains(view))
+                if (!hourly.Contains(view) && !HasOwnRefreshEndOffset(view))
                 {
                     continue;
                 }
@@ -8052,13 +8255,17 @@ WHERE j.job_id = $1::integer";
                 var seconds = reader.IsDBNull(2) ? (long?)null : reader.GetInt64(2);
                 var fixedSchedule = !reader.IsDBNull(3) && reader.GetBoolean(3);
                 var phase = reader.IsDBNull(4) ? (int?)null : reader.GetInt32(4);
+                var endSeconds = reader.IsDBNull(5) ? (long?)null : reader.GetInt64(5);
 
-                if (seconds == desiredSeconds && fixedSchedule && phase == RefreshPhaseMinutesFor(view))
+                /* A view with its own end offset (#11477) is also stale on that offset; every other view's end offset is not read. */
+                var endOffsetCurrent = !HasOwnRefreshEndOffset(view) || endSeconds == (long)HourlyRefreshEndSpanFor(view).TotalSeconds;
+
+                if (seconds == desiredSeconds && fixedSchedule && phase == RefreshPhaseMinuteOf(view) && endOffsetCurrent)
                 {
                     continue;
                 }
 
-                stale.Add((Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture), view, seconds, fixedSchedule, phase));
+                stale.Add((Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture), view, seconds, fixedSchedule, phase, endSeconds));
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -8070,21 +8277,22 @@ WHERE j.job_id = $1::integer";
         }
 
         var converged = 0;
-        foreach (var (jobId, view, wasSeconds, wasFixed, wasPhase) in stale)
+        foreach (var (jobId, view, wasSeconds, wasFixed, wasPhase, wasEndSeconds) in stale)
         {
-            var phase = RefreshPhaseMinutesFor(view);
+            var phase = RefreshPhaseMinuteOf(view);
             try
             {
                 using var alter = new NpgsqlCommand(SetContinuousAggregateRefreshSql, connection) { CommandTimeout = SetupTimeoutSeconds };
                 alter.Parameters.AddWithValue(jobId);
                 alter.Parameters.AddWithValue(HourlyRefreshStartOffset);
                 alter.Parameters.AddWithValue(phase);
+                alter.Parameters.AddWithValue(HasOwnRefreshEndOffset(view) ? (object)HourlyRefreshEndOffsetFor(view) : DBNull.Value);
                 await alter.ExecuteNonQueryAsync(cancellationToken);
                 converged++;
 
                 logger?.LogInformation(
-                    "TimescaleDB: moved {View}'s refresh policy to a {Now} window on a fixed :{Phase} schedule (was {WasSeconds}s of window, fixed_schedule={WasFixed}, phase {WasPhase}) — a refresh window wider than its own cadence is what turns a shared lock into a convoy (#3012).",
-                    view, HourlyRefreshStartOffset, phase.ToString("00", CultureInfo.InvariantCulture), wasSeconds, wasFixed, wasPhase);
+                    "TimescaleDB: moved {View}'s refresh policy to a {Now} window on a fixed :{Phase} schedule (was {WasSeconds}s of window, fixed_schedule={WasFixed}, phase {WasPhase}, end offset {WasEndSeconds}s) — a refresh window wider than its own cadence is what turns a shared lock into a convoy (#3012).",
+                    view, HourlyRefreshStartOffset, phase.ToString("00", CultureInfo.InvariantCulture), wasSeconds, wasFixed, wasPhase, wasEndSeconds);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -13113,6 +13321,20 @@ LEFT JOIN LATERAL (
         /// counts the inline measures and holds them. Null in production.</summary>
         public Func<string, CancellationToken, Task>? InlineMeasureHook;
 
+        /// <summary>#11579: the inline measures in flight on the calling threads of this store's probes, keyed by view, with the identity each
+        /// measures against. A probe that needs the same view against the same identity awaits the measure in flight
+        /// (<see cref="MeasureColdRollupFloorsAsync"/>), so a cold view is measured once however many probes (a Viewer's warm-up and its
+        /// first read, three pools of the service) reach it together. Under <see cref="Lock"/>.</summary>
+        public readonly Dictionary<string, InlineFloorMeasure> InlineMeasuring = new(StringComparer.Ordinal);
+
+        /// <summary>#11579 test seam: awaited with a view's name when a probe joins the inline measure in flight for it, so a test holds
+        /// that measure (<see cref="InlineMeasureHook"/>) until the other probe has joined. Null in production.</summary>
+        public Func<string, CancellationToken, Task>? InlineJoinHook;
+
+        /// <summary>#11579 test seam: awaited with a view's name just before the ceiling read cached beside that view's floor (whether the
+        /// floor came from the chunk catalog or from a measure), so a test makes that read throw. Null in production.</summary>
+        public Func<string, CancellationToken, Task>? CeilingReadHook;
+
         /// <summary>#10098 test seam: awaited with a view's name just before the background drain measures that view, so a test
         /// holds the drain. Null in production.</summary>
         public Func<string, CancellationToken, Task>? DrainMeasureHook;
@@ -13126,7 +13348,7 @@ LEFT JOIN LATERAL (
         public DateTime? CeilingReadWarnedAt;
 
         /// <summary>#5808: views whose floor measure failed, keyed by view: the identity it failed on, how many times in a
-        /// row, when the next try is due (<see cref="RollupFloorRetryDelay"/>), and whether the repeat was logged.</summary>
+        /// row, when the next try is due (<see cref="RollupFloorRetryDelayFor"/>), and whether the repeat was logged.</summary>
         public readonly Dictionary<string, RollupFloorFailure> Failing = new(StringComparer.Ordinal);
 
         /// <summary>#10239: each legacy daily's newest bucket that holds a row, keyed by view (see <see cref="ReadLegacyDailyLastBucketsAsync"/>).</summary>
@@ -13144,6 +13366,14 @@ LEFT JOIN LATERAL (
 
     /// <summary>#5808: one view's run of failed floor measures (see <see cref="RollupFloorCache.Failing"/>).</summary>
     internal readonly record struct RollupFloorFailure(RollupChunkIdentity Identity, int Count, DateTime RetryAt, bool Warned);
+
+    /// <summary>#11579: how an inline floor measure ended, for the probes that joined it. <see cref="Stopped"/> is a measure its own caller
+    /// cancelled: no answer, and not a failure of the view.</summary>
+    internal readonly record struct InlineFloorOutcome(RollupFloorCacheEntry? Entry, Exception? Failure, bool Stopped);
+
+    /// <summary>#11579: the inline measure in flight for one view (<see cref="RollupFloorCache.InlineMeasuring"/>): the identity it measures
+    /// against, and its outcome. The task never faults: a failure is a value in the outcome.</summary>
+    internal readonly record struct InlineFloorMeasure(RollupChunkIdentity Identity, Task<InlineFloorOutcome> Outcome);
 
     /// <summary>
     /// #5808 pure: how long a view whose floor measure failed <paramref name="failures"/> times in a row waits before the
@@ -13710,7 +13940,7 @@ LEFT JOIN LATERAL (
         foreach (var view in catalogHits.Keys.Where(v => !movedEarlier.ContainsKey(v)).ToArray())
         {
             var bucketWidth = RollupViews.First(r => r.View == view).BucketWidth;
-            var ceiling = await RollupMaterializationWatermark.GetAsync(dataSource, view, bucketWidth, JobCatalogReadTimeoutSeconds, cancellationToken);
+            var ceiling = await ReadCeilingCachedWithFloorAsync(dataSource, cache, view, bucketWidth, cancellationToken);
             newEntries[view] = newEntries[view] with { Ceiling = ceiling };
         }
 
@@ -13727,7 +13957,10 @@ LEFT JOIN LATERAL (
            kind of nothing a read found must not depend on a clock, so only the caller's token stops it. A view served
            its last floor is left to the drain, and so is one the drain holds or whose retry is not due (pending). A caller that reads
            the floors of a set measures those inline and leaves every other cold view alone. The drain runs on the caller's data source,
-           so a caller that disposes it right after the probe would otherwise never see the floor land. */
+           so a caller that disposes it right after the probe would otherwise never see the floor land. #11579: a view another probe of
+           the store is already measuring inline on the same identity is awaited and shares that outcome, and a view whose entry landed
+           since this probe read its snapshot is not measured again, so two probes that reach a cold store together (a Viewer's warm-up
+           and its first read) measure each view once. */
         if (cold.Any(j => !lastFloor.Contains(j.View) && (inlineViews is null || inlineViews.Contains(j.View))))
         {
             ILogger? inlineLogger;
@@ -13754,14 +13987,11 @@ LEFT JOIN LATERAL (
                finished, so the plain dictionaries below are never written from two threads. */
             foreach (var measure in await MeasureColdRollupFloorsAsync(dataSource, cache, inlineJobs, inlineLogger, inlineHook, cancellationToken))
             {
+                /* A failed measure was recorded where it ran (#11579), and its view stays cold: the answer is pending. */
                 if (measure.Failure is null)
                 {
                     cold.Remove(measure.Job);
                     newEntries[measure.Job.View] = measure.Entry!.Value;
-                }
-                else
-                {
-                    RecordRollupFloorFailure(cache, measure.Job, measure.Failure, inlineLogger);
                 }
             }
         }
@@ -13978,14 +14208,23 @@ LEFT JOIN LATERAL (
     /// the bound is also the connections one coverage probe holds for them.</summary>
     internal const int RollupColdMeasureParallelism = 4;
 
-    /// <summary>One inline floor measure's outcome: the entry it wrote, or the failure it hit (never a cancellation, which propagates).</summary>
+    /// <summary>One inline floor measure's outcome for the probe that asked for it: the entry it holds, or the failure the measure hit
+    /// (never a cancellation, which propagates). A failure is recorded once, by the probe that ran the measure.</summary>
     private readonly record struct ColdFloorMeasure(RollupFloorJob Job, RollupFloorCacheEntry? Entry, Exception? Failure);
 
     /// <summary>
     /// #10098: measures <paramref name="jobs"/> at most <see cref="RollupColdMeasureParallelism"/> at a time and returns every
     /// outcome in the jobs' order. No clock stops a measure (#5818): only <paramref name="cancellationToken"/> does, and it
-    /// propagates once every started measure has ended. A view's failure is returned for the caller to record, and does not stop
-    /// the others. <paramref name="hook"/> is awaited with each view's name just before its measure, inside the bound.
+    /// propagates once every started measure has ended. A view's failure is recorded (<see cref="RecordRollupFloorFailure"/>) as it
+    /// happens and returned, and does not stop the others. <paramref name="hook"/> is awaited with each view's name just before its
+    /// measure, inside the bound.
+    ///
+    /// <para>#11579: a view is measured once at a time per store. A probe that asks for a view another probe is measuring inline
+    /// against the same identity (<see cref="RollupFloorCache.InlineMeasuring"/>) awaits that measure's outcome and holds no slot of the
+    /// bound while it waits, and a view whose entry another probe wrote after this probe read its snapshot is not measured again. The
+    /// Viewer's start-up warm-up and its first routed read, or the service's warm-up and its first MCP read, reach the same cold views
+    /// together, and measured apart they contend on the pool and the statement timeout until a floor measure fails. A measure whose own
+    /// caller cancelled it hands its joiners no answer, and each joiner whose caller is still live measures the view itself.</para>
     /// </summary>
     private static async Task<ColdFloorMeasure[]> MeasureColdRollupFloorsAsync(
         NpgsqlDataSource dataSource,
@@ -14003,24 +14242,90 @@ LEFT JOIN LATERAL (
         using var gate = new SemaphoreSlim(RollupColdMeasureParallelism);
         var measures = jobs.Select(async job =>
         {
-            await gate.WaitAsync(cancellationToken);
-            try
+            while (true)
             {
-                if (hook is not null)
+                Task<InlineFloorOutcome>? running = null;
+                TaskCompletionSource<InlineFloorOutcome>? lead = null;
+                Func<string, CancellationToken, Task>? joinHook = null;
+                RollupFloorCacheEntry? landed = null;
+                lock (cache.Lock)
                 {
-                    await hook(job.View, cancellationToken);
+                    if (cache.InlineMeasuring.TryGetValue(job.View, out var inFlight)
+                        && inFlight.Identity == job.Identity
+                        && !inFlight.Outcome.IsCompleted)
+                    {
+                        running = inFlight.Outcome;
+                        joinHook = cache.InlineJoinHook;
+                    }
+                    else if (cache.ByView.TryGetValue(job.View, out var current) && RollupFloorEntryMatches(current, job.Identity))
+                    {
+                        landed = current;
+                    }
+                    else
+                    {
+                        lead = new TaskCompletionSource<InlineFloorOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        cache.InlineMeasuring[job.View] = new InlineFloorMeasure(job.Identity, lead.Task);
+                    }
                 }
 
-                var entry = await MeasureOneRollupFloorAsync(dataSource, cache, job, logger, cancellationToken);
-                return new ColdFloorMeasure(job, entry, null);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                return new ColdFloorMeasure(job, null, ex);
-            }
-            finally
-            {
-                gate.Release();
+                if (landed is not null)
+                {
+                    return new ColdFloorMeasure(job, landed, null);
+                }
+
+                if (running is not null)
+                {
+                    if (joinHook is not null)
+                    {
+                        await joinHook(job.View, cancellationToken);
+                    }
+
+                    var joined = await running.WaitAsync(cancellationToken);
+                    if (joined.Stopped)
+                    {
+                        continue;
+                    }
+
+                    return new ColdFloorMeasure(job, joined.Entry, joined.Failure);
+                }
+
+                var outcome = new InlineFloorOutcome(null, null, Stopped: true);
+                try
+                {
+                    await gate.WaitAsync(cancellationToken);
+                    try
+                    {
+                        if (hook is not null)
+                        {
+                            await hook(job.View, cancellationToken);
+                        }
+
+                        outcome = new InlineFloorOutcome(await MeasureOneRollupFloorAsync(dataSource, cache, job, logger, cancellationToken), null, Stopped: false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        RecordRollupFloorFailure(cache, job, ex, logger);
+                        outcome = new InlineFloorOutcome(null, ex, Stopped: false);
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }
+                finally
+                {
+                    lock (cache.Lock)
+                    {
+                        if (cache.InlineMeasuring.TryGetValue(job.View, out var mine) && ReferenceEquals(mine.Outcome, lead!.Task))
+                        {
+                            cache.InlineMeasuring.Remove(job.View);
+                        }
+                    }
+
+                    lead!.SetResult(outcome);
+                }
+
+                return new ColdFloorMeasure(job, outcome.Entry, outcome.Failure);
             }
         }).ToArray();
 
@@ -14056,8 +14361,22 @@ LEFT JOIN LATERAL (
             && job.Now < failure.RetryAt;
 
     /// <summary>
+    /// #11483 pure: how long a view whose floor measure failed <paramref name="failures"/> times in a row, the last
+    /// one <paramref name="timedOut"/> or not, waits before the next try. A failure of any other kind waits
+    /// <see cref="RollupFloorRetryDelay"/>. A statement timeout is usually contention (a duplicate cold measure from the
+    /// Viewer's warm-up, a refresh job, a busy store) and not a view that cannot be measured, so the first one is retried
+    /// by the very next probe, and a run of them backs off one step behind the other failures: a view that always times
+    /// out is still tried 1, 2, 4 ... and then 60 minutes apart, one try more than before. Until that retry the view is
+    /// held, its floor is pending and a High Impact read answers raw (<see cref="RollupFloorRetryNotDue"/>).
+    /// </summary>
+    internal static TimeSpan RollupFloorRetryDelayFor(int failures, bool timedOut)
+        => !timedOut ? RollupFloorRetryDelay(failures)
+            : failures <= 1 ? TimeSpan.Zero
+            : RollupFloorRetryDelay(failures - 1);
+
+    /// <summary>
     /// #5808: notes a failed floor measure of <paramref name="job"/>'s view and when to try it again
-    /// (<see cref="RollupFloorRetryDelay"/>). The first failure logs at Debug; the second in a row logs once at Warning,
+    /// (<see cref="RollupFloorRetryDelayFor"/>). The first failure logs at Debug; the second in a row logs once at Warning,
     /// and later ones at Debug again. A stopped drain or a disposed data source is not the view's failure and is not
     /// counted.
     /// </summary>
@@ -14073,11 +14392,14 @@ LEFT JOIN LATERAL (
 
         RollupFloorFailure failure;
         bool warn;
+        var timedOut = IsStatementTimeout(ex, CancellationToken.None);
+        TimeSpan retryDelay;
         lock (cache.Lock)
         {
             var count = cache.Failing.TryGetValue(job.View, out var previous) && previous.Identity == job.Identity ? previous.Count + 1 : 1;
             warn = count >= 2 && !(count > 2 && previous.Warned);
-            failure = new RollupFloorFailure(job.Identity, count, job.Now + RollupFloorRetryDelay(count), Warned: count >= 2);
+            retryDelay = RollupFloorRetryDelayFor(count, timedOut);
+            failure = new RollupFloorFailure(job.Identity, count, job.Now + retryDelay, Warned: count >= 2);
             cache.Failing[job.View] = failure;
         }
 
@@ -14085,13 +14407,54 @@ LEFT JOIN LATERAL (
         {
             logger?.LogWarning(
                 "Rollup coverage floor measure for {View} failed {Count} times in a row ({Reason}); retrying in {RetryMinutes} min, at most {MaxMinutes} min apart, logged at Debug from now on: {ExceptionType}: {Message} (#5808).",
-                job.View, failure.Count, job.Reason, (long)RollupFloorRetryDelay(failure.Count).TotalMinutes, (long)RollupFloorMaxReuse.TotalMinutes, ex.GetType().Name, ex.Message);
+                job.View, failure.Count, job.Reason, (long)retryDelay.TotalMinutes, (long)RollupFloorMaxReuse.TotalMinutes, ex.GetType().Name, ex.Message);
         }
         else
         {
             logger?.LogDebug(
                 "Rollup coverage floor measure for {View} failed ({Count} in a row); retrying in {RetryMinutes} min: {ExceptionType}: {Message}",
-                job.View, failure.Count, (long)RollupFloorRetryDelay(failure.Count).TotalMinutes, ex.GetType().Name, ex.Message);
+                job.View, failure.Count, (long)retryDelay.TotalMinutes, ex.GetType().Name, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// #11579: the ceiling cached beside <paramref name="view"/>'s floor, read after the floor was found. The read is the cached fallback
+    /// of <see cref="ComposeRollupCeilings"/> and nothing more: every probe reads each view's fresh ceiling afterwards. A read that
+    /// throws (a client command timeout, or any other failure <see cref="RollupMaterializationWatermark.GetAsync"/> does not absorb) costs
+    /// only that cached ceiling, which stays null, and not the floor just found or the probe that found it. A caller's own cancellation
+    /// and a disposed data source still propagate. The cache's <see cref="RollupFloorCache.CeilingReadHook"/> is a test seam awaited first
+    /// with the view's name.
+    /// </summary>
+    private static async Task<DateTime?> ReadCeilingCachedWithFloorAsync(
+        NpgsqlDataSource dataSource, RollupFloorCache cache, string view, TimeSpan bucketWidth, CancellationToken cancellationToken)
+    {
+        try
+        {
+            Func<string, CancellationToken, Task>? hook;
+            lock (cache.Lock)
+            {
+                hook = cache.CeilingReadHook;
+            }
+
+            if (hook is not null)
+            {
+                await hook(view, cancellationToken);
+            }
+
+            return await RollupMaterializationWatermark.GetAsync(dataSource, view, bucketWidth, JobCatalogReadTimeoutSeconds, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or ObjectDisposedException))
+        {
+            ILogger? logger;
+            lock (cache.Lock)
+            {
+                logger = cache.Logger;
+            }
+
+            logger?.LogDebug(
+                "Rollup coverage ceiling read for {View} did not complete, so no ceiling is cached with its floor: {ExceptionType}: {Message}",
+                view, ex.GetType().Name, ex.Message);
+            return null;
         }
     }
 
@@ -14517,6 +14880,29 @@ LEFT JOIN LATERAL (
         }
     }
 
+    /// <summary>#11579 test seam: sets the hook a store's probe awaits when it joins the inline measure in flight for a view, or clears it with null.</summary>
+    internal static void UseRollupFloorInlineJoinHook(NpgsqlDataSource dataSource, Func<string, CancellationToken, Task>? hook)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var cache = RollupFloorCaches.GetOrAdd(RollupStoreKey(dataSource), static _ => new RollupFloorCache());
+        lock (cache.Lock)
+        {
+            cache.InlineJoinHook = hook;
+        }
+    }
+
+    /// <summary>#11579 test seam: sets the hook a store's probe awaits just before the ceiling read cached beside a view's floor, or clears it
+    /// with null.</summary>
+    internal static void UseRollupFloorCeilingHook(NpgsqlDataSource dataSource, Func<string, CancellationToken, Task>? hook)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var cache = RollupFloorCaches.GetOrAdd(RollupStoreKey(dataSource), static _ => new RollupFloorCache());
+        lock (cache.Lock)
+        {
+            cache.CeilingReadHook = hook;
+        }
+    }
+
     /// <summary>#5808 test seam: the store's background drain, or a completed task when none has run.</summary>
     internal static Task RollupFloorDrainFor(NpgsqlDataSource dataSource)
     {
@@ -14582,7 +14968,7 @@ LEFT JOIN LATERAL (
     /// view, which keeps its floor when a bucket still sits at its oldest chunk's range start and is otherwise measured
     /// with <see cref="RollupColdFloorSql"/>. Each cold measure writes one log line naming the view and why it was cold.
     /// Runs on no caller's token, and a failed measure leaves the entry as it was: the view is retried after
-    /// <see cref="RollupFloorRetryDelay"/> by the next probe that finds it cold or aged, and a repeated failure is logged
+    /// <see cref="RollupFloorRetryDelayFor"/> by the next probe that finds it cold or aged, and a repeated failure is logged
     /// once at Warning (<see cref="RecordRollupFloorFailure"/>).
     /// </summary>
     private static async Task DrainRollupFloorWorkAsync(NpgsqlDataSource dataSource, RollupFloorCache cache, long databaseOid)
@@ -14746,7 +15132,7 @@ LEFT JOIN LATERAL (
 
         var ceiling = floor is null
             ? null
-            : await RollupMaterializationWatermark.GetAsync(dataSource, job.View, bucketWidth, JobCatalogReadTimeoutSeconds, cancellationToken);
+            : await ReadCeilingCachedWithFloorAsync(dataSource, cache, job.View, bucketWidth, cancellationToken);
 
         var entry = new RollupFloorCacheEntry(
             job.Identity.ChunkName, job.Identity.MaterializationHypertable, floor ?? default, job.Now, ceiling, job.Identity.DatabaseOid, NoFloor: floor is null);
@@ -15879,7 +16265,7 @@ WITH NO DATA";
     public static readonly TimeSpan CollectionHealthConsumerWindow = TimeSpan.FromDays(7);
 
     /// <summary>The refresh cadence of <see cref="CollectionHealthHourlyView"/>, and ALSO its end offset — the
-    /// same argument twice, like every refresh policy here (<see cref="ScheduleIntervalDoublesAsEndOffset"/>).
+    /// same argument twice, like every refresh policy here but the query_stats io hourly's (<see cref="ScheduleIntervalDoublesAsEndOffset"/>).
     /// One hour: the bucket width.</summary>
     public const string CollectionHealthRefreshScheduleInterval = "1 hour";
 
@@ -19161,6 +19547,12 @@ AND   js.last_run_status = 'Success'";
     /// because a documented precondition of the shipped compression grid is now FALSE — the highest level a
     /// log line has, and still not an alert, because the action it calls for is re-deriving #3035's grid
     /// rather than anything an operator does tonight.</para>
+    ///
+    /// <para><b>The Warning names the line the run crossed (#11477).</b> The watch line is the smaller of the
+    /// slot's lead line and the io hourly's start (<see cref="HeaviestRefreshWatchLineSeconds"/>). When the io hourly's
+    /// start is the lower one the line says the run reached it and names the io hourly, so an operator reading
+    /// it knows which refresh the run now overlaps; when the lead line is the lower one the line says the run is past
+    /// that line.</para>
     /// </summary>
     public static void LogHeaviestRefreshSlotHeadroom(HeaviestRefreshSlotReading? reading, ILogger? logger)
     {
@@ -19178,20 +19570,37 @@ AND   js.last_run_status = 'Success'";
                 break;
 
             case RefreshSlotHeadroom.ApproachingSlot:
-                logger.LogWarning(
-                    "TimescaleDB: {View}'s hourly refresh last ran {Seconds:F0}s against the {Slot}s refresh slot it has to fit inside ({Percent:F1}% of it, {Clear:F0}s clear) — past the {Warn}s watch line. These runtimes scale with raw data volume, and at the slot width the compression phase grid has to be re-derived rather than renumbered (#3035). Its per-run history is timescaledb_information.job_history, one row per run, but only where timescaledb.enable_job_execution_logging is on — it is off by default, and with it off only FAILED runs are written (a failure is logged regardless of the GUC; a success needs it) — so a store provisioned before that GUC gained its own conf marker shows this job's successes there only once it heals, and a result holding no successful runs is that gap and not a quiet hour (#3175/#3177). The hourly collect.store_metrics series (object_kind = 'background_job') samples one reading an hour and serves a daily point that is the day's LAST, so neither answers a maximum question on its own (#3044, #3119).",
-                    reading.View, reading.LastRunSeconds, RefreshPhaseSlotSeconds, reading.PercentOfSlot,
-                    reading.ClearOfSlotSeconds, RefreshSlotWarningSeconds);
+                if (QueryStatsIoHourlyStartOffsetSeconds <= RefreshSlotWarningSeconds)
+                {
+                    /* #11477: the io hourly's start is the lower of the two lines, so the run is past the point where that refresh
+                       starts beside it, and the line names which refresh it now overlaps. */
+                    logger.LogWarning(
+                        "TimescaleDB: {View}'s hourly refresh last ran {Seconds:F0}s against the {Slot}s refresh slot it has to fit inside ({Percent:F1}% of it, {Clear:F0}s clear) — it reached {IoStart}s, where {IoView}'s own refresh starts (minute :{IoMinute}), so the two refreshes now overlap. " + ApproachingSlotAdvice,
+                        reading.View, reading.LastRunSeconds, RefreshPhaseSlotSeconds, reading.PercentOfSlot,
+                        reading.ClearOfSlotSeconds, QueryStatsIoHourlyStartOffsetSeconds, QueryStatsIoHourlyView,
+                        QueryStatsIoHourlyRefreshMinute.ToString("00", CultureInfo.InvariantCulture));
+                }
+                else
+                {
+                    logger.LogWarning(
+                        "TimescaleDB: {View}'s hourly refresh last ran {Seconds:F0}s against the {Slot}s refresh slot it has to fit inside ({Percent:F1}% of it, {Clear:F0}s clear) — past the {Warn}s watch line. " + ApproachingSlotAdvice,
+                        reading.View, reading.LastRunSeconds, RefreshPhaseSlotSeconds, reading.PercentOfSlot,
+                        reading.ClearOfSlotSeconds, RefreshSlotWarningSeconds);
+                }
+
                 break;
 
             default:
                 logger.LogDebug(
                     "TimescaleDB: {View}'s hourly refresh last ran {Seconds:F0}s, {Percent:F1}% of its {Slot}s slot ({Clear:F0}s clear, watch line {Warn}s).",
                     reading.View, reading.LastRunSeconds, reading.PercentOfSlot, RefreshPhaseSlotSeconds,
-                    reading.ClearOfSlotSeconds, RefreshSlotWarningSeconds);
+                    reading.ClearOfSlotSeconds, HeaviestRefreshWatchLineSeconds);
                 break;
         }
     }
+
+    /// <summary>What follows the line-specific clause of <see cref="LogHeaviestRefreshSlotHeadroom"/>'s Warning, whichever line the run crossed.</summary>
+    private const string ApproachingSlotAdvice = "These runtimes scale with raw data volume, and at the slot width the compression phase grid has to be re-derived rather than renumbered (#3035). Its per-run history is timescaledb_information.job_history, one row per run, but only where timescaledb.enable_job_execution_logging is on — it is off by default, and with it off only FAILED runs are written (a failure is logged regardless of the GUC; a success needs it) — so a store provisioned before that GUC gained its own conf marker shows this job's successes there only once it heals, and a result holding no successful runs is that gap and not a quiet hour (#3175/#3177). The hourly collect.store_metrics series (object_kind = 'background_job') samples one reading an hour and serves a daily point that is the day's LAST, so neither answers a maximum question on its own (#3044, #3119).";
 
     /// <summary>
     /// The steady-state deadline for the hourly job-catalog reads (#2813 review). Deliberately NOT
@@ -21340,7 +21749,7 @@ public sealed class RollupCoverage
         },
         /* #10226: an io rollup stitched to its frozen interval rollup (IoStitchBoundary) reads the interval rollup's columns from both sides; the
            I/O sums are the io side's alone. A read that selects them starts at or after the io floor, where no split is made: the FinOps
-           high-impact route builds its relation from its first hour, which it clamps to the io floor (DarlingFinOpsHighImpactReader.ResolveRoute),
+           high-impact route builds its relation from its first hour, which it clamps to the io floor (FinOpsIoHourlyRoute.Resolve),
            the MCP top queries and top procedures io routes name the io hourly alone (DarlingDataReader), and the Viewer's io reads take the io
            hourly only where its floor is at or before the window start (IoHourlyCoversWindow). */
         [TimescaleSupport.QueryStatsIoHourlyView] = new[]

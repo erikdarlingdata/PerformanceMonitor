@@ -210,7 +210,8 @@ public sealed partial class DarlingMcpAlertTools
                 var detail = McpResponseBudget.Preview(r.DetailText, DetailTextPreviewLength, full_text);
                 return new
                 {
-                    alert_time = r.AlertTime.ToString("o"),
+                    /* #11469: the store's naive UTC prints with the Z, as Lite does. dismiss_alert_history reads a key with or without it. */
+                    alert_time = McpHelpers.FormatUtcInstant(r.AlertTime),
                     server_id = r.ServerId,
                     server_name = r.ServerName,
                     /* The spelling the row was WRITTEN under, which is what a mute rule keyed by name matches

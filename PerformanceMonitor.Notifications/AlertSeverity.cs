@@ -203,6 +203,10 @@ internal static class AlertSeverity
                the next fall-through sweep must not promote them to WARNING. */
             "Store TOAST Slack" => ("#2eaef1", "INFO", "\U0001F535"),
             "Store Checkpointer Pressure" => ("#2eaef1", "INFO", "\U0001F535"),
+            /* #11516: plan content rows that stay in the DEFAULT partition after the create-ahead step, and an expiry the stamp GC holds
+               back, both fire Warning at their one site. The sweep of dangling stamps is a report of a repair already made: INFO. */
+            "Store Plan Content Default Rows" or "Store Plan Content Expiry Held" => ("#D97706", "WARNING", "\U0001F7E0"),
+            "Store Plan Content Dangling Stamps" => ("#2eaef1", "INFO", "\U0001F535"),
             "Version Store (PVS)" => ("#D97706", "WARNING", "\U0001F7E0"),
             "AG Failover" => ("#D97706", "WARNING", "\U0001F7E0"),
             "AG Replica Disconnected" => ("#DC2626", "CRITICAL", "\U0001F534"),

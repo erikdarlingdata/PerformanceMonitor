@@ -23,8 +23,8 @@ public sealed partial class PgDrillDownCollector
     /// <summary>
     /// The newest plan handle for the hash in the finding's database (<c>$3</c>), or in any database when
     /// <c>$3</c> is empty (#8317), with the statement's byte offsets from the same row (#9195): the pair names one
-    /// statement of one plan. The offsets are NULL on a row collected before they were stored. Byte-identical to
-    /// Lite's <c>CollectPlanAnalysis</c> text.
+    /// statement of one plan. The offsets are NULL on a row collected before they were stored. The same as Lite's lookup except that the two text sort keys are
+    /// <c>COLLATE "C"</c>, DuckDB's binary order, so a tie on time takes the row Lite's batch read takes (#11246).
     /// </summary>
     public const string PlanHandleLookupSql = @"
 SELECT plan_handle, statement_start_offset, statement_end_offset
@@ -33,7 +33,7 @@ WHERE server_id = $1
 AND   query_hash = $2
 AND   ($3 = '' OR database_name = $3)
 AND   plan_handle IS NOT NULL AND plan_handle != ''
-ORDER BY collection_time DESC
+ORDER BY collection_time DESC, database_name COLLATE ""C"" NULLS FIRST, plan_handle COLLATE ""C"", statement_start_offset NULLS LAST
 LIMIT 1";
 
     /// <summary>
@@ -159,7 +159,7 @@ LIMIT 1";
         }
     }
 
-    public const string PlanAdvisoryXmlSql = PgFactCollector.PlanAdvisorySql;
+    public static string PlanAdvisoryXmlSql => PgFactCollector.PlanAdvisorySql;
 
     /// <summary>What a pass has read for its findings so far, so findings that need the same figure read it once (#11353).</summary>
     private sealed class PassReads

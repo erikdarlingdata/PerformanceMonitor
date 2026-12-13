@@ -124,4 +124,58 @@ public sealed class McpUtcInstantTests
         AssertUtcInstant(json.GetProperty("change_time"), expected);
         AssertUtcInstant(json.GetProperty("record_args").GetProperty("applied_at"), expected);
     }
+
+    /// <summary>#11469: a fleet card's deadlock_last_seen (a stored, Unspecified time) is a UTC instant ending in Z, beside its last_collection.</summary>
+    [Fact]
+    public void GetFleetOverview_ACardsDeadlockLastSeen_IsAUtcInstantEndingInZ()
+    {
+        var card = new FleetServerCard
+        {
+            ServerId = 1,
+            DisplayName = "target-a",
+            ServerName = "target-a",
+            LastCollectionTime = StoredUnspecified,
+            DeadlockLastSeen = StoredUnspecified,
+        };
+
+        var rollup = DarlingFleetReader.BuildRollup(new[] { card }, StoredUnspecified, StoredUnspecified.AddHours(-1), StoredUnspecified);
+        var json = JsonDocument.Parse(JsonSerializer.Serialize(rollup, DarlingFleetReader.JsonOptions)).RootElement;
+        var expected = new DateTime(2026, 9, 5, 12, 30, 15, 250, DateTimeKind.Utc);
+
+        AssertUtcInstant(json.GetProperty("cards")[0].GetProperty("deadlock_last_seen"), expected);
+    }
+
+    /// <summary>#11469: get_store_checkpoints' hourly rollup start is a UTC instant ending in Z.</summary>
+    [Fact]
+    public void GetStoreCheckpoints_HourStart_IsAUtcInstantEndingInZ()
+    {
+        var hour = new DarlingStoreCheckpointReader.Hour { HourStart = StoredUnspecified };
+
+        var json = JsonSerializer.SerializeToElement(hour, McpHelpers.JsonOptions);
+
+        AssertUtcInstant(json.GetProperty("hour_start"), new DateTime(2026, 9, 5, 12, 30, 15, 250, DateTimeKind.Utc));
+    }
+
+    /// <summary>#11469: get_collection_health's partial rows print every time with the Z, as the full rows do.</summary>
+    [Fact]
+    public void WholeSecond_OfAStoredTime_EndsInZ()
+    {
+        Assert.Equal("2026-09-05T12:30:15Z", DarlingMcpDataTools.WholeSecond(StoredUnspecified));
+        Assert.Null(DarlingMcpDataTools.WholeSecond(null));
+    }
+
+    /// <summary>#11469: the shared trend point stamp (the Performance-Trends and PostgreSQL trend reads) is a UTC instant ending in Z.</summary>
+    [Fact]
+    public void GetCurrentWaitsTrend_RowCollectionTimes_AreUtcInstantsEndingInZ()
+    {
+        var json = JsonDocument.Parse(TrendPayloads.CurrentWaitsTrend(
+            new System.Collections.Generic.Dictionary<string, object?>(),
+            new[] { new CurrentWaitsWaitPoint(StoredUnspecified, "CXPACKET", 10, 20, 3) },
+            new[] { new CurrentWaitsBlockedPoint(StoredUnspecified, "Db1", 1.5, 2, 3) },
+            5, false, 100)).RootElement;
+        var expected = new DateTime(2026, 9, 5, 12, 30, 15, 250, DateTimeKind.Utc);
+
+        AssertUtcInstant(json.GetProperty("waiting_tasks")[0].GetProperty("collection_time"), expected);
+        AssertUtcInstant(json.GetProperty("blocked_sessions")[0].GetProperty("collection_time"), expected);
+    }
 }

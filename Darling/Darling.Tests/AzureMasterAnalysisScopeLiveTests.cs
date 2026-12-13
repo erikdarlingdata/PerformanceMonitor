@@ -377,6 +377,21 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
         Assert.True(Drilled(new Plan(true, Array.Empty<string?>(), new[] { new[] { "GP", "HS" } }, new string?[] { "master" }), Separate, "DEADLOCKS", "top_deadlocks", out _));
     }
 
+    /// <summary>#11469: a top_deadlocks item's deadlock_time is the XE timestamp (naive UTC), so it ends in Z and prints the same way as the
+    /// item's time beside it. The seeded row carries one instant in both columns.</summary>
+    [Fact]
+    public void TopDeadlocks_DeadlockTime_EndsInZ_AndPrintsLikeTime()
+    {
+        Assert.True(Drilled(new Plan(true, Array.Empty<string?>(), new[] { new[] { "GP", "GP" } }), null, "DEADLOCKS", "top_deadlocks", out var items));
+
+        var item = System.Text.Json.JsonSerializer.SerializeToElement(items)[0];
+        var time = item.GetProperty("time").GetString()!;
+        var deadlockTime = item.GetProperty("deadlock_time").GetString()!;
+
+        Assert.EndsWith("Z", deadlockTime, StringComparison.Ordinal);
+        Assert.Equal(time, deadlockTime);
+    }
+
     /// <summary>The registry-only fill (the MCP and web hosts) reads the STORED engine edition: 5 gets the list
     /// whatever the host spelling, a managed instance (8), a NULL edition and no row do not, and the newest row wins.</summary>
     [Fact]

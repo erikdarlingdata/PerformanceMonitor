@@ -100,6 +100,12 @@ public sealed class QueryStoreReadBudgetLiveTests
         /// <summary>#11334: every plan id a plan-fetch statement asked for, in order, across passes, whether or not the statement threw.</summary>
         public List<long> AskedPlanIds { get; } = [];
 
+        /// <summary>#11365 follow-up: plan ids the target no longer has (Query Store cleanup took them): a plan-fetch statement ships no row for them.</summary>
+        public HashSet<long> GonePlanIds { get; } = [];
+
+        /// <summary>#11365 follow-up: when above zero, each plan ships this many characters of XML, so a pass can fill the byte budget.</summary>
+        public int PlanXmlChars { get; set; }
+
         /// <summary>Every plan id the plan fetch shipped, in order, across passes.</summary>
         public List<long> ShippedPlans { get; } = [];
 
@@ -204,7 +210,7 @@ public sealed class QueryStoreReadBudgetLiveTests
         public CapturingLogger Log = new();
         public DarlingCollectorRunner Runner = null!;
 
-        public static async Task<Rig> OpenAsync(CancellationToken ct, TimeSpan? budget = null, int? topN = null)
+        public static async Task<Rig> OpenAsync(CancellationToken ct, TimeSpan? budget = null, int? topN = null, int? textBudgetMb = null)
         {
             var rig = new Rig();
             rig.Scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
@@ -215,7 +221,7 @@ public sealed class QueryStoreReadBudgetLiveTests
             }
 
             rig.Source = new NpgsqlDataSourceBuilder(rig.Scratch.ConnectionString).Build();
-            rig.Runner = new DarlingCollectorRunner(rig.Source, new CollectorDeltaCalculator(), rig.Log, queryStoreFetchTopN: topN is { } n ? () => n : null)
+            rig.Runner = new DarlingCollectorRunner(rig.Source, new CollectorDeltaCalculator(), rig.Log, textBudgetMb: textBudgetMb is { } mb ? () => mb : null, queryStoreFetchTopN: topN is { } n ? () => n : null)
             {
                 QueryStoreReadBudgetSpan = budget ?? Budget,
             };
@@ -930,6 +936,83 @@ public sealed class QueryStoreReadBudgetLiveTests
         Assert.Empty(rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
     }
 
+    /// <summary>
+    /// #11365 follow-up: a plan the target no longer has leaves the debt although every pass fills the byte budget. Plans 1 to 3 are gone and sort first, so the
+    /// carried debt puts them at the head of every attempt. Each pass ships about a dozen plans and is cut at the budget, so the end-of-pass cleanup never runs,
+    /// and without the in-chunk rule the three ids stay owed for good while the plans behind them are stored.
+    /// </summary>
+    [Fact]
+    public async Task APlanTheTargetNoLongerHas_LeavesTheDebt_WhileEveryPassIsCutOnTheByteBudget()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #11365 plan fetch aging pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token, textBudgetMb: 1);
+        var collector = QueryStoreCollector.Instance.Name;
+
+        var now = WholeSecondNow();
+        var target = new Target { PlanXmlChars = 40_000 };
+        target.Rows[Alpha] = Enumerable.Range(1, 60).Select(id => Row(id, now.AddMinutes(-8))).ToList();
+        target.GonePlanIds.UnionWith([1L, 2L, 3L]);
+
+        /* The backlog (60 plans, about a dozen per pass) outlasts the passes run here, as the field one does: the end-of-pass cleanup of an uncut final pass
+           would drop the gone ids once the backlog drained, which hides the defect. */
+        for (var pass = 0; pass < 2; pass++)
+        {
+            await PassAsync(rig, target, token, Alpha);
+            var owed = rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector);
+            Assert.True(owed.Length > 0, $"pass {pass}: the backlog is still being drained");
+            Assert.True(!owed.Intersect([1L, 2L, 3L]).Any(), $"pass {pass}: carried [{string.Join(",", owed)}]");
+        }
+
+        Assert.True((await StoredPlansAsync(rig, Alpha, token)).Count > 10, "plans behind the gone ids were stored");
+    }
+
+    /// <summary>
+    /// #11562: the debt rule of #11560 judges each chunk by what that chunk shipped. One attempt spans two chunks of about four ids (the second may come out three on a loaded machine, which
+    /// still holds 5, 6 and 7): the carried plans 101 to 104 (101 is gone), then the new plans 5 to 8. The byte budget runs out inside the second chunk, which ships 5 and 6 and leaves 7 and 8. The gone id leaves
+    /// the debt, and 7 and 8 stay owed although both sit below the highest plan the FIRST chunk shipped (104): only the highest plan of their own chunk counts.
+    /// </summary>
+    [Fact]
+    public async Task AnOwedIdAboveTheHighestPlanItsChunkShipped_StaysOwed_WhenAnEarlierChunkShippedAHigherPlan()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #11562 chunk scope pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token, textBudgetMb: 1);
+        var span = TimeSpan.FromMilliseconds(3200);
+        rig.Runner.QueryStorePlanFetchBudgetSpan = span;
+        var collector = QueryStoreCollector.Instance.Name;
+
+        /* One plan at 500 ms leaves a measured time per plan, which sizes every chunk after it at four ids (3200 x 0.75 / 500 is 4.8). */
+        var now = WholeSecondNow();
+        var target = new Target { PlanXmlChars = 115_000, ShipPerPlan = TimeSpan.FromMilliseconds(500) };
+        target.Rows[Alpha] = [Row(100, now.AddMinutes(-20))];
+        await PassAsync(rig, target, token, Alpha);
+        target.ShipPerPlan = TimeSpan.Zero;
+        var measured = rig.Runner.PlanFetchMsPerPlanForTests(LiveServerId, Alpha, collector);
+        Assert.Equal(4, QueryStoreReadBudget.PlanFetchWidth(span, measured, 400, firstChunk: true));
+
+        /* Plans 101 to 104 are owed after a pass whose read threw. */
+        target.Rows[Alpha].AddRange(Enumerable.Range(101, 4).Select(id => Row(id, now.AddMinutes(-14))));
+        target.FailPlanIds.Add(101);
+        await PassAsync(rig, target, token, Alpha);
+        Assert.Equal([101L, 102L, 103L, 104L], rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
+
+        /* Each plan is about 230 KB against a 1 MB budget: the first chunk ships three, and the second ships two and runs the budget out. */
+        target.FailPlanIds.Clear();
+        target.GonePlanIds.Add(101);
+        target.Rows[Alpha].AddRange(Enumerable.Range(5, 4).Select(id => Row(id, now.AddMinutes(-8))));
+        await PassAsync(rig, target, token, Alpha);
+
+        /* The first chunk's width is fixed by the check above. The second is sized from the time left after the first, so a loaded machine can make it 3.
+           Width 3 still holds 5, 6 and 7, so the outcome is the same (#11562). Width 2 would leave 7 out and stop testing the defect. */
+        var widths = target.WidthsFor(Alpha).TakeLast(2).ToList();
+        Assert.Equal(4, widths[0]);
+        Assert.InRange(widths[1], 3, 4);
+        var owed = rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector);
+        Assert.True(owed.SequenceEqual([7L, 8L]), $"carried [{string.Join(",", owed)}], 101 is gone and 7 and 8 were cut");
+        Assert.Equal([5L, 6L, 100L, 102L, 103L, 104L], await StoredPlansAsync(rig, Alpha, token));
+    }
+
     /// <summary>#7187: the statement-text fetch's twin of the plan fetch's keep-on-throw.</summary>
     [Fact]
     public async Task ATextFetchThatThrows_KeepsTheIdsItJustFoundMissing_ForTheNextPass()
@@ -1390,6 +1473,29 @@ public sealed class QueryStoreReadBudgetLiveTests
                     await Task.Delay(target.DecompressPerPlan * ids.Length, cancellationToken);
                 }
 
+                if (target.GonePlanIds.Count > 0 || target.PlanXmlChars > 0)
+                {
+                    /* #11365 follow-up: the real statement ships the plans that exist, in ascending plan_id order, as the prefix whose running
+                       total before each plan is still under the budget it was given. */
+                    var budgetBytes = long.Parse(
+                        System.Text.RegularExpressions.Regex.Match(query.Text, @"running_bytes - b\.plan_bytes < (\d+)").Groups[1].Value,
+                        System.Globalization.CultureInfo.InvariantCulture);
+                    var shipped = new List<long>();
+                    var running = 0L;
+                    foreach (var id in ids.Where(id => !target.GonePlanIds.Contains(id)))
+                    {
+                        if (running >= budgetBytes)
+                        {
+                            break;
+                        }
+
+                        shipped.Add(id);
+                        running += PlanBytes(target);
+                    }
+
+                    ids = shipped.ToArray();
+                }
+
                 return new PlanReader(target, ids);
             }
 
@@ -1450,6 +1556,13 @@ public sealed class QueryStoreReadBudgetLiveTests
         }
     }
 
+    private static string PlanXml(Target target) => target.PlanXmlChars > 0
+        ? "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\" Version=\"1.0\"><!--" + new string('x', target.PlanXmlChars) + "--></ShowPlanXML>"
+        : "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\" Version=\"1.0\" />";
+
+    /// <summary>What one plan counts against the byte budget: the runner counts nvarchar length times 2.</summary>
+    private static long PlanBytes(Target target) => (long)PlanXml(target).Length * 2;
+
     /// <summary>The plan fetch's rows (plan_id, plan hash, plan XML); each takes <see cref="Target.ShipPerPlan"/> to arrive.</summary>
     private sealed class PlanReader(Target target, long[] ids, bool text = false) : DbDataReader
     {
@@ -1485,7 +1598,7 @@ public sealed class QueryStoreReadBudgetLiveTests
             ? "0x" + ids[_row].ToString("X8", System.Globalization.CultureInfo.InvariantCulture)
             : text
                 ? "SELECT " + ids[_row].ToString(System.Globalization.CultureInfo.InvariantCulture)
-                : "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\" Version=\"1.0\" />";
+                : PlanXml(target);
         public override bool IsDBNull(int o) => false;
         public override object GetValue(int o) => o == 0 ? ids[_row] : GetString(o);
         public override int FieldCount => 3;

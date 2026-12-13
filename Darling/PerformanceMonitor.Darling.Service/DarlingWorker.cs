@@ -605,19 +605,44 @@ public sealed partial class DarlingWorker : BackgroundService
            background task's, because it samples the 91 GB legacy table too on PostgreSQL 16 and 17. Catalog-only, 5 s
            lock_timeout per DDL, no sleeping. Last in the Tuning segment, so on the start path it runs
            BEFORE the collectors and every hour after that, inside this pass's budget: one lock timeout costs an hour,
-           not the 24 h purge's day. One table's failure never stops the other; a failure is thrown after both ran so
-           the pass counts it. Counted as a delta: partitions created or dropped, and an arm, re-arm or promotion. */
+           not the 24 h purge's day. One table's failure never stops the others; a failure is thrown after all
+           of them ran so the pass counts it. The pass covers the two Query Store interval tables and the plan
+           regression daily table (#11522). Counted as a delta: partitions created or dropped, and an arm, re-arm
+           or promotion. */
         new("query store interval partitions", StoreObjectConvergenceStage.Tuning, StoreObjectChangeSignal.Delta,
             async (connection, logger, ct) =>
             {
-                var pass = await QueryStoreIntervalPartitions.RunMaintenancePassAsync(connection, DateTime.UtcNow, logger, ct);
+                var pass = await QueryStoreIntervalPartitions.RunMaintenancePassAsync(connection, DateTime.UtcNow, logger, ct, StoreSessionNames.StoreConverge);
                 if (pass.Failed > 0)
                 {
                     throw new InvalidOperationException(
-                        $"{CountText.Plural(pass.Failed, "Query Store interval table")} failed partition maintenance; each failure is logged above and the next pass retries.");
+                        $"{CountText.Plural(pass.Failed, "day-partitioned table")} failed partition maintenance; each failure is logged above and the next pass retries.");
                 }
 
                 return pass.Changed;
+            }),
+
+        /* #11516: the day partitions of collect.plan_content. Creates every missing day from yesterday through today + 3 (UTC), each in its
+           own transaction under a 5 s lock_timeout (55P03 is left for the next pass), and moves the rows DEFAULT holds into their own day
+           (PostgreSQL refuses to create or attach a day while DEFAULT holds rows in its range; a stamp's content_day never changes when its
+           row moves). Then reads whether DEFAULT still holds rows and hands that to the Store Plan Content Default Rows self-alert. A failure
+           is thrown after the step ran and the reading was taken, so the pass counts it. Counted as a delta: days created. */
+        new("plan content partitions", StoreObjectConvergenceStage.Tuning, StoreObjectChangeSignal.Delta,
+            async (connection, logger, ct) =>
+            {
+                var result = await PlanContentPartitions.RunCreateAheadAsync(connection, DateTime.UtcNow, logger, ct);
+                if (result.DefaultHoldsRows is { } holds)
+                {
+                    PlanContentLifecycleReadings.NoteDefaultHoldsRows(holds);
+                }
+
+                if (result.Failure is not null)
+                {
+                    throw new InvalidOperationException(
+                        "Plan content partition maintenance failed; the failure is logged above and the next pass retries.", result.Failure);
+                }
+
+                return result.Step.Count;
             }),
 
         /* #9274: LAST in the list, so a budget cut can skip no step after it, and on the hourly pass only (the start path carries the

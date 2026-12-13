@@ -165,10 +165,12 @@ public sealed class DarlingMcpHeadroomTools
 
         /* #11404: the sections and reads that start before the fan-out share this source with the fan-out's sections. Every way out of the
            call, a refusal, the storage-only answer, a tenants refusal or a throw, ends them first (the finally below), so no command of
-           theirs runs past the call. */
+           theirs runs past the call. The storage read starts with the call when no tenants are asked: with tenants_to_add the database it
+           reads depends on the tenants read, so that call reads storage at the fan-out. */
         using var together = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var sources = new SectionSources();
-        using var early = new EarlySections(postgres, lookback_days, together, sources, logger, cancellationToken);
+        using var early = new EarlySections(postgres, lookback_days, together, sources, logger, cancellationToken,
+            startStorage: tenants_to_add is null, storageDatabaseName: database_name);
         try
         {
             var answer = await ComputeAsync(postgres, server_name, lookback_days, lookahead_days, queries_multiplier, level_shift, as_of, NameClash.StoredNameWins, forSave: false, guardrailSetting, cancellationToken, early);
@@ -211,8 +213,10 @@ public sealed class DarlingMcpHeadroomTools
                limits read, and every one is awaited before the call returns or throws. A store open a section stops waiting for
                (StoreReadDeadline) is left to its connection Timeout. At most 8 store connections are open at once for one call: one each
                for limits, ceilings, resize, storage and maintenance, and three in plan_risk (its spills, plan and semaphore reads).
-               #11404: plan_risk and the resize read are running by here, started when the CPU hours came in, so the fan-out starts only
-               the sections not yet started (EarlySections.StartPlanRisk and StartResize return the running ones). */
+               #11404: plan_risk is running by here, started with the call from the hour list, and the resize read, started when the CPU
+               hours came in, so the fan-out starts only the sections not yet started (EarlySections.StartPlanRisk and StartResize return
+               the running ones). Storage is running too when no tenants were asked, started with the call, and the fan-out only joins
+               its read and projects it. */
             var boxed = BoxedSqlServer(read);
             var tenantStorage = tenants?.Result?.Storage;
             var sectionsToken = together.Token;
@@ -227,14 +231,18 @@ public sealed class DarlingMcpHeadroomTools
             var resizeTask = early.StartResize(resolved, windowEnd);
             early.ReleaseResize(computed.Request, projection, computed.Guardrail?.Tripped == true);
             /* #10535: the plan risks of the top queries by CPU under data growth, read on every answer (quiet servers included) under the
-               section's own deadline, with the engine kind read above. #11048: its ranking takes the hours the CPU read found holding a
-               CPU sample over the same window, so the call scans the raw CPU rows once. #11404: it needs only those hours, so it is
-               already running. */
+               section's own deadline, with the engine kind read above. #11048: its ranking takes the hours holding a CPU sample over the
+               same window, the CPU read's hours. #11404: it needs only those hours, which a statement of their own lists beside the CPU
+               hours read, so it is already running. */
             var planRiskTask = early.StartPlanRisk(resolved, windowEnd, read.CpuHours.Select(h => h.HourUtc).ToList());
-            /* #10525: the storage section, read after the CPU projection so a storage failure never costs the CPU answer. */
-            var storageTask = TogetherAsync(together, sources, "storage", () => StorageProjectAsync(postgres, resolved.ServerId, DarlingMcpHeadroomTenants.StorageDatabaseName(database_name, tenantStorage), windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, sectionsToken,
-                DarlingMcpHeadroomTenants.Addition(tenantStorage), DarlingMcpHeadroomTenants.UpperAddition(tenantStorage),
-                DarlingMcpHeadroomTenants.DatabaseAddition(tenantStorage), DarlingMcpHeadroomTenants.UpperDatabaseAddition(tenantStorage)));
+            /* #10525: the storage section, read after the CPU projection so a storage failure never costs the CPU answer. #11404: with no
+               tenants asked its store read is already running, started with the call, and what is left here is the projection over the
+               series it read, on the engine edition the CPU read found and with no tenant additions. */
+            var storageTask = early.StorageRead is { } storageRead
+                ? ProjectStorageAsync(storageRead, resolved.ServerId, lookahead_days, boxed, logger)
+                : TogetherAsync(together, sources, "storage", () => StorageProjectAsync(postgres, resolved.ServerId, DarlingMcpHeadroomTenants.StorageDatabaseName(database_name, tenantStorage), windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, sectionsToken,
+                    DarlingMcpHeadroomTenants.Addition(tenantStorage), DarlingMcpHeadroomTenants.UpperAddition(tenantStorage),
+                    DarlingMcpHeadroomTenants.DatabaseAddition(tenantStorage), DarlingMcpHeadroomTenants.UpperDatabaseAddition(tenantStorage)));
             var maintenanceTask = TogetherAsync(together, sources, "maintenance", () => DarlingMcpHeadroomMaintenance.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, logger, sectionsToken));
             try
             {
@@ -874,22 +882,31 @@ public sealed class DarlingMcpHeadroomTools
     /// <list type="bullet">
     /// <item>the rollup coverage probe, at the call's start (<see cref="StartCoverageProbe"/>), the shared per-store probe the sections
     /// route on, which the ceilings, plan_risk and resize reads then find cached or in flight;</item>
-    /// <item>the engine kind read, when the server resolves (<see cref="StartKindRead"/>);</item>
-    /// <item>plan_risk and the resize read, when the CPU hours are in and one is counted (<see cref="OnCpuHours"/>): the ranking takes the
-    /// server, the window, the engine kind and the hours, and the resize read the server, the window and the kind. The resize section is
-    /// built, with the projection and the guardrail, once <see cref="ReleaseResize"/> hands them over, so the reply holds the same
-    /// sections with the same values in the same order.</item>
+    /// <item>the engine kind read, plan_risk and, when no tenants are asked, the storage read, when the server resolves
+    /// (<see cref="OnServerResolved"/>): plan_risk's ranking takes the server, the window, the engine kind and the hours holding a CPU
+    /// sample, which <see cref="DarlingHeadroomReader.CpuSampleHoursSql"/> lists beside the CPU hours read, and the hour set is the CPU
+    /// hours' by construction. A window whose CPU hours hold no counted hour ends the call without plan_risk, so the section is kept only
+    /// when one is counted and <see cref="StopAsync"/> ends it otherwise. The storage read takes the server, the database filter and the
+    /// window's end, and the call joins its series at the fan-out, where the engine edition and the projection are known;</item>
+    /// <item>the resize read, when the CPU hours are in and one is counted (<see cref="OnCpuHours"/>): it takes the server, the window and
+    /// the kind. The resize section is built, with the projection and the guardrail, once <see cref="ReleaseResize"/> hands them over, so
+    /// the reply holds the same sections with the same values in the same order.</item>
     /// </list>
-    /// Store connections stay at 8 or fewer at any moment. Before the fan-out: the CPU read's own connection (1), the kind read (1, ended
-    /// when the CPU counts come in), the probe (1, which plan_risk and resize wait on without a connection) and, once the ranking has
-    /// answered, plan_risk's three (spills, plans, semaphores) and the resize read (1), the probe having ended by then, so at most 6. The
-    /// tenants read runs after the CPU read has ended and is awaited before the fan-out: its widest unit, the schema unit's procedure,
-    /// statement, size and runs reads, is 4 at once beside plan_risk (3) and resize (1), which is 8, and a probe still running then holds
-    /// back every reader of it, so the probe (1) and the tenants read (4) are 5. At the fan-out the kind read has been awaited and the CPU
-    /// and tenants reads have ended: limits, ceilings, storage and maintenance (4) beside plan_risk (3) and resize (1) are 8, and a probe
-    /// still running then holds back every reader of it, so none of plan_risk's three is open beside it. <see cref="StopAsync"/> ends
-    /// every task that is still running, on the token they read on, and awaits it, so no command of theirs outlives the call, apart from
-    /// a probe another read shares, which a caller's token only stops waiting for
+    /// Store connections stay at 8 or fewer at any moment. The CPU read starts its hours read (1), its counts read and properties read
+    /// (2, and the series read takes the properties read's place when that ends, so its statements are 2 at once at most) and its load
+    /// read (1), which is 4, and the clock seed read (1) takes the counts and properties reads' place when they have ended. Beside them:
+    /// the kind read (1), the hour list (1, then the ranking in its place), the probe (1, which the ranking and resize wait on without a
+    /// connection) and the storage read (1, its three statements one after another), so at most 8 while the kind read, the hour list and
+    /// the probe are open: the CPU read's 4, those 3 and storage. The ranking starts once the kind read and the probe have ended, so
+    /// then the CPU read's 4, the ranking or, once it has answered, plan_risk's three (spills, plans, semaphores), and storage are at most
+    /// 8, and with the resize read (1) once the CPU hours are in, which ends the hours read, 3 + 3 + 1 + 1, 8. The tenants read runs
+    /// after the CPU read has ended and is awaited before the fan-out, and a call that asks tenants starts no storage read before it: its
+    /// widest unit, the schema unit's procedure, statement, size and runs reads, is 4 at once beside plan_risk (3) and resize (1), which
+    /// is 8, and a probe still running then holds back every reader of it, so the probe (1) and the tenants read (4) are 5. At the fan-out
+    /// the kind read has been awaited and the CPU and tenants reads have ended: limits, ceilings, storage and maintenance (4) beside
+    /// plan_risk (3) and resize (1) are 8, and a probe still running then holds back every reader of it, so none of plan_risk's three
+    /// is open beside it. <see cref="StopAsync"/> ends every task that is still running, on the token they read on, and awaits it, so no
+    /// command of theirs outlives the call, apart from a probe another read shares, which a caller's token only stops waiting for
     /// (<see cref="ComposeStoreAvailability.GetRollupsAsync(NpgsqlDataSource, CancellationToken)"/>).
     /// </summary>
     private sealed class EarlySections : IDisposable
@@ -902,16 +919,21 @@ public sealed class DarlingMcpHeadroomTools
         /* The probe wait and the kind read end on StopAsync or the caller's cancel, not on a section's failure: a section that throws
            cancels the sections' token, and the kind read the fan-out takes must not be one of the things it ends. */
         private readonly CancellationTokenSource _own;
+        private readonly bool _startStorage;
+        private readonly string? _storageDatabaseName;
         private readonly TaskCompletionSource<(CpuProjectionRequest Request, CpuProjection Projection, bool GuardrailTripped)> _resizeInputs =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        /* The hours the CPU read found, once one is counted: plan_risk's ranking takes them when the hour list read fails. */
+        private readonly TaskCompletionSource<IReadOnlyList<DateTime>> _cpuHours = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private Task? _probe;
         private Task<DarlingMcpHeadroomLimits.KindStep>? _kind;
         private Task<DarlingMcpHeadroomPlanRisk.PlanRiskSection>? _planRisk;
         private Task<DarlingMcpHeadroomResizeSection.ResizeSection>? _resize;
+        private Task<StorageReadStep>? _storage;
 
         internal EarlySections(
             NpgsqlDataSource postgres, int lookbackDays, CancellationTokenSource together, SectionSources sources, ILogger? logger,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken, bool startStorage = false, string? storageDatabaseName = null)
         {
             _postgres = postgres;
             _lookbackDays = lookbackDays;
@@ -919,7 +941,12 @@ public sealed class DarlingMcpHeadroomTools
             _sources = sources;
             _logger = logger;
             _own = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _startStorage = startStorage;
+            _storageDatabaseName = storageDatabaseName;
         }
+
+        /// <summary>The storage section's store read, started with the call, or null when the call reads storage at the fan-out.</summary>
+        internal Task<StorageReadStep>? StorageRead => _storage;
 
         /// <summary>Warms the store's shared rollup coverage. A test that substitutes the coverage the sections route on leaves the store's
         /// alone.</summary>
@@ -933,14 +960,25 @@ public sealed class DarlingMcpHeadroomTools
             _probe = ComposeStoreAvailability.GetRollupsAsync(_postgres, _own.Token).AsTask();
         }
 
-        internal void StartKindRead(int serverId) => _ = KindAsync(serverId);
+        /// <summary>Starts what needs only the server and the window: the engine kind read, plan_risk from the hour list and, when no
+        /// tenants are asked, the storage read.</summary>
+        internal void OnServerResolved((int ServerId, string ServerName, string DisplayName) server, DateTime windowEnd)
+        {
+            _ = KindAsync(server.ServerId);
+            StartPlanRiskFromHourList(server, windowEnd);
+            if (_startStorage)
+            {
+                StartStorage(server.ServerId, windowEnd);
+            }
+        }
 
         /// <summary>The engine kind step, started once.</summary>
         internal Task<DarlingMcpHeadroomLimits.KindStep> KindAsync(int serverId) =>
             _kind ??= DarlingMcpHeadroomLimits.ReadKindAsync(_postgres, serverId, _own.Token);
 
-        /// <summary>Starts plan_risk and the resize read when <paramref name="hours"/> hold a counted hour, the test
-        /// <c>ComputeResolvedAsync</c> makes before it projects. A window with none starts neither.</summary>
+        /// <summary>Starts the resize read when <paramref name="hours"/> hold a counted hour, the test <c>ComputeResolvedAsync</c> makes
+        /// before it projects, and starts plan_risk from those hours when it is not running yet. A window with none starts neither: the
+        /// plan_risk section started with the call is then ended by <see cref="StopAsync"/> and never reaches the reply.</summary>
         internal void OnCpuHours(
             (int ServerId, string ServerName, string DisplayName) server, DateTime windowEnd, IReadOnlyList<CpuHourSample> hours)
         {
@@ -949,7 +987,9 @@ public sealed class DarlingMcpHeadroomTools
                 return;
             }
 
-            StartPlanRisk(server, windowEnd, hours.Select(h => h.HourUtc).ToList());
+            var cpuHours = hours.Select(h => h.HourUtc).ToList();
+            _cpuHours.TrySetResult(cpuHours);
+            StartPlanRisk(server, windowEnd, cpuHours);
             StartResize(server, windowEnd);
         }
 
@@ -962,6 +1002,38 @@ public sealed class DarlingMcpHeadroomTools
                 return await DarlingMcpHeadroomPlanRisk.ReadSectionAsync(_postgres, server.ServerId, server.DisplayName, "get_headroom_projection", windowEnd,
                     _lookbackDays, DarlingMcpHeadroomPlanRisk.ReadSeconds, _logger, _together.Token, kind.Kind, cpuSampleHours, lineBesidePlans: true);
             });
+
+        /// <summary>The plan_risk section, started with the call from the hour list: the hours of the window that hold a CPU sample,
+        /// read by a statement of their own beside the CPU hours read. A list that cannot be read leaves the ranking to wait for the CPU
+        /// read's hours, which are the same set. The call keeps the section only when the CPU hours hold a counted hour.</summary>
+        private void StartPlanRiskFromHourList((int ServerId, string ServerName, string DisplayName) server, DateTime windowEnd) =>
+            _planRisk ??= TogetherAsync(_together, _sources, "plan_risk", async () =>
+            {
+                var kindTask = KindAsync(server.ServerId);
+                IReadOnlyCollection<DateTime> hours;
+                try
+                {
+                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_together.Token);
+                    deadline.CancelAfter(TimeSpan.FromSeconds(DarlingMcpHeadroomPlanRisk.ReadSeconds));
+                    hours = await DarlingHeadroomReader.ReadCpuSampleHoursAsync(_postgres, server.ServerId, windowEnd.AddDays(-_lookbackDays), windowEnd,
+                        McpCommandDeadlines.ReadSeconds, deadline.Token);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !_together.Token.IsCancellationRequested)
+                {
+                    _logger?.LogWarning(ex, "[get_headroom_projection] The CPU hour list read failed for server {ServerId}: {Message}", server.ServerId, ex.Message);
+                    hours = await _cpuHours.Task.WaitAsync(_together.Token);
+                }
+
+                var kind = await kindTask;
+                return await DarlingMcpHeadroomPlanRisk.ReadSectionAsync(_postgres, server.ServerId, server.DisplayName, "get_headroom_projection", windowEnd,
+                    _lookbackDays, DarlingMcpHeadroomPlanRisk.ReadSeconds, _logger, _together.Token, kind.Kind, hours, lineBesidePlans: true);
+            });
+
+        /// <summary>The storage section's store read, started once. Its own failure is the read step's note, so it never costs the CPU
+        /// answer. A throw out of the section (a test seam) cancels the others, as every section that reads together does.</summary>
+        private void StartStorage(int serverId, DateTime windowEnd) =>
+            _storage ??= TogetherAsync(_together, _sources, "storage", () =>
+                StorageReadStepAsync(_postgres, serverId, _storageDatabaseName, windowEnd, cpuAnswered: true, _logger, _together.Token));
 
         /// <summary>The resize section: its store read, started here when it is not running yet, then its build from the inputs
         /// <see cref="ReleaseResize"/> gives.</summary>
@@ -984,7 +1056,7 @@ public sealed class DarlingMcpHeadroomTools
         /// only awaited, so no failure goes unobserved.</summary>
         internal async Task StopAsync()
         {
-            var started = new Task?[] { _probe, _kind, _planRisk, _resize }.OfType<Task>().ToList();
+            var started = new Task?[] { _probe, _kind, _planRisk, _resize, _storage }.OfType<Task>().ToList();
             if (started.Exists(t => !t.IsCompleted))
             {
                 await _own.CancelAsync();
@@ -1012,6 +1084,17 @@ public sealed class DarlingMcpHeadroomTools
         ILogger? logger, CancellationToken cancellationToken, StorageVolumeAddition? added = null, StorageVolumeAddition? upperAdded = null,
         StorageDatabaseAddition? addedToDatabase = null, StorageDatabaseAddition? upperAddedToDatabase = null)
     {
+        var step = await StorageReadStepAsync(postgres, serverId, databaseName, windowEnd, cpuAnswered, logger, cancellationToken);
+        return ProjectStorageStep(step, serverId, lookaheadDays, boxedSqlServer, cpuAnswered, logger, added, upperAdded, addedToDatabase, upperAddedToDatabase);
+    }
+
+    /// <summary>#11404: the storage section's store read (<see cref="StorageProjectAsync"/> splits at it), which needs only the server, the
+    /// database filter and the window's end, so a call that asks no tenants starts it with the call. <see cref="StorageReadStep.Note"/> is
+    /// the failure note when the read threw or timed out. The test seam runs before the read and outside the catch.</summary>
+    internal static async Task<StorageReadStep> StorageReadStepAsync(
+        NpgsqlDataSource postgres, int serverId, string? databaseName, DateTime windowEnd, bool cpuAnswered, ILogger? logger,
+        CancellationToken cancellationToken)
+    {
         var database = string.IsNullOrWhiteSpace(databaseName) ? null : databaseName.Trim();
         var asOf = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
         if (TestOnlyBeforeStorageRead.Value is { } hook)
@@ -1021,25 +1104,61 @@ public sealed class DarlingMcpHeadroomTools
 
         try
         {
-            var (series, dropped) = await DarlingPerfCastStorageReader.ReadFileSeriesAsync(postgres, serverId, database, asOf, McpCommandDeadlines.ReadSeconds, cancellationToken, logger);
-            if (series.Count == 0)
-            {
-                return (null, EmptyStorageNote(database, dropped.Count, asOf), null);
-            }
-            var upper = upperAdded is null && upperAddedToDatabase is null
-                ? null
-                : StorageHeadroomProjection.Project(series, asOf, lookaheadDays, 1m, boxedSqlServer, upperAdded, upperAddedToDatabase);
-            return (StorageHeadroomProjection.Project(series, asOf, lookaheadDays, 1m, boxedSqlServer, added, addedToDatabase), null, upper);
+            return new(database, asOf, await DarlingPerfCastStorageReader.ReadFileSeriesAsync(postgres, serverId, database, asOf, McpCommandDeadlines.ReadSeconds, cancellationToken, logger), null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            logger?.LogWarning(ex, "[get_headroom_projection] The storage read failed for server {ServerId}: {Message}", serverId, ex.Message);
-            var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException;
-            var cpu = cpuAnswered ? " The CPU answer is complete." : "";
-            return (null, timedOut
-                ? string.Create(CultureInfo.InvariantCulture, $"The storage read timed out after {McpCommandDeadlines.ReadSeconds} s, so storage is not shown.{cpu}")
-                : $"The storage read failed ({ex.GetType().Name}), so storage is not shown.{cpu}", null);
+            return new(database, asOf, null, StorageFailureNote(ex, serverId, cpuAnswered, logger));
         }
+    }
+
+    /// <summary>The storage read of <see cref="StorageReadStepAsync"/>: its series, or the note saying why it has none.</summary>
+    internal sealed record StorageReadStep(string? Database, DateTime AsOf, DarlingPerfCastStorageReader.FileSeriesRead? Read, string? Note);
+
+    /// <summary>The storage projection over a read step: the same answer <see cref="StorageProjectAsync"/> gives, with the tenants' additions
+    /// when asked.</summary>
+    internal static (StorageHeadroomResult? Result, string? Note, StorageHeadroomResult? Upper) ProjectStorageStep(
+        StorageReadStep step, int serverId, int lookaheadDays, bool boxedSqlServer, bool cpuAnswered, ILogger? logger,
+        StorageVolumeAddition? added = null, StorageVolumeAddition? upperAdded = null,
+        StorageDatabaseAddition? addedToDatabase = null, StorageDatabaseAddition? upperAddedToDatabase = null)
+    {
+        if (step.Read is not { } read)
+        {
+            return (null, step.Note, null);
+        }
+
+        try
+        {
+            if (read.Series.Count == 0)
+            {
+                return (null, EmptyStorageNote(step.Database, read.DroppedDatabases.Count, step.AsOf), null);
+            }
+            var upper = upperAdded is null && upperAddedToDatabase is null
+                ? null
+                : StorageHeadroomProjection.Project(read.Series, step.AsOf, lookaheadDays, 1m, boxedSqlServer, upperAdded, upperAddedToDatabase);
+            return (StorageHeadroomProjection.Project(read.Series, step.AsOf, lookaheadDays, 1m, boxedSqlServer, added, addedToDatabase), null, upper);
+        }
+        catch (Exception ex)
+        {
+            return (null, StorageFailureNote(ex, serverId, cpuAnswered, logger), null);
+        }
+    }
+
+    /// <summary>#11404: the storage section when its read was started with the call: the projection over what that read found, with
+    /// no tenant additions (a call that asks none is the one that starts it early). A throw out of the read, a test seam's, is the
+    /// section's own failure.</summary>
+    private static async Task<(StorageHeadroomResult? Result, string? Note, StorageHeadroomResult? Upper)> ProjectStorageAsync(
+        Task<StorageReadStep> running, int serverId, int lookaheadDays, bool boxedSqlServer, ILogger? logger) =>
+        ProjectStorageStep(await running, serverId, lookaheadDays, boxedSqlServer, cpuAnswered: true, logger);
+
+    private static string StorageFailureNote(Exception ex, int serverId, bool cpuAnswered, ILogger? logger)
+    {
+        logger?.LogWarning(ex, "[get_headroom_projection] The storage read failed for server {ServerId}: {Message}", serverId, ex.Message);
+        var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException;
+        var cpu = cpuAnswered ? " The CPU answer is complete." : "";
+        return timedOut
+            ? string.Create(CultureInfo.InvariantCulture, $"The storage read timed out after {McpCommandDeadlines.ReadSeconds} s, so storage is not shown.{cpu}")
+            : $"The storage read failed ({ex.GetType().Name}), so storage is not shown.{cpu}";
     }
 
     /// <summary>#10651: why the storage read kept no file. <paramref name="droppedCount"/> databases had file size rows and the newest
@@ -1334,8 +1453,9 @@ public sealed class DarlingMcpHeadroomTools
         var validation = DarlingReadWindow.Validate(lookback_days * 24, as_of, MaxLookbackDays * 24, out var windowEnd);
         if (validation != null) return new(null, validation);
 
-        /* #11404: the engine kind read starts as soon as the server is known. */
-        early?.StartKindRead(resolved.ServerId);
+        /* #11404: the engine kind read, the plan_risk section (from the hour list) and the storage read start as soon as the server is
+           known, beside the CPU read. */
+        early?.OnServerResolved(resolved, windowEnd);
         return await ComputeResolvedAsync(postgres, resolved, lookback_days, lookahead_days, queries_multiplier, choice, windowEnd, forSave, guardrailSetting, readGuardrail: true, cancellationToken, early);
     }
 
@@ -1411,8 +1531,9 @@ public sealed class DarlingMcpHeadroomTools
     {
         var start = windowEnd.AddDays(-lookback_days);
 
-        /* #11404: plan_risk and the resize read need only the CPU hours, so they start the moment those are in, when one is counted (the
-           test below), and run beside the counts, load and guardrail reads. */
+        /* #11404: the CPU counts and load reads start with the CPU hours read. The resize read needs only the CPU hours, so it starts the
+           moment those are in, when one is counted (the test below), and runs beside the counts, load and guardrail reads. plan_risk is
+           already running from the hour list, and stays only when one is counted. */
         var read = await DarlingHeadroomReader.ReadAsync(postgres, resolved.ServerId, start, windowEnd, McpCommandDeadlines.ReadSeconds,
             early is null ? null : hours => early.OnCpuHours(resolved, windowEnd, hours), cancellationToken);
         ReadScope.NoteSource(ReadScope.SourceRaw);

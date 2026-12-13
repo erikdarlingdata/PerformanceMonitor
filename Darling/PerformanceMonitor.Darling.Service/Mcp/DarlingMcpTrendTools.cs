@@ -623,7 +623,7 @@ public sealed class DarlingMcpTrendTools
                 /* #2353: what was actually served, alongside what was asked for. hours_back on its own was a
                    request echoed back as if it were a description of the data. */
                 source = history.Source,
-                effective_start = history.EffectiveStartUtc.ToString("o"),
+                effective_start = McpHelpers.FormatUtcInstant(history.EffectiveStartUtc),
                 effective_hours_back = Math.Round((now - history.EffectiveStartUtc).TotalHours, 1),
                 /* #3653 item 17: the WINDOW floor, under its own key. `truncated` on this surface is the page
                    cut (limit bit); this is the tier's reach falling short of the requested start, and the two
@@ -895,20 +895,26 @@ public sealed class DarlingMcpTrendTools
                     new BucketChoice(bucketMinutes, bucket_minutes is not null, budget.AutoPoints), databases, cancellationToken), procedureName);
             }
 
-            var serialized = SerializeTrend(resolved.DisplayName, hours_back, result.Points,
-                DescribeRoute(result, now, new BucketChoice(bucketMinutes, bucket_minutes is not null, budget.AutoPoints)),
-                await DarlingTrendReader.GetBaselineDiscontinuitiesAsync(postgres, resolved.ServerId, startUtc, now, cancellationToken), databases);
             var floorMinutes = route.Tier == RetentionTier.Hourly ? 60 : 1;
+            var routeDisclosure = DescribeRoute(result, now, new BucketChoice(bucketMinutes, bucket_minutes is not null, budget.AutoPoints));
+            var discontinuities = await DarlingTrendReader.GetBaselineDiscontinuitiesAsync(postgres, resolved.ServerId, startUtc, now, cancellationToken);
             if (procedureName is null)
             {
-                return CapDurationTrend(serialized, result.Points, hours_back, floorMinutes, responseByteBudget);
+                return CapDurationTrend(
+                    SerializeTrend(resolved.DisplayName, hours_back, result.Points, routeDisclosure, discontinuities, databases),
+                    result.Points, hours_back, floorMinutes, responseByteBudget);
             }
 
             /* #6303: one procedure also carries avg_cpu_ms per point (the Viewer's procedure history draws it); the all-procedures
-               payload is unchanged. The budget cut comes last (#11243), so avg_cpu_ms and the procedure_name echo count against it. */
-            return CapDurationTrend(WithProcedureEcho(WithAvgCpu(serialized, await DarlingTrendReader.GetProcedureAvgCpuAsync(
-                postgres, resolved.ServerId, startUtc, now, route, bucketMinutes, databases, procedureName, cancellationToken)), procedureName),
-                result.Points, hours_back, floorMinutes, responseByteBudget);
+               payload is unchanged. #11545: the average rides on the typed point, matched by the bucket's instant before the reply is
+               written, so no printed time form can part a point from its average. The budget cut comes last (#11243), so avg_cpu_ms
+               and the procedure_name echo count against it. */
+            var points = WithAvgCpu(result.Points, await DarlingTrendReader.GetProcedureAvgCpuAsync(
+                postgres, resolved.ServerId, startUtc, now, route, bucketMinutes, databases, procedureName, cancellationToken));
+            return CapDurationTrend(
+                WithProcedureEcho(
+                    SerializeTrend(resolved.DisplayName, hours_back, points, routeDisclosure, discontinuities, databases, withAvgCpu: true), procedureName),
+                points, hours_back, floorMinutes, responseByteBudget);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -931,23 +937,20 @@ public sealed class DarlingMcpTrendTools
                 "budget_truncated", "budget_note", byteBudget, keepNewest: true)
             : reply;
 
-    /// <summary>#6303: adds <c>avg_cpu_ms</c> (the bucket's worker time over its executions) to each point of a one-procedure trend, by the
-    /// point's <c>time</c>, rounded to two places. A point whose bucket executed nothing carries null, never 0.</summary>
-    private static string WithAvgCpu(string json, Dictionary<string, double> avgCpuMsByBucket)
+    /// <summary>#6303, #11545: sets <see cref="DarlingTrendReader.QueryDurationTrendPoint.AvgCpuMs"/> (the bucket's worker time over its executions)
+    /// on each point of a one-procedure trend, by the point's instant (<c>CollectionTime</c>, the bucket start), never by the text a time prints as.
+    /// A point whose bucket executed nothing is not in <paramref name="avgCpuMsByBucket"/> and keeps null, never 0.</summary>
+    internal static List<DarlingTrendReader.QueryDurationTrendPoint> WithAvgCpu(
+        List<DarlingTrendReader.QueryDurationTrendPoint> points, IReadOnlyDictionary<DateTime, double> avgCpuMsByBucket) =>
+        points.Select(p => avgCpuMsByBucket.TryGetValue(p.CollectionTime, out var avg) ? p with { AvgCpuMs = avg } : p).ToList();
+
+    /// <summary>#6303: a one-procedure trend point's <c>avg_cpu_ms</c>, written after the point's own keys, rounded to two places
+    /// (#9103, as get_top_procedures_by_cpu writes it). Null when the bucket executed nothing.</summary>
+    internal static JsonObject WithAvgCpuMs(object point, double? avgCpuMs)
     {
-        if (System.Text.Json.Nodes.JsonNode.Parse(json) is not System.Text.Json.Nodes.JsonObject payload
-            || payload["trend"] is not System.Text.Json.Nodes.JsonArray trend)
-        {
-            return json;
-        }
-
-        foreach (var point in trend.OfType<System.Text.Json.Nodes.JsonObject>())
-        {
-            var time = point["time"]?.GetValue<string>();
-            point["avg_cpu_ms"] = time is not null && avgCpuMsByBucket.TryGetValue(time, out var avg) ? Math.Round(avg, 2) : null; // #9103: two places, as get_top_procedures_by_cpu writes it
-        }
-
-        return payload.ToJsonString(McpHelpers.JsonOptions);
+        var node = JsonSerializer.SerializeToNode(point, McpHelpers.JsonOptions)!.AsObject();
+        node["avg_cpu_ms"] = avgCpuMs is double avg ? Math.Round(avg, 2) : null;
+        return node;
     }
 
     /// <summary>#6303: puts <c>procedure_name</c> beside <c>database_name</c> in a procedure trend's answer, data or empty, so a reader sees
@@ -1149,7 +1152,7 @@ public sealed class DarlingMcpTrendTools
     /// (<c>aggregate_note</c>, null on raw). <c>Routing</c> is the Query Store sibling's #2736 seam detail and
     /// is emitted only when the rollup route was taken — the other two have no seam to describe.
     /// </summary>
-    private sealed record TrendDisclosure(
+    internal sealed record TrendDisclosure(
         string Source, DateTime EffectiveStartUtc, DateTime WindowEndUtc, bool Truncated, string Bucket,
         string? AggregateNote, Dictionary<string, object>? Routing = null, int? BucketMinutes = null,
         bool StartOlderThanTier = false, int? TierKeepsDays = null)
@@ -1162,7 +1165,7 @@ public sealed class DarlingMcpTrendTools
             /* Written in the store's own frame (naive UTC, Kind=Unspecified) so it prints exactly like the
                points' `time` beside it. The requested start arrives Kind=Utc from ValidateWindow and would
                otherwise carry a trailing Z the points do not, which reads as two frames in one payload. */
-            envelope["effective_start"] = DateTime.SpecifyKind(EffectiveStartUtc, DateTimeKind.Unspecified).ToString("o");
+            envelope["effective_start"] = McpHelpers.FormatEffectiveStart(EffectiveStartUtc);
             envelope["effective_hours_back"] = Math.Round((WindowEndUtc - EffectiveStartUtc).TotalHours, 1);
             /* The window floor under its own key (#3653 item 17). This was `truncated` until #3653, the same
                spelling every paged tool uses for its limit biting, and a client that had learned that meaning
@@ -1376,14 +1379,14 @@ public sealed class DarlingMcpTrendTools
             return node;
         }
 
-        node["interval_end"] = intervalEnd?.ToString("o");
+        node["interval_end"] = McpHelpers.FormatUtcInstant(intervalEnd);
         return node;
     }
 
-    private static string SerializeTrend(
+    internal static string SerializeTrend(
         string serverName, int hours_back, List<DarlingTrendReader.QueryDurationTrendPoint> points,
         TrendDisclosure disclosure, IReadOnlyList<BaselineDiscontinuity> discontinuities, DatabaseFilter databases,
-        bool queryStoreIntervals = false, DateTime? rollupBeforeUtc = null)
+        bool queryStoreIntervals = false, DateTime? rollupBeforeUtc = null, bool withAvgCpu = false)
     {
         var envelope = new Dictionary<string, object?>
         {
@@ -1426,7 +1429,7 @@ public sealed class DarlingMcpTrendTools
         {
             var point = new
             {
-                time = p.CollectionTime.ToString("o"),
+                time = McpHelpers.FormatUtcInstant(p.CollectionTime),
                 /* #8572: the rates go through the one rate rounding rule the perfmon trends use (13 decimals of float noise otherwise). */
                 value = TrendPayloads.RoundRate(p.Value, 6),
                 elapsed_ms_per_second = TrendPayloads.RoundRate(p.Value, 6),
@@ -1442,6 +1445,12 @@ public sealed class DarlingMcpTrendTools
                from a rollup point. A raw point keeps both, since null there means the interval stored no end. */
             var isRollupPoint = rollupBeforeUtc is DateTime seam && p.CollectionTime < seam;
             object shaped = queryStoreIntervals ? WithIntervalEnd(point, p.IntervalEnd, isRollupPoint) : point;
+            /* #11545: the one-procedure trend adds avg_cpu_ms last, from the typed point. */
+            if (withAvgCpu)
+            {
+                shaped = WithAvgCpuMs(shaped, p.AvgCpuMs);
+            }
+
             return p.PartialCoveredSeconds is double covered ? MarkPartial(shaped, covered) : shaped;
         });
         /* #3653 A5: trailing, after the points, on the data envelope only — the class remarks. */
@@ -1500,12 +1509,12 @@ public sealed class DarlingMcpTrendTools
         var routing = new Dictionary<string, object>
         {
             ["rollup"] = TimescaleSupport.QueryStoreStatsCorrectedHourlyView,
-            ["raw_from"] = route.RawStartUtc.ToString("o"),
+            ["raw_from"] = McpHelpers.FormatUtcInstant(route.RawStartUtc),
         };
 
         if (QueryStoreTrendRouting.UnservedBefore(route, windowStartUtc) is DateTime floor)
         {
-            routing["unserved_before"] = floor.ToString("o");
+            routing["unserved_before"] = McpHelpers.FormatUtcInstant(floor);
             routing["unserved_note"] = rebuilding
                 ? TimescaleSupport.RebuiltRollupRefillNote(floor)
                 : "The rollup has not materialized history before unserved_before, and this read no longer " +

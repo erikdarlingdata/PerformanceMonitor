@@ -165,14 +165,14 @@ WHERE EXCLUDED.last_seen >= query_store_plan_map.last_seen";
     /// deadline, and un-guarding it would re-write every legacy row on every cycle until the first touch
     /// landed.</para>
     ///
-    /// <para><b>The two dimension steps never wait on a row lock (#9304).</b> <c>dim_touch</c> (the stamp row of
-    /// <c>query_plan_dim_seen</c>) and <c>dim_wide_touch</c> (the dimension row's own <c>last_seen</c>, for an older build)
-    /// each choose their rows with <c>FOR UPDATE SKIP LOCKED</c>, as <see cref="PayloadDimensions.TouchSql"/> does. The
+    /// <para><b>The dimension steps never wait on a row lock (#9304).</b> <c>dim_touch</c> (the stamp row of
+    /// <c>query_plan_dim_seen</c>, routed or not, and never its <c>content_day</c>) chooses its rows with <c>FOR UPDATE SKIP LOCKED</c>,
+    /// as <see cref="PayloadDimensions.TouchSql"/> does. The legacy dimension row's own <c>last_seen</c> is not refreshed: liveness lives on the stamp. The
     /// dimension GC locks the dimension row first and its stamp row after it, and this statement reaches the stamp
     /// row first, so a plan seen again while a GC batch held its dimension row would otherwise wait on it while the GC
     /// waited on the stamp row, a deadlock (40P01) that rolls back the whole cycle. A skipped row is one the GC already
     /// holds, so the plan is at the GC's cutoff and the touch could not keep it. <c>dim_adopt</c> gives a plan whose
-    /// dimension row has no stamp row (a dimension row written with the insert trigger off, such as a restore) one, as
+    /// dimension row has no stamp row (a legacy row in <c>query_plan_dim</c>, stamped with a NULL <c>content_day</c>) one, as
     /// <see cref="PayloadDimensions.TouchSql"/>'s adopt step does, so the GC's judgement of it starts from this touch.
     /// <c>dim_adopt</c> tests the row with <c>FOR KEY SHARE SKIP LOCKED</c> and leaves a row a GC batch holds: a stamp written for a
     /// row that batch then deletes would outlive it (#10025), and on a store that holds the stamp table's foreign key again the stamp
@@ -231,17 +231,6 @@ dim_adopt AS (
     ORDER BY m.digest
     ON CONFLICT (digest) DO NOTHING
     RETURNING digest
-),
-dim_wide_touch AS (
-    UPDATE collect.query_plan_dim AS d
-    SET last_seen = $5::timestamp
-    WHERE d.digest IN (
-        SELECT w.digest FROM collect.query_plan_dim AS w
-        WHERE w.digest IN (SELECT digest FROM map_touch WHERE digest IS NOT NULL)
-          AND w.last_seen < $5::timestamp - " + PayloadDimensionSeen.WideRowRefreshInterval + @"
-        ORDER BY w.digest
-        FOR UPDATE SKIP LOCKED)
-    RETURNING d.digest
 )
 SELECT
     batch.server_id,

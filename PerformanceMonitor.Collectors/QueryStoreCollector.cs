@@ -1458,7 +1458,13 @@ EXECUTE [{escapedDbName}].sys.sp_executesql
            waits or a hash spill on the monitored instance, neither of which appears here.
 
            The SECOND statement below keeps plain OPTION(RECOMPILE): it reads only #plan_fetch and joins
-           nothing, so there is no join strategy to force. Not an oversight - checked. */
+           nothing, so there is no join strategy to force. Not an oversight - checked.
+
+           #11562: the final SELECT's running_bytes window over plan_id and its ORDER BY plan_id make the shipped
+           plans a prefix of plan_id order. The debt rule in DarlingCollectorRunner.TargetQueryStoreFetch.cs
+           (#11558) depends on that: it drops an owed id that sits below the highest plan its chunk shipped and
+           returned no row, which is right only while a cut can never skip a lower id and ship a higher one. A
+           change to that order must change that rule too. */
         var body = $@"SET NOCOUNT ON;
 
 SELECT /* PerformanceMonitorLite */

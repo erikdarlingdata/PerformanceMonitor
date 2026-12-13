@@ -440,7 +440,7 @@ public sealed class DarlingMcpStoreMetricsTools
 
             var reply = new
             {
-                as_of = latest.Max(r => r.MetricTime).ToString("o"),
+                as_of = McpHelpers.FormatUtcInstant(latest.Max(r => r.MetricTime)),
                 days_back,
                 view = ViewName(view),
                 object_kind = kind,
@@ -464,8 +464,8 @@ public sealed class DarlingMcpStoreMetricsTools
                 inventory = inventory is null ? (object)new { status = "empty" } : new
                 {
                     status = "observed",
-                    sized_at = inventory.SweepAt.ToString("o"),
-                    sweep_at = inventory.SweepAt.ToString("o"),
+                    sized_at = McpHelpers.FormatUtcInstant(inventory.SweepAt),
+                    sweep_at = McpHelpers.FormatUtcInstant(inventory.SweepAt),
                     database_bytes = inventory.DatabaseBytes,
                     enumerated_bytes = inventory.EnumeratedBytes,
                     enumerated_percent = inventory.EnumeratedPercent,
@@ -483,7 +483,7 @@ public sealed class DarlingMcpStoreMetricsTools
                     {
                         object_kind = d.ObjectKind,
                         object_name = d.ObjectName,
-                        last_row_at = d.LastRowAt.ToString("o"),
+                        last_row_at = McpHelpers.FormatUtcInstant(d.LastRowAt),
                     }),
                     unchecked_object_rows = inventory.UncheckedRowCount,
                     object_existence = existence is null ? "Unreadable" : "Observed",
@@ -606,20 +606,20 @@ public sealed class DarlingMcpStoreMetricsTools
                     history_visible_job_count = jobEvidence.HistoryVisibleJobCount,
                     observed_window_hours = DarlingStoreMetricsReader.JobHistoryEvidenceWindowHours,
                     rows_observed = jobEvidence.RowsObserved,
-                    newest_row_at = jobEvidence.NewestRowAt?.ToString("o", CultureInfo.InvariantCulture),
+                    newest_row_at = McpHelpers.FormatUtcInstant(jobEvidence.NewestRowAt),
                     jobs_run_in_window = jobEvidence.JobsRunInWindow,
-                    newest_run_started_at = jobEvidence.NewestRunStartedAt?.ToString("o", CultureInfo.InvariantCulture),
+                    newest_run_started_at = McpHelpers.FormatUtcInstant(jobEvidence.NewestRunStartedAt),
                     /* #3574, managed-mode self-proof. The OWNER's reading from the hourly sweep, beside this
                        connection's. owner_evidence says whether there is one to lean on (Observed / Stale /
                        Filtered / Absent); the rest are null unless a row exists. owner_observed_at is the
                        instant the count is true of — an hour-old measurement is reported as one. */
                     owner_evidence = ownerEvidence.Status.ToString(),
                     owner_role = ownerEvidence.ReaderRole,
-                    owner_observed_at = ownerEvidence.ObservedAt?.ToString("o", CultureInfo.InvariantCulture),
+                    owner_observed_at = McpHelpers.FormatUtcInstant(ownerEvidence.ObservedAt),
                     owner_observed_age_hours = ownerEvidence.AgeHours,
                     owner_observed_window_hours = ownerEvidence.WindowHours,
                     owner_rows_observed = ownerEvidence.RowsObserved,
-                    owner_newest_row_at = ownerEvidence.NewestRowAt?.ToString("o", CultureInfo.InvariantCulture),
+                    owner_newest_row_at = McpHelpers.FormatUtcInstant(ownerEvidence.NewestRowAt),
                     owner_jobs_run_in_window = ownerEvidence.JobsRunInWindow,
                     /* True from EITHER admitted reader's numbers: this connection's where it has owner
                        standing, the sweep's where it does not. Each conjunction is its own record's, and
@@ -637,8 +637,8 @@ public sealed class DarlingMcpStoreMetricsTools
                 checkpointer = new
                 {
                     status = checkpointer.Status.ToString(),
-                    observed_at = checkpointer.ObservedAt?.ToString("o", CultureInfo.InvariantCulture),
-                    previous_at = checkpointer.PreviousAt?.ToString("o", CultureInfo.InvariantCulture),
+                    observed_at = McpHelpers.FormatUtcInstant(checkpointer.ObservedAt),
+                    previous_at = McpHelpers.FormatUtcInstant(checkpointer.PreviousAt),
                     interval_seconds = checkpointer.IntervalSeconds,
                     write_ms = checkpointer.WriteMs,
                     sync_ms = checkpointer.SyncMs,
@@ -647,7 +647,7 @@ public sealed class DarlingMcpStoreMetricsTools
                        checkpoint is in all three counters; also true on a Reset an unclean stop caused), and when the
                        postmaster that wrote the newest row started, null on a row older than V139. */
                     postmaster_restarted = checkpointer.PostmasterRestarted,
-                    postmaster_start_time = checkpointer.PostmasterStartTime?.ToString("o", CultureInfo.InvariantCulture),
+                    postmaster_start_time = McpHelpers.FormatUtcInstant(checkpointer.PostmasterStartTime),
                     cumulative_write_ms = checkpointer.CumulativeWriteMs,
                     cumulative_sync_ms = checkpointer.CumulativeSyncMs,
                     cumulative_requested = checkpointer.CumulativeRequested,
@@ -664,7 +664,7 @@ public sealed class DarlingMcpStoreMetricsTools
                        before the rung, and in an hour the sampler took no difference in. Attribution like the
                        average: an average spreads one long sync over the interval's short ones, so both are stated. */
                     longest_sync_ms = checkpointer.LongestSyncMs,
-                    longest_sync_at = checkpointer.LongestSyncAtUtc?.ToString("o", CultureInfo.InvariantCulture),
+                    longest_sync_at = McpHelpers.FormatUtcInstant(checkpointer.LongestSyncAtUtc),
                     /* #9549: how many store operations suffered while a sync of the interval ran, from the running
                        service's memory. Null when the service holds no judgment for the interval (it started after the
                        interval began), zero when it watched and nothing suffered. pressure is this above zero, or any
@@ -995,7 +995,7 @@ public sealed class DarlingMcpStoreMetricsTools
             {
                 object_kind = r.ObjectKind,
                 object_name = r.ObjectName,
-                metric_time = r.MetricTime.ToString("o"),
+                metric_time = McpHelpers.FormatUtcInstant(r.MetricTime),
                 /* #2136: last run duration, the job's own cadence, and how much of that cadence the run
                    consumed — the ceiling-proximity number an onboarding wave moves first. */
                 last_run_duration_ms = r.LastRunDurationMs,
@@ -1013,7 +1013,7 @@ public sealed class DarlingMcpStoreMetricsTools
                    next_start is null while a crashed job is in backoff (crash_backoff true): the scheduler sets the next start itself. */
                 consecutive_crashes = CrashFor(r, crashesByJob)?.ConsecutiveCrashes,
                 total_crashes = CrashFor(r, crashesByJob)?.TotalCrashes,
-                next_start = CrashFor(r, crashesByJob)?.NextStart?.ToString("o", CultureInfo.InvariantCulture),
+                next_start = McpHelpers.FormatUtcInstant(CrashFor(r, crashesByJob)?.NextStart),
                 crash_backoff = CrashFor(r, crashesByJob)?.CrashBackoff,
                 /* #9391: true while the job has a live backend. Its crash counts then leave out the provisional crash its start added. */
                 running = CrashFor(r, crashesByJob)?.Running,
@@ -1024,7 +1024,7 @@ public sealed class DarlingMcpStoreMetricsTools
         {
             object_kind = r.ObjectKind,
             object_name = r.ObjectName,
-            metric_time = r.MetricTime.ToString("o"),
+            metric_time = McpHelpers.FormatUtcInstant(r.MetricTime),
             total_bytes = r.TotalBytes,
             /* #5857: true when the hourly sweep sized this hypertable or aggregate from the compression catalog
                (a little low), false when it is the daily exact size, null on every other kind. */
@@ -1099,7 +1099,7 @@ public sealed class DarlingMcpStoreMetricsTools
     internal static object DailyGrowthEntry(DarlingStoreMetricsReader.DailyGrowthPoint g) => new
     {
         day = g.Day.ToString("yyyy-MM-dd"),
-        metric_time = g.MetricTime?.ToString("o"),
+        metric_time = McpHelpers.FormatUtcInstant(g.MetricTime),
         span_days = g.SpanDays,
         partial = g.Partial,
         delta_bytes = g.DeltaBytes,
@@ -1240,14 +1240,14 @@ public sealed class DarlingMcpStoreMetricsTools
                 valid = trigramHealth.Valid,
                 size_bytes = trigramHealth.SizeBytes,
                 build_running = trigramHealth.BuildRunning,
-                build_started_at = trigramHealth.BuildStartedUtc?.ToString("o", CultureInfo.InvariantCulture),
+                build_started_at = McpHelpers.FormatUtcInstant(trigramHealth.BuildStartedUtc),
                 extension_installed = trigramHealth.ExtensionInstalled,
                 extension_available = trigramHealth.ExtensionAvailable,
                 failed_attempts = trigramHealth.FailedAttempts,
                 last_error = trigramHealth.LastError,
                 last_sqlstate = trigramHealth.LastSqlState,
-                last_failed_at = trigramHealth.LastFailedUtc?.ToString("o", CultureInfo.InvariantCulture),
-                next_attempt_at = trigramHealth.NextAttemptUtc?.ToString("o", CultureInfo.InvariantCulture),
+                last_failed_at = McpHelpers.FormatUtcInstant(trigramHealth.LastFailedUtc),
+                next_attempt_at = McpHelpers.FormatUtcInstant(trigramHealth.NextAttemptUtc),
                 operator_statement = trigramHealth.OperatorStatement,
                 /* #7849: the sample index on query_stats that the same option builds. Ready does not wait for it: the all-servers search is served without it and reaches the samples through it once it is valid. */
                 sample_table = QueryTextTrigramIndex.SampleTableName,
@@ -1289,14 +1289,14 @@ public sealed class DarlingMcpStoreMetricsTools
                 valid = health.Valid,
                 size_bytes = health.SizeBytes,
                 build_running = health.BuildRunning,
-                build_started_at = health.BuildStartedUtc?.ToString("o", CultureInfo.InvariantCulture),
+                build_started_at = McpHelpers.FormatUtcInstant(health.BuildStartedUtc),
                 extension_installed = health.ExtensionInstalled,
                 extension_available = health.ExtensionAvailable,
                 failed_attempts = health.FailedAttempts,
                 last_error = health.LastError,
                 last_sqlstate = health.LastSqlState,
-                last_failed_at = health.LastFailedUtc?.ToString("o", CultureInfo.InvariantCulture),
-                next_attempt_at = health.NextAttemptUtc?.ToString("o", CultureInfo.InvariantCulture),
+                last_failed_at = McpHelpers.FormatUtcInstant(health.LastFailedUtc),
+                next_attempt_at = McpHelpers.FormatUtcInstant(health.NextAttemptUtc),
                 operator_statement = health.OperatorStatement,
                 /* The index on the text alone, which this one replaces: it serves the search until this one is valid, then the pass drops it. */
                 replaced_index_name = QueryStoreTextTrigramIndex.ReplacedIndexName,
@@ -1326,8 +1326,8 @@ public sealed class DarlingMcpStoreMetricsTools
         DateTime asOf, DateTime sizeReadAt, int daysBack, string? kind, string name, DarlingStoreMetricsReader.UnenumeratedMatches found, int limit) =>
         JsonSerializer.Serialize(new
         {
-            as_of = asOf.ToString("o"),
-            size_read_at = sizeReadAt.ToString("o"),
+            as_of = McpHelpers.FormatUtcInstant(asOf),
+            size_read_at = McpHelpers.FormatUtcInstant(sizeReadAt),
             days_back = daysBack,
             view = "unenumerated_relation",
             object_kind = kind,
@@ -1510,7 +1510,7 @@ public sealed class DarlingMcpStoreMetricsTools
           .Append("account for ").Append(Gib(inventory.EnumeratedBytes)).Append(" of the ")
           .Append(Gib(inventory.DatabaseBytes)).Append(" database")
           .Append(inventory.EnumeratedPercent is { } ep ? $" ({Invariant(ep)}%)" : "")
-          .Append(" as of the sweep at ").Append(inventory.SweepAt.ToString("o", CultureInfo.InvariantCulture)).Append('.');
+          .Append(" as of the sweep at ").Append(McpHelpers.FormatUtcInstant(inventory.SweepAt)).Append('.');
 
         if (inventory.UnenumeratedBytes is { } otherBytes)
         {
@@ -1590,7 +1590,7 @@ public sealed class DarlingMcpStoreMetricsTools
               .Append("retired object's last row stays its newest for ").Append(Invariant(StoreSelfMetrics.RetentionDays))
               .Append(" days. The most recent: ")
               .Append(string.Join(", ", inventory.DroppedObjects.Take(3).Select(d =>
-                  $"{d.ObjectName} ({d.ObjectKind}, last row {d.LastRowAt.ToString("o", CultureInfo.InvariantCulture)})")))
+                  $"{d.ObjectName} ({d.ObjectKind}, last row {McpHelpers.FormatUtcInstant(d.LastRowAt)})")))
               .Append(" (dropped_objects lists them).");
         }
 
@@ -1823,8 +1823,8 @@ public sealed class DarlingMcpStoreMetricsTools
         var ran = Invariant(evidence.JobsRunInWindow ?? 0);
         var rowsCount = evidence.RowsObserved ?? 0;
         var ranCount = evidence.JobsRunInWindow ?? 0;
-        var newestRow = evidence.NewestRowAt is { } nr ? nr.ToString("o", CultureInfo.InvariantCulture) : null;
-        var newestRun = evidence.NewestRunStartedAt is { } ns ? ns.ToString("o", CultureInfo.InvariantCulture) : null;
+        var newestRow = evidence.NewestRowAt is { } nr ? McpHelpers.FormatUtcInstant(nr) : null;
+        var newestRun = evidence.NewestRunStartedAt is { } ns ? McpHelpers.FormatUtcInstant(ns) : null;
 
         switch (evidence.Visibility)
         {
@@ -2015,7 +2015,7 @@ public sealed class DarlingMcpStoreMetricsTools
     }
 
     private static string Stamp(DateTime? at) =>
-        at is { } value ? value.ToString("o", CultureInfo.InvariantCulture) : "(unknown instant)";
+        at is { } value ? McpHelpers.FormatUtcInstant(value) : "(unknown instant)";
 
     private static string Window(DarlingStoreMetricsReader.OwnerJobHistoryEvidence owner) =>
         owner.WindowHours is { } hours

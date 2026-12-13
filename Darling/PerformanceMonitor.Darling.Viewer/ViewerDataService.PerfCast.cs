@@ -195,9 +195,11 @@ public sealed partial class ViewerDataService
            pick waits for the slowest instead of their sum. The side reads take a token of their own, cancelled with the caller's or when the
            CPU read leaves nothing to project, so none outlives the read.
            The reads take permits from this data service's PerfCast gate, as wide as its store's pool allows
-           (ViewerReadFanOut.ConcurrentReadsFor) and shared by overlapping picks, the plan risk read two for its two connections. A pool
-           smaller than the reads runs them fewer at once instead of queueing them in Npgsql for a connection, and with one permit the plan
-           risk read reads its spills and its plans one after the other. Each read's deadline and its phase on the clock start once it holds
+           (ViewerReadFanOut.ConcurrentReadsFor) and shared by overlapping picks, the plan risk read two for its two connections and the
+           CPU read as many as the statements it runs at once (four with a gate that wide, else the gate's width, which it passes the
+           reader as its parallelism, so the permits it holds are the connections it opens). A pool smaller than the reads runs them fewer
+           at once instead of queueing them in Npgsql for a connection, with one permit the CPU read runs its statements one after the
+           other and the plan risk read reads its spills and its plans one after the other. Each read's deadline and its phase on the clock start once it holds
            its permits, and a wait at the gate is booked as its own phase. No fan-out width is declared, so each read keeps the interactive
            deadline.
            #11120: nothing tells the tab before the CPU read whether the pick will answer unavailable, and waiting for it would undo the
@@ -205,8 +207,9 @@ public sealed partial class ViewerDataService
            for it to stop (StopSideReadsAsync), and writes none of its warning lines. */
         using var sideReads = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var gate = PerfCastGate();
-        var cpuTask = PermittedAsync(gate, 1, timer, "perfcast cpu read",
-            () => ReadPerfCastCpuHoursAsync(server.ServerId, start, end, timeoutSeconds, cancellationToken), cancellationToken);
+        var cpuStatements = Math.Min(DarlingHeadroomReader.FullParallelism, gate.Width);
+        var cpuTask = PermittedAsync(gate, cpuStatements, timer, "perfcast cpu read",
+            () => ReadPerfCastCpuHoursAsync(server.ServerId, start, end, timeoutSeconds, cpuStatements, cancellationToken), cancellationToken);
 
         /* #10653: the saved projection guardrail, read as of the window's end through the read get_headroom_projection takes, and a tripped
            one turns the quiet answer off. The Viewer reads no perfCast block of darling.json, so it judges at the default tolerance, the
@@ -334,15 +337,15 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>The CPU read of a PerfCast pick through <c>DarlingHeadroomReader.ReadAsync</c>, after
-    /// <see cref="CpuReadBeforeOverride"/> when a test sets one.</summary>
-    private async Task<HeadroomCpuRead> ReadPerfCastCpuHoursAsync(int serverId, DateTime start, DateTime end, int timeoutSeconds, CancellationToken cancellationToken)
+    /// <see cref="CpuReadBeforeOverride"/> when a test sets one, running at most <paramref name="parallelism"/> statements at once.</summary>
+    private async Task<HeadroomCpuRead> ReadPerfCastCpuHoursAsync(int serverId, DateTime start, DateTime end, int timeoutSeconds, int parallelism, CancellationToken cancellationToken)
     {
         if (CpuReadBeforeOverride is { } before)
         {
             await before(cancellationToken);
         }
 
-        return await DarlingHeadroomReader.ReadAsync(_dataSource, serverId, start, end, timeoutSeconds, cancellationToken);
+        return await DarlingHeadroomReader.ReadAsync(_dataSource, serverId, start, end, timeoutSeconds, null, parallelism, cancellationToken);
     }
 
     /// <summary>#11075: the PerfCast gate of this data service: <see cref="PerfCastReadGate.Width"/> permits, the reads its store's pool

@@ -640,6 +640,10 @@ public static class DarlingManagedRoles
                 if (connection.State != System.Data.ConnectionState.Open)
                 {
                     await connection.OpenAsync(cancellationToken);
+
+                    /* #11529: the reopen starts from the pool's name, so the session is named again. Every production caller
+                       opens its connection as RoleProvisioning; NameAsync does nothing on a connection the pool did not name. */
+                    await StoreSessionNames.NameAsync(connection, StoreSessionNames.RoleProvisioning, cancellationToken);
                 }
             }
         }

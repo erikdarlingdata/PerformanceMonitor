@@ -110,7 +110,11 @@ public sealed class IoHourlyRollupRegistrationTests
         /* #10226: the freeze takes the query interval hourly off the grid, so the light band has 11 positions (0-10)
            and the query io view is its second unbounded LIGHT member (the corrected Query Store hourly is unbounded
            but on the hour's tail, #8053), at 3 + 1 * 4 = 7. */
-        Assert.Equal(7, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.QueryStatsIoHourlyView));
+        /* #11477: its end offset asks for a refresh minute of :15 or later, so the view is answered by identity at :29, the first minute after
+           the heaviest refresh's recorded run, and its band position :07 is the band's hole. */
+        Assert.Equal(TimescaleSupport.QueryStatsIoHourlyRefreshMinute, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.QueryStatsIoHourlyView));
+        Assert.Equal(new[] { 7 }, TimescaleSupport.LightBandHoleMinutes.ToArray());
+        Assert.DoesNotContain(7, TimescaleSupport.HourlyRefreshPhaseOrder.Select(v => TimescaleSupport.RefreshPhaseMinutesFor(v)));
         Assert.Equal(
             3,
             TimescaleSupport.HourlyRefreshPhaseOrder.Count(v =>

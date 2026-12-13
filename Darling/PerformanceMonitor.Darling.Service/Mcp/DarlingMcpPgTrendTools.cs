@@ -206,7 +206,7 @@ public sealed class DarlingMcpPgTrendTools
                           : string.Empty),
                 points = points.Select(p => new
                 {
-                    collection_time = p.CollectionTimeUtc,
+                    collection_time = McpHelpers.FormatUtcInstant(p.CollectionTimeUtc),
                     sample_count = p.SampleCount,
                     /* Null, never 0, when the reader had no positive interval to rate over (#3653): the
                        statement's own guard keeps that unreachable today, and the key is nullable so the
@@ -351,7 +351,7 @@ public sealed class DarlingMcpPgTrendTools
                      + "contention, which get_pg_wait_trend and get_pg_blocking speak to.",
                 points = points.Select(p => new
                 {
-                    collection_time = p.CollectionTimeUtc,
+                    collection_time = McpHelpers.FormatUtcInstant(p.CollectionTimeUtc),
                     calls = p.Calls,
                     total_exec_ms = Math.Round(p.TotalExecMs, 3),
                     mean_exec_ms = p.Calls > 0 ? Math.Round(p.MeanExecMs, 3) : (double?)null,
@@ -584,7 +584,7 @@ public sealed class DarlingMcpPgTrendTools
                           + "operation counts and the hit ratio are unaffected."),
                 points = points.Select(p => new
                 {
-                    collection_time = p.CollectionTimeUtc,
+                    collection_time = McpHelpers.FormatUtcInstant(p.CollectionTimeUtc),
                     interval_seconds = Math.Round(p.IntervalSeconds, 1),
                     /* Each rate is null when the reader could not rate the interval (#3653; the reader's SQL
                        says why that is unreachable today), and the write-side ones are null too when the
@@ -828,7 +828,7 @@ public sealed class DarlingMcpPgTrendTools
                          : string.Empty),
                 points = points.Select(p => new
                 {
-                    collection_time = p.CollectionTimeUtc,
+                    collection_time = McpHelpers.FormatUtcInstant(p.CollectionTimeUtc),
                     /* Null when the reader had no positive interval to rate over (#3653), as the ratios
                        beside it have always been null over nothing. */
                     transactions_per_second = p.TransactionsPerSecond is { } tps ? Math.Round(tps, 3) : (double?)null,

@@ -381,7 +381,7 @@ def ready_picks(rules, files: "list[str]", base: str, catalog: dict, selection: 
         sel = _CS.map_select(test_map, files, [], catalog["classes"], event="pull_request", base_ref=base,
                              now=selection.get("now"), max_age_days=MAP_MAX_AGE_HOURS / 24.0, named=selection.get("named"),
                              shared_diff=selection.get("shared_diff"), listed=catalog.get("listed"), quiet=set(quiet or ()),
-                             compiled=selection.get("compiled"), **_CS.selection_args(rules))
+                             compiled=selection.get("compiled"), rung=selection.get("rung"), **_CS.selection_args(rules))
         selection["sel"] = sel  # #10400: the quarantine decision reads which classes the change reaches, and why
         if sel["full"]:
             return None, f"{sel['reason']} ({age})"
@@ -402,9 +402,15 @@ def ready_picks(rules, files: "list[str]", base: str, catalog: dict, selection: 
             return None, f"the map selected no class ({age})"
         # #10785: a dev push picks the same classes and plans no leg to run them, so its line says "picks".
         verb = "runs" if event == "pull_request" else "picks"
+        rung = selection.get("rung")
+        # #11437: the change only adds a migration rung, so its three store files select a fixed set of classes, not the map's edges.
+        rung_why = (f" The migration rung rule applied: {', '.join(os.path.basename(f) for f in rung['files'])} add only rung "
+                    f"{', '.join('V%d' % v for v in rung['versions']) or '(no new rung)'}, so they select the "
+                    f"{len(rung['classes'].get('darling', []))} probe, version, ladder and bootstrap classes instead of the map's edges."
+                    if rung else "")
         return picks, (f"{who} {verb} the classes the nightly test map selects, {len(picks['darling'])} Darling "
                        f"and {len(picks['lite'])} Lite, with the Darling Guard classes and the classes of its changed test files "
-                       f"({age}).")
+                       f"({age}).{rung_why}")
     except Exception as exc:  # the map is never a reason for a red run
         return None, f"the map selection failed ({type(exc).__name__}: {str(exc)[:80]})"
 
@@ -927,6 +933,14 @@ def build_selection(map_path: str, map_error: str, root: str = ROOT, event: str 
         out["shared_diff"] = text
         # #10543: the readers of a shared const or enum the change edits, so map_select narrows that change instead of FULL.
         shared = [f for f in files or [] if f.startswith(_CS.SHARED_PROJECT_DIRS)]
+        # #11437: a change that only adds a migration rung leaves the three store files out of the map walk, and out of the shared const rule.
+        if any(f in _CS.RUNG_FILES for f in files or []):
+            check = _CS.rung_check(root, "HEAD^1", "HEAD", files)
+            if check["ok"]:
+                out["rung"] = {"files": check["files"], "versions": check["versions"], "classes": _CS.rung_classes(root)}
+                shared = [f for f in shared if f not in check["files"]]
+            else:
+                out["rung_reason"] = check["reason"]
         out["compiled"] = _CS.compiled_readers(root, _CS.compiled_names(shared, text), index)
         # The files a changed const is compiled into count as changed for the description rule: a tool's [Description(...)]
         # copies the value and runs no code, so no coverage edge reaches the classes that measure the descriptions.

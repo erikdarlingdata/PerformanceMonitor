@@ -377,6 +377,10 @@ internal static class TrendPayloads
     public const string CpuCadenceNote =
         "Source cadence: one RING_BUFFER_SCHEDULER_MONITOR record per minute on-prem, Managed Instance and RDS; one sys.dm_db_resource_stats row per 15 seconds on Azure SQL DB. samples_in_bucket is the measured count per bucket.";
 
+    /// <summary>What <c>sample_time</c> is on Lite's <c>get_cpu_utilization</c> (#11487): the monitored server's wall clock, with no zone.</summary>
+    public const string CpuServerClockNote =
+        "sample_time is the monitored server's local clock and carries no zone, so it is not UTC. get_server_properties has its utc_offset_minutes.";
+
     /// <summary>Said on <c>get_cpu_utilization</c> when any bucket has no host figure (#7682): the null fields are not zeros.</summary>
     public const string HostCpuUnavailableNote =
         "other_process_cpu, total_cpu, idle_cpu and peak_total_cpu are null for buckets where the server cannot report host CPU (SQL Server on Linux before 2025 CU1). Only sql_server_cpu is measured there; null is not 0.";
@@ -387,7 +391,8 @@ internal static class TrendPayloads
     /// survives a ten-minute bucket. A point sits on its samples' own clock, and the first is stamped at the window's start (#11218).
     /// </summary>
     public static string CpuUtilization(
-        string serverName, int hoursBack, IReadOnlyList<CpuBucketPoint> points, int bucketMinutes, bool requested, int autoBudget)
+        string serverName, int hoursBack, IReadOnlyList<CpuBucketPoint> points, int bucketMinutes, bool requested, int autoBudget,
+        bool serverClock = false)
     {
         var envelope = new Dictionary<string, object?>
         {
@@ -397,9 +402,18 @@ internal static class TrendPayloads
             ["bucket_minutes"] = bucketMinutes,
             ["aggregate_note"] = TrendBuckets.LevelNote(bucketMinutes, requested, autoBudget),
             ["note"] = CpuCadenceNote,
-            ["samples"] = points.Select(p => new
+        };
+        if (serverClock)
+        {
+            /* #11487: Lite stamps sample_time on the monitored server's own clock. It stays zone-less, because a Z would
+               claim an instant it is not, and the basis is said in the reply so a reader does not take it for UTC. */
+            envelope["time_basis"] = "server_local";
+            envelope["time_basis_note"] = CpuServerClockNote;
+        }
+
+        envelope["samples"] = points.Select(p => new
             {
-                sample_time = Stamp(p.BucketStart),
+                sample_time = serverClock ? ServerClockStamp(p.BucketStart) : Stamp(p.BucketStart),
                 sql_server_cpu = (int)Math.Round(p.SqlServerCpu),
                 other_process_cpu = p.OtherProcessCpu is { } other ? (int)Math.Round(other) : (int?)null,
                 total_cpu = p.TotalCpu is { } total ? (int)Math.Round(total) : (int?)null,
@@ -407,8 +421,7 @@ internal static class TrendPayloads
                 peak_sql_server_cpu = p.PeakSqlServerCpu,
                 peak_total_cpu = p.PeakTotalCpu,
                 samples_in_bucket = p.Samples,
-            }),
-        };
+            });
         if (points.Any(p => p.OtherProcessCpu is null))
         {
             envelope["host_cpu_note"] = HostCpuUnavailableNote;
@@ -842,8 +855,12 @@ internal static class TrendPayloads
         return JsonSerializer.Serialize(head, McpHelpers.JsonOptions);
     }
 
-    /// <summary>A point's stamp in the store's own frame (naive UTC, printed like every collection time).</summary>
-    private static string Stamp(DateTime value) =>
+    /// <summary>A point's stamp: the store's naive UTC bucket start, printed as UTC with the trailing Z like every collection time
+    /// (#11487, #11469: a zone-less stamp read as local time is off by the reader's offset).</summary>
+    private static string Stamp(DateTime value) => McpHelpers.FormatUtcInstant(value);
+
+    /// <summary>A stamp on the monitored server's own clock: no zone, because it is not an instant in UTC.</summary>
+    private static string ServerClockStamp(DateTime value) =>
         DateTime.SpecifyKind(value, DateTimeKind.Unspecified).ToString("o", CultureInfo.InvariantCulture);
 
     private static double? Round2(double? value) => value.HasValue ? Math.Round(value.Value, 2) : null;

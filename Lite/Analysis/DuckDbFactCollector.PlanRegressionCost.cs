@@ -2200,10 +2200,9 @@ HAVING bool_or(two_plans)";
     }
 
     /// <summary>
-    /// #9994: the failures of both windows of a compare, read in one scan in slices of databases (#11484), each on a connection and a
-    /// hold of the read lock of its own, at the same time as the cost read (as each window's own read would run beside it, but one
-    /// read instead of two). The
-    /// rows go to <paramref name="overlap"/> as soon as they are read, and it hands each window its own. A read that fails is reported
+    /// #9994: the failures of both windows of a compare, read in one scan in day-aligned slices of collection time (#11484), each on a
+    /// connection and a hold of the read lock of its own, at the same time as the cost read (as each window's own read would run beside
+    /// it, but one read instead of two). The rows go to <paramref name="overlap"/> as soon as they are read, and it hands each window its own. A read that fails is reported
     /// and leaves each window to read its own, which it does once the cost read has let go of its last hold (the call that ran the cost
     /// read tells <paramref name="overlap"/> then): the failed read's own hold has ended, so the cost read's holds and the two windows'
     /// own reads are never open together. Returns the time the read took.
@@ -2214,7 +2213,7 @@ HAVING bool_or(two_plans)";
         try
         {
             BeforePlanRegressionFailuresPairHoldForTests?.Invoke();
-            /* #11484: read in slices of databases, each under a hold of the read lock of its own, so no one hold lasts as long as the scan. */
+            /* #11484: read in slices of collection time, each under a hold of the read lock of its own, so no one hold lasts as long as the scan. */
             var (firstRows, secondRows, _) = await ReadPlanRegressionFailuresForBothInSlicesAsync(
                 _duckDb, first, second, plan, PlanRegressionHoldTargetForTests ?? PlanRegressionComparePairHoldTarget,
                 BetweenPlanRegressionFailureSlicesForTests, InPlanRegressionFailuresPairHoldForTests);

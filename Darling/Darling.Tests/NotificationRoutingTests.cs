@@ -572,6 +572,9 @@ public sealed class NotificationRoutingTests
             DarlingSelfAlertEvaluator.DailyRollupStaleMetric,
             /* #3783: the store's TOAST slack and checkpointer pressure, both fired through the constant. */
             DarlingSelfAlertEvaluator.ToastSlackMetric, DarlingSelfAlertEvaluator.CheckpointerPressureMetric,
+            /* #11516: the plan content partitions' three conditions, fired through the constants. */
+            DarlingSelfAlertEvaluator.PlanContentDefaultRowsMetric, DarlingSelfAlertEvaluator.PlanContentExpiryHeldMetric,
+            DarlingSelfAlertEvaluator.PlanContentDanglingStampsMetric,
             /* #5654: the external-alert delivery health check's alert. */
             DarlingSelfAlertEvaluator.ExternalAlertsUndeliveredMetric,
             /* #6003: the last fallback of an investigation request that expired with no agent on it. */

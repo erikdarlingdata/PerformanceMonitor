@@ -351,6 +351,9 @@ public sealed partial class DarlingCollectorRunner
                regardless, and this is one short reconnect, not a loop. */
             await storeConnection.OpenAsync(CancellationToken.None);
 
+            /* #11529: the reopen starts from the pool's name. Every borrowed connection is the Query Store collector's own. */
+            await StoreSessionNames.NameAsync(storeConnection, StoreSessionNames.ForCollector(QueryStoreCollector.Instance.Name), CancellationToken.None);
+
             _logger?.LogWarning(
                 "Reopened the shared store connection after a Query Store fetch fault on '{Server}' database [{Database}] — the fetch borrows the collector body's connection, and leaving it broken would fail this item's runtime-stats write and abort the rest of the sweep.",
                 server.Config.DisplayName, databaseName);
@@ -1378,6 +1381,7 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                 issued = offset;
                 readingChunk = chunk;
                 lastChunkWidth = chunk.Length;
+                var fetchedBeforeChunk = fetched.Count;
 
                 var query = QueryStoreCollector.Instance.BuildPlanFetchByIdsQuery(
                     databaseName, context, chunk, budget - shippedBytes);
@@ -1425,6 +1429,30 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                 }
 
                 readingChunk = null;
+
+                /* #11365 follow-up: an id the target no longer has leaves the debt even when the pass is cut. The statement ships the plans that exist in ascending
+                   plan_id order and cuts as a prefix of that order (running_bytes over ORDER BY plan_id), so an id of the chunk that sits below a plan the statement did
+                   ship, and was not shipped, does not exist: a cut could not have skipped it and taken the higher plan. The end-of-pass cleanup below needs an uncut pass,
+                   and a backlog always fills the byte budget, so without this an evicted plan at the head of the debt was attempted every run and kept forever, its age
+                   growing with the clock. Ids above the highest shipped plan stay owed: the cut may have been what left them out. */
+                if (fetched.Count > fetchedBeforeChunk)
+                {
+                    var chunkReturned = new HashSet<long>();
+                    var highestShipped = long.MinValue;
+                    for (var i = fetchedBeforeChunk; i < fetched.Count; i++)
+                    {
+                        chunkReturned.Add(fetched[i].PlanId);
+                        highestShipped = Math.Max(highestShipped, fetched[i].PlanId);
+                    }
+
+                    foreach (var id in chunk)
+                    {
+                        if (id < highestShipped && !chunkReturned.Contains(id))
+                        {
+                            missing.Remove(id);
+                        }
+                    }
+                }
 
                 if (cutOnTime)
                 {

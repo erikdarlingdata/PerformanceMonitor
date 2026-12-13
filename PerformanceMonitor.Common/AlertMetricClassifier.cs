@@ -149,6 +149,8 @@ namespace PerformanceMonitor.Common
         public static bool IsInformational(string? metricName) =>
             metricName is "Collector Cost Digest" or "Fleet Sweep Rollup" or "Analysis Singles Digest" or "Daily Health Report"
                 or "Store TOAST Slack" or "Store Checkpointer Pressure"
+                /* #11516: the sweep of dangling plan content stamps reports a repair already made. */
+                or "Store Plan Content Dangling Stamps"
                 /* #3816: a policy job that fails and retries is alive — INFO at its fire site, INFO here. */
                 or "Store Job Failing";
 

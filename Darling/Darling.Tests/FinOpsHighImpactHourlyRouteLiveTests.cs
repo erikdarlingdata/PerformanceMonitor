@@ -145,10 +145,10 @@ ORDER BY total_worker_time DESC, query_hash";
     public void NoRollup_NoFloor_OrNoCeiling_ReadsRaw(int hoursBack, int startMinute)
     {
         var cutoff = At(12, 10, startMinute).AddHours(-hoursBack);
-        Assert.Null(DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.None, Coverage(RollupFrom, RollupCeiling), cutoff));
-        Assert.Null(DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, null), cutoff));
-        Assert.Null(DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(null, RollupCeiling), cutoff));
-        Assert.Null(DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, RollupCoverage.Unknown, cutoff));
+        Assert.Null(FinOpsIoHourlyRoute.Resolve(RollupAvailability.None, Coverage(RollupFrom, RollupCeiling), cutoff));
+        Assert.Null(FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(RollupFrom, null), cutoff));
+        Assert.Null(FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(null, RollupCeiling), cutoff));
+        Assert.Null(FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, RollupCoverage.Unknown, cutoff));
     }
 
     /// <summary>With a floor and a ceiling the rollup answers from the window's first whole hour (the start itself when it is on the hour) to
@@ -156,17 +156,17 @@ ORDER BY total_worker_time DESC, query_hash";
     [Fact]
     public void WithACeiling_TheRollupAnswersTheWholeHours()
     {
-        var onHour = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), At(8, 10, 0));
+        var onHour = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), At(8, 10, 0));
         Assert.Equal((At(8, 10, 0), RollupCeiling), (onHour!.HourlyStartUtc, onHour.HourlyEndUtc));
 
-        var offHour = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), At(8, 10, 20));
+        var offHour = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), At(8, 10, 20));
         Assert.Equal((At(8, 11, 0), RollupCeiling), (offHour!.HourlyStartUtc, offHour.HourlyEndUtc));
         Assert.Contains(IoView, offHour.RelationSql, StringComparison.Ordinal);
 
-        var young = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(At(10, 3, 0), RollupCeiling), At(8, 10, 20));
+        var young = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(At(10, 3, 0), RollupCeiling), At(8, 10, 20));
         Assert.Equal(At(10, 3, 0), young!.HourlyStartUtc);
 
-        Assert.Null(DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), At(12, 8, 30)));
+        Assert.Null(FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), At(12, 8, 30)));
     }
 
     // ---------------------------------------------------------------- the oracle
@@ -189,7 +189,7 @@ ORDER BY total_worker_time DESC, query_hash";
             {
                 foreach (var topN in new[] { 2, 50 })
                 {
-                    var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
+                    var route = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
                     Assert.NotNull(route);
                     var oracle = await RunRawOracleAsync(connection, cutoff, topN, ct);
                     var hourly = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, topN, 60, route, Now, ct));
@@ -234,7 +234,7 @@ ORDER BY total_worker_time DESC, query_hash";
             for (var i = 0; i < cases.Length; i++)
             {
                 var (cutoff, topN) = cases[i];
-                var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
+                var route = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
                 var hourly = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, topN, 60, route, Now, ct));
 
                 /* The grant of a hash whose last hour is below the retention line is the one documented difference. */
@@ -264,7 +264,7 @@ ORDER BY total_worker_time DESC, query_hash";
             await RefreshAsync(connection, RollupFrom, RollupCeiling, ct);
             await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
             var cutoff = At(8, 10, 20);
-            var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
+            var route = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
 
             var rawAll = await RunRawOracleAsync(connection, cutoff, 50, ct);
             var hourlyAll = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, 50, 60, route, Now, ct));
@@ -309,7 +309,7 @@ ORDER BY total_worker_time DESC, query_hash";
             var coverage = new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All, ceilings);
             var cutoff = Now.AddHours(-168);
 
-            var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, coverage, cutoff);
+            var route = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, coverage, cutoff);
             Assert.NotNull(route);
             Assert.Equal((ioFloor, RollupCeiling), (route.HourlyStartUtc, route.HourlyEndUtc));
             foreach (var topN in new[] { 2, 50 })
@@ -515,7 +515,7 @@ ORDER BY total_worker_time DESC, query_hash";
             await PlantSeedAsync(connection, ct);
             await RefreshAsync(connection, RollupFrom, RollupCeiling, ct);
             var cutoff = At(8, 10, 20);
-            var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
+            var route = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
             Assert.NotNull(route);
 
             await using var command = new NpgsqlCommand("EXPLAIN (FORMAT JSON) " + DarlingFinOpsHighImpactReader.HighImpactQueriesSqlFor(route), connection);

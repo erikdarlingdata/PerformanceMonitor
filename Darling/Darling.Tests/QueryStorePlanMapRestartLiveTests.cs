@@ -400,9 +400,9 @@ VALUES
     }
 
     /// <summary>The live touch (the statement a cycle's batch runs). A plan inside the guard keeps all three rows as they were (same
-    /// stamp, same row version). A plan past the guard moves its map row and its stamp row, and not its wide row while that
-    /// is inside its own interval. A digest referenced only by a genuinely new interval, with every stamp past its guard,
-    /// moves all three, so it stays out of the dimension GC's reach.</summary>
+    /// stamp, same row version). A plan past the guard moves its map row and its stamp row, and never its legacy row, however
+    /// old that row is: liveness lives on the stamp. A digest referenced only by a genuinely new interval, with every stamp past
+    /// its guard, moves its map row and its stamp, so it stays out of the dimension GC's reach.</summary>
     [Fact]
     public async Task TheLiveTouch_RewritesOnlyRowsPastTheirGuard_AndStampsADigestReferencedOnlyByANewInterval()
     {
@@ -439,7 +439,7 @@ VALUES
 
         Assert.Equal(now, mapAfter["3"].LastSeen);
         Assert.Equal(now, seenAfter[Hex(pastEverything)].LastSeen);
-        Assert.Equal(now, dimAfter[Hex(pastEverything)].LastSeen);
+        Assert.Equal(dimBefore[Hex(pastEverything)], dimAfter[Hex(pastEverything)]);
     }
 
     /// <summary>One simulated cycle of the live path.</summary>

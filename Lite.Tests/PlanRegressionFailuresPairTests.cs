@@ -1223,9 +1223,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1000, 2000, $13, fals
     /// <summary>
     /// #11484: the failures of a window are read in slices of databases, each under a hold of the store's read lock of its own, and the
     /// rows are the rows the one statement over every database returns, in its order. Three databases with 120 failing queries, over
-    /// the read's limit, with the same counts in each, so the limit cuts between ties. A hold target of zero puts each database in a
-    /// slice of its own. The rows are the same for one window's read and for the read of both windows, which sees a database only the
-    /// second window holds.
+    /// the read's limit, with the same counts in each, so the limit cuts between ties. A hold target of zero puts the one window's
+    /// read of each database in a slice of its own and cuts the read of both windows into slices of a day of collection time (#9994).
+    /// The rows are the same for one window's read and for the read of both windows, which sees a database only the second window holds.
     /// </summary>
     [Fact]
     public async Task TheFailuresReadInSlices_ReturnsTheRowsOfTheOneStatement_ForAWindowAndForBothWindows()

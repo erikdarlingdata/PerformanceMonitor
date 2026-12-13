@@ -89,6 +89,11 @@ internal static class DarlingTrendReader
         /// and on an unrated one.</summary>
         public double? PeakElapsedMsPerSecond { get; init; }
 
+        /// <summary>#11545: set only on a one-procedure trend point: the bucket's worker time over its executions (ms), matched to the
+        /// point by the bucket's instant (<see cref="GetProcedureAvgCpuAsync"/>). Null where nothing executed in the bucket, never 0.
+        /// Every other trend leaves it unset and never writes the key.</summary>
+        public double? AvgCpuMs { get; init; }
+
         /// <summary>The first collection inside the point (#3897): what <c>effective_start</c> reports, because a
         /// bucketed point is stamped at its bucket's start and that is not a collection the store held. Null on
         /// an unbucketed point, whose own time is its collection.</summary>
@@ -1455,10 +1460,10 @@ internal static class DarlingTrendReader
     /// <summary>
     /// #6303: the average CPU per execution (ms) of ONE procedure per bucket, in the buckets of the one-procedure
     /// <see cref="GetProcedureDurationTrendAsync(NpgsqlDataSource, int, DateTime, DateTime, DurationTrendRoute, int, DatabaseFilter, string, CancellationToken)"/>,
-    /// keyed by the bucket start's round-trip text (the key the trend's <c>time</c> field carries). A bucket in which nothing executed is
-    /// absent, never 0.
+    /// keyed by the bucket start's instant (#11545), the value the trend's points carry as <see cref="QueryDurationTrendPoint.CollectionTime"/>,
+    /// so the two match however either side prints its time. A bucket in which nothing executed is absent, never 0.
     /// </summary>
-    public static async Task<Dictionary<string, double>> GetProcedureAvgCpuAsync(
+    public static async Task<Dictionary<DateTime, double>> GetProcedureAvgCpuAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, DurationTrendRoute route,
         int bucketMinutes, DatabaseFilter databases, string procedureFullName, CancellationToken cancellationToken = default)
     {
@@ -1470,13 +1475,13 @@ internal static class DarlingTrendReader
         command.Parameters.Add(databases.Parameter());
         DarlingMcpReadParameters.AddText(command, procedureFullName);
         DarlingMcpReadParameters.AddInt(command, bucketMinutes);
-        var byBucket = new Dictionary<string, double>();
+        var byBucket = new Dictionary<DateTime, double>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
             if (!reader.IsDBNull(1))
             {
-                byBucket[reader.GetDateTime(0).ToString("o")] = Convert.ToDouble(reader.GetValue(1));
+                byBucket[reader.GetDateTime(0)] = Convert.ToDouble(reader.GetValue(1));
             }
         }
 

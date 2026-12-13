@@ -42,7 +42,7 @@ public sealed class FinOpsHighImpactGrantRollupLiveTests
     private static DateTime At(int day, int hour, int minute) => new(2026, 1, day, hour, minute, 0, DateTimeKind.Unspecified);
 
     /// <summary>The hourly statement before #11213, as the oracle. $1 server_id, $2 cutoff, $3 keep count, $4 first rollup hour, $5 the io hourly's ceiling, $6 the grant span start.</summary>
-    private static string OracleSql(DarlingFinOpsHighImpactReader.HighImpactRoute route) => $@"
+    private static string OracleSql(FinOpsIoHourlyRoute.Route route) => $@"
 WITH recent AS MATERIALIZED
 (
     -- One pass over the newest raw rows: the sums of the hours past the rollup's ceiling ($5), and each hash's newest row in the grant
@@ -294,7 +294,7 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
 
             await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
             var cutoff = At(12, 5, 35);
-            var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(), cutoff);
+            var route = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(), cutoff);
             Assert.NotNull(route);
             var kept = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, 1, 60, route, Now, ct));
             Assert.Equal(5_000_000m / 1024m, Assert.Single(kept, r => r.Hash == "0xHEADBIG").PeakMemoryMb);
@@ -306,7 +306,7 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
         ScratchPostgres scratch, NpgsqlConnection connection, DateTime cutoff, DateTime? expectedCeiling, CancellationToken ct)
     {
         await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(), cutoff);
+        var route = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(), cutoff);
         Assert.NotNull(route);
 
         var spanStart = DarlingFinOpsHighImpactReader.SpanStart(cutoff, Now);
@@ -343,7 +343,7 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
     }
 
     private static async Task<Row[]> RunOracleAsync(
-        NpgsqlConnection connection, DarlingFinOpsHighImpactReader.HighImpactRoute route, DateTime cutoff, DateTime spanStart, int topN, CancellationToken ct)
+        NpgsqlConnection connection, FinOpsIoHourlyRoute.Route route, DateTime cutoff, DateTime spanStart, int topN, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(OracleSql(route), connection);
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });

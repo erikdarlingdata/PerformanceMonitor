@@ -1191,9 +1191,19 @@ DO $$ BEGIN IF to_regclass('collect.collection_log') IS NOT NULL THEN CREATE OR 
         // V360 (#11220): collect.plan_regression_daily becomes a table partitioned by day, the probe's sentinel (relkind p). No DropSql, as V172's: no rewind through this helper
         // targets 357 or above, and the V360 arm needs V359's mark, so a store rewound below it maps to the lower rung. The rung skips a table that is already partitioned, so a re-run is a no-op.
         new(360, "hasPlanRegressionDailyPartitioned"),
-        // V361 (#1119): the Report Failure alert's two settings, the switch the probe's sentinel, and the ssrs_execution_log table. The rewind drops all three, so a re-run
-        // of V361 creates the table again, empty, and adds the settings again, off, at 60 minutes.
-        new(361, "hasSsrsExecutionLog", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS report_failure_enabled, DROP COLUMN IF EXISTS report_failure_lookback_minutes; DROP TABLE IF EXISTS collect.ssrs_execution_log;"),
+        // V361 (#11493): the comparison hourly table and the ledger's three comparison columns, the probe's sentinel (the table's index). The rewind drops the table (its index goes with it) and the columns, so a re-run of V361 creates them again, empty.
+        new(361, "hasQueryStoreComparisonHourly",
+            @"DROP TABLE IF EXISTS collect.query_store_comparison_hourly;
+ALTER TABLE IF EXISTS collect.query_store_compose_stamp_built DROP COLUMN IF EXISTS cmp_built_seq, DROP COLUMN IF EXISTS cmp_fe_min, DROP COLUMN IF EXISTS cmp_fe_max;"),
+        // V362 (#11516): the routed plan content, the probe's sentinel (collect.plan_content and query_plan_dim_seen.content_day). The rewind drops the view that reads them, the partitioned table with its partitions
+        // (CASCADE takes the DEFAULT one too), and the column, so a re-run of V362 creates them again: an empty parent, the day partitions, NULL on every stamp. The view is created again by that re-run.
+        new(362, "hasRoutedPlanContent",
+            "DROP VIEW IF EXISTS collect.v_query_stats;\n" +
+            "DROP TABLE IF EXISTS collect.plan_content CASCADE;\n" +
+            "ALTER TABLE IF EXISTS collect.query_plan_dim_seen DROP COLUMN IF EXISTS content_day;"),
+        // V363 (#1119): the Report Failure alert's two settings, the switch the probe's sentinel, and the ssrs_execution_log table. The rewind drops all three, so a re-run
+        // of V363 creates the table again, empty, and adds the settings again, off, at 60 minutes.
+        new(363, "hasSsrsExecutionLog", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS report_failure_enabled, DROP COLUMN IF EXISTS report_failure_lookback_minutes; DROP TABLE IF EXISTS collect.ssrs_execution_log;"),
     ];
 
     /// <summary>

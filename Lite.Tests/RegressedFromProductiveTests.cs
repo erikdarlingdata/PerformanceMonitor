@@ -365,7 +365,7 @@ public sealed class RegressedFromProductiveTests
         var source = ReadRepoFile(relative);
 
         Assert.Contains("regressed_from_productive = r.AnyRegression,", source, StringComparison.Ordinal);
-        Assert.Contains("last_productive_at = r.LastProductiveTime?.ToString(\"o\"),", source, StringComparison.Ordinal);
+        Assert.Contains("last_productive_at = McpHelpers.FormatUtcInstant(r.LastProductiveTime),", source, StringComparison.Ordinal);
         Assert.Contains("regression_finding = r.AnyRegressionFinding,", source, StringComparison.Ordinal);
         /* #3885 item 3: the output-class arm rides the same four names off one shared predicate (AnyRegression),
            plus the count that distinguishes it — a zero-row run streak is the shape the status arm cannot see. */

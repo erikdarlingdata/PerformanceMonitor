@@ -175,7 +175,7 @@ public sealed class PickHourlyRollupLiveTests
 
             /* A route that ends before the rollup does caps the ceiling: the hours between are read from raw. */
             await RefreshAsync(connection, RollupFrom, Ceiling, ct);
-            var route = new DarlingFinOpsHighImpactReader.HighImpactRoute("collect.query_stats_io_hourly AS f", At(5, 0, 0), At(12, 5, 0));
+            var route = new FinOpsIoHourlyRoute.Route("collect.query_stats_io_hourly AS f", At(5, 0, 0), At(12, 5, 0));
             Assert.Equal(At(12, 5, 0), await DarlingFinOpsHighImpactReader.ResolvePickRollupCeilingAsync(source, route, spanStart, 60, ct));
             var capped = await RunAsync(source, DarlingFinOpsHighImpactReader.HighImpactSampleLookupSqlForPickRollup, cutoff, At(12, 5, 0), ct);
             Assert.Equal(await RunAsync(source, DarlingFinOpsHighImpactReader.HighImpactSampleLookupSql, cutoff, null, ct), capped);

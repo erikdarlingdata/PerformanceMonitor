@@ -61,7 +61,7 @@ public sealed class FinOpsHighImpactBoundedReadLiveTests
     /// <summary>The shipped read over the window that starts at <see cref="Cutoff"/>, over the route the product resolves for it, with the reader's clock at <see cref="ReaderNow"/>.</summary>
     private static async Task<List<HighImpactQuery>> ReadHighImpactAsync(NpgsqlDataSource dataSource, int topN, CancellationToken ct)
     {
-        var route = await DarlingFinOpsHighImpactReader.ResolveRouteAsync(dataSource, ServerId, Cutoff, ct);
+        var route = await FinOpsIoHourlyRoute.ResolveAsync(dataSource, ServerId, Cutoff, ct);
         return await DarlingFinOpsHighImpactReader.ReadWithRouteAsync(dataSource, ServerId, Cutoff, ReaderNow, route, 60, ct, topN);
     }
 
@@ -440,7 +440,9 @@ public sealed class FinOpsHighImpactBoundedReadLiveTests
         Assert.Contains(PayloadDimensions.QueryTextDimTable, relations);
         Assert.Contains(PayloadDimensions.QueryPlanDimTable, relations);
 
-        var picks = nodes.Where(n => n.GetProperty("Node Type").GetString() == "Limit").ToList();
+        /* The routed plan read (#11516) carries a Limit of its own, over the plan content; the picks are the Limits over the base table. */
+        var picks = nodes.Where(n => n.GetProperty("Node Type").GetString() == "Limit"
+            && Flatten(n).Any(x => x.TryGetProperty("Relation Name", out var r) && r.GetString() == QueryStatsCollector.Instance.TargetTable)).ToList();
         Assert.NotEmpty(picks);
         foreach (var pick in picks)
         {

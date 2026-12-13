@@ -18,6 +18,13 @@ internal static class BadActorBatchSql
 
     private const string HandleOk = "plan_handle IS NOT NULL AND plan_handle != ''";
 
+    /// <summary>
+    /// Which row of a (database, hash) is its newest handle row. Rows of one collection share a time and a hash with several plans, so the time
+    /// alone leaves a tie the window function breaks by scan order, which a parallel scan changes between runs. The handle then the statement's
+    /// start offset break it the same way every run (#11246).
+    /// </summary>
+    private const string HandleOrder = "collection_time DESC, plan_handle, statement_start_offset NULLS LAST";
+
     internal static string HashList(IEnumerable<string> hashes) =>
         string.Join(", ", hashes.Distinct(StringComparer.Ordinal).Select(DuckDbFactCollector.SqlStringConstant));
 
@@ -77,7 +84,7 @@ handles AS
     SELECT database_name, query_hash, plan_handle, statement_start_offset, statement_end_offset, collection_time
     FROM base
     WHERE {HandleOk}
-    QUALIFY ROW_NUMBER() OVER (PARTITION BY database_name, query_hash ORDER BY collection_time DESC) = 1
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY database_name, query_hash ORDER BY {HandleOrder}) = 1
 )
 SELECT COALESCE(d.database_name, h.database_name) AS database_name, COALESCE(d.query_hash, h.query_hash) AS query_hash,
        d.query_text, d.exec_count, d.avg_cpu_ms, d.avg_elapsed_ms, d.avg_reads, d.total_cpu_us, d.total_reads, d.total_spills,
@@ -102,7 +109,7 @@ WHERE server_id = $1
 AND   query_hash IN ({hashList})
 AND   {HandleOk}
 {(windowed ? "AND   collection_time >= $2" : string.Empty)}
-QUALIFY ROW_NUMBER() OVER (PARTITION BY database_name, query_hash ORDER BY collection_time DESC) = 1";
+QUALIFY ROW_NUMBER() OVER (PARTITION BY database_name, query_hash ORDER BY {HandleOrder}) = 1";
 }
 
 /// <summary>A (database, hash)'s newest plan handle row: the handle and the statement offsets of that one row (#9195), and when it was collected.</summary>
@@ -143,7 +150,11 @@ internal sealed class BadActorBatchRows
         {
             if (!string.Equals(handle.Hash, hash, StringComparison.Ordinal)) continue;
             if (databaseName.Length > 0 && !string.Equals(handle.Database, databaseName, StringComparison.Ordinal)) continue;
-            if (best is null || handle.CollectedAt > best.Value.CollectedAt) best = handle;
+            /* Equal times across databases (a finding that names none) take the database that sorts first, a NULL one before any name, so the
+               pick does not depend on the order the rows came back in (#11246). */
+            if (best is null || handle.CollectedAt > best.Value.CollectedAt
+                || (handle.CollectedAt == best.Value.CollectedAt && string.CompareOrdinal(handle.Database, best.Value.Database) < 0))
+                best = handle;
         }
 
         return best;

@@ -75,8 +75,9 @@ LIMIT 200";
             var objects = DeadlockObjectExtractor.FromGraphXml(reader.IsDBNull(4) ? null : reader.GetString(4));
             items.Add(new
             {
-                time = reader.IsDBNull(0) ? "" : reader.GetDateTime(0).ToString("o"),
-                deadlock_time = reader.IsDBNull(1) ? "" : reader.GetDateTime(1).ToString("o"),
+                time = reader.IsDBNull(0) ? "" : McpHelpers.FormatUtcInstant(reader.GetDateTime(0)),
+                /* #11469: the XE timestamp is naive UTC, so it prints with the Z like time beside it. */
+                deadlock_time = reader.IsDBNull(1) ? "" : McpHelpers.FormatUtcInstant(reader.GetDateTime(1)),
                 victim = reader.IsDBNull(2) ? "" : reader.GetString(2),
                 victim_sql = reader.IsDBNull(3) ? "" : StatementPreview(reader.GetString(3)),
                 objects = string.Join(", ", objects)
@@ -168,7 +169,7 @@ LIMIT 5";
         {
             items.Add(new
             {
-                time = reader.IsDBNull(0) ? "" : reader.GetDateTime(0).ToString("o"),
+                time = reader.IsDBNull(0) ? "" : McpHelpers.FormatUtcInstant(reader.GetDateTime(0)),
                 database = reader.IsDBNull(1) ? "" : reader.GetString(1),
                 blocked_spid = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2)),
                 blocking_spid = reader.IsDBNull(3) ? 0 : Convert.ToInt32(reader.GetValue(3)),

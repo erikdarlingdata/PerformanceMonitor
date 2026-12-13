@@ -152,7 +152,7 @@ public sealed class DarlingMcpPgDeadlockTools
                 note = DeadlocksNote,
                 deadlocks = rows.Select(r => new
                 {
-                    occurred_at = r.OccurredAtUtc,
+                    occurred_at = McpHelpers.FormatUtcInstant(r.OccurredAtUtc),
                     deadlock_hash = r.DeadlockHash,
                     /* The session PostgreSQL cancelled. It is the end whose application saw an error, which
                        is usually the only end anybody noticed. */
@@ -228,7 +228,7 @@ public sealed class DarlingMcpPgDeadlockTools
                 deadlocks = rows.Select(r => new
                 {
                     deadlock_hash = r.DeadlockHash,
-                    occurred_at = r.OccurredAtUtc,
+                    occurred_at = McpHelpers.FormatUtcInstant(r.OccurredAtUtc),
                     victim_pid = r.VictimPid,
                     participant_count = r.ParticipantCount,
                     lock_modes = r.LockModes,
