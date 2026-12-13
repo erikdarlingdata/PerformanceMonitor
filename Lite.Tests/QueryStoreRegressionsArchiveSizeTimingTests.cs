@@ -619,9 +619,27 @@ FROM ({source}) s";
                 }, token, QueryStoreReducedSource.Kind.Regressions);
         }
 
-        Keep($"keys {keys.Count} over {keys.Select(k => k.Item2.Date).Distinct().Count()} days, archive files {_duckDb!.ArchiveParquetFiles("query_store_stats").Count}");
-        var names = new[] { "text before cold", "text before repeat", "text after cold", "text after repeat", "whole before cold", "whole before repeat", "whole after cold", "whole after repeat" };
+        /* The regressions read's winners are the newest rows, usually one UTC day. The field read had four days, so a second key set takes eight rows
+           of each of the window's four newest days from the archive view. */
+        var keys4 = new List<(long, DateTime)>();
+        for (var d = 0; d < 4; d++)
+        {
+            using var pick = held.CreateCommand();
+            pick.CommandText = "SELECT collection_id, collection_time FROM v_query_store_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3 LIMIT 8";
+            pick.Parameters.Add(new DuckDBParameter { Value = serverId });
+            pick.Parameters.Add(new DuckDBParameter { Value = end.Date.AddDays(-d - 1) });
+            pick.Parameters.Add(new DuckDBParameter { Value = end.Date.AddDays(-d) });
+            using var picked = await pick.ExecuteReaderAsync(token);
+            while (await picked.ReadAsync(token))
+                keys4.Add((picked.GetInt64(0), picked.GetDateTime(1)));
+        }
+
+        Keep($"keys {keys.Count} over {keys.Select(k => k.Item2.Date).Distinct().Count()} days, 4-day keys {keys4.Count} over {keys4.Select(k => k.Item2.Date).Distinct().Count()} days, archive files {_duckDb!.ArchiveParquetFiles("query_store_stats").Count}");
+        var keySets = new[] { ("text", keys), ("text4", keys4) };
+        var names = keySets.Select(k => k.Item1).Concat(["whole"])
+            .SelectMany(n => new[] { $"{n} before cold", $"{n} before repeat", $"{n} after cold", $"{n} after repeat" }).ToArray();
         var times = names.ToDictionary(n => n, _ => new List<long>());
+        var reference = new Dictionary<string, List<KeyValuePair<(long, DateTime), string?>>>();
         try
         {
             for (var rep = 0; rep < EnvInt("PM_RUNS", 7); rep++)
@@ -630,15 +648,20 @@ FROM ({source}) s";
                 {
                     var side = after ? "after" : "before";
                     QueryStoreTextFiles.Enabled = after;
-                    QueryStoreTextFiles.ClearRanges();
-                    Dictionary<(long, DateTime), string?>? first = null;
-                    foreach (var phase in new[] { "cold", "repeat" })
+                    foreach (var (setName, setKeys) in keySets)
                     {
-                        Dictionary<(long, DateTime), string?>? texts = null;
-                        times[$"text {side} {phase}"].Add(await TimeAsync(async () =>
-                            texts = (await LocalDataService.ReadQueryStoreTextByRowAsync(held, serverId, keys, relation, _duckDb)).ToDictionary(kv => (kv.Key.CollectionId, kv.Key.CollectionTime), kv => kv.Value)));
-                        first ??= texts;
-                        Assert.Equal(first!.OrderBy(kv => kv.Key).ToList(), texts!.OrderBy(kv => kv.Key).ToList());
+                        QueryStoreTextFiles.ClearRanges();
+                        foreach (var phase in new[] { "cold", "repeat" })
+                        {
+                            Dictionary<(long CollectionId, DateTime CollectionTime), string?>? texts = null;
+                            times[$"{setName} {side} {phase}"].Add(await TimeAsync(async () =>
+                                texts = await LocalDataService.ReadQueryStoreTextByRowAsync(held, serverId, setKeys, relation, _duckDb)));
+                            var ordered = texts!.OrderBy(kv => kv.Key.CollectionId).ThenBy(kv => kv.Key.CollectionTime)
+                                .Select(kv => KeyValuePair.Create((kv.Key.CollectionId, kv.Key.CollectionTime), kv.Value)).ToList();
+                            /* The first answer of the run, from either side, is the reference every other answer must equal. */
+                            if (!reference.TryGetValue(setName, out var first)) reference[setName] = first = ordered;
+                            Assert.Equal(first, ordered);
+                        }
                     }
 
                     QueryStoreTextFiles.ClearRanges();
