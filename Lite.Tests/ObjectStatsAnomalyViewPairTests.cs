@@ -27,6 +27,7 @@ namespace PerformanceMonitorLite.Tests;
 /// wait), archives with the real archive service, runs the detector, and compares its two facts with the statements as dev ran them
 /// (copied below) over the relation dev would have read: the hot table for a hot-only pair, the view for every other pair.
 /// </summary>
+[Collection("CollectionResetGate")]
 public sealed class ObjectStatsAnomalyViewPairTests : IDisposable
 {
     private const int ServerId = -112_463;

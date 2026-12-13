@@ -24,6 +24,7 @@ namespace PerformanceMonitorLite.Tests;
 /// pair's earlier time, and keep <c>v_index_object_stats</c> when it may (a pair that straddles the stores, a pair wholly archived,
 /// a snapshot split between them). Each test archives older snapshots with the real archive service, then runs the detector.
 /// </summary>
+[Collection("CollectionResetGate")]
 public sealed class ObjectStatsAnomalyArchiveTests : IDisposable
 {
     private const int ServerId = -112_462;
