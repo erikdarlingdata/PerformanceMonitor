@@ -2304,13 +2304,19 @@ WITH grp AS
        its query_plan_xml and query_plan_digest, and its cost, so rows that share those three are interchangeable
        except for cost, and only the costliest of them can matter. A seven-day window holds every snapshot row of the
        server, and ranking them all spilled to disk; the groups are a few percent as many. A NULL cost sorts first
-       under DESC, so a group that holds any NULL-cost row takes that NULL, as the row would have ranked. */
+       under DESC, so a group that holds any NULL-cost row takes that NULL, as the row would have ranked.
+       #11356: the group key is narrow. The plan text (up to 2 KB inline in a legacy row) in the key made the planner
+       reject a hash aggregate on a week of rows and sort every chunk's rows instead (3.7 s warm, over the 3 s of the
+       family's deadline). md5 of the text stands for it: rows with the same text have the same md5, and a row with no
+       text has none (md5 of NULL is NULL, so 'has a text' is 'has an md5'). seen is the group's first snapshot, so the
+       text of a winner can be read back by one lookup of that snapshot instead of a scan of the window. */
     SELECT
         f.database_name,
         f.query_hash,
         COALESCE(f.query_plan_hash, f.plan_handle) AS plan_key,
-        f.query_plan_xml,
+        md5(f.query_plan_xml) AS xml_md5,
         f.query_plan_digest,
+        min(f.collection_time) AS seen,
         CASE WHEN bool_or(f.delta_worker_time IS NULL) THEN NULL ELSE max(f.delta_worker_time) END AS delta_worker_time
     /* #8570: the group reads the table's own thin columns and the plan's digest, not the plan. A plan under the 2 KB
        TOAST limit sits inline in the dimension row, so a join to the dimension here would carry every snapshot row
@@ -2325,13 +2331,17 @@ WITH grp AS
        idx_query_stats_time (server_id, collection_time): it walks the window's rows of every server and fetches
        each one's heap page to test server_id (25,400 pages on a store of 18 servers, against 5,600 through the
        server index, for one server's 86,000-row window). */
-    GROUP BY f.database_name, f.query_hash, COALESCE(f.query_plan_hash, f.plan_handle), f.query_plan_xml, f.query_plan_digest
+    GROUP BY f.database_name, f.query_hash, COALESCE(f.query_plan_hash, f.plan_handle), md5(f.query_plan_xml), f.query_plan_digest
 ),
 cand AS MATERIALIZED
 (
     SELECT
-        g.query_plan_xml,
+        g.database_name,
+        g.query_hash,
+        g.plan_key,
+        g.xml_md5,
         g.query_plan_digest,
+        g.seen,
         g.delta_worker_time,
         /* #7886: one row per plan. query_stats holds one row per query per snapshot, and every snapshot row of a
            cached plan resolves to the same plan XML. Without this rank the hottest plan fills all ten slots and is
@@ -2351,10 +2361,10 @@ hits AS MATERIALIZED
     /* Each plan's costliest row, in cost order, probed one at a time until ten have a plan. The sorted, fenced
        subquery feeds the lateral lookup row by row, so the limit stops the probes at the tenth hit. The LIMIT 1
        keeps each probe a primary-key lookup: without it the planner may hash the whole dimension. */
-    SELECT t.plan_id, t.query_plan_xml, t.query_plan_digest, t.delta_worker_time
+    SELECT t.plan_id, t.database_name, t.query_hash, t.plan_key, t.xml_md5, t.query_plan_digest, t.seen, t.delta_worker_time
     FROM
     (
-        SELECT c.plan_id, c.query_plan_xml, c.query_plan_digest, c.delta_worker_time
+        SELECT c.plan_id, c.database_name, c.query_hash, c.plan_key, c.xml_md5, c.query_plan_digest, c.seen, c.delta_worker_time
         FROM cand AS c
         WHERE c.plan_rank = 1
         ORDER BY c.delta_worker_time DESC
@@ -2364,12 +2374,12 @@ hits AS MATERIALIZED
     (
         SELECT 1 AS found
         FROM query_plan_dim AS p
-        WHERE t.query_plan_xml IS NULL
+        WHERE t.xml_md5 IS NULL
         AND   p.digest = t.query_plan_digest
         AND   (p.query_plan_xml IS NOT NULL OR p.query_plan_gz IS NOT NULL)
         LIMIT 1
     ) AS has_plan ON true
-    WHERE t.query_plan_xml IS NOT NULL OR has_plan.found IS NOT NULL
+    WHERE t.xml_md5 IS NOT NULL OR has_plan.found IS NOT NULL
     ORDER BY t.delta_worker_time DESC
     LIMIT 10
 ),
@@ -2394,10 +2404,10 @@ misses AS MATERIALIZED
 demoted AS
 (
     /* Each missed plan's costliest row that has a plan, over all its rows. */
-    SELECT DISTINCT ON (c.plan_id) c.query_plan_xml, c.query_plan_digest, c.delta_worker_time
+    SELECT DISTINCT ON (c.plan_id) c.database_name, c.query_hash, c.plan_key, c.xml_md5, c.query_plan_digest, c.seen, c.delta_worker_time
     FROM
     (
-        SELECT c.plan_id, c.query_plan_xml, c.query_plan_digest, c.delta_worker_time
+        SELECT c.plan_id, c.database_name, c.query_hash, c.plan_key, c.xml_md5, c.query_plan_digest, c.seen, c.delta_worker_time
         FROM cand AS c
         WHERE c.plan_id IN (SELECT m.plan_id FROM misses AS m)
         OFFSET 0
@@ -2406,38 +2416,49 @@ demoted AS
     (
         SELECT 1 AS found
         FROM query_plan_dim AS p
-        WHERE c.query_plan_xml IS NULL
+        WHERE c.xml_md5 IS NULL
         AND   p.digest = c.query_plan_digest
         AND   (p.query_plan_xml IS NOT NULL OR p.query_plan_gz IS NOT NULL)
         LIMIT 1
     ) AS has_plan ON true
-    WHERE c.query_plan_xml IS NOT NULL OR has_plan.found IS NOT NULL
+    WHERE c.xml_md5 IS NOT NULL OR has_plan.found IS NOT NULL
     ORDER BY c.plan_id, c.delta_worker_time DESC
 )
-SELECT COALESCE(r.query_plan_xml, d.query_plan_xml) AS query_plan_xml, d.query_plan_gz
+SELECT COALESCE(x.query_plan_xml, d.query_plan_xml) AS query_plan_xml, d.query_plan_gz
 FROM
 (
-    SELECT u.query_plan_xml, u.query_plan_digest, u.delta_worker_time
+    SELECT u.database_name, u.query_hash, u.plan_key, u.xml_md5, u.query_plan_digest, u.seen, u.delta_worker_time
     FROM
     (
-        SELECT h.query_plan_xml, h.query_plan_digest, h.delta_worker_time FROM hits AS h
+        SELECT h.database_name, h.query_hash, h.plan_key, h.xml_md5, h.query_plan_digest, h.seen, h.delta_worker_time FROM hits AS h
         UNION ALL
-        SELECT m.query_plan_xml, m.query_plan_digest, m.delta_worker_time FROM demoted AS m
+        SELECT m.database_name, m.query_hash, m.plan_key, m.xml_md5, m.query_plan_digest, m.seen, m.delta_worker_time FROM demoted AS m
     ) AS u
     ORDER BY u.delta_worker_time DESC
     LIMIT 10
 ) AS r
+/* #11356: a winner whose rows carry their own plan text (a legacy row) reads it back here, from its group's first
+   snapshot: the group key held the text's md5, not the text. The lookup names the whole key, so it finds a row of the
+   group, and every row of a group has the same text. */
+LEFT JOIN LATERAL
+(
+    SELECT s.query_plan_xml
+    FROM query_stats AS s
+    WHERE r.xml_md5 IS NOT NULL
+    AND   s.server_id = $1
+    AND   s.collection_time = r.seen
+    AND   s.database_name IS NOT DISTINCT FROM r.database_name
+    AND   s.query_hash IS NOT DISTINCT FROM r.query_hash
+    AND   COALESCE(s.query_plan_hash, s.plan_handle) IS NOT DISTINCT FROM r.plan_key
+    AND   s.query_plan_digest IS NOT DISTINCT FROM r.query_plan_digest
+    AND   md5(s.query_plan_xml) = r.xml_md5
+    LIMIT 1
+) AS x ON true
 /* #2069: a plan in gzip bytes (query_plan_gz) has the text column NULL, so the projection carries BOTH forms and
    the C# side resolves text-else-gz (PayloadDimensions.ResolveContent). The ten winners' content is read here, by
    their digest, after the limit. */
 LEFT JOIN query_plan_dim AS d ON d.digest = r.query_plan_digest
 ORDER BY r.delta_worker_time DESC";
-
-    /// <summary>
-    /// #11356: the two parallel-plan costs at zero for the rest of the transaction that runs <see cref="PlanAdvisorySql"/>, the
-    /// pair <see cref="ParameterSensitivityParallelCostsSql"/> sets for the read over the same rows.
-    /// </summary>
-    public const string PlanAdvisoryParallelCostsSql = ParameterSensitivityParallelCostsSql;
 
     /// <summary>
     /// WS4: plan-XML advisories. Parses the already-collected query plans of the top queries by
@@ -2459,13 +2480,6 @@ ORDER BY r.delta_worker_time DESC";
             {
                 /* #11406: this family reads raw alone, so its first covered instant is the first raw row of the window. The transaction carries the stamp's savepoint. */
                 await using var transaction = await connection.BeginTransactionAsync(context.CancellationToken);
-
-                /* #11356: the statement groups every raw query_stats row of the window, and under the planner's default parallel
-                   costs it ran serial, on the CPU of one backend (the parameter sensitivity read, over the same rows, was
-                   moved to workers by #8570). The same two costs at zero, for this transaction only, let the planner give the
-                   group workers. The statement is unchanged, so the rows are too (PlanAdvisoryParallelPlanLiveTests). */
-                await using (var set = new NpgsqlCommand(PlanAdvisoryParallelCostsSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds })
-                    await set.ExecuteNonQueryAsync(context.CancellationToken);
 
                 await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.PlanAdvisoryFamily, QueryStatsFirstRowSql, null);
 
