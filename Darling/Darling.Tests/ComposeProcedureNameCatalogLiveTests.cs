@@ -210,7 +210,7 @@ ANALYZE collect.procedure_name_catalog;";
             using var document = JsonDocument.Parse(plan);
             var loops = new List<double>();
             CollectLoops(document.RootElement[0].GetProperty("Plan"), ProcedureStatsNameIndex.IndexName, loops);
-            Assert.Contains(keys, loops.Select(l => (long)l));
+            Assert.True(loops.Select(l => (long)l).Contains(keys), $"one seek per key: {keys} keys, the name index's loops {string.Join(",", loops)}, plan:\n{Summarize(document.RootElement[0].GetProperty("Plan"), 0)}");
             await transaction.RollbackAsync(ct);
             bodySucceeded = true;
         }
@@ -218,6 +218,21 @@ ANALYZE collect.procedure_name_catalog;";
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
         }
+    }
+
+    private static string Summarize(JsonElement node, int depth)
+    {
+        string Text(string property) => node.TryGetProperty(property, out var value) ? value.ToString() : "";
+        var line = new string(' ', depth * 2) + Text("Node Type") + " " + Text("Index Name") + " " + Text("Relation Name") + " loops=" + Text("Actual Loops") + " rows=" + Text("Actual Rows") + "\n";
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var child in children.EnumerateArray())
+            {
+                line += Summarize(child, depth + 1);
+            }
+        }
+
+        return line;
     }
 
     private static void CollectLoops(JsonElement node, string indexName, List<double> loops)
