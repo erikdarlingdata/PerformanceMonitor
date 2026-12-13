@@ -23,7 +23,7 @@ namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
 /// #11246: a pair read through <c>v_index_object_stats</c> is read once into a temp table that feeds both the growth and the contention
-/// statement. Each test seeds several databases, tables and indexes (rolled-up growth, a NULL schema, a NULL index name, a NULL lock
+/// statement. Each test seeds several databases, tables and indexes (rolled-up growth, an empty schema, a NULL index name, a NULL lock
 /// wait), archives with the real archive service, runs the detector, and compares its two facts with the statements as dev ran them
 /// (copied below) over the relation dev would have read: the hot table for a hot-only pair, the view for every other pair.
 /// </summary>
