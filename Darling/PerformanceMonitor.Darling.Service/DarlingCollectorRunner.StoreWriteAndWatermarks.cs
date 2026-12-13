@@ -1262,9 +1262,10 @@ public sealed partial class DarlingCollectorRunner
     /// declare BOTH watermark columns (query_store, deadlocks, blocked_process_report,
     /// long_query_completions) and all four declare <c>RunsPerDatabase =&gt; target.IsAzureSqlDb</c>, but only
     /// query_store overrides <see cref="ICollectorDefinition{TRow}.BuildEnumerationQuery"/>; the other three
-    /// inherit <c>CollectorDefinitionBase</c>'s <c>=&gt; null</c>. So OFF Azure — which is the entire on-prem
-    /// and RDS fleet — three of the four fall through to the plain server-scoped path and genuinely CONSUME
-    /// this value. Gating on the column alone would hand them a null watermark on every cycle and make them
+    /// inherit <c>CollectorDefinitionBase</c>'s <c>=&gt; null</c>. (ssrs_execution_log, #1119, declares both too
+    /// and enumerates everywhere it applies, so it never takes the server-scoped path.) So OFF Azure — which
+    /// is the entire on-prem and RDS fleet — three of the four fall through to the plain server-scoped path
+    /// and genuinely CONSUME this value. Gating on the column alone would hand them a null watermark on every cycle and make them
     /// re-collect their whole first-run window forever: #2795's defect, arrived at from the other side.</para>
     ///
     /// <para><b>The three paths.</b> <see cref="RunAsync"/> dispatches down exactly one of them.

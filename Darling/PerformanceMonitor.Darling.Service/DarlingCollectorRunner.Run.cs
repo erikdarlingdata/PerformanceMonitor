@@ -1775,9 +1775,9 @@ public sealed partial class DarlingCollectorRunner
                 /* #2022: the clamp opens a hole (raw, clamped) the live path will never
                    revisit — its next cutoff IS the clamped floor. Record it for the
                    backfill worker, merged wider with any hole already pending for this
-                   database. Only query_store reaches this lambda today; the name guard
-                   keeps a future enumeration collector from inheriting backfill state
-                   it has no worker for. */
+                   database. Only query_store reaches this method (the per-item watermark
+                   step calls it under a name guard); this guard keeps any later caller
+                   from inheriting backfill state it has no worker for. */
                 if (cut.HoleFrom is DateTime && cut.HoleTo is DateTime holeTo
                     && string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal))
                 {
@@ -2015,8 +2015,8 @@ public sealed partial class DarlingCollectorRunner
                     items,
                     /* Per-database watermark refresh + the catch-up clamp, computed INSIDE the loop —
                        this is the per-item cutoff site the plan's LOUD FLAG requires the clamp to live at.
-                       Only query_store (the sole enumeration collector with a per-database timestamp
-                       watermark) reaches this; the two snapshot collectors are watermark-less. */
+                       Two enumeration collectors declare a per-database timestamp watermark: query_store,
+                       which is clamped, and ssrs_execution_log (#1119), which takes its raw value. */
                     perItemWatermark: definition.PerDatabaseWatermarkColumn is null || definition.WatermarkColumn is null
                         ? null
                         : async (item, ct) =>
@@ -2051,13 +2051,38 @@ public sealed partial class DarlingCollectorRunner
                             var readFloor = string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
                                 ? WatermarkPolicy.ReadFloor(collectionTime)
                                 : null;
-                            var raw = readFloor is DateTime cacheFloor
-                                ? await ResolveQueryStoreDatabaseWatermarkAsync(
+                            DateTime? raw;
+                            if (readFloor is DateTime cacheFloor)
+                            {
+                                raw = await ResolveQueryStoreDatabaseWatermarkAsync(
                                     server, definition.TargetTable, definition.WatermarkColumn!,
-                                    definition.PerDatabaseWatermarkColumn!, item, cacheFloor, collectionTime, ct)
-                                : await GetLastCollectedTimeForDatabaseAsync(
+                                    definition.PerDatabaseWatermarkColumn!, item, cacheFloor, collectionTime, ct);
+                            }
+                            else if (string.Equals(definition.Name, SsrsExecutionLogCollector.Instance.Name, StringComparison.Ordinal))
+                            {
+                                /* #1119: a failed read of a catalog's watermark skips that catalog for this pass. The null it
+                                   would return reads as a first run, and the first run re-reads a full day of the report
+                                   server's log: every row stored again, and the alert paged a second time for an execution it
+                                   already paged for. The throw is the driver's per-item failure (counted, logged, no read), and
+                                   the next pass reads the watermark again. */
+                                var (catalogWatermark, catalogReadSucceeded) = await ReadLastCollectedTimeForDatabaseAsync(
                                     server.ServerId, definition.TargetTable, definition.WatermarkColumn!,
                                     definition.PerDatabaseWatermarkColumn!, item, ct, readFloor);
+                                if (!catalogReadSucceeded)
+                                {
+                                    throw new InvalidOperationException(
+                                        $"The stored watermark of catalog '{item}' could not be read, so it is not read this pass.");
+                                }
+
+                                raw = catalogWatermark;
+                            }
+                            else
+                            {
+                                raw = await GetLastCollectedTimeForDatabaseAsync(
+                                    server.ServerId, definition.TargetTable, definition.WatermarkColumn!,
+                                    definition.PerDatabaseWatermarkColumn!, item, ct, readFloor);
+                            }
+
                             /* #6254: the routing decision for this database (null for every other collector), then the cutoff, hole
                                records, adaptive shrink and open-interval choice it implies, which a mid-run fallback to the primary
                                repeats with its own decision (ApplyQueryStoreCutoffAsync). */
@@ -2068,7 +2093,18 @@ public sealed partial class DarlingCollectorRunner
                                 qsRawWatermarks[item] = raw;
                             }
 
-                            await ApplyQueryStoreCutoffAsync(item, raw, decision, ct);
+                            /* #1119: name-guarded like the read floor above and the hole record inside. The catch-up clamp is
+                               query_store's cost policy, compared against the UTC collection time; ssrs_execution_log's
+                               watermark is the report server's local time and its catch-up is bounded by its own read, so
+                               any other enumerating definition takes its database's raw watermark. */
+                            if (string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal))
+                            {
+                                await ApplyQueryStoreCutoffAsync(item, raw, decision, ct);
+                            }
+                            else
+                            {
+                                context.Watermark = raw;
+                            }
                             }
                             finally
                             {

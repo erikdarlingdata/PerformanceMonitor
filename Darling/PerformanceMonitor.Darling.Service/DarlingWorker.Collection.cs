@@ -1022,6 +1022,9 @@ public sealed partial class DarlingWorker
             digestWindowReason: muteRuleService.DigestWindowReason,
             /* #9000: the Store Growth switch and its two floors, read live. */
             storeGrowthSettings: () => new StoreGrowthSettings(alertSettings.SelfStoreGrowthEnabled, alertSettings.SelfStoreGrowthFloorGb, alertSettings.SelfStoreGrowthObjectFloorGb),
+            /* #1119: the Report Failure switch and lookback, read live; a per-server lookback override goes through resolveThreshold. Off until an operator turns it on. */
+            reportFailureEnabled: () => alertSettings.ReportFailureEnabled,
+            reportFailureLookbackMinutes: () => alertSettings.ReportFailureLookbackMinutes,
             /* #6874: the Agent Alert Gaps switch, read live. Off until an operator turns it on. */
             agentAlertSetupEnabled: () => alertSettings.AgentAlertGapsEnabled,
             /* #6873: the three database protection switches, read live. Off until an operator turns each on. */
