@@ -187,6 +187,8 @@ SELECT COALESCE((SELECT MAX(version) FROM darling_schema_version), 0),
                 return (null, ReadRoute.Unbuilt);
             }
 
+            /* #11356: the guard's time counts from here, so a guard that hits its own timeout also reports a real time from the catch. */
+            trace.StartedAt = Stopwatch.GetTimestamp();
             await ExecuteInSnapshotAsync(connection, snapshot, FormattableString.Invariant($"SET LOCAL statement_timeout = '{ProcedureStatsGuardSeconds}s'"), context);
             long mismatches;
             var guardSql = IntervalRollupCountGuard.SqlFor("procedure_stats", false, true, TimescaleSupport.ProcedureStatsIoHourlyView, byResolvedIds: true);
