@@ -221,6 +221,20 @@ public class ExportTimingsTests
     }
 
     [Fact]
+    public void A_manifest_move_denied_access_is_retried_like_an_IO_error()
+    {
+        var calls = 0;
+        var log = new List<string>();
+
+        var replaced = ExportRunner.ReplaceManifestFile(
+            "m.tmp", "m.json", (_, _, _) => { if (++calls < 2) throw new UnauthorizedAccessException("denied"); }, log.Add, attempts: 3, delay: TimeSpan.Zero);
+
+        Assert.True(replaced);
+        Assert.Equal(2, calls);
+        Assert.Empty(log);
+    }
+
+    [Fact]
     public void A_manifest_move_that_keeps_failing_keeps_the_first_manifest_logs_one_line_and_does_not_throw()
     {
         var dir = Path.Combine(Path.GetTempPath(), "manifest-move-" + Guid.NewGuid().ToString("N"));

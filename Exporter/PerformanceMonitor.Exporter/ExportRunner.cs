@@ -213,7 +213,8 @@ public sealed class ExportRunner
 
     /// <summary>
     /// Moves <paramref name="temp"/> over <paramref name="manifestPath"/>. On Windows another process (a virus scanner,
-    /// an operator's read) can hold the manifest open, and the move then throws <see cref="IOException"/>: it is tried
+    /// an operator's read) can hold the manifest open, and the move then throws <see cref="IOException"/> or, when the
+    /// holder did not share delete access, <see cref="UnauthorizedAccessException"/>: it is tried
     /// <paramref name="attempts"/> times, <paramref name="delay"/> apart. If every attempt fails the temp file is deleted,
     /// one line is logged, and the first-written manifest stays, so a run that has uploaded its parquet files does not
     /// fail over diagnostics. Returns whether the manifest was replaced.
@@ -228,7 +229,7 @@ public sealed class ExportRunner
                 move(temp, manifestPath, true);
                 return true;
             }
-            catch (IOException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 if (attempt < attempts)
                 {
