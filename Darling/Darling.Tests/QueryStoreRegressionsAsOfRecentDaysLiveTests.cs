@@ -97,10 +97,8 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysLiveTests
     /// that day lies seven to ten days back, inside the builder's 14 days, and ends the read six days and four hours later. The baseline arm then holds the whole block that
     /// ends the day before the window, and the recent arm the whole block that starts the window plus one loose day, on any calendar day. A second database carries one more
     /// regression, for the database filter.</param>
-    /// <param name="onUtcDayGrid">#11643: no seeded interval straddles a UTC midnight (each row's first execution and interval start are cut at its day's midnight), the
-    /// premise of a plan passed <c>onUtcDayGrid: true</c> to <see cref="QueryStoreRegressionBaseline.WithMeasuredHighStart"/>.</param>
     internal static async Task<Rig> StartAsync(
-        CancellationToken ct, bool fullDayInterval = false, TimeSpan? asOfTimeOfDay = null, bool measuredInterval = false, bool blockAligned = false, bool onUtcDayGrid = false)
+        CancellationToken ct, bool fullDayInterval = false, TimeSpan? asOfTimeOfDay = null, bool measuredInterval = false, bool blockAligned = false)
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11358 live tests.");
@@ -140,18 +138,13 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         };
 
         long intervalId = 81_000;
-        /* #11643: on the UTC day grid (the premise WithMeasuredHighStart's onUtcDayGrid states) Query Store cuts its intervals at UTC midnight, so no row has its
-           first execution on the day before its last. The seed's rows begin 50 minutes before their last execution, so for 50 minutes of every six hours of the
-           clock (the grid has a row at 00:00 to 00:50) one row straddled a midnight, and the first-day cut, which subtracts only what the baseline's live
-           ranges read (they start at that midnight on the grid), counted that row of the window's first day as recent. A grid rig keeps each row inside its day. */
-        DateTime Clamped(DateTime value, DateTime lastRun) => onUtcDayGrid && value < lastRun.Date ? lastRun.Date : value;
         QueryStoreCollector.Row Row(long queryId, DateTime lastRun, long count, long cpuUs, long? interval = null, DateTime? first = null, DateTime? intervalStart = null, string? db = null) => new()
         {
             DatabaseName = db ?? Db,
             QueryId = queryId,
             PlanId = queryId + 91,
             ExecutionTypeDesc = "Regular",
-            FirstExecutionTime = first ?? Clamped(lastRun.AddMinutes(-50), lastRun),
+            FirstExecutionTime = first ?? lastRun.AddMinutes(-50),
             LastExecutionTime = lastRun,
             QueryHash = "0x" + queryId.ToString("X8", CultureInfo.InvariantCulture),
             QueryPlanHash = "0x" + (queryId + 91).ToString("X8", CultureInfo.InvariantCulture),
@@ -163,7 +156,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
             IsForcedPlan = false,
             ForceFailureCount = 0,
             RuntimeStatsIntervalId = interval ?? ++intervalId,
-            IntervalStartTimeUtc = intervalStart ?? Clamped(lastRun.AddMinutes(-60), lastRun),
+            IntervalStartTimeUtc = intervalStart ?? lastRun.AddMinutes(-60),
         };
 
         var rows = new List<QueryStoreCollector.Row>();
