@@ -213,7 +213,7 @@ CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 h
                         var onlyCurrent = q == 18;
                         var onlyBaselines = q == 19;
                         if ((onlyCurrent && start < currentFrom)
-                            || (onlyBaselines && !((start >= currentFrom.AddHours(-24) && start < currentFrom) || (start >= End.AddDays(-8) && start < End.AddDays(-7)))))
+                            || (onlyBaselines && !((start >= currentFrom.AddHours(-24) && start < currentFrom.AddHours(-1)) || (start >= End.AddDays(-8) && start < End.AddDays(-7)))))
                         {
                             continue;
                         }
