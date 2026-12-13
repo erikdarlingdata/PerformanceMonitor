@@ -6391,7 +6391,8 @@ FROM config.config_collector_schedules";
     /// bucket) M is the rows' own count, so a mean is never taken over fewer collections than it was seen in. The largest single collection
     /// is the peak and <c>collection_count</c> is M. Grouped on <c>rtrim(wait_type)</c>, so a wait stored with and without the
     /// trailing space the collector trimmed from #4884 on is one series under the clean name.
-    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket width minutes. The first bucket is clamped to $2.
+    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket width minutes, $5 the ignored wait types as one <c>text[]</c>
+    /// (<see cref="AddIgnoredWaitTypes"/>). The first bucket is clamped to $2.
     /// </summary>
     public const string WaitingTaskTrendSql = $$"""
         WITH per_collection AS
@@ -6451,7 +6452,7 @@ FROM config.config_collector_schedules";
         """;
 
     /// <summary>How many wait types the window holds: the series count the bucket width is sized for (#7904). Same filters as <see cref="WaitingTaskTrendSql"/>.
-    /// $1 server_id, $2 start, $3 end (naive UTC).</summary>
+    /// $1 server_id, $2 start, $3 end (naive UTC), $4 the ignored wait types as one <c>text[]</c> (<see cref="AddIgnoredWaitTypes"/>).</summary>
     public const string WaitingTaskSeriesCountSql = """
         SELECT COUNT(DISTINCT rtrim(wait_type))
         FROM waiting_tasks
