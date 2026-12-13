@@ -173,10 +173,10 @@ FROM range(0, {(ArchivedDays + HotDays) * 24}) AS hh(h)");
         {
             string Str(string name) => node.TryGetProperty(name, out var p) ? p.ToString() : "";
             var name = Str("operator_type") is { Length: > 0 } t ? t : Str("operator_name");
-            if (name.Length > 0 && name != "EXPLAIN_ANALYZE")
+            var opMs = double.TryParse(Str("operator_timing"), NumberStyles.Float, CultureInfo.InvariantCulture, out var opSec) ? opSec * 1000 : -1;
+            if (name.Length > 0 && name != "EXPLAIN_ANALYZE" && opMs >= 5)
             {
-                var filters = node.TryGetProperty("extra_info", out var extra) && extra.ValueKind == System.Text.Json.JsonValueKind.Object && extra.TryGetProperty("Filters", out var f) ? f.ToString().Replace("\n", " ") : "";
-                text.Append(string.Create(CultureInfo.InvariantCulture, $" [{name} rows={Str("operator_cardinality")} ms={(double.TryParse(Str("operator_timing"), NumberStyles.Float, CultureInfo.InvariantCulture, out var s) ? s * 1000 : -1):F0}{(filters.Length > 0 ? " filters=" + filters : "")}]"));
+                text.Append(string.Create(CultureInfo.InvariantCulture, $" [{name} rows={Str("operator_cardinality")} ms={opMs:F0}]"));
             }
             if (node.TryGetProperty("children", out var kids))
                 foreach (var kid in kids.EnumerateArray()) Walk(kid);
@@ -251,72 +251,54 @@ prv AS (SELECT database_name, object_id, index_id, COALESCE(row_lock_wait_in_ms,
 SELECT cur.database_name, cur.ms - prv.ms AS ms_delta FROM cur JOIN prv ON cur.database_name = prv.database_name AND cur.object_id = prv.object_id AND cur.index_id = prv.index_id
 WHERE cur.ms >= prv.ms ORDER BY ms_delta DESC LIMIT 1";
 
-            /* Shape 1: today's growth and contention over the view. */
+            /* Shape 1: the statements before #11518, over the view. */
             var g1 = await RunAsync(Growth("v_index_object_stats"));
             var c1 = await RunAsync(Contention("v_index_object_stats"));
 
-            /* Shape 2: one read of the pair's rows into a temp table, both checks over it. */
-            watch.Restart();
-            using (var cmd = connection.CreateCommand())
-            {
-                cmd.CommandText = @"CREATE OR REPLACE TEMP TABLE pair_rows AS
-SELECT server_id, collection_time, database_name, object_id, index_id, schema_name, table_name, reserved_mb, row_lock_wait_in_ms
-FROM v_index_object_stats WHERE server_id = $1 AND collection_time IN ($2, $3)";
-                cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
-                cmd.Parameters.Add(new DuckDBParameter { Value = latest });
-                cmd.Parameters.Add(new DuckDBParameter { Value = prior });
-                await cmd.ExecuteNonQueryAsync(ct);
-            }
-            var read2 = watch.ElapsedMilliseconds;
-            var g2 = await RunAsync(Growth("pair_rows"));
-            var c2 = await RunAsync(Contention("pair_rows"));
-
-            /* Shape 3: the hot table and only the archive files that can hold the pair, by the names of the day files. */
-            watch.Restart();
-            var files = _duckDb.ArchiveFilesFrom("index_object_stats", prior);
-            var listMs = watch.ElapsedMilliseconds;
-            const string cols = "server_id, collection_time, database_name, object_id, index_id, schema_name, table_name, reserved_mb, row_lock_wait_in_ms";
-            var cut = files.Count == 0
-                ? $"(SELECT {cols} FROM index_object_stats)"
-                : $"(SELECT {cols} FROM index_object_stats UNION ALL BY NAME SELECT {cols} FROM read_parquet({DuckDbInitializer.ParquetSourceSql(files.Select(f => f.Path).ToList())}, union_by_name=true))";
-            var g3 = await RunAsync(Growth(cut));
-            var c3 = await RunAsync(Contention(cut));
-
-            /* #11246 candidates, on the relation the detector would pick: S4 growth from one scan of both snapshots (conditional
-               aggregation), S5 one statement with one scan of the pair feeding growth and contention. */
+            /* The relation the detector picks for this pair. */
             var src = archiveCannotBeNewer && (span!.Value.Newest is not DateTime archivedNewest || archivedNewest < prior) ? "index_object_stats" : "v_index_object_stats";
-            string GrowthOne(string s) => $@"
-SELECT database_name, MAX(schema_name) FILTER (WHERE collection_time = $2) schema_name, MAX(table_name) FILTER (WHERE collection_time = $2) table_name,
-       SUM(reserved_mb) FILTER (WHERE collection_time = $3) prior_mb, SUM(reserved_mb) FILTER (WHERE collection_time = $2) current_mb
-FROM {s} WHERE server_id = $1 AND collection_time IN ($2, $3) GROUP BY database_name, object_id
-HAVING COUNT(*) FILTER (WHERE collection_time = $2) > 0 AND COUNT(*) FILTER (WHERE collection_time = $3) > 0
-   AND SUM(reserved_mb) FILTER (WHERE collection_time = $2) - SUM(reserved_mb) FILTER (WHERE collection_time = $3) >= 1024
-ORDER BY SUM(reserved_mb) FILTER (WHERE collection_time = $2) - SUM(reserved_mb) FILTER (WHERE collection_time = $3) DESC LIMIT 1";
+            var srcLabel = src == "index_object_stats" ? "hot" : "view";
+
+            /* Dev's statements on that relation. */
+            var g0 = await RunAsync(Growth(src));
+            var c0 = await RunAsync(Contention(src));
+
+            /* V1: growth without the string aggregates, the winner's names read after. V3: contention with the floor on the current side. */
+            string GrowthNumbers(string s) => $@"
+WITH cur AS (SELECT database_name, object_id, SUM(reserved_mb) mb FROM {s} WHERE server_id = $1 AND collection_time = $2 GROUP BY database_name, object_id),
+prv AS (SELECT database_name, object_id, SUM(reserved_mb) mb FROM {s} WHERE server_id = $1 AND collection_time = $3 GROUP BY database_name, object_id)
+SELECT cur.database_name, cur.object_id, cur.mb - prv.mb AS growth_mb FROM cur JOIN prv ON cur.database_name = prv.database_name AND cur.object_id = prv.object_id
+WHERE cur.mb - prv.mb >= 1024 ORDER BY growth_mb DESC LIMIT 1";
+            string GrowthNames(string s) => $@"SELECT MAX(schema_name), MAX(table_name) FROM {s} WHERE server_id = $1 AND collection_time = $2 AND database_name = 'Db3' AND object_id = 1007 AND $3 IS NOT NULL";
+            string ContentionFloor(string s) => $@"
+WITH cur AS (SELECT database_name, object_id, index_id, COALESCE(row_lock_wait_in_ms,0) ms FROM {s} WHERE server_id = $1 AND collection_time = $2 AND COALESCE(row_lock_wait_in_ms,0) >= 60000),
+prv AS (SELECT database_name, object_id, index_id, COALESCE(row_lock_wait_in_ms,0) ms FROM {s} WHERE server_id = $1 AND collection_time = $3)
+SELECT cur.database_name, cur.ms - prv.ms AS ms_delta FROM cur JOIN prv ON cur.database_name = prv.database_name AND cur.object_id = prv.object_id AND cur.index_id = prv.index_id
+WHERE cur.ms >= prv.ms AND cur.ms - prv.ms >= 60000 ORDER BY ms_delta DESC LIMIT 1";
             string Combined(string s) => $@"
-WITH pair AS MATERIALIZED (SELECT collection_time, database_name, object_id, index_id, schema_name, table_name, reserved_mb, COALESCE(row_lock_wait_in_ms,0) ms
+WITH pair AS MATERIALIZED (SELECT collection_time, database_name, object_id, index_id, reserved_mb, COALESCE(row_lock_wait_in_ms,0) ms
         FROM {s} WHERE server_id = $1 AND collection_time IN ($2, $3)),
-growth AS (SELECT database_name, SUM(reserved_mb) FILTER (WHERE collection_time = $2) - SUM(reserved_mb) FILTER (WHERE collection_time = $3) AS v
-        FROM pair GROUP BY database_name, object_id
-        HAVING COUNT(*) FILTER (WHERE collection_time = $2) > 0 AND COUNT(*) FILTER (WHERE collection_time = $3) > 0 AND v >= 1024 ORDER BY v DESC LIMIT 1),
+cur AS (SELECT database_name, object_id, SUM(reserved_mb) mb FROM pair WHERE collection_time = $2 GROUP BY database_name, object_id),
+prv AS (SELECT database_name, object_id, SUM(reserved_mb) mb FROM pair WHERE collection_time = $3 GROUP BY database_name, object_id),
+growth AS (SELECT cur.database_name, cur.mb - prv.mb AS v FROM cur JOIN prv ON cur.database_name = prv.database_name AND cur.object_id = prv.object_id WHERE cur.mb - prv.mb >= 1024 ORDER BY v DESC LIMIT 1),
 contention AS (SELECT cur.database_name, cur.ms - prv.ms AS v FROM pair cur JOIN pair prv ON cur.database_name = prv.database_name AND cur.object_id = prv.object_id AND cur.index_id = prv.index_id
-        WHERE cur.collection_time = $2 AND prv.collection_time = $3 AND cur.ms >= prv.ms ORDER BY v DESC LIMIT 1)
+        WHERE cur.collection_time = $2 AND prv.collection_time = $3 AND cur.ms >= 60000 AND cur.ms >= prv.ms AND cur.ms - prv.ms >= 60000 ORDER BY v DESC LIMIT 1)
 SELECT 'g', database_name, v FROM growth UNION ALL SELECT 'c', database_name, v FROM contention";
-            var g4 = await RunAsync(GrowthOne(src));
-            var c4 = await RunAsync(Contention(src));
+            string GrowthIds(string s) => GrowthNumbers(s).Replace("database_name", "database_id", StringComparison.Ordinal);
+            var g1n = await RunAsync(GrowthNumbers(src));
+            var gnm = await RunAsync(GrowthNames(src));
+            var c3 = await RunAsync(ContentionFloor(src));
             var s5 = await RunAsync(Combined(src));
+            var gid = await RunAsync(GrowthIds(src));
 
             if (run == runs - 1 && Environment.GetEnvironmentVariable("PM_OBJ_PROFILE") == "1")
             {
-                foreach (var (label, sql) in new[] { ("growth view", Growth("v_index_object_stats")), ("growth hot", Growth("index_object_stats")),
-                                                     ("contention hot", Contention("index_object_stats")), ("growth-one", GrowthOne(src)), ("combined", Combined(src)) })
+                foreach (var (label, sql) in new[] { ("growth dev " + srcLabel, Growth(src)), ("growth numbers " + srcLabel, GrowthNumbers(src)), ("contention dev " + srcLabel, Contention(src)) })
                     report.AppendLine(await ProfileAsync(connection, label, sql, ServerId, latest, prior));
             }
 
             report.AppendLine(string.Create(CultureInfo.InvariantCulture,
-                $"{pass} {window.Name} run {run}: span {spanMs} ms (gen {generation}), hot probe {hotMs}, view probe {viewMs} (used {(archiveCannotBeNewer ? "hot only" : "view")}, src {src}) | " +
-                $"S1 growth {g1} + contention {c1} = {g1 + c1} | S2 read {read2} + growth {g2} + contention {c2} = {read2 + g2 + c2} | " +
-                $"S3 list {listMs} ({files.Count} files) growth {g3} + contention {c3} = {listMs + g3 + c3} | " +
-                $"S4 growth-one {g4} + contention {c4} = {g4 + c4} | S5 combined {s5}"));
+                $"{window.Name} r{run}: span {spanMs} probe {hotMs}/{viewMs} {srcLabel} | PRE g{g1}+c{c1}={g1 + c1} | DEV g{g0}+c{c0}={g0 + c0} | V1 g{g1n}+n{gnm}={g1n + gnm} V3 c{c3} V6ids g{gid} | S5 {s5}"));
         }
         return report.ToString();
     }
@@ -352,7 +334,7 @@ SELECT 'g', database_name, v FROM growth UNION ALL SELECT 'c', database_name, v 
                     var (ms, facts) = await RunDetectorAsync(window.End);
                     first ??= facts;
                     Assert.Equal(first, facts);
-                    report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"detector {window.Name} run {run}: DetectObjectStatsAnomalies {ms} ms, facts {facts}"));
+                    report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"{window.Name} r{run}: DETECTOR {ms} ms"));
                 }
             }
         }
