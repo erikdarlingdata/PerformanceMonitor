@@ -1127,8 +1127,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
 
         var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
 
-        /* The count of the missing buckets stops at the floor's limit (the final read's edge count, made after it, has a cap of its own). */
-        var count = Assert.Single(counts, x => x.Limit == DuckDbFactCollector.BucketPreFitHoldBudgetRows + 1);
+        /* The count of the missing buckets stops at the floor's limit and is the first count made (the final read's edge counts, made
+           after it, take the same floor as their cap, #11449). */
+        var count = counts.First(x => x.Limit == DuckDbFactCollector.BucketPreFitHoldBudgetRows + 1);
         Assert.True(count.Read > budget && count.Read < count.Limit, $"the missing buckets hold {count.Read} raw rows, past the measured budget of {budget} and under the floor");
         Assert.False(time.BuildTooLarge, $"the compare builds what is missing under the floor, not through the keyed read: {time.BucketLeftReason}");
         Assert.InRange(planned.Count, 2, DuckDbFactCollector.BucketCompareMaxHolds);
@@ -1247,7 +1248,6 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         PinBuildPrice(0.001);
         var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
         _collector.BucketCappedCountForTests = null;
-        _collector.BucketCompareBudgetFloorRowsForTests = null;
 
         var capped = Assert.Single(counts, x => x.Read >= x.Limit);
         Assert.Equal(capped.Limit, capped.Read);
@@ -1265,6 +1265,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         Assert.True(_collector.KeyPassReadsForTests > 0, "the keyed read answered the compare");
         await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
         Assert.True(Volatile.Read(ref _buildHolds) > 0, "the compare started a build");
+        _collector.BucketCompareBudgetFloorRowsForTests = null;
     }
 
     /// <summary>
