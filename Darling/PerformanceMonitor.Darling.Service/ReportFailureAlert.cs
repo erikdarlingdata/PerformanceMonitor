@@ -71,16 +71,33 @@ public static class ReportFailureAlert
     /// <summary>
     /// A value the report server wrote, for the alert text (#1119): control characters (line breaks included) become spaces, so a path or a
     /// user name cannot start a line of its own in a message, and the text is cut to <paramref name="maxLength"/> with <c>...</c>, so one
-    /// long path cannot push a channel past its field limit. The incident key and the mute pattern read the stored path, never this.
+    /// long path cannot push a channel past its field limit. A cut that would end on the high half of a surrogate pair ends one unit
+    /// earlier, so the text never ends on a lone surrogate. The incident key and the mute pattern read the stored path, never this.
     /// </summary>
     public static string Display(string? text, int maxLength = DisplayMaxLength)
+    {
+        var folded = Fold(text);
+        if (folded.Length <= maxLength)
+        {
+            return folded;
+        }
+
+        var cut = maxLength > 0 && char.IsHighSurrogate(folded[maxLength - 1]) ? maxLength - 1 : maxLength;
+        return folded[..cut] + "...";
+    }
+
+    /// <summary>
+    /// A value the report server wrote with its control characters (line breaks included) turned into spaces and its ends trimmed, whole:
+    /// the text <see cref="Display"/> cuts. Two values are the same value when they fold to the same text, however long.
+    /// </summary>
+    private static string Fold(string? text)
     {
         if (string.IsNullOrEmpty(text))
         {
             return string.Empty;
         }
 
-        var folded = string.Create(text.Length, text, static (span, source) =>
+        return string.Create(text.Length, text, static (span, source) =>
         {
             for (var i = 0; i < source.Length; i++)
             {
@@ -88,7 +105,6 @@ public static class ReportFailureAlert
                 span[i] = char.IsControl(c) || c == '\u2028' || c == '\u2029' ? ' ' : c;
             }
         }).Trim();
-        return folded.Length <= maxLength ? folded : folded[..maxLength] + "...";
     }
 
     /// <summary>The threshold text of every fire.</summary>
@@ -311,10 +327,11 @@ public static class ReportFailureAlert
             ? string.Create(CultureInfo.InvariantCulture, $"1, at {Instant(newest)}")
             : string.Create(CultureInfo.InvariantCulture, $"{group.Failures.Count}, first {Instant(group.Oldest)}, last {Instant(newest)}")));
 
-        var users = group.Failures.Select(f => Display(f.UserName)).Where(u => u.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        /* the names are told apart whole, then cut for the text: two names that share their first DisplayMaxLength characters are two users */
+        var users = group.Failures.Select(f => Fold(f.UserName)).Where(u => u.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (users.Count > 0)
         {
-            var listed = string.Join(", ", users.Take(MaxShownUsers));
+            var listed = string.Join(", ", users.Take(MaxShownUsers).Select(u => Display(u)));
             item.Fields.Add(("User Name", users.Count > MaxShownUsers
                 ? string.Create(CultureInfo.InvariantCulture, $"{listed} +{users.Count - MaxShownUsers}")
                 : listed));

@@ -433,7 +433,9 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
     /// <summary>
     /// Whether a report parameter's name says its value is a credential (#1119): the name, ignoring case and the separators
     /// <c>_</c>, <c>-</c>, <c>.</c> and space, contains <c>pass</c>, <c>pwd</c>, <c>secret</c>, <c>token</c>, <c>credential</c>,
-    /// <c>connectionstring</c>, <c>connstr</c>, <c>apikey</c>, <c>accesskey</c>, <c>privatekey</c> or <c>signingkey</c>. The statement filter
+    /// <c>connectionstring</c>, <c>connstr</c>, <c>apikey</c>, <c>accesskey</c>, <c>privatekey</c>, <c>signingkey</c> or <c>encryptionkey</c>,
+    /// or is exactly <c>key</c>. A bare <c>key</c> is matched whole and never as a substring, so <c>ProductKey</c>, <c>KeyDate</c> and
+    /// <c>Monkey</c> stay visible. The statement filter
     /// reads SQL text and does not know <c>UserPassword=x</c> or <c>ApiKey=x</c> as a credential, so the name decides. A name that matches
     /// by accident (<c>Bypass</c>) has its value withheld, the safe side of the mistake. The <c>:isnull</c> flag of a parameter is a state, not a value,
     /// and is never withheld.
@@ -445,19 +447,24 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
             return false;
         }
 
-        var key = name.Trim();
-        if (key.EndsWith(":isnull", StringComparison.OrdinalIgnoreCase))
+        var normalized = name.Trim();
+        if (normalized.EndsWith(":isnull", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
-        key = key.Replace("_", string.Empty, StringComparison.Ordinal)
+        normalized = normalized.Replace("_", string.Empty, StringComparison.Ordinal)
             .Replace("-", string.Empty, StringComparison.Ordinal)
             .Replace(".", string.Empty, StringComparison.Ordinal)
             .Replace(" ", string.Empty, StringComparison.Ordinal);
+        if (string.Equals(normalized, BareKeyName, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
         foreach (var marker in SensitiveParameterNameMarkers)
         {
-            if (key.Contains(marker, StringComparison.OrdinalIgnoreCase))
+            if (normalized.Contains(marker, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -466,9 +473,11 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
         return false;
     }
 
+    private const string BareKeyName = "key";
+
     private static readonly string[] SensitiveParameterNameMarkers =
     {
-        "pass", "pwd", "secret", "token", "credential", "connectionstring", "connstr", "apikey", "accesskey", "privatekey", "signingkey",
+        "pass", "pwd", "secret", "token", "credential", "connectionstring", "connstr", "apikey", "accesskey", "privatekey", "signingkey", "encryptionkey",
     };
 
     /// <summary>

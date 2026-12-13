@@ -2067,7 +2067,7 @@ public sealed partial class DarlingCollectorRunner
                                    the next pass reads the watermark again. */
                                 var (catalogWatermark, catalogReadSucceeded) = await ReadLastCollectedTimeForDatabaseAsync(
                                     server.ServerId, definition.TargetTable, definition.WatermarkColumn!,
-                                    definition.PerDatabaseWatermarkColumn!, item, ct, readFloor);
+                                    definition.PerDatabaseWatermarkColumn!, item, ct, readFloor, failureSkipsThePass: true);
                                 if (!catalogReadSucceeded)
                                 {
                                     throw new InvalidOperationException(
