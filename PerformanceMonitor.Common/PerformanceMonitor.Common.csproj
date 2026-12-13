@@ -30,6 +30,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="PerformanceMonitor.PlanAnalysis" />
+    <!-- #11469: TempDbFileSetup (the analysis drill-down) prints its collection time through McpHelpers.FormatUtcInstant. -->
+    <InternalsVisibleTo Include="PerformanceMonitor.Analysis" />
     <InternalsVisibleTo Include="PerformanceMonitorLite" />
     <!-- AN3: the ported PgDrillDownCollector renders plan warnings through McpHelpers.Truncate,
          exactly like both apps' drill-down collectors. -->

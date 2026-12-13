@@ -1885,6 +1885,9 @@ AND   j.hypertable_name = '{relation}'", connection))
             {
                 await connection.CloseAsync();
                 await connection.OpenAsync(budget.Token);
+
+                /* #11529: the reopen starts from the pool's name, so the session is named again. */
+                await StoreSessionNames.NameAsync(connection, StoreSessionNames.SampleFlush, budget.Token);
             }
 
             await FlushReadLatencyAsync(readLatency, connection, logger, budget.Token, stopNotice);
@@ -2068,6 +2071,7 @@ AND   j.hypertable_name = '{relation}'", connection))
                 /* A Broken connection must be closed before it can open again; closing a Closed one is a no-op. */
                 await connection.CloseAsync();
                 await connection.OpenAsync(budget.Token);
+                await StoreSessionNames.NameAsync(connection, StoreSessionNames.StoreMetrics, budget.Token);
             }
 
             /* #3915, #3944: rows stored before this build kept their entries whole (an ERROR's STATEMENT line with
@@ -2116,6 +2120,7 @@ AND   j.hypertable_name = '{relation}'", connection))
                 {
                     await connection.CloseAsync();
                     await connection.OpenAsync(budget.Token);
+                    await StoreSessionNames.NameAsync(connection, StoreSessionNames.StoreMetrics, budget.Token);
                 }
 
                 /* #4012's review, finding 1: no key is no reason to skip the pass. The key file can be unusable for
@@ -2126,7 +2131,7 @@ AND   j.hypertable_name = '{relation}'", connection))
                 remaskBudget.CancelAfter(PgDeadlockRemask.SliceBudget);
                 try
                 {
-                    await PgDeadlockRemask.RunAsync(connection, _pgDeadlockRemask, _pgDeadlockRemaskKey, _logger, remaskBudget.Token);
+                    await PgDeadlockRemask.RunAsync(connection, _pgDeadlockRemask, _pgDeadlockRemaskKey, _logger, remaskBudget.Token, StoreSessionNames.StoreMetrics);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException
                     || (remaskBudget.IsCancellationRequested && !budget.IsCancellationRequested))
@@ -2146,13 +2151,14 @@ AND   j.hypertable_name = '{relation}'", connection))
                 {
                     await connection.CloseAsync();
                     await connection.OpenAsync(budget.Token);
+                    await StoreSessionNames.NameAsync(connection, StoreSessionNames.StoreMetrics, budget.Token);
                 }
 
                 using var repairBudget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
                 repairBudget.CancelAfter(PgDeadlockRemask.SliceBudget);
                 try
                 {
-                    await PgDeadlockRemask.RunRepairAsync(connection, _pgDeadlockRemask, _logger, repairBudget.Token);
+                    await PgDeadlockRemask.RunRepairAsync(connection, _pgDeadlockRemask, _logger, repairBudget.Token, StoreSessionNames.StoreMetrics);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException
                     || (repairBudget.IsCancellationRequested && !budget.IsCancellationRequested))
@@ -2172,6 +2178,7 @@ AND   j.hypertable_name = '{relation}'", connection))
             {
                 await connection.CloseAsync();
                 await connection.OpenAsync(budget.Token);
+                await StoreSessionNames.NameAsync(connection, StoreSessionNames.StoreMetrics, budget.Token);
             }
 
             /* Its own slice of the budget, like the re-mask above: seven commands at 60 s each could otherwise use the
@@ -2210,6 +2217,7 @@ AND   j.hypertable_name = '{relation}'", connection))
             {
                 await connection.CloseAsync();
                 await connection.OpenAsync(budget.Token);
+                await StoreSessionNames.NameAsync(connection, StoreSessionNames.StoreMetrics, budget.Token);
             }
 
             /* #2674: reuse the same hourly connection and budget — one aggregate row per (server, collector)
@@ -2241,6 +2249,7 @@ AND   j.hypertable_name = '{relation}'", connection))
                 {
                     await connection.CloseAsync();
                     await connection.OpenAsync(budget.Token);
+                    await StoreSessionNames.NameAsync(connection, StoreSessionNames.StoreMetrics, budget.Token);
                 }
             }
 
@@ -2254,6 +2263,7 @@ AND   j.hypertable_name = '{relation}'", connection))
             {
                 await connection.CloseAsync();
                 await connection.OpenAsync(budget.Token);
+                await StoreSessionNames.NameAsync(connection, StoreSessionNames.StoreMetrics, budget.Token);
             }
 
             using var hourlyBudget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
@@ -2281,6 +2291,7 @@ AND   j.hypertable_name = '{relation}'", connection))
             {
                 await connection.CloseAsync();
                 await connection.OpenAsync(budget.Token);
+                await StoreSessionNames.NameAsync(connection, StoreSessionNames.StoreMetrics, budget.Token);
             }
 
             await RunCollectionLogDailyStepAsync(PassSteps, connection, CollectionLogDaily.PassSliceBudget, DateTime.UtcNow, _logger, budget.Token);
@@ -2293,6 +2304,7 @@ AND   j.hypertable_name = '{relation}'", connection))
             {
                 await connection.CloseAsync();
                 await connection.OpenAsync(budget.Token);
+                await StoreSessionNames.NameAsync(connection, StoreSessionNames.StoreMetrics, budget.Token);
             }
 
             using var categoryBudget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);

@@ -640,7 +640,7 @@ public sealed class StoreToastAndCheckpointerTests
             source, StringComparison.Ordinal);
 
         /* The checkpointer block, and its keys. */
-        foreach (var key in new[] { "status = checkpointer.Status.ToString()", "observed_at = ", "previous_at = ", "interval_seconds = checkpointer.IntervalSeconds", "write_ms = checkpointer.WriteMs", "sync_ms = checkpointer.SyncMs", "requested = checkpointer.Requested", "cumulative_write_ms = ", "cumulative_sync_ms = ", "cumulative_requested = ", "longest_sync_ms = checkpointer.LongestSyncMs", "longest_sync_at = checkpointer.LongestSyncAtUtc", "pressure = checkpointer.IsPressure", "sync_bar_ms = DarlingSelfAlertEvaluator.CheckpointSyncBarMs", "note = CheckpointerNote(checkpointer)" })
+        foreach (var key in new[] { "status = checkpointer.Status.ToString()", "observed_at = ", "previous_at = ", "interval_seconds = checkpointer.IntervalSeconds", "write_ms = checkpointer.WriteMs", "sync_ms = checkpointer.SyncMs", "requested = checkpointer.Requested", "cumulative_write_ms = ", "cumulative_sync_ms = ", "cumulative_requested = ", "longest_sync_ms = checkpointer.LongestSyncMs", "longest_sync_at = McpHelpers.FormatUtcInstant(checkpointer.LongestSyncAtUtc)", "pressure = checkpointer.IsPressure", "sync_bar_ms = DarlingSelfAlertEvaluator.CheckpointSyncBarMs", "note = CheckpointerNote(checkpointer)" })
         {
             Assert.Contains(key, source, StringComparison.Ordinal);
         }
@@ -703,7 +703,7 @@ public sealed class StoreToastAndCheckpointerTests
         var code = CSharpSourceWalker.StripCommentsAndStrings(
             RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpStoreMetricsTools.cs"));
         Assert.Contains("postmaster_restarted = checkpointer.PostmasterRestarted,", code, StringComparison.Ordinal);
-        Assert.Contains("postmaster_start_time = checkpointer.PostmasterStartTime?.ToString(", code, StringComparison.Ordinal);
+        Assert.Contains("postmaster_start_time = McpHelpers.FormatUtcInstant(checkpointer.PostmasterStartTime)", code, StringComparison.Ordinal);
 
         var method = typeof(DarlingMcpStoreMetricsTools).GetMethod(nameof(DarlingMcpStoreMetricsTools.GetStoreMetrics))!;
         var description = ((System.ComponentModel.DescriptionAttribute)Attribute.GetCustomAttribute(

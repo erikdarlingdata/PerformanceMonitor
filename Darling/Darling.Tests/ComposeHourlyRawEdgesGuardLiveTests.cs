@@ -34,8 +34,8 @@ namespace Darling.Tests;
 ///
 /// <para>The whole class runs on ONE fixed anchor (<see cref="Anchor"/>), passed to the runner as its <c>nowUtc</c> seam. The
 /// seeds, the aggregate refresh range, h1 and h2, the window and the raw compile's context are all built from it, so no fact
-/// waits for an hour edge or races the hour turning over, and a slow migration cannot push the run past the router's one-minute
-/// end slack. Two things on the compose path still read the real clock: the rollup-probe cache lifetime and the coverage
+/// waits for an hour edge or races the hour turning over. A past-window fact ends its window hours before the anchor and rolls the
+/// aggregate up to the anchor's hour. Two things on the compose path still read the real clock: the rollup-probe cache lifetime and the coverage
 /// floor-reuse lifetime. Every fact opens a fresh data source, so a fact's probe is always a first probe and neither lifetime
 /// can change which route is taken. A pin below keeps this class from reading the wall clock or sleeping.</para>
 /// </summary>
@@ -464,6 +464,55 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         Assert.Equal(10 + 20, ValueOf(raw, "OnHourDb"), 6);
     }
 
+    private const string PanelByDatabaseAndQueryHash =
+        "{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"topN\":50,\"groupBy\":[\"database_name\",\"query_hash\"],\"viz\":\"table\"}";
+
+    /// <summary>#11532: a fleet ranked cell over a 24-hour window that ended 6 hours before now, inside the raw route age, takes the route and
+    /// returns the raw route's rows, row for row. The rollup is current past the window's end (its ceiling is the anchor's hour), the window
+    /// ends inside its last hour, and rows sit after the end: a route that read the middle past the window's end, or the tail past it, would add them.</summary>
+    [Fact]
+    public async Task AWindowThatEndedHoursAgo_TakesTheRoute_AndMatchesRaw()
+    {
+        await using var store = await StoreAsync(windowEndsBefore: TimeSpan.FromHours(6));
+        var (h1, h2) = (store.Layout.H1, store.Layout.H2);
+        Assert.True(store.Through >= h2.AddHours(6), "the rollup's ceiling is hours past the window's end");
+        Assert.True(store.WindowEnd > h2 && store.WindowEnd < h2.AddHours(1), "the window ends inside its last hour, so the tail edge is a partial hour");
+        Assert.True(store.WindowStart < h1, "the window starts inside an hour, so the head edge is a partial hour");
+
+        await SeedAnchorAsync(store);
+        /* head edge on two servers, and a row two hours before the window */
+        await QsAsync(store, ServerA, "PastHeadDb", "HPH", "0xPH", h1.AddSeconds(-1), 11, 300);
+        await QsAsync(store, ServerB, "PastHeadDb", "HPH", "0xPH", h1.AddMinutes(-10), 13, 300);
+        await QsAsync(store, ServerA, "PastBeforeDb", "HPB", "0xPB", h1.AddHours(-2), 7777, 300);
+        /* the middle: a group of restart rows only (NULL on both routes), a restart row carrying a delta next to measured rows, a NULL interval */
+        await QsAsync(store, ServerA, "PastRestartDb", "HPR", "0xPR", h1.AddHours(2).AddMinutes(5), 777, 0);
+        await QsAsync(store, ServerB, "PastRestartDb", "HPR", "0xPR", h1.AddHours(9).AddMinutes(5), 888, 0);
+        await QsAsync(store, ServerA, "PastMidDb", "HPM", "0xPM", h1.AddHours(4).AddMinutes(10), 4000, 300);
+        await QsAsync(store, ServerA, "PastMidDb", "HPM", "0xPM", h1.AddHours(4).AddMinutes(40), 500, 0);
+        await QsAsync(store, ServerB, "PastMidDb", "HPM", "0xPM", h1.AddHours(12).AddMinutes(20), 30, null);
+        /* the tail edge: a row on h2, one in the partial last hour, one exactly on the window's end */
+        await QsAsync(store, ServerA, "PastTailDb", "HPT", "0xPT", h2, 17, 300);
+        await QsAsync(store, ServerA, "PastTailDb", "HPT", "0xPT", h2.AddMinutes(20), 19, 300);
+        await QsAsync(store, ServerB, "PastTailDb", "HPT", "0xPT", store.WindowEnd, 23, 300);
+        /* after the window's end: one a second past it, one in a rolled-up hour past it */
+        await QsAsync(store, ServerA, "PastAfterDb", "HPA", "0xPA", store.WindowEnd.AddSeconds(1), 9000, 300);
+        await QsAsync(store, ServerA, "PastAfterDb", "HPA", "0xPA", h2.AddHours(3).AddMinutes(15), 9100, 300);
+        await store.RefreshAsync();
+
+        var (hybrid, raw) = await RunBothAsync(store, PanelByDatabaseAndQueryHash);
+        AssertHybridTaken(hybrid);
+        Assert.Equal(raw.ToJsonString(), hybridRows(hybrid));
+
+        var databases = raw.OfType<JsonObject>().Select(r => r["database_name"]?.GetValue<string>()).ToList();
+        Assert.DoesNotContain("PastBeforeDb", databases);
+        Assert.DoesNotContain("PastAfterDb", databases);
+        Assert.Null(raw.OfType<JsonObject>().Single(r => r["database_name"]?.GetValue<string>() == "PastRestartDb")["value"]);
+        Assert.Equal(24 * 1000, ValueOf(raw, "AnchorDb"), 6);
+        Assert.Equal(11 + 13, ValueOf(raw, "PastHeadDb"), 6);
+        Assert.Equal(4000 + 30, ValueOf(raw, "PastMidDb"), 6);
+        Assert.Equal(17 + 19 + 23, ValueOf(raw, "PastTailDb"), 6);
+    }
+
     /// <summary>#10279: a run on the hourly-edges snapshot resolves its scoped names once, in the snapshot's REPEATABLE READ transaction, and
     /// the count guard and the panel statement take the same array. Without the run binding that array to the panel statement, the
     /// statement's own read would resolve the names a second time on the shared connection, and this run would count two lookups.</summary>
@@ -706,11 +755,11 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         return await DarlingWebEndpoints.RunComposedPanelAsync(source ?? store.DataSource, body, store.Ct, nowUtc: store.Anchor);
     }
 
-    /// <summary>One non-restart row per hour in [h1, h2), on the anchor group, so the successor has a bucket at h1 and a
-    /// measured ceiling at h2.</summary>
+    /// <summary>One non-restart row per hour in [h1, through), on the anchor group, so the successor has a bucket at h1 and a
+    /// measured ceiling at the store's through hour: h2 for a window ending at the anchor, the anchor's hour for a window that ended earlier.</summary>
     private static async Task SeedAnchorAsync(Store store)
     {
-        for (var h = store.Layout.H1; h < store.Layout.H2; h = h.AddHours(1))
+        for (var h = store.Layout.H1; h < store.Through; h = h.AddHours(1))
         {
             await QsAsync(store, ServerA, "AnchorDb", "HA", "0xA", h.AddMinutes(30), 1000, 300);
         }
@@ -753,14 +802,17 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $8, 1, 300)", store.Connection);
         await insert.ExecuteNonQueryAsync(store.Ct);
     }
 
-    private static async Task<Store> StoreAsync(DateTime? anchor = null)
+    /// <summary>A store anchored at <paramref name="anchor"/>, the instant the runner takes as now. The window is 24 hours and ends
+    /// <paramref name="windowEndsBefore"/> before the anchor (at the anchor by default), and the hours are laid out from the window's end.</summary>
+    private static async Task<Store> StoreAsync(DateTime? anchor = null, TimeSpan? windowEndsBefore = null)
     {
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the #4605 hourly-raw-edges live test.");
         var ct = TestContext.Current.CancellationToken;
 
         var at = anchor ?? Anchor;
-        var layout = Layout.For(at);
+        var windowEnd = at - (windowEndsBefore ?? TimeSpan.Zero);
+        var layout = Layout.For(windowEnd);
 
         var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, emptyStore: true);
         NpgsqlConnection? connection = null;
@@ -779,7 +831,7 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $8, 1, 300)", store.Connection);
 
             /* a FRESH data source per fact: the rollup and coverage probe is cached per data source */
             dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
-            return new Store(scratch, connection, dataSource, at, layout, ct);
+            return new Store(scratch, connection, dataSource, at, windowEnd, layout, ct);
         }
         catch
         {
@@ -804,18 +856,23 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $8, 1, 300)", store.Connection);
     {
         private readonly ScratchPostgres _scratch;
 
-        public Store(ScratchPostgres scratch, NpgsqlConnection connection, NpgsqlDataSource dataSource, DateTime anchor, Layout layout, CancellationToken ct)
+        public Store(ScratchPostgres scratch, NpgsqlConnection connection, NpgsqlDataSource dataSource, DateTime anchor, DateTime windowEnd, Layout layout, CancellationToken ct)
         {
             _scratch = scratch;
             Connection = connection;
             DataSource = dataSource;
             Layout = layout;
             Ct = ct;
-            /* the window: 24 h ending at the anchor, so the test and the runner bind the same instants */
+            /* the window: 24 h ending at windowEnd (the anchor unless the fact moved it earlier), so the test and the runner bind the same instants */
             Anchor = anchor;
-            WindowEnd = anchor;
-            WindowStart = anchor.AddHours(-24);
+            WindowEnd = windowEnd;
+            WindowStart = windowEnd.AddHours(-24);
+            Through = FloorHour(anchor);
         }
+
+        /// <summary>The anchor's hour: the aggregate is refreshed up to it, so the rollup's ceiling is this hour. It equals h2 for a window that
+        /// ends at the anchor, and is hours past h2 for a window that ended earlier.</summary>
+        public DateTime Through { get; }
 
         public NpgsqlConnection Connection { get; }
         public NpgsqlDataSource DataSource { get; }
@@ -832,13 +889,13 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $8, 1, 300)", store.Connection);
         {
             await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", Connection);
             refresh.Parameters.AddWithValue(DateTime.SpecifyKind(Layout.H1.AddHours(-2), DateTimeKind.Unspecified));
-            refresh.Parameters.AddWithValue(DateTime.SpecifyKind(Layout.H2, DateTimeKind.Unspecified));
+            refresh.Parameters.AddWithValue(DateTime.SpecifyKind(Through, DateTimeKind.Unspecified));
             await refresh.ExecuteNonQueryAsync(Ct);
         }
 
         /// <summary>Makes the hour ledger what the collector's writer would have made it for the hours the facts plant into
         /// (<see cref="QueryStatsLedgerSeed.SeedAsync"/>). The scratch database is dropped whole, so the ledger needs no cleanup.</summary>
-        public Task SeedLedgerAsync() => QueryStatsLedgerSeed.SeedAsync(Connection, Layout.H1.AddDays(-2), Layout.H2.AddDays(2), Ct);
+        public Task SeedLedgerAsync() => QueryStatsLedgerSeed.SeedAsync(Connection, Layout.H1.AddDays(-2), Through.AddDays(2), Ct);
 
         public async ValueTask DisposeAsync()
         {

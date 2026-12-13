@@ -195,7 +195,7 @@ public sealed class TempDbLogSpaceLiveTests
                 Assert.Equal(88, root.GetProperty("log_holder_session_id").GetInt32());
                 Assert.Equal("bulk_loader", root.GetProperty("log_holder_login_name").GetString());
                 Assert.Equal("latest_sample", root.GetProperty("log_holder_source").GetString());
-                Assert.Equal(DateTime.SpecifyKind(tSpike, DateTimeKind.Unspecified).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
+                Assert.Equal(DateTime.SpecifyKind(tSpike, DateTimeKind.Utc).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
             }
 
             /* (b) Spike cleared before newest sample -> surfaces historical holder with peak_in_window + captured_at. */
@@ -207,7 +207,7 @@ public sealed class TempDbLogSpaceLiveTests
                 Assert.Equal(88, root.GetProperty("log_holder_session_id").GetInt32());
                 Assert.Equal("bulk_loader", root.GetProperty("log_holder_login_name").GetString());
                 Assert.Equal("peak_in_window", root.GetProperty("log_holder_source").GetString());
-                Assert.Equal(DateTime.SpecifyKind(tSpike, DateTimeKind.Unspecified).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
+                Assert.Equal(DateTime.SpecifyKind(tSpike, DateTimeKind.Utc).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
                 Assert.Contains("session 88", root.GetProperty("log_holder_note").GetString(), StringComparison.Ordinal);
                 Assert.DoesNotContain("is held up by", root.GetProperty("log_holder_note").GetString(), StringComparison.Ordinal);
             }
