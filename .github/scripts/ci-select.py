@@ -2355,7 +2355,10 @@ def _rung_viewer_parts(text: str) -> "tuple[str, list[str], list[str], list[str]
             last = r.end()
     pieces.append(body[last:])
     decl = re.search(r"\bStoreSchemaProbeSql\s*=", code)
-    probe = next((i for i, (s, _b) in enumerate(bodies) if decl and s > decl.end()), -1)
+    # The probe's SQL is one declaration of several literals joined by `+ X.ProbeSentinelSql +`: the text a rung appends goes at the
+    # end of the last of them, so that is the one literal that may grow.
+    semi = code.find(";", decl.end()) if decl else -1
+    probe = max((i for i, (s, _b) in enumerate(bodies) if decl and decl.end() < s < semi), default=-1)
     spans = sorted([(p_open, p_end), (c_open, c_end), (brace, b_end)])
     rest, prev = "", 0
     for a, b in spans:
