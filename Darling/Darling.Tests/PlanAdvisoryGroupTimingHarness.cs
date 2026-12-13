@@ -37,7 +37,6 @@ public sealed class PlanAdvisoryGroupTimingHarness
 {
     private const int ServerA = 113561;
     private const int ServerB = 113562;
-    private const int Keys = 30_000;
 
     [Fact]
     public async Task ThePlanFetch_OnAWeekOfCompressedAndRawChunks_IsTimedAgainstTheTextGroupedStatement()
