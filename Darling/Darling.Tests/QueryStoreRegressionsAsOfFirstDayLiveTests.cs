@@ -169,6 +169,31 @@ public sealed class QueryStoreRegressionsAsOfFirstDayLiveTests
         Assert.NotEmpty(await ReadAsync(rig, plan, rig.AsOf, ct));
     }
 
+    [Fact]
+    public async Task ScratchExplain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await QueryStoreRegressionsAsOfRecentDaysLiveTests.StartAsync(ct, asOfTimeOfDay: s_midMorning);
+        var plan = await ResolveAsync(rig, ct);
+        foreach (var (name, p) in new[] { ("cut", plan), ("old", plan with { FirstDayCut = null }) })
+        {
+            await using var transaction = await rig.Connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+            await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + DarlingQueryStoreRegressionReader.TableSqlFor(p, splitAtEnd: true), rig.Connection, transaction);
+            DarlingQueryStoreRegressionReader.AddParameters(command, ServerId, rig.WindowStart, rig.AsOf, DatabaseFilter.All, Limit, rig.BaselineStart, p, rig.BaselineStart);
+            var lines = new List<string>();
+            await using (var reader = await command.ExecuteReaderAsync(ct))
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    lines.Add(reader.GetString(0));
+                }
+            }
+
+            await transaction.RollbackAsync(ct);
+            System.IO.File.WriteAllLines("explain-" + name + ".txt", lines);
+        }
+    }
+
     /// <summary>A window that ends within the whole-day margin of D + 1 leaves D open at the end: the plan takes no cut (and no recent day).</summary>
     [Fact]
     public async Task AShortWindow_TakesNoCut()
