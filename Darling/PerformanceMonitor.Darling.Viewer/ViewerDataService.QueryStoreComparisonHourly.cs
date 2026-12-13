@@ -39,7 +39,7 @@ internal static class QueryStoreComparisonHourlyEdges
         new(value.Ticks - value.Ticks % TimeSpan.TicksPerHour, DateTimeKind.Unspecified);
 
     /// <summary>The first hour the rollup may answer for the window starting after <paramref name="lo"/>: <c>floor(lo) + 1h</c>.</summary>
-    internal static DateTime FirstCandidateHour(DateTime lo) => lo.Ticks % TimeSpan.TicksPerHour == 0 ? FloorHour(lo) : FloorHour(lo).AddHours(1);
+    internal static DateTime FirstCandidateHour(DateTime lo) => FloorHour(lo).AddHours(1);
 
     /// <summary>The first hour the rollup may NOT answer for the window ending at <paramref name="hi"/>: <c>floor(hi)</c>. The hour that starts
     /// at an on-the-hour <c>hi</c> is read from the wide table, as its rows at exactly <c>hi</c> are inside the window.</summary>
