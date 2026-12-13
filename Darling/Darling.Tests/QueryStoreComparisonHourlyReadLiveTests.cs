@@ -142,10 +142,29 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
             command.Parameters.Add(parameter);
         }
 
-        return Sorted(await ViewerDataService.ReadComparisonRowsAsync(command, ct));
+        return Canonical(await ViewerDataService.ReadComparisonRowsAsync(command, ct));
     }
 
-    private static string KeyOf(Item item) => ((string?)item.Db ?? "<NULL>") + " | " + ((string?)item.Hash ?? "<NULL>");
+    /// <summary>The read maps a NULL database and a NULL hash to the empty string, so a NULL-hash group and an empty-hash group of one database share (Db, Hash), and the statement
+    /// gives no order to its rows: a total order on every field makes two reads comparable row for row.</summary>
+    private static List<Item> Canonical(IEnumerable<QueryStatsComparisonItem> rows) =>
+        rows.Select(Of).OrderBy(i => i.Db, StringComparer.Ordinal).ThenBy(i => i.Hash, StringComparer.Ordinal).ThenBy(i => i.Text, StringComparer.Ordinal)
+            .ThenBy(i => i.Exec).ThenBy(i => i.BExec).ThenBy(i => i.Dur).ThenBy(i => i.BDur).ToList();
+
+    /// <summary>The key of a row in a list ordered by <see cref="Canonical"/>: its (Db, Hash) and its place among the rows that share them.</summary>
+    private static List<(string Key, Item Row)> Keyed(List<Item> rows)
+    {
+        var seen = new Dictionary<string, int>(StringComparer.Ordinal);
+        var keyed = new List<(string, Item)>();
+        foreach (var row in rows)
+        {
+            var key = row.Db + " | " + row.Hash;
+            seen[key] = seen.GetValueOrDefault(key) + 1;
+            keyed.Add((key + " #" + seen[key].ToString(CultureInfo.InvariantCulture), row));
+        }
+
+        return keyed;
+    }
 
     private static string Describe(Item i) =>
         string.Create(CultureInfo.InvariantCulture,
@@ -159,9 +178,9 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
             return;
         }
 
-        var expectedByKey = expected.ToDictionary(KeyOf);
-        var actualByKey = actual.ToDictionary(KeyOf);
-        var keys = expected.Select(KeyOf).Concat(actual.Select(KeyOf)).Distinct().OrderBy(k => k, StringComparer.Ordinal).ToList();
+        var expectedByKey = Keyed(expected).ToDictionary(k => k.Key, k => k.Row);
+        var actualByKey = Keyed(actual).ToDictionary(k => k.Key, k => k.Row);
+        var keys = expectedByKey.Keys.Concat(actualByKey.Keys).Distinct().OrderBy(k => k, StringComparer.Ordinal).ToList();
         var missing = 0;
         var extra = 0;
         var changed = 0;
@@ -237,7 +256,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         /* The public read lands on the same rows. */
         if (vsRaw && !keyTest)
         {
-            AssertSameRows(label, "rollup read vs the public read", viaHourly, Sorted(await store.Viewer.GetQueryStoreComparisonAsync(ServerId, currentStart, currentEnd, baselineStart, baselineEnd, filter, ct)));
+            AssertSameRows(label, "rollup read vs the public read", viaHourly, Canonical(await store.Viewer.GetQueryStoreComparisonAsync(ServerId, currentStart, currentEnd, baselineStart, baselineEnd, filter, ct)));
         }
 
         return new Checked(currentPlan, baselinePlan, viaHourly);
@@ -311,9 +330,12 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         var yesterday = Yesterday();
 
         var read = await CheckAsync(store, "NULL and empty keys", End.AddHours(-24), End, yesterday.From, yesterday.To, null, keyTest: false, vsRaw: true, ct);
-        Assert.Contains(read.Rows, i => (string?)i.Hash is null && i.Db == "dbA" && i.Exec == 700_000);
-        Assert.Contains(read.Rows, i => i.Hash == "" && i.Db == "dbA" && i.Exec == 600_000);
-        Assert.Contains(read.Rows, i => (string?)i.Db is null && i.Hash == "0xE0000005" && i.Exec == 500_000);
+        /* The read maps NULL to the empty string, so a NULL hash and an empty hash of one database are two rows with the same (Db, Hash) here: the NULL one holds its own 700000
+           executions and the empty one its own 600000, never their sum. A NULL database is its own group, shown with an empty Db. */
+        Assert.Single(read.Rows, i => i.Hash == "" && i.Db == "dbA" && i.Exec == 700_000);
+        Assert.Single(read.Rows, i => i.Hash == "" && i.Db == "dbA" && i.Exec == 600_000);
+        Assert.DoesNotContain(read.Rows, i => i.Hash == "" && i.Db == "dbA" && i.Exec == 1_300_000);
+        Assert.Single(read.Rows, i => i.Db == "" && i.Hash == "0xE0000005" && i.Exec == 500_000);
     }
 
     [Fact]
@@ -419,5 +441,11 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
 
         var served = await store.Viewer.GetQueryStoreComparisonAsync(ServerId, start, End, yesterday.From, yesterday.To, null, ct);
         Assert.Equal(701_000, served.Single(i => i.QueryText.EndsWith("extra 70003", StringComparison.Ordinal)).ExecutionCount);
+
+        /* A build covers only the stale pairs of an hour, and this pair is level with its late_seq: a build does not restore the partial. Whatever follows a tamper reads it too, so the
+           tamper is this test's alone (the first form of this test tampered, "rebuilt", and read on, and the rollup read differed from the table read by exactly the tamper). */
+        Assert.NotNull(await QueryStoreComposeStamp.BuildHourAsync(store.Connection, At(20, 6, 0), SeedThrough.AddDays(1), ct));
+        var afterBuild = await store.Viewer.GetQueryStoreComparisonAsync(ServerId, start, End, yesterday.From, yesterday.To, null, ct);
+        Assert.Equal(701_000, afterBuild.Single(i => i.QueryText.EndsWith("extra 70003", StringComparison.Ordinal)).ExecutionCount);
     }
 }
