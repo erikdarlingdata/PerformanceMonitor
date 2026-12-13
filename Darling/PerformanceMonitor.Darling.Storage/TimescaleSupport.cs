@@ -2697,8 +2697,7 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         DateTime? successorOldest = null;
         if (legacyIsContinuousAggregate && legacyHoldsRows)
         {
-            using var probe = new NpgsqlCommand(BaselineCoverageOldestSql(successor), connection) { CommandTimeout = SetupTimeoutSeconds };
-            successorOldest = await probe.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? oldest : null;
+            successorOldest = await ReadBaselineCoverageOldestAsync(connection, successor, cancellationToken);
         }
 
         var decision = SupersededBaselineRelationDropsAt(legacyIsContinuousAggregate, legacyHoldsRows, successorOldest, utcNow)
@@ -2716,9 +2715,44 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
 
     /// <summary>How far back a baseline relation reaches — its oldest hourly bucket, or NULL when it holds
     /// nothing. On a continuous aggregate with real-time aggregation this is the materialized floor when the
-    /// materialization is non-empty, which is the coverage question the superseded pass asks.</summary>
-    public static string BaselineCoverageOldestSql(string view)
-        => $"SELECT min(bucket) FROM collect.{view}";
+    /// materialization is non-empty, which is the coverage question the superseded pass asks.
+    ///
+    /// <para>#11494: with <paramref name="batchMetadata"/> (<see cref="BatchMetadataCatalogSql"/>) the value is read through
+    /// <see cref="OldestRowSql"/>'s walk, which takes the oldest materialized bucket one chunk at a time without aggregating
+    /// the raw tail the view adds or decompressing a chunk whose compression order does not lead with <c>bucket</c>. The
+    /// walk's value is the plain <c>min</c> through the view in every shape, and when the walk finds no row below the
+    /// aggregate's watermark (an empty materialization) the plain <c>min</c> through the view answers. Without
+    /// <paramref name="batchMetadata"/> it is that plain <c>min</c>.</para></summary>
+    public static string BaselineCoverageOldestSql(string view, bool batchMetadata)
+        => batchMetadata
+            ? $"SELECT {OldestRowSql(view, "bucket", string.Empty, batchMetadata: true)}"
+            : $"SELECT min(bucket) FROM collect.{view}";
+
+    /// <summary>Does this store's catalog carry what <see cref="OldestRowSql"/>'s walk reads (<see cref="BatchMetadataCatalogSql"/>)?
+    /// False on a store without the extension, where the catalog tables do not resolve.</summary>
+    internal static async Task<bool> BatchMetadataAvailableAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        using var catalog = new NpgsqlCommand(BatchMetadataCatalogSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+        return await catalog.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    /// <summary>
+    /// #11494: the oldest bucket <see cref="BaselineCoverageOldestSql"/> reads for <paramref name="view"/>, null when the relation
+    /// holds nothing. Every superseded-rollup check reads its oldest bucket here, so a rollup's coverage is never a plain
+    /// <c>min(bucket)</c> through its view on a store whose catalog the walk can read.
+    /// </summary>
+    public static async Task<DateTime?> ReadBaselineCoverageOldestAsync(
+        NpgsqlConnection connection, string view, CancellationToken cancellationToken = default)
+    {
+        if (connection is null)
+        {
+            throw new ArgumentNullException(nameof(connection));
+        }
+
+        var batchMetadata = await BatchMetadataAvailableAsync(connection, cancellationToken);
+        using var probe = new NpgsqlCommand(BaselineCoverageOldestSql(view, batchMetadata), connection) { CommandTimeout = SetupTimeoutSeconds };
+        return await probe.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? oldest : null;
+    }
 
     /// <summary>Does this baseline relation hold any rows through its own view (#4289)? Read through the VIEW
     /// rather than the materialization hypertable, so on a legacy aggregate's <c>timescaledb.materialized_only =
@@ -3123,8 +3157,9 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     /// refresh, or at once after a <c>--backfill-rollups</c> that reached raw's oldest row on a store whose raw
     /// is deep enough).
     ///
-    /// <para>An instrument, not a mechanism: it changes nothing. The two <c>min(bucket)</c> reads per pair are the
-    /// same expression the coverage cycle's cold measure (<see cref="RollupColdFloorSql"/>) runs, once each here. Failure-isolated per
+    /// <para>An instrument, not a mechanism: it changes nothing. The two oldest-bucket reads per pair
+    /// (<see cref="ReadBaselineCoverageOldestAsync"/>) read the value the coverage cycle's cold measure
+    /// (<see cref="RollupColdFloorSql"/>) reads as <c>min(bucket)</c>, once each here. Failure-isolated per
     /// pair and never fatal — a store without the extension or with an aggregate whose setup failed logs the
     /// miss at Debug and moves on. Runs AFTER <see cref="EnsureContinuousAggregatesAsync"/> so both relations
     /// exist on the start that creates the successors. <paramref name="utcNow"/> is the service clock, bound as
@@ -3143,17 +3178,8 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         {
             try
             {
-                DateTime? legacyOldest;
-                using (var probe = new NpgsqlCommand(BaselineCoverageOldestSql(legacy), connection) { CommandTimeout = SetupTimeoutSeconds })
-                {
-                    legacyOldest = await probe.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? oldest : null;
-                }
-
-                DateTime? successorOldest;
-                using (var probe = new NpgsqlCommand(BaselineCoverageOldestSql(successor), connection) { CommandTimeout = SetupTimeoutSeconds })
-                {
-                    successorOldest = await probe.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? oldest : null;
-                }
+                var legacyOldest = await ReadBaselineCoverageOldestAsync(connection, legacy, cancellationToken);
+                var successorOldest = await ReadBaselineCoverageOldestAsync(connection, successor, cancellationToken);
 
                 var horizon = utcNow - HourlyRetentionSpan;
                 logger?.LogInformation(
@@ -9391,9 +9417,57 @@ AND   j.hypertable_name = '{relation}'";
     /// plain <c>min</c> through the view to answer.</para>
     /// </summary>
     internal static string OldestRowSql(string relation, string column, string filter, bool batchMetadata)
+        => OldestRowWalkSql("collect", relation, $"collect.{relation}", column, filter, batchMetadata);
+
+    /// <summary>
+    /// #11494: the oldest <c>bucket</c> of a continuous aggregate's materialization hypertable, read through
+    /// <see cref="OldestRowSql"/>'s walk and not through the aggregate's view. <paramref name="materialization"/> is the
+    /// hypertable itself (<see cref="ResolveMaterializationAsync"/>), so every row it holds is a materialized row and no
+    /// watermark applies. Always the value of <c>(SELECT min(bucket) FROM schema.name)</c>.
+    /// </summary>
+    internal static string MaterializationOldestRowSql((string Schema, string Name) materialization, bool batchMetadata)
+        => OldestRowWalkSql(materialization.Schema, materialization.Name, MaterializationQualifiedName(materialization), "bucket", string.Empty, batchMetadata);
+
+    /// <summary>The quoted <c>schema.name</c> of a materialization hypertable.</summary>
+    internal static string MaterializationQualifiedName((string Schema, string Name) materialization)
+        => $"{QuoteIdentifier(materialization.Schema)}.{QuoteIdentifier(materialization.Name)}";
+
+    /// <summary>
+    /// #11494: the newest <c>bucket</c> of a materialization hypertable, always the value of
+    /// <c>(SELECT max(bucket) FROM schema.name)</c>. The newest chunk's range comes from the chunk catalog and the
+    /// <c>ORDER BY bucket DESC LIMIT 1</c> read is bounded to that range, so the planner opens that chunk alone. A chunk
+    /// holds only buckets inside its range, so a row there is the maximum. The plain <c>max</c> answers when the newest
+    /// chunk holds no row (its rows deleted, the chunk kept) and when the relation has no chunk. Without
+    /// <paramref name="batchMetadata"/> (a TimescaleDB whose catalog the walk cannot read) it is the plain <c>max</c>.
+    /// </summary>
+    internal static string MaterializationNewestRowSql((string Schema, string Name) materialization, bool batchMetadata)
+    {
+        var qualified = MaterializationQualifiedName(materialization);
+        var plain = $"(SELECT max(bucket) FROM {qualified})";
+        if (!batchMetadata)
+        {
+            return plain;
+        }
+
+        return $"COALESCE((SELECT (SELECT n.bucket FROM {qualified} AS n WHERE n.bucket >= newest.lo AND n.bucket < newest.hi ORDER BY n.bucket DESC LIMIT 1)"
+            + $" FROM (SELECT ch.range_start AT TIME ZONE 'UTC' AS lo, ch.range_end AT TIME ZONE 'UTC' AS hi"
+            + $" FROM timescaledb_information.chunks AS ch"
+            + $" WHERE ch.hypertable_schema = '{SqlLiteral(materialization.Schema)}' AND ch.hypertable_name = '{SqlLiteral(materialization.Name)}'"
+            + $" ORDER BY ch.range_start DESC LIMIT 1) AS newest), {plain})";
+    }
+
+    private static string SqlLiteral(string value) => value.Replace("'", "''", StringComparison.Ordinal);
+
+    /// <summary>
+    /// The walk <see cref="OldestRowSql"/> describes, over the hypertable <paramref name="qualified"/> (the SQL name the plain
+    /// <c>min</c> reads) whose chunks the catalog lists under <paramref name="schema"/> and <paramref name="relation"/>. For a
+    /// relation that is a continuous aggregate's view those are the view's own schema and name and the walk reads the aggregate's
+    /// materialization chunks. For a materialization hypertable they are its own, and no aggregate matches them.
+    /// </summary>
+    private static string OldestRowWalkSql(string schema, string relation, string qualified, string column, string filter, bool batchMetadata)
     {
         var filterWhere = filter.Length == 0 ? string.Empty : $" WHERE {filter}";
-        var plain = $"(SELECT min({column}) FROM collect.{relation}{filterWhere})";
+        var plain = $"(SELECT min({column}) FROM {qualified}{filterWhere})";
         if (!batchMetadata || filter.Length > 0)
         {
             /* Batch metadata cannot apply a filter on another column, and a walk probe bounded to one chunk's range
@@ -9412,17 +9486,19 @@ AND   j.hypertable_name = '{relation}'";
             + $" WHEN NOT {step}.compressed"
             + $" THEN CASE WHEN {step}.realtime"
             + $" THEN (xpath('/table/row/m/text()', query_to_xml(format('SELECT min(%I) AS m FROM %s', '{column}', {step}.chunk_rel), false, false, '')))[1]::text::timestamp"
-            + $" ELSE (SELECT min({column}) FROM collect.{relation} WHERE {column} >= {step}.lo AND {column} < {step}.hi) END END";
+            + $" ELSE (SELECT min({column}) FROM {qualified} WHERE {column} >= {step}.lo AND {column} < {step}.hi) END END";
         string Blind(string step) => $"{step}.compressed AND {step}.batch_min IS NULL";
 
         /* The bound a walked value must be under to be a row the relation shows (#11141): infinity for a hypertable and a
            materialized-only aggregate (their view is every materialized row), the aggregate's watermark for a real-time one,
            and infinity when the relation is no aggregate at all. The watermark is read only for a real-time aggregate, as
            the engine reads it for the view's own rewrite. */
+        var schemaLiteral = SqlLiteral(schema);
+        var relationLiteral = SqlLiteral(relation);
         var visibleBelow = $"(CASE WHEN EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates AS rt"
-            + $" WHERE rt.view_schema = 'collect' AND rt.view_name = '{relation}' AND rt.materialized_only = false)"
+            + $" WHERE rt.view_schema = '{schemaLiteral}' AND rt.view_name = '{relationLiteral}' AND rt.materialized_only = false)"
             + $" THEN (SELECT _timescaledb_functions.to_timestamp_without_timezone(_timescaledb_functions.cagg_watermark(cc.mat_hypertable_id))"
-            + $" FROM _timescaledb_catalog.continuous_agg AS cc WHERE cc.user_view_schema = 'collect' AND cc.user_view_name = '{relation}')"
+            + $" FROM _timescaledb_catalog.continuous_agg AS cc WHERE cc.user_view_schema = '{schemaLiteral}' AND cc.user_view_name = '{relationLiteral}')"
             + $" ELSE 'infinity'::timestamp END)";
 
         /* Recursive, so the walk stops by construction: each step reads the next chunk only while the step before
@@ -9433,14 +9509,14 @@ AND   j.hypertable_name = '{relation}'";
             + $" format('%I.%I', ch.chunk_schema, ch.chunk_name) AS chunk_rel, COALESCE(ca.materialized_only = false, false) AS realtime,"
             + $" m.chunk, m.batches, m.batch_min"
             + $" FROM timescaledb_information.chunks AS ch"
-            + $" LEFT JOIN timescaledb_information.continuous_aggregates AS ca ON ca.view_schema = 'collect' AND ca.view_name = '{relation}'"
+            + $" LEFT JOIN timescaledb_information.continuous_aggregates AS ca ON ca.view_schema = '{schemaLiteral}' AND ca.view_name = '{relationLiteral}'"
             + $" LEFT JOIN LATERAL (SELECT cs.relid AS chunk, cs.compress_relid AS batches, a.attname AS batch_min"
             + $" FROM _timescaledb_catalog.compression_settings AS cs"
             + $" JOIN pg_attribute AS a ON a.attrelid = cs.compress_relid AND a.attname = '_ts_meta_min_' || array_position(cs.orderby, '{column}')"
             + $" AND a.atttypid = 'timestamp'::regtype AND NOT a.attisdropped"
             + $" WHERE cs.relid = to_regclass(format('%I.%I', ch.chunk_schema, ch.chunk_name)) AND cs.compress_relid IS NOT NULL) AS m ON true"
-            + $" WHERE ch.hypertable_schema = COALESCE(ca.materialization_hypertable_schema, 'collect')"
-            + $" AND ch.hypertable_name = COALESCE(ca.materialization_hypertable_name, '{relation}')"
+            + $" WHERE ch.hypertable_schema = COALESCE(ca.materialization_hypertable_schema, '{schemaLiteral}')"
+            + $" AND ch.hypertable_name = COALESCE(ca.materialization_hypertable_name, '{relationLiteral}')"
             + $"),"
             + $" walk (lo, mn, blind) AS ("
             + $"SELECT first_chunk.lo, {Probe("first_chunk")}, {Blind("first_chunk")}"
