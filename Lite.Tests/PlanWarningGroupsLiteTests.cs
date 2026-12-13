@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.PlanAnalysis;
 using PerformanceMonitorLite.Mcp;
@@ -74,6 +75,19 @@ public sealed class PlanWarningGroupsLiteTests
         Assert.Equal(100, doc.RootElement.GetProperty("total_warning_occurrences").GetInt32());
         Assert.False(doc.RootElement.GetProperty("budget_truncated").GetBoolean());
         Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("budget_note").ValueKind);
+        Assert.Equal(0, statement.GetProperty("critical_count").GetInt32());
+
+        // The same hundred copies as a Critical finding (rule 6 overridden): critical_count counts the group, like warning_count.
+        var overridden = new AnalyzerConfig { Rules = new RulesConfig { SeverityOverrides = { [6] = "Critical" } } };
+        using var criticalDoc = JsonDocument.Parse(McpPlanAnalysisFormatter.BuildAnalysisResult(plan, null, "test", null, overridden));
+        var criticalStatement = Assert.Single(criticalDoc.RootElement.GetProperty("statements").EnumerateArray());
+        var criticalGroup = Assert.Single(UdfGroups(criticalStatement));
+        Assert.Equal("Critical", criticalGroup.GetProperty("severity").GetString());
+        Assert.Equal(100, criticalGroup.GetProperty("count").GetInt32());
+        Assert.Equal(1, criticalStatement.GetProperty("critical_count").GetInt32());
+        Assert.Equal(1, criticalStatement.GetProperty("warning_count").GetInt32());
+        Assert.Equal(100, criticalStatement.GetProperty("warning_occurrences").GetInt32());
+        Assert.Equal(1, criticalDoc.RootElement.GetProperty("total_critical").GetInt32());
     }
 
     [Fact]
@@ -140,6 +154,67 @@ public sealed class PlanWarningGroupsLiteTests
         Assert.Equal(statement.GetProperty("total_operators").GetInt32(), statement.GetProperty("top_operators").GetArrayLength());
         Assert.InRange(statement.GetProperty("top_operators").GetArrayLength(), 2, McpPlanAnalysisFormatter.TopOperatorCap);
         Assert.False(string.IsNullOrEmpty(statement.GetProperty("statement_text").GetString()));
+    }
+
+    /// <summary>The groups of the cut-order reply: statement, id, severity and max_benefit_percent (null for an unscored finding).</summary>
+    private static readonly (int Statement, char Id, string Severity, double? Benefit)[] CutOrderGroups =
+    {
+        (0, 'A', "Critical", 10), (0, 'B', "Info", 5), (0, 'C', "Warning", 5),
+        (1, 'D', "Warning", 40), (1, 'E', "Info", 70), (1, 'F', "Critical", null),
+        (2, 'G', "Info", 20), (2, 'H', "Warning", 90), (2, 'I', "Critical", 90),
+    };
+
+    /// <summary>
+    /// The ids of <see cref="CutOrderGroups"/> in the order a cut leaves them off: lowest severity first, within a severity the
+    /// lowest max_benefit_percent first (an unscored finding is the lowest), then the latest statement, then the latest group.
+    /// </summary>
+    private const string CutOrder = "BGECDHFAI";
+
+    /// <summary>A reply of three statements holding every <see cref="CutOrderGroups"/> entry except the ids in <paramref name="leftOff"/>, each message padded to about 800 bytes.</summary>
+    private static JsonObject CutOrderReply(string leftOff)
+    {
+        var statements = new JsonArray();
+        for (var s = 0; s < 3; s++)
+        {
+            var warnings = new JsonArray();
+            foreach (var g in CutOrderGroups.Where(d => d.Statement == s && !leftOff.Contains(d.Id, StringComparison.Ordinal)))
+            {
+                warnings.Add(new JsonObject
+                {
+                    ["severity"] = g.Severity,
+                    ["type"] = "Test Finding",
+                    ["message"] = g.Id + new string('x', 800),
+                    ["max_benefit_percent"] = g.Benefit,
+                    ["count"] = 1
+                });
+            }
+
+            statements.Add(new JsonObject { ["statement_text"] = "SELECT 1", ["warnings"] = warnings });
+        }
+
+        return new JsonObject { ["budget_truncated"] = false, ["budget_note"] = null, ["statements"] = statements };
+    }
+
+    [Fact]
+    public void AnOverBudgetReply_LeavesOffLowestSeverityFirst_ThenLowestBenefit_ThenLatestStatement()
+    {
+        for (var leftOff = 1; leftOff < CutOrder.Length; leftOff++)
+        {
+            // A budget the reply holds when exactly the first leftOff groups of the cut order are gone, with room for the note and not for one more group.
+            var budget = Encoding.UTF8.GetByteCount(McpPlanAnalysisFormatter.FitWarningsToBudget(CutOrderReply(CutOrder[..leftOff]), int.MaxValue)) + 600;
+
+            var reply = McpPlanAnalysisFormatter.FitWarningsToBudget(CutOrderReply(string.Empty), budget);
+
+            using var doc = JsonDocument.Parse(reply);
+            Assert.True(Encoding.UTF8.GetByteCount(reply) <= budget);
+            Assert.True(doc.RootElement.GetProperty("budget_truncated").GetBoolean());
+            var survivors = doc.RootElement.GetProperty("statements").EnumerateArray()
+                .SelectMany(s => s.GetProperty("warnings").EnumerateArray())
+                .Select(w => w.GetProperty("message").GetString()![0])
+                .OrderBy(id => id)
+                .ToArray();
+            Assert.Equal(CutOrder[leftOff..].OrderBy(id => id).ToArray(), survivors);
+        }
     }
 
     [Fact]

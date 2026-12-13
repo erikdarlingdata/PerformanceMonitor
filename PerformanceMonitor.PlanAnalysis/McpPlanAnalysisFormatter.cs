@@ -317,8 +317,8 @@ public static class McpPlanAnalysisFormatter
                     /* #11486: one entry per group of copies. count is the number of copies, always present (1 for a
                        finding that occurs once), because this payload keeps its keys rather than omitting them.
                        source, max_benefit_percent and is_legacy are the first copy's. warning_count is the number
-                       of groups and warning_occurrences the number of copies; critical_count stays a count of
-                       copies. */
+                       of groups and warning_occurrences the number of copies. critical_count is the number of
+                       Critical groups, counted like warning_count, so it never exceeds it. */
                     warnings = warningGroups
                         .Select(g => new
                         {
@@ -336,7 +336,7 @@ public static class McpPlanAnalysisFormatter
                         .ToList(),
                     warning_count = warningGroups.Count,
                     warning_occurrences = allWarnings.Count,
-                    critical_count = allWarnings.Count(w => w.Severity == PlanWarningSeverity.Critical),
+                    critical_count = warningGroups.Count(g => g.First.Severity == PlanWarningSeverity.Critical),
                     /* #3653 A15/A16: impact is labelled for what it is (MissingIndexImpactBasis). #3805: the
                        parser's CREATE INDEX rides along as create_statement again — #3696 dropped it here on a
                        rule that was never made (MissingIndexCaveat's history) — and every row carries the ONE
@@ -470,29 +470,35 @@ public static class McpPlanAnalysisFormatter
 
     /// <summary>
     /// Holds the reply to <see cref="McpResponseBudget.DefaultBytes"/> (#11486). A reply that fits is returned as built.
-    /// Otherwise warning groups are left off until it fits, lowest severity first (within a severity the lowest benefit
-    /// and the latest statement first), found by bisection because the size only falls as more are left off.
+    /// Otherwise warning groups are left off until it fits: lowest severity first, within a severity the lowest
+    /// <c>max_benefit_percent</c> first (a group with none, an unscored finding, counts as the lowest), then the
+    /// latest statement, then the latest group. The cut is found by bisection because the size only falls as more are
+    /// left off.
     /// <c>top_operators</c> and <c>statement_text</c> are never cut for the warnings. Only when every warning group is
     /// off and the reply is still over are trailing statements left off, down to one. <c>budget_truncated</c> and
     /// <c>budget_note</c> say what was left off; <c>warning_count</c>, <c>warning_occurrences</c> and the totals keep
     /// counting the whole plan.
     /// </summary>
-    private static string FitWarningsToBudget(JsonObject root, int budgetBytes = McpResponseBudget.DefaultBytes)
+    internal static string FitWarningsToBudget(JsonObject root, int budgetBytes = McpResponseBudget.DefaultBytes)
     {
         var whole = root.ToJsonString(McpHelpers.JsonOptions);
         if (Bytes(whole) <= budgetBytes || root["statements"] is not JsonArray statements)
             return whole;
 
-        var cuts = new List<(int Statement, int Group, int Rank)>();
+        var cuts = new List<(int Statement, int Group, int Rank, double Benefit)>();
         for (var s = 0; s < statements.Count; s++)
         {
             if (statements[s]?["warnings"] is not JsonArray warnings)
                 continue;
             for (var g = 0; g < warnings.Count; g++)
-                cuts.Add((s, g, Enum.TryParse<PlanWarningSeverity>(warnings[g]?["severity"]?.GetValue<string>(), out var severity) ? (int)severity : 0));
+            {
+                var rank = Enum.TryParse<PlanWarningSeverity>(warnings[g]?["severity"]?.GetValue<string>(), out var severity) ? (int)severity : 0;
+                var benefit = warnings[g]?["max_benefit_percent"]?.GetValue<double>() ?? double.NegativeInfinity;
+                cuts.Add((s, g, rank, benefit));
+            }
         }
 
-        cuts = cuts.OrderBy(c => c.Rank).ThenByDescending(c => c.Statement).ThenByDescending(c => c.Group).ToList();
+        cuts = cuts.OrderBy(c => c.Rank).ThenBy(c => c.Benefit).ThenByDescending(c => c.Statement).ThenByDescending(c => c.Group).ToList();
         var statementTotal = statements.Count;
 
         string Render(int groupsOff, int statementsKept)
@@ -541,7 +547,7 @@ public static class McpPlanAnalysisFormatter
 
         var parts = new List<string>();
         if (groupsOff > 0)
-            parts.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{groupsOff:#,0} warning groups were left off, lowest severity first"));
+            parts.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{groupsOff:#,0} warning groups were left off, lowest severity first and then lowest max_benefit_percent"));
         if (statementsOff > 0)
             parts.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{statementsOff:#,0} of {statementTotal:#,0} statements were left off the end of statements (statement_count and the total_ fields still count them)"));
 
