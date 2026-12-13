@@ -987,10 +987,12 @@ public static class PgTableTuning
 
            - query_text_dim_seen and query_store_text_seen: the narrow stamp tables, DELETE-heavy like the dimensions they stamp
              (query_plan_dim_seen is set beside query_plan_dim above). The GC deletes a stamp with its row. query_text_dim_seen
-             also takes a refresh update that is never HOT, because its last_seen is indexed. query_store_text_seen keeps its
-             last_seen unindexed, so its refresh updates stay heap-only where the page has room, but its deletes leave dead
-             rows that wait days at the stock 0.2. Both are created at fillfactor 90 (V298, #9304 and V281, #9043), which the
-             ALTER leaves as it is. The thresholds match the dimension each stamp belongs to: 1000.
+             also takes a refresh update that is never HOT, because its last_seen is indexed, and it takes query_text_dim's
+             0.02 + 1000. query_store_text_seen keeps its last_seen unindexed, so its refresh updates stay heap-only where the
+             page has room, but its deletes leave dead rows that wait days at the stock 0.2. Its text table, query_store_text,
+             stays on the stock trigger (left alone below), so the stamp's 0.02 + 1000 is its own setting, sized for its
+             deletes and the same as the other text tables this list tunes. Both stamps are created at fillfactor 90 (V298,
+             #9304 and V281, #9043), which the ALTER leaves as it is.
 
            Left alone on purpose: query_store_watermarks inserts one row per collection and retention deletes the oldest rows
            in key order, so whole pages empty out and VACUUM recycles them (its upsert updates an existing row only when a

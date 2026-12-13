@@ -39,7 +39,7 @@ public sealed class QueueTableTuningLiveTests
         ("collect.collector_state", new[] { "fillfactor=80" }),
         ("collect.query_text_dim", new[] { "autovacuum_vacuum_scale_factor=0.02", "autovacuum_vacuum_threshold=1000" }),
         ("collect.pg_statement_text", new[] { "autovacuum_vacuum_scale_factor=0.02", "autovacuum_vacuum_threshold=1000" }),
-        /* #11601: the narrow stamp tables take the churn of the refresh and the GC, so each carries its dimension's trigger and keeps its creation fillfactor. */
+        /* #11601: the narrow stamp tables take the churn of the refresh and the GC, so each carries a 0.02 trigger and keeps its creation fillfactor. */
         ("collect.query_plan_dim_seen", new[] { "fillfactor=90", "autovacuum_vacuum_scale_factor=0.02", "autovacuum_vacuum_threshold=10000" }),
         ("collect.query_text_dim_seen", new[] { "fillfactor=90", "autovacuum_vacuum_scale_factor=0.02", "autovacuum_vacuum_threshold=1000" }),
         ("collect.query_store_text_seen", new[] { "fillfactor=90", "autovacuum_vacuum_scale_factor=0.02", "autovacuum_vacuum_threshold=1000" }),
