@@ -25,7 +25,7 @@ namespace Darling.Tests;
 /// #11563: the Top Consumers read for a window the retention router sends to raw reads the CPU and execution half from the io hourly rollup
 /// for the window's whole hours and from raw rows only at the edges. The oracle is the raw statement (a null route). Each fact seeds its own
 /// rows on a fixed clock, refreshes the rollup, and reads through <see cref="DarlingFinOpsDatabaseResourcesReader.ReadTopResourceConsumersWithRouteAsync"/>
-/// with the route <see cref="FinOpsIoHourlyRoute"/> resolves.
+/// with the route <see cref="FinOpsIoHourlyRoute"/> resolves. #11584: the whole read resolves that route over the rollup probe its caller holds.
 /// </summary>
 public sealed class FinOpsTopConsumersWholeHoursLiveTests
 {
@@ -211,6 +211,90 @@ public sealed class FinOpsTopConsumersWholeHoursLiveTests
             Assert.Null(FinOpsIoHourlyRoute.Resolve(RollupAvailability.None, Coverage(RollupFrom, RollupCeiling), Cutoff));
             Assert.Null(FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(null, RollupCeiling), Cutoff));
             Assert.Null(FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(RollupFrom, null), Cutoff));
+        });
+
+    /// <summary>The start of the current hour, so the seed's rows sit in the same hours at any time of day.</summary>
+    private static DateTime ThisHour()
+    {
+        var now = DateTime.UtcNow;
+        return new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified);
+    }
+
+    /// <summary>
+    /// Three rows in three databases: DbA 50 hours back and DbB 20 hours back, both in hours the io hourly rollup holds and raw no longer does, and
+    /// DbC in the newest hour, which only raw holds. A read over the rollup returns all three databases, a raw read returns DbC alone.
+    /// </summary>
+    private static async Task SeedHoursHeldByTheRollupAsync(NpgsqlConnection connection, DateTime hour, CancellationToken ct)
+    {
+        await PlantAsync(connection, ct, hour.AddHours(-50).AddMinutes(10), "0xOLD", "DbA", 4, 40_000);
+        await PlantAsync(connection, ct, hour.AddHours(-20).AddMinutes(10), "0xMID", "DbB", 6, 60_000);
+        await PlantAsync(connection, ct, hour.AddHours(-1).AddMinutes(10), "0xNEW", "DbC", 2, 20_000);
+        await RefreshAsync(connection, hour.AddHours(-70), hour.AddHours(-1), ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "DELETE FROM collect.query_stats WHERE server_id = $1 AND collection_time < $2", ServerId, hour.AddHours(-1));
+    }
+
+    /// <summary>
+    /// #11584: the read takes its route from the rollup probe the caller passes in, the probe its retention tier came from, and runs no probe of its
+    /// own. The caller's probe says the store has no rollups while the store has the io hourly, so the read is the raw statement and returns the newest
+    /// hour alone. A read that asks the store again resolves a route over the rollup and returns the hours raw no longer holds.
+    /// </summary>
+    [Fact]
+    public Task GetTopResourceConsumersAsync_ReadsRaw_WhenTheCallersProbeHasNoRollup_AlthoughTheStoreHasOne() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            var hour = ThisHour();
+            await SeedHoursHeldByTheRollupAsync(connection, hour, ct);
+
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var cutoff = DateTime.UtcNow.AddHours(-60);
+
+            var (byTotal, byAvg) = await DarlingFinOpsDatabaseResourcesReader.GetTopResourceConsumersAsync(
+                source, ServerId, RollupAvailability.None, RollupCoverage.Unknown, cutoff, 60, TopN, ct);
+            Assert.Equal((20L, 2L), (Db(byTotal, "DbC").CpuTimeMs, Db(byTotal, "DbC").ExecutionCount));
+            Assert.DoesNotContain(byTotal, r => r.DatabaseName is "DbA" or "DbB");
+            Assert.DoesNotContain(byAvg, r => r.DatabaseName is "DbA" or "DbB");
+            Assert.Equal(0, ComposeStoreAvailability.ProbesStartedFor(source));
+
+            /* The seed tells the two routes apart: the store's own probe resolves a route, and that route returns the hours raw no longer holds. */
+            var storeRoute = await FinOpsIoHourlyRoute.ResolveAsync(source, ServerId, cutoff, ct);
+            Assert.NotNull(storeRoute);
+            var viaStore = await DarlingFinOpsDatabaseResourcesReader.ReadTopResourceConsumersWithRouteAsync(
+                source, ServerId, RetentionTier.Raw, RollupCoverage.Unknown, cutoff, storeRoute, 60, TopN, ct);
+            Assert.Equal((40L, 4L), (Db(viaStore.ByTotal, "DbA").CpuTimeMs, Db(viaStore.ByTotal, "DbA").ExecutionCount));
+            Assert.Equal((60L, 6L), (Db(viaStore.ByTotal, "DbB").CpuTimeMs, Db(viaStore.ByTotal, "DbB").ExecutionCount));
+        });
+
+    /// <summary>
+    /// #11584: the route's rollup range is the caller's coverage. The caller's probe holds the io hourly up to a ceiling earlier than the store's
+    /// own, so the hours above that ceiling are read from raw, which no longer holds them: DbB is in the rollup and past the caller's ceiling, and
+    /// the read leaves it out. A read that asks the store again reads the rollup up to the store's ceiling and returns it.
+    /// </summary>
+    [Fact]
+    public Task GetTopResourceConsumersAsync_ReadsTheRollupOnlyToTheCallersCeiling_NotTheStores() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            var hour = ThisHour();
+            await SeedHoursHeldByTheRollupAsync(connection, hour, ct);
+
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var cutoff = DateTime.UtcNow.AddHours(-60);
+            var callersCoverage = Coverage(hour.AddHours(-70), hour.AddHours(-40));
+
+            var (byTotal, _) = await DarlingFinOpsDatabaseResourcesReader.GetTopResourceConsumersAsync(
+                source, ServerId, RollupAvailability.All, callersCoverage, cutoff, 60, TopN, ct);
+            Assert.Equal((40L, 4L), (Db(byTotal, "DbA").CpuTimeMs, Db(byTotal, "DbA").ExecutionCount));
+            Assert.Equal((20L, 2L), (Db(byTotal, "DbC").CpuTimeMs, Db(byTotal, "DbC").ExecutionCount));
+            Assert.DoesNotContain(byTotal, r => r.DatabaseName == "DbB");
+            Assert.Equal(0, ComposeStoreAvailability.ProbesStartedFor(source));
+
+            /* The seed tells the two routes apart: the store's own route reaches the hour DbB ran in, and returns it. */
+            var storeRoute = await FinOpsIoHourlyRoute.ResolveAsync(source, ServerId, cutoff, ct);
+            Assert.NotNull(storeRoute);
+            Assert.True(storeRoute.HourlyEndUtc >= hour.AddHours(-19), $"the store's route ends at {storeRoute.HourlyEndUtc:s}, before the end of the hour DbB ran in");
+            var viaStore = await DarlingFinOpsDatabaseResourcesReader.ReadTopResourceConsumersWithRouteAsync(
+                source, ServerId, RetentionTier.Raw, callersCoverage, cutoff, storeRoute, 60, TopN, ct);
+            Assert.Equal((60L, 6L), (Db(viaStore.ByTotal, "DbB").CpuTimeMs, Db(viaStore.ByTotal, "DbB").ExecutionCount));
         });
 
     private static async Task PlantAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string hash, string db, long exec, long? cpuUs, int? interval = 60)
