@@ -299,9 +299,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_plan_content_digest_day ON collect.plan_con
     /// failure is returned with the result: a drain day that cannot be moved never keeps the days ahead from being created, and the days
     /// created in the pass are still counted. A lock timeout (or a deadlock) ends the walk with <c>RetryLater</c>. A stamp is never touched:
     /// a moved row keeps its day, so the stamp's <c>content_day</c> still routes to it.</para>
+    ///
+    /// <para><b>A row that arrives after the scan (#11554).</b> A writer can commit a row for a day into DEFAULT after the DEFAULT scan and
+    /// before that day's plain CREATE, so the CREATE fails with 23514 and rolls back. The day is then built again in the same pass through
+    /// the move path, which takes DEFAULT's lock and moves the row. <paramref name="afterDefaultScan"/> is a test seam that runs once the
+    /// scan is done and before the first CREATE.</para>
     /// </summary>
     public static async Task<CreateAheadWalk> CreateAheadAsync(
-        NpgsqlConnection connection, DateTime utcNow, ILogger logger, CancellationToken cancellationToken)
+        NpgsqlConnection connection, DateTime utcNow, ILogger logger, CancellationToken cancellationToken, Func<Task>? afterDefaultScan = null)
     {
         if (!await ParentExistsAsync(connection, cancellationToken).ConfigureAwait(false))
         {
@@ -330,6 +335,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_plan_content_digest_day ON collect.plan_con
 
         var walk = new List<DateOnly>(rungDays);
         walk.AddRange(drainDays.Where(day => !rungDays.Contains(day)).OrderBy(day => day));
+        if (afterDefaultScan is not null)
+        {
+            await afterDefaultScan().ConfigureAwait(false);
+        }
 
         var created = 0;
         var failed = 0;
@@ -345,9 +354,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_plan_content_digest_day ON collect.plan_con
 
             try
             {
-                drained += await CreateDayAsync(connection, day, drainDays.Contains(day), cancellationToken).ConfigureAwait(false);
+                var moveDay = drainDays.Contains(day);
+                try
+                {
+                    drained += await CreateDayAsync(connection, day, moveDay, cancellationToken).ConfigureAwait(false);
+                }
+                catch (PostgresException ex) when (!moveDay && ex.SqlState == PostgresErrorCodes.CheckViolation)
+                {
+                    /* A row for this day reached DEFAULT after the scan (#11554): the CREATE rolled back, so build the day again as a move. */
+                    moveDay = true;
+                    drained += await CreateDayAsync(connection, day, true, cancellationToken).ConfigureAwait(false);
+                }
+
                 created++;
-                if (drainDays.Contains(day))
+                if (moveDay)
                 {
                     logger.LogWarning(
                         "Plan content partitions: moved the rows of {Day:yyyy-MM-dd} out of DEFAULT into {Partition}. "
