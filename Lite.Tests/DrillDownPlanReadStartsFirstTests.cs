@@ -159,7 +159,7 @@ public sealed class DrillDownPlanReadStartsFirstTests : IDisposable
         var levelBefore = AppLogger.MinimumLevel;
         try
         {
-            AppLogger.SetMinimumLevel(LogLevel.Info);
+            AppLogger.SetMinimumLevel(LogLevel.Information);
             AppLogger.DrainBufferedLines();
 
             var collector = new DrillDownCollector(_duckDb, new RecordingFetcher()) { SlowPlanReadThreshold = TimeSpan.Zero };
