@@ -9,12 +9,12 @@ namespace PerformanceMonitorLite.Analysis;
 /// The batched forms of the two per-bad-actor reads of the drill-down (#11246): the detail read of <see cref="DrillDownSql.BadActorDetail"/> and the
 /// plan handle lookup. One statement answers every bad actor of a pass, so the window of the largest table is scanned once and not once per hash.
 /// The detail text is derived from the shared text, so its aggregates stay the one both apps run. Parameters: <c>$1</c> server_id, <c>$2</c> the
-/// window start, <c>$3</c> the window end (detail only). The source of every read is the name <see cref="Source"/>, which the caller swaps.
+/// window start, <c>$3</c> the window end (detail only). The source of every read is the name <see cref="TableView"/>, which the caller swaps.
 /// </summary>
 internal static class BadActorBatchSql
 {
     /// <summary>The relation the statements read, until the caller replaces it with the view, the hot table or a cut archive source.</summary>
-    internal const string Source = "v_query_stats";
+    internal const string TableView = "v_query_stats";
 
     private const string HandleOk = "plan_handle IS NOT NULL AND plan_handle != ''";
 
@@ -51,7 +51,7 @@ internal static class BadActorBatchSql
     {
         var detail = Detail(hashList);
         detail = Swap(detail, "WITH windowed AS", "windowed AS");
-        detail = Swap(detail, "FROM " + Source, "FROM base");
+        detail = Swap(detail, "FROM " + TableView, "FROM base");
         detail = Swap(detail, "ORDER BY total_cpu_us DESC NULLS LAST", "");
         var cut = detail.LastIndexOf("SELECT database_name, query_hash,", StringComparison.Ordinal);
         var windowed = detail[..cut].TrimEnd();
@@ -62,7 +62,7 @@ WITH base AS MATERIALIZED
     SELECT server_id, database_name, query_hash, query_plan_hash, collection_time, creation_time, max_dop,
            delta_worker_time, delta_execution_count, delta_elapsed_time, delta_logical_reads, delta_spills,
            query_text, plan_handle, statement_start_offset, statement_end_offset
-    FROM {Source}
+    FROM {TableView}
     WHERE server_id = $1
     AND   collection_time >= $2
     AND   query_hash IN ({hashList})
@@ -97,7 +97,7 @@ FULL OUTER JOIN handles AS h
     /// </summary>
     internal static string Handles(string hashList, bool windowed) => $@"
 SELECT database_name, query_hash, plan_handle, statement_start_offset, statement_end_offset, collection_time
-FROM {Source}
+FROM {TableView}
 WHERE server_id = $1
 AND   query_hash IN ({hashList})
 AND   {HandleOk}

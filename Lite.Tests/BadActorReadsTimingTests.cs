@@ -221,7 +221,7 @@ LIMIT 1";
     {
         var missing = findings.Where(f => rows.HandleFor(f.Hash, f.Database) is null).Select(f => f.Hash).ToList();
         if (missing.Count > 0)
-            await ReadHandlesAsync(c, BadActorBatchSql.Handles(BadActorBatchSql.HashList(missing), windowed: false).Replace(BadActorBatchSql.Source, source, StringComparison.Ordinal), start, rows);
+            await ReadHandlesAsync(c, BadActorBatchSql.Handles(BadActorBatchSql.HashList(missing), windowed: false).Replace(BadActorBatchSql.TableView, source, StringComparison.Ordinal), start, rows);
         return rows;
     }
 
@@ -230,8 +230,8 @@ LIMIT 1";
         var src = source(start);
         var hashes = BadActorBatchSql.HashList(findings.Select(f => f.Hash));
         var rows = new BadActorBatchRows();
-        await ReadDetailAsync(c, BadActorBatchSql.Detail(hashes).Replace(BadActorBatchSql.Source, src, StringComparison.Ordinal), start, rows);
-        await ReadHandlesAsync(c, BadActorBatchSql.Handles(hashes, windowed: true).Replace(BadActorBatchSql.Source, src, StringComparison.Ordinal), start, rows);
+        await ReadDetailAsync(c, BadActorBatchSql.Detail(hashes).Replace(BadActorBatchSql.TableView, src, StringComparison.Ordinal), start, rows);
+        await ReadHandlesAsync(c, BadActorBatchSql.Handles(hashes, windowed: true).Replace(BadActorBatchSql.TableView, src, StringComparison.Ordinal), start, rows);
         await MissingHandlesAsync(c, src, findings, rows, start);
         return Answers(findings, rows);
     };
@@ -241,7 +241,7 @@ LIMIT 1";
         var src = source(start);
         var hashes = BadActorBatchSql.HashList(findings.Select(f => f.Hash));
         var rows = new BadActorBatchRows();
-        await ReadFoldAsync(c, BadActorBatchSql.DetailWithHandles(hashes).Replace(BadActorBatchSql.Source, src, StringComparison.Ordinal), start, rows);
+        await ReadFoldAsync(c, BadActorBatchSql.DetailWithHandles(hashes).Replace(BadActorBatchSql.TableView, src, StringComparison.Ordinal), start, rows);
         await MissingHandlesAsync(c, src, findings, rows, start);
         return Answers(findings, rows);
     };
@@ -254,7 +254,7 @@ LIMIT 1";
         await ReadDetailAsync(c, BadActorBatchSql.Detail(hashes), start, rows);
         var span = await _duckDb.GetArchiveSpanAsync("query_stats", "collection_time", TestContext.Current.CancellationToken);
         var hot = new BadActorBatchRows();
-        await ReadHandlesAsync(c, BadActorBatchSql.Handles(hashes, windowed: true).Replace(BadActorBatchSql.Source, LiteTextDimensions.HotSource("query_stats"), StringComparison.Ordinal), start, hot);
+        await ReadHandlesAsync(c, BadActorBatchSql.Handles(hashes, windowed: true).Replace(BadActorBatchSql.TableView, LiteTextDimensions.HotSource("query_stats"), StringComparison.Ordinal), start, hot);
         var unproven = new List<Finding>();
         foreach (var f in findings)
         {
@@ -267,7 +267,7 @@ LIMIT 1";
 
         if (unproven.Count > 0)
             await ReadHandlesAsync(c, BadActorBatchSql.Handles(BadActorBatchSql.HashList(unproven.Select(f => f.Hash)), windowed: true), start, rows);
-        await MissingHandlesAsync(c, BadActorBatchSql.Source, findings, rows, start);
+        await MissingHandlesAsync(c, BadActorBatchSql.TableView, findings, rows, start);
         return Answers(findings, rows);
     };
 
@@ -294,8 +294,8 @@ LIMIT 1";
         var shapes = new (string Name, Shape Run)[]
         {
             ("1 per hash (today)", PerHashAsync),
-            ("2 batched", Batched(_ => BadActorBatchSql.Source)),
-            ("3 folded handle", Folded(_ => BadActorBatchSql.Source)),
+            ("2 batched", Batched(_ => BadActorBatchSql.TableView)),
+            ("3 folded handle", Folded(_ => BadActorBatchSql.TableView)),
             ("4 batched, hot first handle", HotFirstHandle()),
             ("2c batched, cut archive", Batched(CutSource)),
             ("3c folded, cut archive", Folded(CutSource)),
