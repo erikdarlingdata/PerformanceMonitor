@@ -1191,6 +1191,10 @@ DO $$ BEGIN IF to_regclass('collect.collection_log') IS NOT NULL THEN CREATE OR 
         // V360 (#11220): collect.plan_regression_daily becomes a table partitioned by day, the probe's sentinel (relkind p). No DropSql, as V172's: no rewind through this helper
         // targets 357 or above, and the V360 arm needs V359's mark, so a store rewound below it maps to the lower rung. The rung skips a table that is already partitioned, so a re-run is a no-op.
         new(360, "hasPlanRegressionDailyPartitioned"),
+        // V361 (#11493): the comparison hourly table and the ledger's three comparison columns, the probe's sentinel (the table's index). The rewind drops the table (its index goes with it) and the columns, so a re-run of V361 creates them again, empty.
+        new(361, "hasQueryStoreComparisonHourly",
+            @"DROP TABLE IF EXISTS collect.query_store_comparison_hourly;
+ALTER TABLE IF EXISTS collect.query_store_compose_stamp_built DROP COLUMN IF EXISTS cmp_built_seq, DROP COLUMN IF EXISTS cmp_fe_min, DROP COLUMN IF EXISTS cmp_fe_max;"),
     ];
 
     /// <summary>
