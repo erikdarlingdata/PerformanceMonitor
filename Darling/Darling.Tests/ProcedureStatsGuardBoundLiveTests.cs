@@ -100,8 +100,8 @@ public sealed class ProcedureStatsGuardBoundLiveTests
         });
 
     /// <summary>
-    /// The plan of the bound guard, as the collector runs it, reaches no chunk of the rollup or its child outside the window, though both hold many compressed
-    /// chunks there. The unbound text cannot say the same, because its mark and its pending hours are subqueries the planner cannot read.
+    /// The plan of the bound guard, as the collector runs it, reaches no chunk of the rollup or its child outside the window, though both hold many chunks
+    /// there and the rollup's are compressed. The unbound text cannot say the same, because its mark and its pending hours are subqueries the planner cannot read.
     /// </summary>
     [Fact]
     public Task TheBoundGuard_PlansNoChunkOutsideTheWindow() =>
@@ -278,7 +278,7 @@ JOIN _timescaledb_catalog.chunk AS z ON z.id = a.compressed_chunk_id", c);
 
     /// <summary>
     /// Raw rows every four hours for 130 days before the window plus the seed hours, both rollups refreshed over all of it and every chunk of both compressed, so
-    /// each holds many compressed chunks that lie outside a two-hour window.
+    /// each holds many chunks that lie outside a two-hour window, the rollup's compressed.
     /// </summary>
     internal static async Task SeedCompressedHistoryAsync(NpgsqlConnection c, CancellationToken ct)
     {
@@ -299,14 +299,12 @@ FROM generate_series(1, 780) AS g", c))
         await RefreshAsync(c, ChildView, from, WindowStart.AddHours(5), ct);
         await RecountAsync(c, ct);
         Assert.True(await TimescaleSupport.EnsureAggregateCompressionAsync(c, null, ct) >= 0);
-        foreach (var relation in new[] { View, ChildView })
-        {
-            var materialization = await TimescaleSupport.ResolveMaterializationAsync(c, relation, ct);
-            Assert.NotNull(materialization);
-            await using var compress = new NpgsqlCommand(
-                $"SELECT count(compress_chunk(ch, if_not_compressed => true)) FROM show_chunks('\"{materialization.Value.Schema}\".\"{materialization.Value.Name}\"'::regclass) AS ch", c);
-            Assert.True(Convert.ToInt64(await compress.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture) >= 4, $"{relation} holds several compressed chunks");
-        }
+        /* The rollup compresses, as a store's does. Its sample-count child is a small per-hour view that has no compression policy, so its chunks stay plain. */
+        var materialization = await TimescaleSupport.ResolveMaterializationAsync(c, View, ct);
+        Assert.NotNull(materialization);
+        await using var compress = new NpgsqlCommand(
+            $"SELECT count(compress_chunk(ch, if_not_compressed => true)) FROM show_chunks('\"{materialization.Value.Schema}\".\"{materialization.Value.Name}\"'::regclass) AS ch", c);
+        Assert.True(Convert.ToInt64(await compress.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture) >= 4, $"{View} holds several compressed chunks");
     }
 
     private static async Task InsertAsync(NpgsqlConnection c, string name, DateTime at, CancellationToken ct)
