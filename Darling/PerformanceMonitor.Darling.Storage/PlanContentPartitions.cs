@@ -152,10 +152,17 @@ CREATE INDEX IF NOT EXISTS ix_plan_content_digest ON collect.plan_content (diges
     public readonly record struct CreateAheadResult(QueryStoreIntervalPartitions.StepResult Step, bool? DefaultHoldsRows, Exception? Failure);
 
     /// <summary>
-    /// What one expiry pass did. <paramref name="Held"/> counts the partitions past their edge that the gate kept this pass,
-    /// <paramref name="Forced"/> the ones it expired although the gate was closed, <paramref name="RetryLater"/> a DROP that hit its lock timeout.
+    /// What one walk of <see cref="CreateAheadAsync"/> did: its step result (the days it created are counted whether or not another day failed)
+    /// and the first non-lock failure of a day, null when every day it tried succeeded.
     /// </summary>
-    public readonly record struct ExpiryResult(int Dropped, int Held, int Forced, long CopiedRows, bool RetryLater);
+    public readonly record struct CreateAheadWalk(QueryStoreIntervalPartitions.StepResult Step, Exception? Failure);
+
+    /// <summary>
+    /// What one expiry pass did. <paramref name="Held"/> counts the partitions past their edge that the routed stamp GC gate kept this pass,
+    /// <paramref name="Forced"/> the ones it expired although the gate was closed, <paramref name="RetryLater"/> a DROP that hit its lock timeout,
+    /// <paramref name="Unsettled"/> the partitions whose copy-forward still moved rows after <see cref="MaxCopyRuns"/> runs (kept, not counted in <paramref name="Held"/>).
+    /// </summary>
+    public readonly record struct ExpiryResult(int Dropped, int Held, int Forced, long CopiedRows, bool RetryLater, int Unsettled = 0);
 
     private static bool IsLockContention(Exception ex) =>
         ex is PostgresException pg && (pg.SqlState == PostgresErrorCodes.LockNotAvailable || pg.SqlState == PostgresErrorCodes.DeadlockDetected);
@@ -188,16 +195,26 @@ CREATE INDEX IF NOT EXISTS ix_plan_content_digest ON collect.plan_content (diges
         return (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     }
 
-    /// <summary>The days DEFAULT holds rows for, oldest first, at most <paramref name="limit"/>.</summary>
+    /// <summary>
+    /// The days DEFAULT holds rows for, oldest first, at most <paramref name="limit"/>; with a <paramref name="window"/>, only the days from
+    /// its first through its last day (both inclusive).
+    /// </summary>
     private static async Task<IReadOnlyList<DateOnly>> ReadDefaultDaysAsync(
-        NpgsqlConnection connection, int limit, CancellationToken cancellationToken)
+        NpgsqlConnection connection, int limit, (DateOnly From, DateOnly To)? window, CancellationToken cancellationToken)
     {
         var days = new List<DateOnly>();
+        var filter = window is null ? string.Empty : "WHERE day >= $1 AND day <= $2 ";
         await using var command = new NpgsqlCommand(
-            $"SELECT DISTINCT day FROM collect.{DefaultPartitionName} ORDER BY day LIMIT {limit.ToString(CultureInfo.InvariantCulture)};", connection)
+            $"SELECT DISTINCT day FROM collect.{DefaultPartitionName} {filter}ORDER BY day LIMIT {limit.ToString(CultureInfo.InvariantCulture)};", connection)
         {
             CommandTimeout = QueryStoreIntervalPartitions.DrainTimeoutSeconds,
         };
+        if (window is { } bounds)
+        {
+            command.Parameters.Add(DateParameter(bounds.From));
+            command.Parameters.Add(DateParameter(bounds.To));
+        }
+
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -228,8 +245,9 @@ CREATE INDEX IF NOT EXISTS ix_plan_content_digest ON collect.plan_content (diges
     }
 
     /// <summary>
-    /// The hourly convergence step: <see cref="CreateAheadAsync"/>, then a read of whether DEFAULT still holds rows. A failure is
-    /// returned (not thrown), after the DEFAULT read ran, so the caller reports the reading and then throws for the pass to count.
+    /// The hourly convergence step: <see cref="CreateAheadAsync"/>, then a read of whether DEFAULT still holds rows. A failure (the walk's
+    /// first failed day, or one outside the walk) is returned (not thrown), after the DEFAULT read ran, so the caller reports the reading
+    /// and then throws for the pass to count; the step result still carries the days the walk created.
     /// </summary>
     public static async Task<CreateAheadResult> RunCreateAheadAsync(
         NpgsqlConnection connection, DateTime utcNow, ILogger logger, CancellationToken cancellationToken)
@@ -238,7 +256,9 @@ CREATE INDEX IF NOT EXISTS ix_plan_content_digest ON collect.plan_content (diges
         Exception? failure = null;
         try
         {
-            step = await CreateAheadAsync(connection, utcNow, logger, cancellationToken).ConfigureAwait(false);
+            var walk = await CreateAheadAsync(connection, utcNow, logger, cancellationToken).ConfigureAwait(false);
+            step = walk.Step;
+            failure = walk.Failure;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -264,35 +284,53 @@ CREATE INDEX IF NOT EXISTS ix_plan_content_digest ON collect.plan_content (diges
     /// Creates every missing day partition from today less <see cref="RungDaysBack"/> through today plus <see cref="RungDaysAhead"/> (UTC),
     /// each in its own transaction under a 5 s <c>lock_timeout</c>; a 55P03 (or a deadlock) leaves the rest for the next pass.
     /// PostgreSQL refuses to create or attach a partition while DEFAULT holds rows in its range, so a day DEFAULT holds rows for is built as a
-    /// standalone table, DEFAULT's rows for that day are moved into it and it is attached, all in one transaction. The drain also takes every
-    /// other day DEFAULT holds rows for (a backdated collection timestamp can land in any day), at most <see cref="DrainDaysPerPass"/> a pass,
-    /// oldest first. A stamp is never touched: a moved row keeps its day, so the stamp's <c>content_day</c> still routes to it.
+    /// standalone table, DEFAULT's rows for that day are moved into it and it is attached, all in one transaction (#11516).
+    ///
+    /// <para><b>The walk.</b> The days of the window (the rung days) come first, oldest first, then the other days DEFAULT holds rows for
+    /// (a backdated collection timestamp can land in any day), oldest first, at most <see cref="DrainDaysPerPass"/> a pass. A window day
+    /// DEFAULT holds rows for is always read apart from that cap (a second bounded read of DEFAULT) and always takes the drain path, so it is
+    /// never built with the plain CREATE that PostgreSQL refuses (23514) while DEFAULT holds rows in its range, however many older days
+    /// DEFAULT holds. A failure that is not lock contention is logged and remembered, the walk goes on with the next day, and the first
+    /// failure is returned with the result: a drain day that cannot be moved never keeps the days ahead from being created, and the days
+    /// created in the pass are still counted. A lock timeout (or a deadlock) ends the walk with <c>RetryLater</c>. A stamp is never touched:
+    /// a moved row keeps its day, so the stamp's <c>content_day</c> still routes to it.</para>
     /// </summary>
-    public static async Task<QueryStoreIntervalPartitions.StepResult> CreateAheadAsync(
+    public static async Task<CreateAheadWalk> CreateAheadAsync(
         NpgsqlConnection connection, DateTime utcNow, ILogger logger, CancellationToken cancellationToken)
     {
         if (!await ParentExistsAsync(connection, cancellationToken).ConfigureAwait(false))
         {
-            return new QueryStoreIntervalPartitions.StepResult(QueryStoreIntervalPartitions.StepOutcome.NotReady, $"{ParentTable} does not exist yet");
+            return new CreateAheadWalk(
+                new QueryStoreIntervalPartitions.StepResult(QueryStoreIntervalPartitions.StepOutcome.NotReady, $"{ParentTable} does not exist yet"), null);
         }
 
         var partitions = await QueryStoreIntervalPartitions.ReadPartitionsAsync(connection, Table, cancellationToken).ConfigureAwait(false);
         var hasDefault = partitions.Any(p => p.IsDefault);
         var existing = new HashSet<string>(partitions.Where(p => !p.IsDefault).Select(p => p.Name), StringComparer.Ordinal);
-        var drainDays = hasDefault
-            ? new HashSet<DateOnly>(await ReadDefaultDaysAsync(connection, DrainDaysPerPass, cancellationToken).ConfigureAwait(false))
-            : new HashSet<DateOnly>();
 
         var today = DateOnly.FromDateTime(utcNow);
-        var days = new SortedSet<DateOnly>(drainDays);
+        var rungDays = new List<DateOnly>();
         for (var offset = -RungDaysBack; offset <= RungDaysAhead; offset++)
         {
-            days.Add(today.AddDays(offset));
+            rungDays.Add(today.AddDays(offset));
         }
 
+        var drainDays = new HashSet<DateOnly>();
+        if (hasDefault)
+        {
+            drainDays.UnionWith(await ReadDefaultDaysAsync(connection, DrainDaysPerPass, null, cancellationToken).ConfigureAwait(false));
+            drainDays.UnionWith(
+                await ReadDefaultDaysAsync(connection, rungDays.Count, (rungDays[0], rungDays[^1]), cancellationToken).ConfigureAwait(false));
+        }
+
+        var walk = new List<DateOnly>(rungDays);
+        walk.AddRange(drainDays.Where(day => !rungDays.Contains(day)).OrderBy(day => day));
+
         var created = 0;
+        var failed = 0;
         var drained = 0L;
-        foreach (var day in days)
+        Exception? firstFailure = null;
+        foreach (var day in walk)
         {
             var name = "collect." + PartitionName(day);
             if (existing.Contains(name))
@@ -316,14 +354,39 @@ CREATE INDEX IF NOT EXISTS ix_plan_content_digest ON collect.plan_content (diges
             {
                 logger.LogWarning(
                     "Plan content partitions: creating {Partition} hit a {Reason} and rolled back; the next pass retries.", name, LockReason(ex));
-                return new QueryStoreIntervalPartitions.StepResult(QueryStoreIntervalPartitions.StepOutcome.RetryLater, LockReason(ex), created);
+                return new CreateAheadWalk(
+                    new QueryStoreIntervalPartitions.StepResult(QueryStoreIntervalPartitions.StepOutcome.RetryLater, LockReason(ex), created), firstFailure);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                firstFailure ??= ex;
+                failed++;
+                logger.LogWarning(
+                    ex, "Plan content partitions: creating {Partition} failed and rolled back; the walk goes on with the next day and the next pass retries it.", name);
+                if (connection.State != System.Data.ConnectionState.Open)
+                {
+                    break;
+                }
             }
         }
 
-        return created > 0
-            ? new QueryStoreIntervalPartitions.StepResult(
-                QueryStoreIntervalPartitions.StepOutcome.Done, $"created {created} day partition(s), moved {drained} row(s) out of DEFAULT", created)
-            : new QueryStoreIntervalPartitions.StepResult(QueryStoreIntervalPartitions.StepOutcome.NothingToDo, "the days ahead already exist", 0);
+        if (created > 0)
+        {
+            var detail = $"created {created} day partition(s), moved {drained} row(s) out of DEFAULT";
+            if (failed > 0)
+            {
+                detail += $"; {failed} day(s) failed";
+            }
+
+            return new CreateAheadWalk(
+                new QueryStoreIntervalPartitions.StepResult(QueryStoreIntervalPartitions.StepOutcome.Done, detail, created), firstFailure);
+        }
+
+        return firstFailure is null
+            ? new CreateAheadWalk(
+                new QueryStoreIntervalPartitions.StepResult(QueryStoreIntervalPartitions.StepOutcome.NothingToDo, "the days ahead already exist", 0), null)
+            : new CreateAheadWalk(
+                new QueryStoreIntervalPartitions.StepResult(QueryStoreIntervalPartitions.StepOutcome.NotReady, firstFailure.Message), firstFailure);
     }
 
     private static async Task<long> CreateDayAsync(NpgsqlConnection connection, DateOnly day, bool drain, CancellationToken cancellationToken)
@@ -404,6 +467,8 @@ CREATE INDEX IF NOT EXISTS ix_plan_content_digest ON collect.plan_content (diges
     /// <see cref="ExpiryEdge"/>, oldest first. Each is copied forward to today's day (<see cref="CopyForwardAsync"/>, run again until a run
     /// moves 0 rows), then dropped in its own transaction under <c>SET LOCAL lock_timeout</c> (<paramref name="dropLockTimeout"/>, 5 s by default).
     /// A lock timeout (55P03) or a deadlock stops the pass with <c>RetryLater</c>; the copy-forward stays committed and a re-run moves 0 rows.
+    /// A partition that still moves rows after <see cref="MaxCopyRuns"/> runs is logged, kept for the next pass and counted in
+    /// <see cref="ExpiryResult.Unsettled"/>, never in <see cref="ExpiryResult.Held"/>, which is the routed GC gate's count.
     ///
     /// <para><b>The gate.</b> When the routed stamp GC did not finish this pass (<paramref name="routedGcFinished"/> false: it stopped on a
     /// full batch, or failed) every partition is kept and reported in <see cref="ExpiryResult.Held"/>, so a plan whose stamp the GC would have
@@ -443,6 +508,7 @@ CREATE INDEX IF NOT EXISTS ix_plan_content_digest ON collect.plan_content (diges
 
         var dropped = 0;
         var held = 0;
+        var unsettled = 0;
         var forced = 0;
         long copied = 0;
         foreach (var partition in expired)
@@ -456,10 +522,12 @@ CREATE INDEX IF NOT EXISTS ix_plan_content_digest ON collect.plan_content (diges
 
             var day = DateOnly.FromDateTime(partition.Lower!.Value);
             var settled = false;
+            long partitionCopied = 0;
             for (var run = 0; run < MaxCopyRuns; run++)
             {
                 var rows = await CopyForwardAsync(connection, partition.Name, day, today, cancellationToken).ConfigureAwait(false);
                 copied += rows;
+                partitionCopied += rows;
                 if (rows == 0)
                 {
                     settled = true;
@@ -467,9 +535,14 @@ CREATE INDEX IF NOT EXISTS ix_plan_content_digest ON collect.plan_content (diges
                 }
             }
 
+            /* Rows still moving after MaxCopyRuns runs keep the partition for the next pass. That is not the routed GC gate, so it is
+               counted apart from Held (the alert that reads Held names the GC). */
             if (!settled)
             {
-                held++;
+                unsettled++;
+                logger?.LogWarning(
+                    "Plan content partitions: {Partition} still moved rows after {Runs} copy-forward runs ({Rows} row(s) this pass); it is kept and the next pass copies on.",
+                    partition.Name, MaxCopyRuns, partitionCopied);
                 continue;
             }
 
@@ -496,18 +569,18 @@ CREATE INDEX IF NOT EXISTS ix_plan_content_digest ON collect.plan_content (diges
 
                 logger?.LogInformation(
                     "Plan content partitions: dropped expired partition {Partition} (upper bound {Upper:O}) after copying forward {Rows} row(s).",
-                    partition.Name, partition.Upper, copied);
+                    partition.Name, partition.Upper, partitionCopied);
             }
             catch (PostgresException ex) when (IsLockContention(ex))
             {
                 logger?.LogInformation(
                     "Plan content partitions: dropping {Partition} hit a {Reason}; its rows are copied forward and the next pass retries.",
                     partition.Name, LockReason(ex));
-                return new ExpiryResult(dropped, held, forced, copied, RetryLater: true);
+                return new ExpiryResult(dropped, held, forced, copied, RetryLater: true, Unsettled: unsettled);
             }
         }
 
-        return new ExpiryResult(dropped, held, forced, copied, RetryLater: false);
+        return new ExpiryResult(dropped, held, forced, copied, RetryLater: false, Unsettled: unsettled);
     }
 
     /// <summary>The once-a-day rule for the dangling-stamp sweep, held in memory like the Query Store text prune's gate.</summary>

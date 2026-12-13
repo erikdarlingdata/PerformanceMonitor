@@ -503,4 +503,113 @@ public sealed class PlanContentPartitionLifecycleLiveTests
         Assert.Equal(0, third.DanglingDeleted);
         PlanContentLifecycleReadings.Reset();
     }
+
+    /// <summary>
+    /// DEFAULT holds rows for more old days than one pass drains and for today, and today has no partition (#11516). One pass creates
+    /// today's partition holding today's row (a day of the window that DEFAULT holds rows for is drained, never built with the plain CREATE
+    /// that PostgreSQL refuses with 23514), creates the other days of the window, and drains the oldest <see cref="PlanContentPartitions.DrainDaysPerPass"/>
+    /// days. The next pass drains the rest and DEFAULT is empty, with every stamp still reading its content.
+    /// </summary>
+    [Fact]
+    public async Task ADefaultHoldingMoreOldDaysThanOnePassDrains_StillGetsTodaysPartition_AndTheNextPassFinishesTheRest()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        var clock = D(5, 4);
+        var drainPerPass = PlanContentPartitions.DrainDaysPerPass;
+        var oldDays = Enumerable.Range(0, drainPerPass + 9).Select(i => D(3, 1).AddDays(i)).ToArray();
+        var digests = new List<byte[]>();
+        for (var i = 0; i < oldDays.Length; i++)
+        {
+            var digest = Dg(700 + i);
+            digests.Add(digest);
+            await SeedAsync(connection, digest, "<O" + i.ToString(CultureInfo.InvariantCulture) + "/>", oldDays[i], At(clock), ct);
+        }
+
+        var todayDigest = Dg(790);
+        digests.Add(todayDigest);
+        await SeedAsync(connection, todayDigest, "<T/>", clock, At(clock), ct);
+        Assert.False(await PartitionExistsAsync(connection, clock, ct));
+        Assert.Equal(PlanContentPartitions.DefaultPartitionName, await PartitionOfAsync(connection, todayDigest, ct));
+
+        var first = await CreateAheadAsync(connection, clock, ct);
+
+        Assert.Null(first.Failure);
+        Assert.True(first.DefaultHoldsRows);
+        Assert.Equal(PlanContentPartitions.RungDaysBack + PlanContentPartitions.RungDaysAhead + 1 + drainPerPass, first.Step.Count);
+        Assert.Equal(PlanContentPartitions.PartitionName(clock), await PartitionOfAsync(connection, todayDigest, ct));
+        for (var offset = -PlanContentPartitions.RungDaysBack; offset <= PlanContentPartitions.RungDaysAhead; offset++)
+        {
+            Assert.True(await PartitionExistsAsync(connection, clock.AddDays(offset), ct), "the window day " + offset.ToString(CultureInfo.InvariantCulture));
+        }
+
+        for (var i = 0; i < oldDays.Length; i++)
+        {
+            var drained = i < drainPerPass;
+            Assert.Equal(drained, await PartitionExistsAsync(connection, oldDays[i], ct));
+            Assert.Equal(
+                drained ? PlanContentPartitions.PartitionName(oldDays[i]) : PlanContentPartitions.DefaultPartitionName,
+                await PartitionOfAsync(connection, digests[i], ct));
+        }
+
+        var second = await CreateAheadAsync(connection, clock, ct);
+
+        Assert.Null(second.Failure);
+        Assert.False(second.DefaultHoldsRows);
+        Assert.Equal(oldDays.Length - drainPerPass, second.Step.Count);
+        Assert.False(await PlanContentPartitions.DefaultHoldsRowsAsync(connection, ct));
+        for (var i = 0; i < oldDays.Length; i++)
+        {
+            Assert.Equal(PlanContentPartitions.PartitionName(oldDays[i]), await PartitionOfAsync(connection, digests[i], ct));
+            Assert.Equal(oldDays[i], await StampDayAsync(connection, digests[i], ct));
+        }
+
+        var read = await RoutedReadAsync(connection, digests.ToArray(), ct);
+        Assert.All(digests, digest => Assert.NotNull(read[Convert.ToHexString(digest)]));
+        Assert.Equal(0L, await StampsWithoutContentAsync(connection, ct));
+    }
+
+    /// <summary>
+    /// A drain day whose move fails on every pass (a plain table already holds the day's partition name, so the drain's CREATE TABLE is
+    /// refused with 42P07 and the catalog read does not list it as a partition) does not keep the window days from being created or the
+    /// other drain days from being moved: the pass logs the failure, goes on, and returns the first failure with the days it created.
+    /// </summary>
+    [Fact]
+    public async Task ADrainDayThatFailsEveryPass_DoesNotKeepTheDaysAheadFromBeingCreated_AndThePassReportsTheFailure()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        var clock = D(5, 4);
+        var blocked = D(3, 1);
+        var movable = D(3, 2);
+        byte[] a = Dg(800), b = Dg(801);
+        await SeedAsync(connection, a, "<A/>", blocked, At(clock), ct);
+        await SeedAsync(connection, b, "<B/>", movable, At(clock), ct);
+        await ExecAsync(connection, "CREATE TABLE collect." + PlanContentPartitions.PartitionName(blocked) + " (LIKE collect.plan_content INCLUDING DEFAULTS)", ct);
+
+        var first = await CreateAheadAsync(connection, clock, ct);
+
+        var failure = Assert.IsType<PostgresException>(first.Failure);
+        Assert.Equal(PostgresErrorCodes.DuplicateTable, failure.SqlState);
+        for (var offset = -PlanContentPartitions.RungDaysBack; offset <= PlanContentPartitions.RungDaysAhead; offset++)
+        {
+            Assert.True(await PartitionExistsAsync(connection, clock.AddDays(offset), ct), "the window day " + offset.ToString(CultureInfo.InvariantCulture));
+        }
+
+        Assert.Equal(PlanContentPartitions.RungDaysBack + PlanContentPartitions.RungDaysAhead + 1 + 1, first.Step.Count);
+        Assert.Equal(PlanContentPartitions.PartitionName(movable), await PartitionOfAsync(connection, b, ct));
+        Assert.Equal(PlanContentPartitions.DefaultPartitionName, await PartitionOfAsync(connection, a, ct));
+        Assert.True(first.DefaultHoldsRows);
+
+        var second = await CreateAheadAsync(connection, clock, ct);
+
+        Assert.IsType<PostgresException>(second.Failure);
+        Assert.Equal(0, second.Step.Count);
+        Assert.Equal(PlanContentPartitions.DefaultPartitionName, await PartitionOfAsync(connection, a, ct));
+        Assert.Equal(0L, await StampsWithoutContentAsync(connection, ct));
+    }
 }
