@@ -1108,6 +1108,168 @@ SELECT count(*), sum(execution_count), sum(collection_id) FROM
         Keep("recent plans NEW: " + Stat(newMs));
     }
 
+    /// <summary>
+    /// #11245 part 2: what the first Query Store read after a process start pays for the archive's bounds. Per run, on a fresh in-memory
+    /// connection each (so no footer is cached): the per-file bounds statements the read ran before (<c>min_let</c> and <c>max_let</c> scanned for
+    /// their NULLs), the same bounds from the row-group statistics in one statement, the footers alone, and the archive span statement. Then
+    /// the real calls with the derived files' write times moved on (which drops the kept bounds) and the span cache dropped: the span read and
+    /// the recent-plan read, cold and repeated. The statement variants answer the same bounds on every run. <c>PM_RUNS</c> runs (default 7).
+    /// </summary>
+    [Fact]
+    public async Task ArchivedQueryStore_ColdBoundsAndSpan()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
+        var token = TestContext.Current.CancellationToken;
+        var report = new StringBuilder();
+        var freshConfig = Path.Combine(Path.GetTempPath(), "LiteTestsCfg_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(freshConfig);
+        var serverManager = new ServerManager(freshConfig);
+        var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = ServerName, IsEnabled = true };
+        serverManager.AddServer(server);
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+        await SeedArchiveAsync(serverId, EnvInt("PM_QS_DAYS", 10), EnvInt("PM_QS_ROWS", 3000), report);
+        await QueryStoreDerivedFiles.ReconcileAsync(_duckDb!.ArchivePath, logger: null, token);
+        var folder = QueryStoreDerivedFiles.FolderFor(_duckDb.ArchivePath);
+        var derived = Directory.GetFiles(folder, "*.parquet").Select(f => f.Replace('\\', '/')).OrderBy(f => f, StringComparer.Ordinal).ToList();
+        var rawGlobs = _duckDb.ArchiveParquetGlobs("query_store_stats");
+        Keep(string.Create(CultureInfo.InvariantCulture, $"store: {derived.Count} derived files, {_duckDb.ArchiveParquetFileCount("query_store_stats")} raw files, rows per collection {EnvInt("PM_QS_ROWS", 3000)}"));
+        string Paths(IEnumerable<string> files) => "[" + string.Join(", ", files.Select(f => $"'{DuckDbInitializer.EscapeSqlPath(f)}'")) + "]";
+
+        const string OldBounds = "SELECT min(first_ct), max(collection_time), min(min_let), coalesce(bool_or(min_let IS NULL), false), max(max_let), coalesce(bool_or(max_let IS NULL), false)";
+        string StatsSql() => $@"SELECT file_name, path_in_schema, min(TRY_CAST(stats_min_value AS TIMESTAMP)), max(TRY_CAST(stats_max_value AS TIMESTAMP)),
+    coalesce(sum(stats_null_count), 0), count(*) FILTER (WHERE (TRY_CAST(stats_min_value AS TIMESTAMP) IS NULL OR TRY_CAST(stats_max_value AS TIMESTAMP) IS NULL OR stats_null_count IS NULL) AND coalesce(stats_null_count, 0) < num_values)
+FROM parquet_metadata({Paths(derived)}) WHERE path_in_schema IN ('first_ct', 'collection_time', 'min_let', 'max_let') GROUP BY file_name, path_in_schema ORDER BY file_name, path_in_schema";
+
+        DuckDBConnection Cold()
+        {
+            var con = new DuckDBConnection("DataSource=:memory:");
+            con.Open();
+            return con;
+        }
+
+        string Answer(DuckDBConnection con, string sql)
+        {
+            using var cmd = con.CreateCommand();
+            cmd.CommandText = sql;
+            using var reader = cmd.ExecuteReader();
+            var text = new StringBuilder();
+            while (reader.Read())
+            {
+                for (var i = 0; i < reader.FieldCount; i++) text.Append(reader.IsDBNull(i) ? "~" : Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture)).Append('|');
+                text.Append('\n');
+            }
+
+            return text.ToString();
+        }
+
+        /* What the probe shows: a statistic's text, and the columns the footer holds. */
+        using (var probe = Cold())
+        {
+            foreach (var line in Answer(probe, $"SELECT path_in_schema, type, stats_min_value, stats_max_value, stats_null_count, num_values FROM parquet_metadata('{DuckDbInitializer.EscapeSqlPath(derived[0])}') WHERE row_group_id = 0 AND path_in_schema IN ('first_ct', 'collection_time', 'min_let', 'max_let')")
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                Keep("probe: " + line);
+        }
+
+        var perFileFirst = new List<long>();
+        var oldMs = new List<long>(); var statsMs = new List<long>(); var footerMs = new List<long>(); var spanMs = new List<long>();
+        var runs = EnvInt("PM_RUNS", 7);
+        for (var run = 0; run < runs; run++)
+        {
+            var order = new[] { "old", "stats", "footers", "span" };
+            if (run % 2 == 1) Array.Reverse(order);
+            var oldAnswer = ""; var statsAnswer = "";
+            foreach (var variant in order)
+            {
+                using var con = Cold();
+                switch (variant)
+                {
+                    case "old":
+                        oldMs.Add(Time(() =>
+                        {
+                            var all = new StringBuilder();
+                            foreach (var file in derived)
+                            {
+                                var one = Time(() => all.Append(Answer(con, $"{OldBounds} FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(file)}')")));
+                                if (run == 0) perFileFirst.Add(one);
+                            }
+
+                            oldAnswer = all.ToString();
+                        }));
+                        break;
+                    case "stats":
+                        statsMs.Add(Time(() => statsAnswer = Answer(con, StatsSql())));
+                        break;
+                    case "footers":
+                        footerMs.Add(Time(() => Answer(con, $"SELECT count(*) FROM parquet_metadata({Paths(derived)})")));
+                        break;
+                    default:
+                        spanMs.Add(Time(() => Answer(con, $"SELECT MIN(collection_time), MAX(collection_time) FROM read_parquet({DuckDbInitializer.ParquetSourceSql(rawGlobs)}, union_by_name=true)")));
+                        break;
+                }
+            }
+
+            /* The statistics hold the same bounds as the scan: the lowest and highest values, and a NULL count that is nonzero exactly when a NULL exists. */
+            var scanned = oldAnswer.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var stated = statsAnswer.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(l => l.Split('|')).GroupBy(f => f[0], StringComparer.OrdinalIgnoreCase)
+                .OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => g.ToDictionary(f => f[1])).ToList();
+            Assert.Equal(derived.Count, scanned.Length);
+            Assert.Equal(derived.Count, stated.Count);
+            for (var i = 0; i < scanned.Length; i++)
+            {
+                var f = scanned[i].Split('|');
+                Assert.Equal(f[0], stated[i]["first_ct"][2]);
+                Assert.Equal(f[1], stated[i]["collection_time"][3]);
+                Assert.Equal(f[2], stated[i]["min_let"][2]);
+                Assert.Equal(f[3] == "True", stated[i]["min_let"][4] != "0");
+                Assert.Equal(f[4], stated[i]["max_let"][3]);
+                Assert.Equal(f[5] == "True", stated[i]["max_let"][4] != "0");
+                Assert.All(new[] { "first_ct", "collection_time", "min_let", "max_let" }, c => Assert.Equal("0", stated[i][c][5]));
+            }
+        }
+
+        Keep("per-file bounds statement, first run, ms: " + string.Join(",", perFileFirst));
+        Keep("bounds, one statement per file (the read before): " + Spread(oldMs) + "; runs " + string.Join(",", oldMs));
+        Keep("bounds, one statement over the statistics: " + Spread(statsMs) + "; runs " + string.Join(",", statsMs));
+        Keep("derived files' footers alone: " + Spread(footerMs) + "; runs " + string.Join(",", footerMs));
+        Keep("archive span statement: " + Spread(spanMs) + "; runs " + string.Join(",", spanMs));
+
+        /* The real calls. Moving each derived file's write time on drops its kept bounds, and rebuilding the archive views drops the kept span. */
+        var service = new LocalDataService(_duckDb!);
+        const int hoursBack = 168;
+        var windowEnd = DateTime.UtcNow;
+        var baselineStart = windowEnd.AddHours(-hoursBack).AddDays(-LocalDataService.BaselineLookbackDays);
+        var floor = await service.GetQueryWindowFloorAsync(QueryWindowRelation.QueryStoreStats, serverId, baselineStart, windowEnd);
+        var (regressionRows, _, _) = await service.GetQueryStoreRegressionsWithCoverageAsync(
+            serverId, hoursBack, 31, null, asOfUtc: windowEnd, dataStartUtc: McpQueryTools.EffectiveWindowStart(floor, baselineStart));
+        var groups = regressionRows.Take(30).Select(r => (r.DatabaseName, r.QueryId)).Distinct().ToList();
+        var coldSpan = new List<long>(); var coldPlans = new List<long>(); var repeatSpan = new List<long>(); var repeatPlans = new List<long>();
+        string? answer = null;
+        for (var run = 0; run < runs; run++)
+        {
+            var bump = TimeSpan.FromSeconds(run + 1);
+            foreach (var file in derived) File.SetLastWriteTimeUtc(file, File.GetLastWriteTimeUtc(file) + bump);
+            await _duckDb.CreateArchiveViewsAsync();
+            ArchiveSpan? span = null;
+            coldSpan.Add(await TimeAsync(async () => span = await _duckDb.GetArchiveSpanAsync("query_store_stats", "collection_time", token)));
+            Assert.NotNull(span);
+            Dictionary<(string, long), long> plans = [];
+            coldPlans.Add(await TimeAsync(async () => plans = (await service.GetQueryStoreRecentPlansAsync(serverId, groups, hoursBack, windowEnd))
+                .ToDictionary(kv => (kv.Key.DatabaseName, kv.Key.QueryId), kv => kv.Value.PlanId)));
+            repeatSpan.Add(await TimeAsync(async () => await _duckDb.GetArchiveSpanAsync("query_store_stats", "collection_time", token)));
+            repeatPlans.Add(await TimeAsync(async () => await service.GetQueryStoreRecentPlansAsync(serverId, groups, hoursBack, windowEnd)));
+            var now = string.Join(";", plans.OrderBy(kv => kv.Key).Select(kv => kv.Key + "=" + kv.Value)) + "|" + span!.Value.Oldest + "|" + span.Value.Newest;
+            answer ??= now;
+            Assert.Equal(answer, now);
+            Assert.NotEmpty(plans);
+        }
+
+        Keep("span read, cold: " + Spread(coldSpan) + "; runs " + string.Join(",", coldSpan));
+        Keep("span read, repeat: " + Spread(repeatSpan) + "; runs " + string.Join(",", repeatSpan));
+        Keep("recent plans, bounds not kept (cold): " + Spread(coldPlans) + "; runs " + string.Join(",", coldPlans));
+        Keep("recent plans, repeat: " + Spread(repeatPlans) + "; runs " + string.Join(",", repeatPlans));
+    }
+
     /// <summary>The recent-plan statement as it read before #11245, over the whole archive view.</summary>
     private async Task<Dictionary<(string, long), long>> OldRecentPlansAsync(int serverId, List<(string DatabaseName, long QueryId)> groups, int hoursBack, DateTime windowEnd)
     {
