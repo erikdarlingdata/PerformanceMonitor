@@ -634,22 +634,50 @@ FROM ({source}) s";
                     while (await reader.ReadAsync(token)) { }
                 }));
             Note($"== {name}: {string.Join(", ", ms)} ms");
-            using var explain = connection.CreateCommand();
-            explain.CommandText = "EXPLAIN ANALYZE " + sql;
-            if (withParams) AddTextParams(explain, serverId, keys);
-            using var er = await explain.ExecuteReaderAsync(token);
-            while (await er.ReadAsync(token))
+            var profilePath = Path.Combine(_tempDir, "pushdown.json").Replace('\\', '/');
+            await ExecuteAsync(connection, "PRAGMA enable_profiling = 'json'");
+            await ExecuteAsync(connection, $"PRAGMA profiling_output = '{profilePath}'");
+            using (var cmd = connection.CreateCommand())
             {
-                for (var c = 0; c < er.FieldCount; c++)
-                {
-                    foreach (var raw in er.GetValue(c)?.ToString()?.Split('\n') ?? [])
-                    {
-                        var line = new string(raw.Where(ch => ch < 0x2500 || ch > 0x257F).ToArray()).Trim();
-                        if (line.Length > 0) Note("  " + line);
-                    }
-                }
+                cmd.CommandText = sql;
+                if (withParams) AddTextParams(cmd, serverId, keys);
+                using var reader = await cmd.ExecuteReaderAsync(token);
+                while (await reader.ReadAsync(token)) { }
+            }
+
+            await ExecuteAsync(connection, "PRAGMA disable_profiling");
+            using var profile = JsonDocument.Parse(File.ReadAllText(profilePath));
+            DescribeNodes(profile.RootElement, 0);
+        }
+    }
+
+    private static void DescribeNodes(JsonElement node, int depth)
+    {
+        if (node.TryGetProperty("operator_type", out var type))
+        {
+            var scanned = node.TryGetProperty("operator_rows_scanned", out var s) ? s.GetInt64() : -1;
+            var rows = node.TryGetProperty("operator_cardinality", out var r) ? r.GetInt64() : -1;
+            var seconds = node.TryGetProperty("operator_timing", out var t) ? t.GetDouble() : -1;
+            var files = "";
+            var table = "";
+            if (node.TryGetProperty("extra_info", out var info) && info.ValueKind == JsonValueKind.Object)
+            {
+                if (info.TryGetProperty("Total Files Read", out var f)) files = " files " + f.ToString();
+                if (info.TryGetProperty("Function", out var fn)) table = " " + fn;
+                if (info.TryGetProperty("Table", out var tb)) table = " " + tb;
+            }
+
+            if (type.GetString() is not ("PROJECTION" or "EXPLAIN_ANALYZE" or "COLUMN_DATA_SCAN"))
+            {
+                if (type.GetString()!.Contains("SCAN", StringComparison.Ordinal))
+                    Note("  " + new string(' ', depth) + "metrics " + string.Join(",", node.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.Number).Select(p => p.Name + "=" + p.Value)));
+                Note(string.Create(CultureInfo.InvariantCulture, $"  {new string(' ', depth)}{type.GetString()}{table}: out {rows}, scanned {scanned}, {seconds:F3} s{files}"));
             }
         }
+
+        if (node.TryGetProperty("children", out var children))
+            foreach (var child in children.EnumerateArray())
+                DescribeNodes(child, depth + 1);
     }
 
     private static void AddTextParams(DuckDBCommand cmd, int serverId, List<(long Id, DateTime Time)> keys)
