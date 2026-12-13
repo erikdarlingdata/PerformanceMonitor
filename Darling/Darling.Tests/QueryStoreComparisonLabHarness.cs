@@ -115,6 +115,12 @@ WHERE server_id = " + ServerId, ct);
 
         var dev = QueryStoreComparisonReferenceSql.Sql;
         var rawNew = ViewerDataService.QueryStoreComparisonSql;
+        /* The table statement's two window CTEs with the reference tail (text joined before the cut) and with the product's tail, to time the
+           text step alone on the table path. The margin is the 60 minute interval's, as the store reports it above. */
+        var margin = QueryStoreIntervalWide.EdgeMarginFor(TimeSpan.FromMinutes(60));
+        var tableNew = ViewerDataService.QueryStoreComparisonTableSql(true, margin, true, margin);
+        var tableOld = tableNew[..tableNew.IndexOf("top_current AS (", StringComparison.Ordinal)]
+            + dev[dev.IndexOf("top_current AS (", StringComparison.Ordinal)..];
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
         var curStart = top.AddHours(-24);
         var curEnd = top;
@@ -127,6 +133,10 @@ WHERE server_id = " + ServerId, ct);
         async Task<(double Ms, long N)> RunDev((string Name, DateTime S, DateTime E, DateTime BS, DateTime BE) p) => await RunSql(dev, p);
 
         async Task<(double Ms, long N)> RunRawNew((string Name, DateTime S, DateTime E, DateTime BS, DateTime BE) p) => await RunSql(rawNew, p);
+
+        async Task<(double Ms, long N)> RunTableOld((string Name, DateTime S, DateTime E, DateTime BS, DateTime BE) p) => await RunSql(tableOld, p);
+
+        async Task<(double Ms, long N)> RunTableNew((string Name, DateTime S, DateTime E, DateTime BS, DateTime BE) p) => await RunSql(tableNew, p);
 
         async Task<(double Ms, long N)> RunSql(string sql, (string Name, DateTime S, DateTime E, DateTime BS, DateTime BE) p)
         {
@@ -154,6 +164,10 @@ WHERE server_id = " + ServerId, ct);
             var devTimes = new List<double>();
             var productTimes = new List<double>();
             var rawNewTimes = new List<double>();
+            var tableOldTimes = new List<double>();
+            var tableNewTimes = new List<double>();
+            long tableOldRows = 0;
+            long tableNewRows = 0;
             long rawNewRows = 0;
             long devRows = 0;
             long productRows = 0;
@@ -164,6 +178,12 @@ WHERE server_id = " + ServerId, ct);
                 var r = await RunRawNew(p);
                 rawNewTimes.Add(r.Ms);
                 rawNewRows = r.N;
+                var to = await RunTableOld(p);
+                var tn = await RunTableNew(p);
+                tableOldTimes.Add(to.Ms);
+                tableNewTimes.Add(tn.Ms);
+                tableOldRows = to.N;
+                tableNewRows = tn.N;
                 devTimes.Add(d.Ms);
                 productTimes.Add(n.Ms);
                 devRows = d.N;
@@ -176,10 +196,12 @@ WHERE server_id = " + ServerId, ct);
                 return $"first={t[0]:F0}ms warm median={warm[warm.Count / 2]:F0} min={warm[0]:F0} max={warm[^1]:F0}";
             }
 
-            L($"TIME pick={p.Name} rows dev={devRows} product={productRows} rawNew={rawNewRows}");
+            L($"TIME pick={p.Name} rows dev={devRows} product={productRows} rawNew={rawNewRows} tableOld={tableOldRows} tableNew={tableNewRows}");
             L($"TIME pick={p.Name} dev: {Describe(devTimes)}");
             L($"TIME pick={p.Name} product: {Describe(productTimes)}");
             L($"TIME pick={p.Name} rawNew (text after the cut, raw dedupe): {Describe(rawNewTimes)}");
+            L($"TIME pick={p.Name} table dedupe, text before the cut: {Describe(tableOldTimes)}");
+            L($"TIME pick={p.Name} table dedupe, text after the cut: {Describe(tableNewTimes)}");
         }
 
         File.WriteAllText("qs-lab.txt", log.ToString());
