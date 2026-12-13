@@ -29,9 +29,11 @@ namespace PerformanceMonitorLite.Tests;
 /// </summary>
 public sealed class AlertWebhookCancelTests
 {
-    /* A hang guard, never an assertion: the post's own timeout is ten seconds, and a run that waits this long
-       for the post to start or for the cancel to surface is stuck, not slow. Every wait below is on an event
-       the test has already caused or is about to cause, so nothing in a passing run comes near it. */
+    /* A hang guard, never an assertion. The sender's own post timeout is switched off (PostTimeout), so the only
+       clock left on the post is the override client's 30 second outer bound, and this guard is twice that: a
+       post whose token was dropped ends at the outer bound as a failed delivery, well inside the guard, and fails
+       the assertion on the missing cancellation, not on the guard. Every wait below is on an event the test has
+       already caused or is about to cause, so a passing run, however slow, never reaches either clock. */
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(60);
 
     /// <summary>
@@ -39,10 +41,11 @@ public sealed class AlertWebhookCancelTests
     /// failed delivery: it comes out of <see cref="LiteAlertDeliverer"/> as the
     /// <see cref="OperationCanceledException"/> it is, no history row is written for a delivery the engine
     /// abandoned, and the channel's failure count does not move, because the endpoint was never at fault.
-    /// The post is held inside the handler until the request's token ends it, so the cancel is issued with the
-    /// send in flight however long the runner took to get there, and the post can end only through the caller's
-    /// token: a deliverer that drops it leaves the post to time out, which comes back as a failed delivery and a
-    /// history row, not as a cancellation.
+    /// The post is held inside the handler until the request's token ends it, and the sender's post timeout is
+    /// off, so the cancel is issued with the send in flight however long the runner took to get there, and the
+    /// post can end only through the caller's token: a deliverer that drops it leaves the post to the HTTP
+    /// client's 30 second outer bound, which comes back as a failed delivery and a history row, not as a
+    /// cancellation.
     /// </summary>
     [Fact]
     public async Task ACancelInTheMiddleOfAPost_LeavesTheDelivererWithTheCancellation_AndWritesNoHistoryRow()
@@ -59,6 +62,7 @@ public sealed class AlertWebhookCancelTests
                 settings, EmailAlertService.Branding, new AppLoggerAdapter<WebhookAlertService>())
             {
                 HttpHandlerOverride = endpoint,
+                PostTimeout = Timeout.InfiniteTimeSpan,
             };
             var emailAlerts = new EmailAlertService(
                 settings, history, webhooks, new AppLoggerAdapter<EmailAlertService>());
