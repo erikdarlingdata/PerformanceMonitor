@@ -440,7 +440,9 @@ public sealed class FinOpsHighImpactBoundedReadLiveTests
         Assert.Contains(PayloadDimensions.QueryTextDimTable, relations);
         Assert.Contains(PayloadDimensions.QueryPlanDimTable, relations);
 
-        var picks = nodes.Where(n => n.GetProperty("Node Type").GetString() == "Limit").ToList();
+        /* The routed plan read (#11516) carries a Limit of its own, over the plan content; the picks are the Limits over the base table. */
+        var picks = nodes.Where(n => n.GetProperty("Node Type").GetString() == "Limit"
+            && Flatten(n).Any(x => x.TryGetProperty("Relation Name", out var r) && r.GetString() == QueryStatsCollector.Instance.TargetTable)).ToList();
         Assert.NotEmpty(picks);
         foreach (var pick in picks)
         {

@@ -216,14 +216,14 @@ ORDER BY n.query_hash, n.collection_time DESC, n.database_name";
            OR {PlanContentExists("s.query_plan_digest")})";
 
     /// <summary>
-    /// A plan's content exists where its stamp routes it (#11516): an EXISTS over the routed existence probe
-    /// (<see cref="PayloadDimensions.RoutedPlanContentExists"/>) for the digest <paramref name="digestExpr"/>. A digest with no stamp reads its
-    /// <c>query_plan_dim</c> row, as the routed read does.
+    /// A plan's content exists where its stamp routes it (#11516): an EXISTS over the routed read
+    /// (<see cref="PayloadDimensions.RoutedPlanContentLateral"/>) for the digest <paramref name="digestExpr"/> that holds text or gz, so a
+    /// dimension row holding neither does not count. A digest with no stamp reads its <c>query_plan_dim</c> row.
     /// </summary>
     private static string PlanContentExists(string digestExpr) =>
         "EXISTS (SELECT 1 FROM (SELECT 1 AS one) AS o"
-        + PayloadDimensions.RoutedPlanContentExists("pes", digestExpr, "pec")
-        + "\n WHERE pec.present IS NOT NULL)";
+        + PayloadDimensions.RoutedPlanContentLateral("pes", digestExpr, "pec")
+        + "\n WHERE (pec.query_plan_xml IS NOT NULL OR pec.query_plan_gz IS NOT NULL))";
 
     /// <summary>
     /// #11191: the first of the two statements that answer <see cref="CeilingsNewestPlansSql"/>'s rows through the measured hourly rollup, for
