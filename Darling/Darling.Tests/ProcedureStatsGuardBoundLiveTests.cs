@@ -208,9 +208,6 @@ public sealed class ProcedureStatsGuardBoundLiveTests
         return Convert.ToString(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture)!;
     }
 
-    internal static double PlanningMs(string planJson) =>
-        JsonDocument.Parse(planJson).RootElement[0].GetProperty("Planning Time").GetDouble();
-
     private static HashSet<string> PlanRelations(string planJson)
     {
         var names = new HashSet<string>(StringComparer.Ordinal);
