@@ -32,7 +32,7 @@ namespace Lite.Tests;
 /// two acquisitions would keep the second hold from ever opening.</para>
 /// </summary>
 [Collection(StoreLockRendezvousCollection.Name)]
-public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDbFixture>, IDisposable
+public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDbFixture>, IAsyncLifetime, IDisposable
 {
     private const int ServerId = 99942;
     private const string ServerName = "FailPairSrv";
@@ -54,6 +54,33 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     }
 
     public void Dispose() => _seedConn?.Dispose();
+
+    /// <summary>
+    /// A test starts on a store that keeps no bucket, so its first compare answers through the keyed read, and no pass or answered
+    /// compare of the test starts a bucket build: a build takes the store's lock and the compare's gate in holds of its own, and these
+    /// tests count the holds and the gate of the compare's own reads. The class runs alone, so the switch is the class's.
+    /// </summary>
+    public async ValueTask InitializeAsync()
+    {
+        await NoBucketsAsync();
+        DuckDbFactCollector.SetBucketBuildsStartForTests(_duckDb, false);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
+    }
+
+    /// <summary>
+    /// A pass and a compare that answers through the keyed read leave a build of the server's buckets behind, and a compare that finds
+    /// buckets kept reads through them, in holds of its own. The builds end on their own signal and the kept buckets are dropped, so
+    /// the next compare answers through the keyed read as the test's premise has it.
+    /// </summary>
+    private async Task NoBucketsAsync()
+    {
+        await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
+        DuckDbFactCollector.ClearBucketsForTests(_duckDb);
+    }
 
     /// <summary>
     /// The runner's own record of this test's collection says it runs alone (no attribute is read), so a class that leaves
@@ -1175,5 +1202,115 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1000, 2000, $13, fals
         cmd.Parameters.Add(new DuckDBParameter { Value = "0xPH" + queryId + (plan is null ? "" : "_" + plan) });
         cmd.Parameters.Add(new DuckDBParameter { Value = interval ?? _nextInterval++ });
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>
+    /// 40 failing queries in each of three databases (#11484), 120 in all, over the read's limit of 100. Every database has the same
+    /// failure counts, so the cut at the limit falls between ties and the database's name decides it. FailDb1 and FailDb3 are in both
+    /// windows (collected before the first window's end), FailDb2 only in the second.
+    /// </summary>
+    private async Task SeedThreeDatabasesAsync()
+    {
+        for (var q = 1; q <= 40; q++)
+        {
+            var executions = 8 + q % 4;
+            await SeedAsync("Aborted", "FailDb1", q, executions, lastExecution: FirstEnd.AddHours(-2), collected: FirstEnd.AddHours(-2));
+            await SeedAsync("Aborted", "FailDb2", q, executions, lastExecution: SecondEnd.AddHours(-2), collected: FirstEnd.AddHours(1));
+            await SeedAsync("Exception", "FailDb3", q, executions, lastExecution: FirstEnd.AddHours(-2), collected: FirstEnd.AddHours(-2));
+        }
+    }
+
+    /// <summary>
+    /// #11484: the failures of a window are read in slices of databases, each under a hold of the store's read lock of its own, and the
+    /// rows are the rows the one statement over every database returns, in its order. Three databases with 120 failing queries, over
+    /// the read's limit, with the same counts in each, so the limit cuts between ties. A hold target of zero puts each database in a
+    /// slice of its own. The rows are the same for one window's read and for the read of both windows, which sees a database only the
+    /// second window holds.
+    /// </summary>
+    [Fact]
+    public async Task TheFailuresReadInSlices_ReturnsTheRowsOfTheOneStatement_ForAWindowAndForBothWindows()
+    {
+        await SeedThreeDatabasesAsync();
+        var (firstOwn, secondOwn, firstMerged, secondMerged) = await ReadAsync();
+        var token = TestContext.Current.CancellationToken;
+        var first = Window(FirstEnd);
+        var second = Window(SecondEnd);
+        var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", FirstEnd.AddHours(-1).AddDays(-14), token);
+        var (firstSlices, secondSlices, pairSlices) = (0, 0, 0);
+
+        var (firstSliced, _) = await DuckDbFactCollector.ReadPlanRegressionFailuresInSlicesAsync(
+            _duckDb, first, plan, TimeSpan.Zero, null, null, () => firstSlices++);
+        var (secondSliced, _) = await DuckDbFactCollector.ReadPlanRegressionFailuresInSlicesAsync(
+            _duckDb, second, plan, TimeSpan.Zero, null, null, () => secondSlices++);
+        var (firstPair, secondPair, _) = await DuckDbFactCollector.ReadPlanRegressionFailuresForBothInSlicesAsync(
+            _duckDb, first, second, plan, TimeSpan.Zero, null, null, () => pairSlices++);
+
+        /* Not vacuous: the second window is cut at the limit, the first is not, and every read ran in more than one slice. */
+        Assert.Equal(PlanRegressionFailureRule.ReadLimit, secondOwn.Count);
+        Assert.InRange(firstOwn.Count, 1, PlanRegressionFailureRule.ReadLimit - 1);
+        Assert.NotEqual(firstOwn, secondOwn);
+        Assert.True(firstSlices >= 2 && secondSlices >= 2 && pairSlices >= 2, $"slices: {firstSlices}, {secondSlices}, {pairSlices}");
+        Assert.Equal(firstOwn, firstSliced);
+        Assert.Equal(secondOwn, secondSliced);
+        Assert.Equal(firstMerged, firstPair);
+        Assert.Equal(secondMerged, secondPair);
+    }
+
+    /// <summary>
+    /// #11484: a writer waiting for the write lock while the failures read holds the store for its first slice gets in before the
+    /// read's second slice: the read lets go of the lock between two slices, so no one hold of the read runs as long as the whole scan.
+    /// The writer starts inside the first slice's hold and waits for the lock, polling or parked as the store's park tail sets. The read's hook between two slices,
+    /// which holds no lock, waits for the writer to have held and let go, and the second slice finds it done. The test waits on the
+    /// writer's own state, never on a clock.
+    /// </summary>
+    [Fact]
+    public async Task AWriterWaitingForTheStore_GetsInBetweenTwoSlicesOfTheFailuresRead()
+    {
+        await SeedThreeDatabasesAsync();
+        var (_, secondOwn, _, _) = await ReadAsync();
+        var token = TestContext.Current.CancellationToken;
+        var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", FirstEnd.AddHours(-1).AddDays(-14), token);
+        Task? writer = null;
+        var (slices, betweens) = (0, 0);
+        var writerWaitedInTheFirstSlice = false;
+        var writerDoneAtTheSecondSlice = false;
+        var writerDoneAtEachGap = new List<bool>();
+
+        void InASlice()
+        {
+            slices++;
+            if (slices == 1)
+            {
+                var started = Task.Run(() =>
+                {
+                    using var write = _duckDb.AcquireWriteLock(HangGuard);
+                });
+                writer = started;
+                writerWaitedInTheFirstSlice = SpinWait.SpinUntil(
+                    () => _duckDb.PollingWriterCountForTests + _duckDb.ParkedWriterCountForTests >= 1 && !started.IsCompleted, HangGuard);
+            }
+            else if (slices == 2)
+            {
+                writerDoneAtTheSecondSlice = writer is not null && writer.IsCompleted;
+            }
+        }
+
+        void BetweenTwoSlices()
+        {
+            betweens++;
+            writerDoneAtEachGap.Add(writer is not null && writer.Wait(HangGuard));
+        }
+
+        var (rows, _) = await DuckDbFactCollector.ReadPlanRegressionFailuresInSlicesAsync(
+            _duckDb, Window(SecondEnd), plan, TimeSpan.Zero, BetweenTwoSlices, null, InASlice);
+
+        /* A slice a database, and a gap between each two. */
+        Assert.Equal(3, slices);
+        Assert.Equal(2, betweens);
+        Assert.True(writerWaitedInTheFirstSlice, "the writer was not waiting for the store while the first slice held it");
+        Assert.All(writerDoneAtEachGap, done => Assert.True(done, "the writer did not get the store in the gap between two slices"));
+        Assert.True(writerDoneAtTheSecondSlice, "the second slice started before the waiting writer had held the store");
+        await writer!.WaitAsync(HangGuard, token);
+        Assert.Equal(secondOwn, rows);
     }
 }

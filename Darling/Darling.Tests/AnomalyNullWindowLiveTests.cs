@@ -229,15 +229,6 @@ public sealed class AnomalyNullWindowLiveTests
             var rate4h = fourHourPassesNull > 0 ? fourHourFiresNull / (double)fourHourPassesNull : 0.0;
             var rate24h = twentyFourHourPassesNull > 0 ? twentyFourHourFiresNull / (double)twentyFourHourPassesNull : 0.0;
 
-            output_ReportedRate4h = rate4h;
-            output_ReportedRate24h = rate24h;
-            output_FourHourNullFiresPasses = (fourHourFiresNull, fourHourPassesNull);
-            output_TwentyFourHourNullFiresPasses = (twentyFourHourFiresNull, twentyFourHourPassesNull);
-            output_ShiftFiresPasses4h = (shiftFires4h, shiftPasses4h);
-            output_ShiftFiresPasses24h = (shiftFires24h, shiftPasses24h);
-            output_SpikeAloneFires4h = spikeAloneFires4h;
-            output_SpikeAloneFires24h = spikeAloneFires24h;
-
             /* ---- assertion 1: the design's tolerance rule — 24h rate <= 1.5x the 4h rate + a small
                absolute slack. Slack stated per the brief: with only 3 null servers and 3 days of
                passes, the 4h leg has 3 servers x (72h/4h + 1) = 3 x 19 = 57 passes and the 24h leg has
@@ -264,18 +255,6 @@ public sealed class AnomalyNullWindowLiveTests
             Assert.Equal(0, spikeAloneFires24h);
         }
     }
-
-    /* Captured for the PR body report — xunit's ITestOutputHelper is not available on this static-context
-       constructor-less class shape, so the numbers are surfaced via these fields for the test run's own
-       console/trace output instead of re-deriving them by hand. */
-    private double output_ReportedRate4h;
-    private double output_ReportedRate24h;
-    private (int Fires, int Passes) output_FourHourNullFiresPasses;
-    private (int Fires, int Passes) output_TwentyFourHourNullFiresPasses;
-    private (int Fires, int Passes) output_ShiftFiresPasses4h;
-    private (int Fires, int Passes) output_ShiftFiresPasses24h;
-    private int output_SpikeAloneFires4h;
-    private int output_SpikeAloneFires24h;
 
     /// <summary>One planted session-count series for one server: hour-of-week profile + Gaussian noise at
     /// <see cref="SampleInterval"/> cadence from <paramref name="start"/> up to (not including)

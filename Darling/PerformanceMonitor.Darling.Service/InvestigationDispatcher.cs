@@ -84,7 +84,6 @@ public sealed class InvestigationDispatcher
     private readonly InvestigationDispatchCore _core;
     private readonly Func<Guid, CancellationToken, Task<(InvestigationRequestRow Row, string? Brief)?>>? _readRequest;
     private readonly McpDataDetail _dataDetail;
-    private readonly ILogger _logger;
 
     /// <param name="store">The store, over a data source built from <see cref="WithLockTimeout"/>.</param>
     /// <param name="settings">The live alert settings: the route list and the PagerDuty auto-resolve flag are read per call.</param>
@@ -119,7 +118,7 @@ public sealed class InvestigationDispatcher
         IPseudonymKeySource? keys = null,
         Func<InvestigationAlert, CancellationToken, Task>? recurringSkipped = null)
     {
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        ArgumentNullException.ThrowIfNull(logger);
         _core = new InvestigationDispatchCore(openOrJoin, settings, logger, openSignal is null ? null : openSignal.Opened, agentGate, keys,
             recurringSkipped);
         _readRequest = readRequest;

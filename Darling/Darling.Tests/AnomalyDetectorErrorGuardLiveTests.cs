@@ -203,22 +203,17 @@ public sealed class AnomalyDetectorErrorGuardLiveTests
             $"returned before reaching its window read): {string.Join(", ", neverRan)}");
     }
 
-    /// <summary>
-    /// Red-first, per lane-3653b-G1.md: temporarily corrupt <see cref="PgAnomalyDetector.CpuWindowSql"/> with a
-    /// bad column name and confirm the guard names the failing family. Left as a comment rather than a permanent
-    /// test (a standing corruption would break every other CPU-arm test): the transcript below is the recorded
-    /// proof, taken during development of this class and reverted before commit.
-    ///
-    /// <para>Corruption applied: <c>SELECT MAX(sqlserver_cpu_utilization)</c> → <c>SELECT MAX(sqlserver_cpu_utilization_typo)</c>
-    /// in <see cref="PgAnomalyDetector.CpuWindowSql"/>. Result: <c>NoAnomalyDetectorLogsAnErrorOverASeededWindow_SqlServerStore</c>
-    /// FAILED with the logger's joined text containing
-    /// <c>Error: [PgAnomalyDetector] CPU anomaly detection failed: 42703: column "sqlserver_cpu_utilization_typo" does not exist</c>
-    /// — the guard bit on the corrupted family and named it in the assertion message, exactly as designed. The column
-    /// name was then reverted and the test re-run green before commit.</para>
-    /// </summary>
-    private static void RedFirstProof_DocumentedNotAsserted()
-    {
-    }
+    // Red-first, per lane-3653b-G1.md: temporarily corrupt PgAnomalyDetector.CpuWindowSql with a
+    // bad column name and confirm the guard names the failing family. Left as a comment rather than a permanent
+    // test (a standing corruption would break every other CPU-arm test): the transcript below is the recorded
+    // proof, taken during development of this class and reverted before commit.
+    //
+    // Corruption applied: SELECT MAX(sqlserver_cpu_utilization) → SELECT MAX(sqlserver_cpu_utilization_typo)
+    // in PgAnomalyDetector.CpuWindowSql. Result: NoAnomalyDetectorLogsAnErrorOverASeededWindow_SqlServerStore
+    // FAILED with the logger's joined text containing
+    // Error: [PgAnomalyDetector] CPU anomaly detection failed: 42703: column "sqlserver_cpu_utilization_typo" does not exist
+    // — the guard bit on the corrupted family and named it in the assertion message, exactly as designed. The column
+    // name was then reverted and the test re-run green before commit.
 
     private static async Task<bool> RunBothWindowsAsync(IAnomalyDetector detector, int serverId, string serverName)
     {

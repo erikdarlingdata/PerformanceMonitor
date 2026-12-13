@@ -652,27 +652,32 @@ public sealed class DarlingMcpHealthParserTools
     {
         try
         {
-            /* #7466: every broker event of the window is kept so the reply can count them by notification value before the
-               gate drops the STABLE and GROW ones. */
-            var all = new List<MemoryBrokerRecord>();
-            /* #11244: a STABLE or GROW event is counted and dropped by the gate, so it is not shredded (ShredBrokerForCounting): the counts and the
-               SHRINK rows are those of shredding every event, and the shred was most of what a week's read cost. */
-            var shredded = 0;
+            /* #11244: the store counts every event in the plain broker shape by notification value, and hands back the XML only of the events a
+               full parse has to read (any other shape) and of the newest `limit` plain SHRINK events, the rows the reply shows. Before, the XML of
+               every broker event of the window came out of the store and every SHRINK among them was parsed, to show `limit` rows. The counts, the
+               rows and events_in_window are those of shredding every event (SystemHealthSignificance.FoldBrokerWindow). */
+            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
+            if (error != null) return error;
+            var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd) ?? McpHelpers.ValidateTop(limit);
+            if (validation != null) return validation;
+
             var collected = System.Diagnostics.Stopwatch.StartNew();
-            var c = await CollectAsync(postgres, server_name, hours_back, limit, as_of,
-                SystemHealthParser.MemoryBrokerEvent,
-                xml => One(SystemHealthSignificance.ShredBrokerForCounting(xml, x => { shredded++; return SystemHealthParser.ParseMemoryBroker(x); })),
-                r => { all.Add(r); return SystemHealthSignificance.IsSignificant(r); }, cancellationToken);
-            if (c.EarlyReturn != null) return c.EarlyReturn;
-            logger?.LogInformation("get_health_parser_memory_broker server={Server} hours_back={HoursBack} read_and_shred_ms={Ms} rows_read={RowsRead} shredded={Shredded} rows_returned={RowsReturned}",
-                c.ServerName, hours_back, collected.ElapsedMilliseconds, c.RawEventCount, shredded, c.Rows.Count);
-            var notificationCounts = SystemHealthSignificance.CountBrokerNotifications(all);
-            c = c with { NotificationCounts = notificationCounts };
+            var (counted, xmls) = await DarlingSystemHealthReader.ReadBrokerEventsForCountingAsync(
+                postgres, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, limit, cancellationToken);
+            var shredded = 0;
+            var answer = SystemHealthSignificance.FoldBrokerWindow(counted, xmls, limit, x => { shredded++; return SystemHealthParser.ParseMemoryBroker(x); });
+            var lastCapturedAt = await DarlingSystemHealthReader.GetLastCaptureAsync(postgres, resolved.ServerId, cancellationToken);
+            var c = new Collected<MemoryBrokerRecord>(null, resolved.ServerId, resolved.ServerName, resolved.DisplayName, answer.Shown, answer.RawEventCount,
+                lastCapturedAt, windowEnd, NotificationCounts: answer.NotificationCounts, AsOfNamed: !string.IsNullOrWhiteSpace(as_of));
+            logger?.LogInformation("get_health_parser_memory_broker server={Server} hours_back={HoursBack} read_and_shred_ms={Ms} rows_read={RowsRead} xml_returned={XmlReturned} shredded={Shredded} rows_returned={RowsReturned}",
+                c.ServerName, hours_back, collected.ElapsedMilliseconds, c.RawEventCount, xmls.Count, shredded, c.Rows.Count);
+            var notificationCounts = answer.NotificationCounts;
             if (c.Rows.Count == 0)
                 return await EmptyAsync(postgres, c, hours_back, SystemHealthParser.MemoryBrokerEvent,
                     "none carried a SHRINK notification (STABLE and GROW broker adjustments are routine; notification_counts shows what the window held)", logger, cancellationToken);
 
-            var notice = await NoticeAsync(postgres, c, hours_back, EarliestOf(c.Rows.Select(r => r.EventTime)), emptyAnswer: false, logger, cancellationToken);
+            /* The earliest SHRINK row of the window, not of the rows shown: the store returns the oldest plain SHRINK event for it. */
+            var notice = await NoticeAsync(postgres, c, hours_back, answer.EarliestSignificant, emptyAnswer: false, logger, cancellationToken);
 
             return Finish(notice, JsonSerializer.Serialize(new
             {
@@ -683,7 +688,7 @@ public sealed class DarlingMcpHealthParserTools
                 truncation_note = notice.TruncationNote,
                 source_observed = true,
                 last_captured_at = Stamp(c.LastCapturedAt),
-                event_count = c.Rows.Count,
+                event_count = answer.SignificantCount,
                 events_in_window = c.RawEventCount,
                 notification_counts = notificationCounts,
                 shown = Math.Min(c.Rows.Count, limit),

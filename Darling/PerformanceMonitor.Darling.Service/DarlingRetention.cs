@@ -1528,6 +1528,26 @@ public static class DarlingRetention
                     }
                 }
             }
+            /* collect.query_stats_io_daily_cnt (#11247, V358): the stored per-day unique-query count of the io daily's closed days. NOT in
+               CollectorCatalog.All (the store-maintenance pass writes it). The io daily has no purge of its own, so the count follows the io daily's oldest
+               chunk, read from chunk metadata: a row older than the oldest chunk is deleted, and every row when the io daily is missing or empty. Failure-isolated
+               like every sibling. Runs only where TimescaleDB is available: the io daily is a continuous aggregate and the writer reads it, so a store without
+               TimescaleDB has no io daily and no writer and the count table stays empty. */
+            if (timescaleAvailable)
+            {
+                try
+                {
+                    var ioDailyCountDeleted = await QueryStatsIoDailyCount.PruneAsync(postgres, logger, cancellationToken);
+                    tablesPurged++;
+                    totalRowsDeleted += (int)Math.Min(ioDailyCountDeleted, int.MaxValue);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger?.LogWarning(ex, "Retention purge: pruning the io daily's stored unique-query counts failed: {Message}", ex.Message);
+                    tablesFailed++;
+                }
+            }
+
             /* collect.oversized_plan_backlog (#3392) purges on last_seen_at at
                OversizedPlanBacklogRetentionDays. NOT in CollectorCatalog.All (it is written by the collector
                runner's post-write hook and by the backlog sweep, not by a collector definition), so the loop
@@ -2475,7 +2495,7 @@ AND   d.collection_time < g.state_time";
     /// index probe per server), each server's oldest expired time is one index probe on <c>(server_id, {col})</c>,
     /// and the smallest of those is the same global minimum, computed once for both bounds.</para>
     /// <para>Needs <c>(server_id, {col})</c> as an index: only the attention table (V179) and the plain
-    /// resource_governor_stats (V344, #10539) and ssrs_execution_log (V358, #1119) tables are routed here, and the loose scan is unsafe on a table without that index. Table and column come from catalog constants (never user
+    /// resource_governor_stats (V344, #10539) and ssrs_execution_log (V361, #1119) tables are routed here, and the loose scan is unsafe on a table without that index. Table and column come from catalog constants (never user
     /// input), so interpolation is safe.</para>
     /// </summary>
     internal static string ServerIndexedTimeSlicedDeleteSql(string table, string timeColumn)

@@ -459,6 +459,49 @@ LIMIT $5";
     }
 
     /// <summary>
+    /// #11404: the days form's one aggregate over the rollup's rows and the raw arms' rows ranks each hash on its combined total, in ms.
+    /// 0xP01 holds rollup CPU only and 0xP02 raw only. 0xP03 holds both (950 in all, ahead of 0xP01's 900, with 400 rollup and 550 raw
+    /// alone). 0xP04 holds 700 rollup and 100 raw and ties 0xP02 at 800, so the smaller hash ranks first and a limit of 3 keeps 0xP02.
+    /// 0xP05 holds 1000 rollup and -950 raw, so its rollup rows alone would rank first and its total, 50, ranks last. 0xP06 holds 2000
+    /// raw and -1700 rollup, 300 in all. 0xP07 adds up to 0 and is not ranked.
+    /// </summary>
+    [Fact]
+    public async Task TheDaysForm_RanksEachHashOnItsRollupAndRawTotalTogether_TiesAndTheCutIncluded()
+    {
+        (DateTime, string?, string, long)[] rows =
+        [
+            (Mid, "Ops", "0xP01", 900),
+            (High, "Sales", "0xP02", 800),
+            (Low, "Sales", "0xP03", 300), (Mid, "Ops", "0xP03", 400), (High, "Sales", "0xP03", 250),
+            (Mid, "Ops", "0xP04", 700), (Low, "Sales", "0xP04", 100),
+            (Mid, "Sales", "0xP05", 1000), (High, "Sales", "0xP05", -950),
+            (High, "Sales", "0xP06", 2000), (Mid, "Sales", "0xP06", -1700),
+            (Mid, "Sales", "0xP07", 500), (Low, "Sales", "0xP07", -500),
+        ];
+
+        string[] all =
+        [
+            "0xP03|950|Sales|1|False",
+            "0xP01|900|Ops|0|False",
+            "0xP02|800|Sales|0|False",
+            "0xP04|800|Ops|1|False",
+            "0xP06|300|Sales|0|False",
+            "0xP05|50|Sales|0|False",
+        ];
+
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync((c, ct) => SeedRowsAsync(c, ct, rows), async (postgres, ct) =>
+        {
+            var cutInTheTie = await RowsAsync(postgres, BuiltDays(), true, ct, days: true, limit: 3);
+            var cutAfterTheTie = await RowsAsync(postgres, BuiltDays(), true, ct, days: true, limit: 5);
+            var everyHash = await RowsAsync(postgres, BuiltDays(), true, ct, days: true, limit: 10);
+            Assert.Equal(all.Take(3), cutInTheTie);
+            Assert.Equal(all.Take(5), cutAfterTheTie);
+            Assert.Equal(all, everyHash);
+            Assert.Equal(everyHash, await RowsAsync(postgres, OracleSql(true), true, ct, limit: 10));
+        });
+    }
+
+    /// <summary>
     /// The database pass reads only the kept hashes: each arm's scan in it takes the kept hashes as a condition on query_hash, and the
     /// hash pass's scans take none, so the plan holds as many scans with the condition as without. The days form (#11206) scans the raw
     /// rows twice, the rollup three times (below and above the days, and the hours of a day that is not full) and the daily once, which the

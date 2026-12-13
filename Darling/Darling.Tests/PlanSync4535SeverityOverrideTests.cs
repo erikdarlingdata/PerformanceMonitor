@@ -73,13 +73,6 @@ public sealed class PlanSync4535SeverityOverrideTests
         </Statements></Batch></BatchSequence></ShowPlanXML>
         """;
 
-    private static ParsedPlan Analyze(string xml, AnalyzerConfig cfg)
-    {
-        var plan = ShowPlanParser.Parse(xml);
-        PlanAnalysisPipeline.Run(plan, cfg, null, CancellationToken.None);
-        return plan;
-    }
-
     /// <summary>
     /// (a) An override for a stamped warning's rule changes its Severity, and the arithmetic
     /// <see cref="McpPlanAnalysisFormatter.BuildAnalysisResult"/> uses for critical_count

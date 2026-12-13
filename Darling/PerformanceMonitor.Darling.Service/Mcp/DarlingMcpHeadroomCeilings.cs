@@ -204,6 +204,24 @@ internal static class DarlingMcpHeadroomCeilings
         _ => string.Create(Inv, $"{withoutPlan} listed queries have no stored plan in the section's window, so they cannot show a missing_index link, and the lack of one does not mean their plans ask for no index."),
     };
 
+    /// <summary>The links_note sentence when <paramref name="notSearched"/> listed query hashes have at least one pair the missing_index read
+    /// did not finish (#11191, #11385). The count includes a hash that still shows a missing_index link from a sibling database, so the
+    /// sentence says those queries may lack a link from a stored plan the search did not reach, and does not say they show none. The
+    /// reason is <paramref name="end"/>: the read's own time (the older-plan search ran out of time) or a failure (see the service log).
+    /// They are not counted as having no stored plan. Null when none was missed.</summary>
+    internal static string? NotSearchedNote(int notSearched, OlderPlanEnd end)
+    {
+        if (notSearched <= 0)
+        {
+            return null;
+        }
+
+        var why = end == OlderPlanEnd.Failed ? "the older-plan search failed, see the service log" : "the older-plan search ran out of time";
+        return notSearched == 1
+            ? $"1 listed query may lack a missing_index link from a stored plan the search did not reach, because {why}, and the lack of one does not mean its plan asks for no index. The other links are complete."
+            : string.Create(Inv, $"{notSearched} listed queries may lack a missing_index link from a stored plan the search did not reach, because {why}, and the lack of one does not mean their plans ask for no index. The other links are complete.");
+    }
+
     /// <summary>The links_note sentences that apply, in order, joined by a space. Null when none does.</summary>
     private static string? LinksNote(params string?[] sentences)
     {
@@ -256,7 +274,8 @@ internal static class DarlingMcpHeadroomCeilings
                     .ToList(),
                 StringComparer.Ordinal);
             return new(result, links,
-                LinksNote(SpillReachNote(spillFloor, start, end), NoStoredPlanNote(missingIndex?.WithoutPlan ?? 0), missingIndexNote),
+                LinksNote(SpillReachNote(spillFloor, start, end), NoStoredPlanNote(missingIndex?.WithoutPlan ?? 0),
+                    NotSearchedNote(missingIndex?.NotSearched ?? 0, missingIndex?.NotSearchedEnd ?? OlderPlanEnd.None), missingIndexNote),
                 AsOfUtc: end, ServerName: serverName);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -269,8 +288,11 @@ internal static class DarlingMcpHeadroomCeilings
         }
     }
 
-    /// <summary>The missing_index read's own bound in seconds (#11159). The read also stops at the section's deadline when that comes
-    /// first, so a slow plan read leaves the class rank read after it its time.</summary>
+    /// <summary>The missing_index read's own bound in seconds (#11159), one bound across both statements of the routed read (#11191): the
+    /// second statement's command timeout is what the first left. The statements also stop at the section's deadline when that comes first.
+    /// The plan parse after them has the same seconds from its own start and only the caller's request stops it (#11385), so the first
+    /// statement's links stand when the deadline ends during the older-plan statement, and the read can end up to one bound past the
+    /// section's deadline.</summary>
     internal const int MissingIndexReadSeconds = 5;
 
     /// <summary>Test seam (#11159): runs just before the missing_index read with the token it reads under, so a test can fail or stall it.</summary>
@@ -291,24 +313,42 @@ internal static class DarlingMcpHeadroomCeilings
     /// The missing_index links of <paramref name="hashes"/> (#11159), read after the store links and the spill floor, in a try of its own,
     /// under <see cref="MissingIndexReadSeconds"/> linked to the section's deadline (<paramref name="token"/>). A read that throws or runs
     /// past either bound gives a null read and its links_note sentence, so the store links stand, and only the caller's own cancellation
-    /// propagates.
+    /// propagates. A routed read whose older-plan statement alone fails or runs past the bound, or whose plan parse stops at the bound,
+    /// keeps the first statement's links and counts the hashes it did not search (<see cref="NotSearchedNote"/>, #11191). The section's
+    /// deadline ending after the first statement is such an end, not a failed read (#11385). A failed older-plan statement is logged once
+    /// here at Warning with its exception, and a bound end logs nothing. <paramref name="coverageOf"/> is the coverage the read routes on
+    /// (null: the store's).
     /// </summary>
-    private static async Task<(CeilingsMissingIndexRead? Read, string? Note)> ReadMissingIndexLinksAsync(
+    internal static async Task<(CeilingsMissingIndexRead? Read, string? Note)> ReadMissingIndexLinksAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyCollection<string> hashes, int commandTimeoutSeconds,
-        ILogger? logger, CancellationToken cancellationToken, CancellationToken token)
+        ILogger? logger, CancellationToken cancellationToken, CancellationToken token,
+        Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>>? coverageOf = null)
     {
-        using var bound = CancellationTokenSource.CreateLinkedTokenSource(token);
-        bound.CancelAfter(TestOnlyMissingIndexBound.Value ?? TimeSpan.FromSeconds(MissingIndexReadSeconds));
+        var boundTime = TestOnlyMissingIndexBound.Value ?? TimeSpan.FromSeconds(MissingIndexReadSeconds);
         try
         {
             if (TestOnlyBeforeMissingIndexRead.Value is { } seam)
             {
-                await seam(bound.Token);
+                using var seamBound = CancellationTokenSource.CreateLinkedTokenSource(token);
+                seamBound.CancelAfter(boundTime);
+                await StoreReadDeadline.WithinAsync(async t =>
+                {
+                    await seam(t);
+                    return 0;
+                }, seamBound.Token);
             }
 
-            return (await StoreReadDeadline.WithinAsync(
-                t => DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
-                    postgres, serverId, start, end, hashes, Math.Min(commandTimeoutSeconds, MissingIndexReadSeconds), t), bound.Token), null);
+            /* The reader owns the bound: it abandons a statement still running at boundTime, and a stalled older-plan statement keeps the
+               first statement's links (#11191). */
+            var read = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
+                postgres, serverId, start, end, hashes, Math.Min(commandTimeoutSeconds, MissingIndexReadSeconds),
+                coverageOf ?? DarlingHeadroomReader.StoreCoverageOf, boundTime, token, cancellationToken);
+            if (read.OlderPlanFailure is { } failure)
+            {
+                logger?.LogWarning(failure, "get_headroom_projection: the missing_index older-plan read for server {ServerId} failed; {NotSearched} listed queries were not searched past their newest plan.", serverId, read.NotSearched);
+            }
+
+            return (read, null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {

@@ -217,7 +217,7 @@ The service's connection test (`test_connect`) checks the grant only when `colum
 
 ### Report server execution log (optional)
 
-Darling only. Applies to SQL Server targets that host a Reporting Services or Power BI Report Server catalog database. Optional, for the `ssrs_execution_log` collector, which is off by default. The collector reads the view `dbo.ExecutionLog3` in each catalog database. With no database list for the collector it looks at the online databases whose name starts with `ReportServer` (not the `...TempDB` ones); with a list it looks only at the listed ones.
+Darling only. Applies to SQL Server targets that host a Reporting Services or Power BI Report Server catalog database. Optional, for the `ssrs_execution_log` collector, which is off by default. The collector reads the view `dbo.ExecutionLog3` in each catalog database. With no database list for the collector it looks at the online databases whose name starts with `ReportServer` (not the `...TempDB` ones); with a list it looks only at the listed ones. Without a list it reads every such database that has the view, so on an instance that holds a `ReportServer` database that is not yours, list the databases to read.
 
 The view reads the catalog's own tables through ownership chaining, so `SELECT` on the view is enough. In each catalog database:
 
@@ -230,7 +230,7 @@ GRANT SELECT ON dbo.ExecutionLog3 TO [YourLogin];
 
 Without a user in the catalog database, the collection run notes that the login has no user there. With a user but without the grant, the run records a permissions failure (error 229). A database without the view is skipped.
 
-The view holds the report path, the user name and, for a failed execution, the report's parameters. Darling stores `parameters` and `additional_info` only for executions whose status is not `rsSuccess`, and judges each `name=value` pair of the parameters with the same filter that withholds sensitive statement text: a pair it names keeps its name and its value becomes `(withheld)`. The same filter judges `additional_info` (the execution's `AdditionalInfo` XML, which can carry a data source's connection details) whole: a document it names is stored as `(withheld)`.
+The view holds the report path, the user name and, for a failed execution, the report's parameters. Darling stores `parameters` and `additional_info` only for executions whose status is not `rsSuccess`, and judges each `name=value` pair of the parameters with the same filter that withholds sensitive statement text: a pair it names keeps its name and its value becomes `(withheld)`. A parameter whose name contains `pass`, `pwd`, `secret`, `token`, `credential`, `connectionstring`, `connstr`, `apikey`, `accesskey`, `privatekey` or `signingkey` (case and the separators `_`, `-`, `.` and space ignored) has its value withheld whatever the value is, because that filter reads SQL text and does not recognise a bare secret. The same filter judges `additional_info` (the execution's `AdditionalInfo` XML, which can carry a data source's connection details) whole: a document it names is stored as `(withheld)`.
 
 ### Error log read (CHECKDB)
 

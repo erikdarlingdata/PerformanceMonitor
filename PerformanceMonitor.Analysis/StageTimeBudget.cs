@@ -38,6 +38,12 @@ public sealed record StageTimeCuts(
     public TimeSpan? CompareBudget { get; init; }
 
     /// <summary>
+    /// #11356: the pass's record of when each detector started, so a <c>detectors_left_out</c> entry says whether the detector
+    /// had started. Null when the pass kept none, and then the entries carry no <c>started</c>.
+    /// </summary>
+    public ReadTimeline? Timeline { get; init; }
+
+    /// <summary>
     /// The reads no stage owns that the pass left out because its end instant fired before they finished, by the names
     /// <see cref="StageTimeBudget"/> gives them, in the order the pass runs them. Empty when each finished.
     /// </summary>
@@ -208,12 +214,20 @@ public static class StageTimeBudget
         if (cuts.Detectors.Count > 0)
         {
             var seconds = Math.Round((cuts.DetectorBudget ?? OnDemandDetectors).TotalSeconds, 1);
-            reply["detectors_left_out"] = new JsonArray(cuts.Detectors.Select(detector => (JsonNode)new JsonObject
+            reply["detectors_left_out"] = new JsonArray(cuts.Detectors.Select(detector =>
             {
-                ["detector"] = detector,
-                ["reason"] = Reason,
-                ["budget_seconds"] = seconds,
-                ["read_it_with"] = $"the same call again, or {LastWholePass}"
+                var entry = new JsonObject
+                {
+                    ["detector"] = detector,
+                    ["reason"] = Reason,
+                    ["budget_seconds"] = seconds,
+                    ["read_it_with"] = $"the same call again, or {LastWholePass}"
+                };
+
+                /* #11356: false is a detector that never started, true one the deadline stopped part way. */
+                if (cuts.Timeline?.WasStarted(ReadTimeline.DetectorStage, detector) is { } started)
+                    entry["started"] = started;
+                return (JsonNode)entry;
             }).ToArray());
         }
 

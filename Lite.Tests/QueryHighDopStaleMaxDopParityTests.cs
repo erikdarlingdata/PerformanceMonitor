@@ -84,12 +84,6 @@ public sealed class QueryHighDopStaleMaxDopParityTests
     /// </summary>
     private const string LiteConfigSource = "v_server_config";
 
-    /// <summary>Darling's guard, read as source because no test project references both SKUs.</summary>
-    private const string DarlingGuard = "Darling/Darling.Tests/QueryHighDopStaleMaxDopParityTests.cs";
-
-    /// <summary>This file, read as source so the meta-pin's parser can be self-validated.</summary>
-    private const string ThisGuard = "Lite.Tests/QueryHighDopStaleMaxDopParityTests.cs";
-
     /// <summary>
     /// The cross-check, per Lite file — a floor and a ceiling. Written out rather than globbed so that
     /// deleting a read, or moving one to a new file, fails here and has to be re-declared instead of
@@ -488,34 +482,6 @@ public sealed class QueryHighDopStaleMaxDopParityTests
         Assert.False(
             NullSafeJoin.IsMatch("JOIN current_maxdop AS m ON true\r\n"),
             "the join discriminator accepted a bare (inner) join");
-    }
-
-    /// <summary>
-    /// Reconstructs a <c>CanonicalStaleMaxDopGuard</c> declaration from C# source, for the half of the
-    /// pair that cannot reference the other SKU's assembly.
-    /// </summary>
-    private static string ParseCanonicalCrossCheck(string source, string label)
-    {
-        var start = source.IndexOf("CanonicalStaleMaxDopGuard =", StringComparison.Ordinal);
-        Assert.True(start >= 0, $"{label} no longer declares CanonicalStaleMaxDopGuard.");
-
-        var end = source.IndexOf(';', start);
-        Assert.True(end > start, $"{label}'s CanonicalStaleMaxDopGuard declaration is unterminated.");
-
-        var declaration = source[start..end];
-
-        /* The literal is deliberately escape-free on both sides, so the segment pattern below is exact
-           rather than approximate. A backslash appearing here means the declaration changed shape and the
-           parser is no longer reading what it thinks it is. */
-        Assert.DoesNotContain("\\", declaration, StringComparison.Ordinal);
-
-        var segments = Regex.Matches(declaration, "\"(?<s>[^\"]*)\"")
-            .Select(m => m.Groups["s"].Value)
-            .ToList();
-
-        Assert.True(segments.Count > 0, $"{label}'s CanonicalStaleMaxDopGuard parsed to nothing.");
-
-        return string.Concat(segments);
     }
 
     /// <summary>Collapses runs of whitespace to single spaces.</summary>

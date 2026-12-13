@@ -20,6 +20,10 @@ namespace PerformanceMonitorLite.Database;
 /// archive holds no files, or no rows.</summary>
 internal readonly record struct ArchiveSpan(DateTime? Oldest, DateTime? Newest);
 
+/// <summary>One archive file of a table (#9994): its name, its full path in DuckDB form, its length and its last write in UTC ticks.
+/// A file is unchanged when its stamp is equal.</summary>
+internal readonly record struct ArchiveFileStamp(string Name, string Path, long Length, long LastWriteTicks);
+
 /// <summary>One table a statement reads, the column its window filters on, and the earliest instant the statement reads from.
 /// Pass the earliest instant of every lookback, not the window start alone.</summary>
 internal readonly record struct ArchiveWindow(string Table, string TimeColumn, DateTime StartUtc);
@@ -154,6 +158,80 @@ public partial class DuckDbInitializer
         var exact = new EnumerationOptions { MatchType = MatchType.Simple, MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0 };
         return new[] { $"*_{table}.parquet", $"*_{table}_pt???.parquet" }
             .Sum(pattern => Directory.EnumerateFiles(_archivePath, pattern, exact).Count());
+    }
+
+    /// <summary>
+    /// The files <paramref name="table"/>'s archive view reads right now, over the two name shapes <see cref="ArchiveParquetGlobs"/> reads and
+    /// nothing else: the archive folder's own files, not the derived or preserve subfolders and not another table's files. Each file is its
+    /// name, full path, length and last write, read from the directory listing itself, so a file that leaves after the listing is still
+    /// described and none throws here. An unreadable entry is skipped, and a folder that does not exist has no files.
+    /// </summary>
+    internal List<ArchiveFileStamp> ArchiveParquetFiles(string table)
+    {
+        var files = new List<ArchiveFileStamp>();
+        if (!Directory.Exists(_archivePath))
+        {
+            return files;
+        }
+
+        var exact = new EnumerationOptions { MatchType = MatchType.Simple, MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0, IgnoreInaccessible = true };
+        var folder = new DirectoryInfo(_archivePath);
+        foreach (var pattern in new[] { $"*_{table}.parquet", $"*_{table}_pt???.parquet" })
+        {
+            foreach (var file in folder.EnumerateFiles(pattern, exact))
+            {
+                files.Add(new ArchiveFileStamp(file.Name, file.FullName.Replace("\\", "/"), file.Length, file.LastWriteTimeUtc.Ticks));
+            }
+        }
+
+        return files;
+    }
+
+    /// <summary>
+    /// The files of <paramref name="table"/>'s archive that can hold a row at or after <paramref name="windowStartUtc"/> (#11500): the
+    /// listing of <see cref="ArchiveParquetFiles"/> through <see cref="CutArchiveFilesBefore"/>. The listing throws when the folder
+    /// cannot be read, and the caller reads the archive view then.
+    /// </summary>
+    internal List<ArchiveFileStamp> ArchiveFilesFrom(string table, DateTime windowStartUtc) =>
+        CutArchiveFilesBefore(ArchiveParquetFiles(table), table, windowStartUtc);
+
+    /// <summary>
+    /// Drops the day files of a daily-compaction table that cannot hold a row at or after <paramref name="windowStartUtc"/> (#11500).
+    /// A day file is named <c>YYYYMMDD_{table}.parquet</c> or <c>YYYYMMDD_{table}_ptNNN.parquet</c> for the UTC day of the archive
+    /// pass, which is never earlier than the newest row the file holds, so a file named before the start's day cannot hold a row at or
+    /// after the start. A file named the day before the start's day is kept, a margin for a pass that runs on the next UTC day. Any
+    /// other name (a monthly rollup, a per-cycle file, an imported file) is kept, and so is every file when the listing cannot be
+    /// judged. The cut is a lower bound only: a file named after the window end can hold rows inside the window.
+    /// </summary>
+    internal static List<ArchiveFileStamp> CutArchiveFilesBefore(IReadOnlyList<ArchiveFileStamp> files, string table, DateTime windowStartUtc)
+    {
+        try
+        {
+            var firstKeptDay = windowStartUtc.Date.AddDays(-1);
+            var dayFile = new System.Text.RegularExpressions.Regex(
+                $@"^(\d{{8}})_{System.Text.RegularExpressions.Regex.Escape(table)}(_pt\d{{3}})?\.parquet$",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+            var kept = new List<ArchiveFileStamp>(files.Count);
+            foreach (var file in files)
+            {
+                var match = dayFile.Match(file.Name);
+                if (match.Success
+                    && DateTime.TryParseExact(match.Groups[1].Value, "yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.None, out var nameDay)
+                    && nameDay < firstKeptDay)
+                {
+                    continue;
+                }
+
+                kept.Add(file);
+            }
+
+            return kept;
+        }
+        catch (Exception)
+        {
+            return files.ToList();
+        }
     }
 
     private async Task<LockedConnection> OpenSpanConnectionAsync(CancellationToken cancellationToken)

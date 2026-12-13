@@ -123,19 +123,6 @@ public sealed class ServerTabChartCardsTests
         }
     }
 
-    private static bool HasLogicalAncestor<T>(DependencyObject element) where T : DependencyObject
-    {
-        for (var up = LogicalTreeHelper.GetParent(element); up is not null; up = LogicalTreeHelper.GetParent(up))
-        {
-            if (up is T)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     /// <summary>Builds the real server tab in a window on the shared STA thread, themed as Lite themes it, and runs <paramref name="body"/> on it.</summary>
     private static List<string> WithTab(Func<ServerTab, List<string>> body)
     {

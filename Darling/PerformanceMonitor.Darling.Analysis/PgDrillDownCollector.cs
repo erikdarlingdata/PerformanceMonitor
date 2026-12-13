@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -61,7 +62,6 @@ public sealed partial class PgDrillDownCollector : IDrillDownCollector
     private readonly NpgsqlDataSource _postgres;
     private readonly IPlanFetcher? _planFetcher;
     private readonly ILogger? _logger;
-    private const int TextLimit = 500;
 
     /// <summary>
     /// #4535: the plan analyzer's per-rule config (darling.json's optional "analyzer" section).
@@ -127,41 +127,84 @@ public sealed partial class PgDrillDownCollector : IDrillDownCollector
         EnrichEachAsync(findings, context, EnrichFindingAsync);
 
     /// <summary>
-    /// Runs the drill-down of each finding, one finding after another, and stops at the pass's
-    /// <see cref="AnalysisContext.DrillDownDeadline"/> when it carries one (#9879). Over a long window one finding's
-    /// drill-down reads can take longer than every stage before them.
+    /// Runs the drill-down of each finding and stops at the pass's <see cref="AnalysisContext.DrillDownDeadline"/> when it
+    /// carries one (#9879). Over a long window one finding's drill-down reads can take longer than every stage before them.
     ///
     /// <para>With a deadline (an on-demand pass), each drill-down reads through a token that also ends at the deadline.
     /// One that has not finished when it fires is stopped and its finding keeps no drill-down: a drill-down stopped half
     /// way would build a remediation from half the rows. A finding not reached by then is not drilled. Either one is named
-    /// in <see cref="AnalysisContext.DrillDownsLeftOutForTime"/> by its root fact key, and the finding itself stays in the
-    /// pass's answer. With no deadline (the scheduled pass) every drill-down runs to its end on the pass's token.</para>
+    /// in <see cref="AnalysisContext.DrillDownsLeftOutForTime"/> by its root fact key, in finding order, and the finding itself
+    /// stays in the pass's answer. With no deadline (the scheduled pass) every drill-down runs to its end on the pass's token.</para>
+    ///
+    /// <para>#11353: a pass whose <see cref="AnalysisContext.FamilyParallelism"/> is above 1 (an on-demand pass) runs up to that
+    /// many findings at once, at most <see cref="PgFactCollector.MaxFamilyParallelism"/>, taking the findings in order. A finding's
+    /// enrichers still run one after another and each writes only its own <see cref="AnalysisFinding.DrillDown"/>, so the answer is
+    /// the serial pass's. Width 1, the scheduled pass's, is the serial loop.</para>
     /// </summary>
     internal static async Task EnrichEachAsync(
         List<AnalysisFinding> findings, AnalysisContext context, Func<AnalysisFinding, AnalysisContext, Task> enrichOne)
     {
-        var deadline = context.DrillDownDeadline;
-        foreach (var finding in findings)
+        var width = Math.Min(Math.Clamp(context.FamilyParallelism, 1, PgFactCollector.MaxFamilyParallelism), findings.Count);
+        if (width <= 1)
         {
-            /* #2299: between findings is the natural abandon point. The per-finding catch deliberately does NOT swallow
-               shutdown residue, so this throw (and any residue from a drill-down mid-read) unwinds the pass to the
-               service's single Information line. */
-            context.CancellationToken.ThrowIfCancellationRequested();
-
-            if (!deadline.CanBeCanceled)
+            foreach (var finding in findings)
             {
-                await enrichOne(finding, context);
-                continue;
+                if (!await EnrichOneUnderDeadlineAsync(finding, context, enrichOne))
+                    context.DrillDownsLeftOutForTime.Add(finding.RootFactKey);
             }
 
-            if (!await StageDeadline.RunAsync(context, () => enrichOne(finding, context), deadline))
+            return;
+        }
+
+        /* Each worker takes the next finding in order. The left-out record is written after they end, in finding order, the
+           one writer of it, so it does not depend on which finding a worker finished first. */
+        var leftOut = new bool[findings.Count];
+        var next = -1;
+        async Task WorkAsync()
+        {
+            while (true)
             {
-                /* The one writer of the left-out record. The reply's drill_downs_left_out is built from it, in finding
-                   order. */
-                finding.DrillDown = null;
-                context.DrillDownsLeftOutForTime.Add(finding.RootFactKey);
+                var index = Interlocked.Increment(ref next);
+                if (index >= findings.Count)
+                    return;
+
+                leftOut[index] = !await EnrichOneUnderDeadlineAsync(findings[index], context, enrichOne);
             }
         }
+
+        await Task.WhenAll(Enumerable.Range(0, width).Select(_ => Task.Run(WorkAsync)));
+
+        for (var i = 0; i < findings.Count; i++)
+        {
+            if (leftOut[i])
+                context.DrillDownsLeftOutForTime.Add(findings[i].RootFactKey);
+        }
+    }
+
+    /// <summary>
+    /// One finding's drill-down under the stage deadline. False when the finding was left out: the deadline had fired before it
+    /// started or stopped it, and it keeps no drill-down.
+    /// </summary>
+    private static async Task<bool> EnrichOneUnderDeadlineAsync(
+        AnalysisFinding finding, AnalysisContext context, Func<AnalysisFinding, AnalysisContext, Task> enrichOne)
+    {
+        /* #2299: between findings is the natural abandon point. The per-finding catch deliberately does NOT swallow
+           shutdown residue, so this throw (and any residue from a drill-down mid-read) unwinds the pass to the
+           service's single Information line. */
+        context.CancellationToken.ThrowIfCancellationRequested();
+
+        var deadline = context.DrillDownDeadline;
+        if (!deadline.CanBeCanceled)
+        {
+            await enrichOne(finding, context);
+            return true;
+        }
+
+        if (await StageDeadline.RunAsync(context, () => enrichOne(finding, context), deadline))
+            return true;
+
+        finding.DrillDown = null;
+        return false;
     }
 
     /// <summary>

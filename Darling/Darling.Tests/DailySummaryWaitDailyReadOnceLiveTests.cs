@@ -178,9 +178,9 @@ public sealed class DailySummaryWaitDailyReadOnceLiveTests
                 var oldSql = newSql.Replace(newChain, oldChain, StringComparison.Ordinal);
                 Assert.NotEqual(newSql, oldSql);
 
+                var bind = await DailySummaryRunBinder.CommandBinderAsync(connection, ServerId, window.From, window.To, ct);
                 var rows = await StoreQueryDifferential.AssertSameRowsAsync(
-                    connection, oldSql, newSql,
-                    new object?[] { ServerId, window.From, window.To, EventWindowFloor.For(window.From) },
+                    connection, oldSql, bind, newSql, bind,
                     null, ct);
                 /* The daily-only shape reads the hourly-only day from raw, which holds no row of it: no rows there is the right answer. */
                 if (!(label == "daily only" && window.Name == "the hourly-only day"))

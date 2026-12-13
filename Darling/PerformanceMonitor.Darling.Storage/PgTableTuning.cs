@@ -10,6 +10,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -153,6 +154,49 @@ public static class PgTableTuning
     private static string Guarded(string lockTimeout, string statement) =>
         "BEGIN; SET LOCAL lock_timeout = '" + lockTimeout + "'; " + statement + "; COMMIT;";
 
+    /// <summary>
+    /// The direct partitions of <c>$1</c> (a <c>schema.table</c>) when it is a partitioned table, one row each; no row for any other
+    /// relation (#11220). PostgreSQL refuses a storage parameter on a partitioned table, so a tuning statement on one goes to its partitions.
+    /// </summary>
+    private const string PartitionLeavesSql =
+        "SELECT format('%I.%I', n.nspname, c.relname) FROM pg_class AS p "
+        + "JOIN pg_inherits AS i ON i.inhparent = p.oid "
+        + "JOIN pg_class AS c ON c.oid = i.inhrelid "
+        + "JOIN pg_namespace AS n ON n.oid = c.relnamespace "
+        + "WHERE p.oid = to_regclass($1) AND p.relkind = 'p' ORDER BY c.relname";
+
+    /// <summary>
+    /// <see cref="GuardedAlter"/> for an <c>ALTER TABLE &lt;table&gt; SET (...)</c> statement, with a partitioned table's partitions named
+    /// in place of the table itself (#11220: <c>collect.plan_regression_daily</c> is partitioned by day, and its storage parameters live on
+    /// each partition, never on the parent). Every other table, a plain one or a hypertable, gets the statement as written.
+    /// </summary>
+    private static async Task<string> GuardedAlterForPartitionsAsync(NpgsqlConnection connection, string statement, CancellationToken cancellationToken)
+    {
+        if (ParseAlterSet(statement) is not { } parsed)
+        {
+            return GuardedAlter(statement);
+        }
+
+        var leaves = new List<string>();
+        using (var command = new NpgsqlCommand(PartitionLeavesSql, connection) { CommandTimeout = ReloptionsReadTimeoutSeconds })
+        {
+            command.Parameters.AddWithValue(parsed.Table);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                leaves.Add(reader.GetString(0));
+            }
+        }
+
+        if (leaves.Count == 0)
+        {
+            return GuardedAlter(statement);
+        }
+
+        var setClause = statement.Substring(AlterTablePrefix.Length + parsed.Table.Length);
+        return GuardedAlter(string.Join("; ", leaves.Select(leaf => AlterTablePrefix + leaf + setClause)));
+    }
+
     /// <summary>The <c>schema.table</c> an <c>ALTER TABLE &lt;table&gt; SET (...)</c> statement tunes.</summary>
     private static string AlteredTable(string statement)
     {
@@ -259,7 +303,7 @@ public static class PgTableTuning
     /// relation, so the read never waits on a lock held on the table itself.
     /// </summary>
     private const string RelationAndChildOptionsSql =
-        "SELECT c.reloptions FROM pg_class AS c WHERE c.oid = to_regclass($1) "
+        "SELECT c.reloptions FROM pg_class AS c WHERE c.oid = to_regclass($1) AND c.relkind <> 'p' "
         + "UNION ALL "
         + "SELECT c.reloptions FROM pg_inherits AS i JOIN pg_class AS c ON c.oid = i.inhrelid WHERE i.inhparent = to_regclass($1)";
 
@@ -949,6 +993,17 @@ public static class PgTableTuning
         "ALTER TABLE collect.collector_state SET (fillfactor = 80)",
         "ALTER TABLE collect.query_text_dim SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         "ALTER TABLE collect.pg_statement_text SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
+        /* #11275: query_stats_collection is a plain table that takes mostly inserts. It also takes some updates (the ON CONFLICT ... DO UPDATE
+           arm of QueryStatsCollectionSummary.UpsertSql rewrites a row when a repeated batch changes a collection) and a daily slice of
+           retention deletes. Inserts dominate, so the insert trigger is what sets the vacuum cadence, and a vacuum it starts also clears the
+           dead rows those updates and deletes leave. The stock 0.2 scale factor waits for a fifth of the rows (about four
+           days of inserts on a busy store). The duration trend's week and day reads are Index Only Scans on ux_query_stats_collection,
+           and every page written since the last vacuum is not all-visible, so those scans fetch the heap for the rows on it: about half
+           of a week's rows on a field store. 0.01 + 1000 starts a vacuum after about 1% of the rows are inserted, which keeps the
+           visibility map current to within a few hours. The vacuum skips all-visible pages, so each pass reads only the newest pages.
+           The table is not a hypertable, so the ALTER tunes the table itself and InsertTuningOptions (0.02 + 10000, the hypertable
+           chunks' setting) does not apply to it. */
+        "ALTER TABLE collect.query_stats_collection SET (autovacuum_vacuum_insert_scale_factor = 0.01, autovacuum_vacuum_insert_threshold = 1000)",
         /* #8966: twelve more plain tables with steady DELETE churn. None is a hypertable, and every one is created by a
            migration, so it exists before the first tuning pass. The stock trigger (50 rows + 20% of the table) lets a
            fifth of the rows sit dead before a vacuum starts, and their space is reusable only after that vacuum, so
@@ -980,6 +1035,10 @@ public static class PgTableTuning
         "ALTER TABLE collect.query_store_hash_daily SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
         "ALTER TABLE collect.query_store_top_daily SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
         "ALTER TABLE collect.plan_regression_daily SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
+        /* #11220: the builder's stamp table, one row per (server, day) updated in place on every build and every idle advance, so each pass leaves dead
+           versions behind and it had no setting of its own. It takes the smaller trigger, as the other built-days tables below do. The totals table above is
+           partitioned by day from V360: the same statement tunes its partitions (GuardedAlterForPartitionsAsync) and every partition it creates is made with the setting. */
+        "ALTER TABLE collect.plan_regression_daily_built SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         /* #9111: the Query Store closed-day rollups. query_store_grid_daily, query_store_slicer_hourly and (#11061) query_store_slicer_hour_rollup clear a
            day and insert it again on every build and every rebuild of a marked day, and all three age out the days below the retention floor, so they follow
            query_store_top_daily. The built-days table and the tick heartbeat are one row per (server, day) and per server, updated in place; they take the
@@ -1003,6 +1062,26 @@ public static class PgTableTuning
         "ALTER TABLE collect.fleet_sweep_server_verdicts SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         "ALTER TABLE collect.procedure_stats_totals SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         "ALTER TABLE collect.collection_log_hourly SET (fillfactor = 80, autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
+        /* #11220: query_store_self_keys is read once per regressions call by an index-only NOT EXISTS over its primary key. Its churn is
+           delete and insert only (the self-key refresh replaces keys, retention removes them), and at the stock scale factors an
+           autovacuum fires days apart on a table this small. In between, the visibility map is mostly unset, so the index-only scan
+           fetches the heap page for most keys, and on a busy store those fetches are a large share of the statement's first run (the
+           figures are in #11220). 0.01 on both scale factors plus a 1000
+           row floor starts a vacuum (dead rows) and an insert vacuum (new rows, which is what sets the map) after about 1% of the table
+           moves, and the table is small enough that the extra passes cost little. */
+        "ALTER TABLE collect.query_store_self_keys SET (autovacuum_vacuum_scale_factor = 0.01, autovacuum_vacuum_insert_scale_factor = 0.01, autovacuum_vacuum_threshold = 1000)",
+        /* #11356: the hourly host rollup is a plain table the builder writes an hour at a time: it deletes the hour and inserts it again
+           (QueryStatsHostHourly.DeleteHourSql, BuildHourSql), and the prune deletes the oldest hours, so it follows the delete-and-rebuild
+           rollups above. The analysis reads of the rollup's middle hours (PgFactCollector.QueryStatsHostHourlySql, QuerySpillsRankedHostHourlySql and
+           BadActorHostHourlySql) are Index Only Scans on ux_query_stats_host_hourly (its INCLUDE list is built in the background,
+           QueryStoreBackgroundIndexes.HostHourlyUnique, and holds the columns of those three statements), and a page the visibility map does not cover yet costs a heap
+           fetch for each row the scan finds on it. An hour the builder wrote or rewrote since the last vacuum is such a page, and the newest hours are
+           always inside the read's window. One hour is about 1/(24 x the retention days) of the table, so the stock 0.2 lets a fifth of the table
+           (days of builds) sit unvacuumed. 0.02 starts a vacuum when about two percent of the rows are dead, a few hours of builds: the dead rows of
+           the prune and of a rebuild, and the vacuum they start also sets the map for the hours inserted since. The threshold keeps a small
+           store from vacuuming after a handful of rows. The insert trigger is left at stock: a newly closed hour comes with an hour pruned, so
+           the dead rows reach this trigger first. */
+        "ALTER TABLE collect.query_stats_host_hourly SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         /* #3934: the store-metrics latest read (DarlingStoreMetricsReader.StoreMetricsLatestSql) took each
            object's newest row with DISTINCT ON (object_kind, object_name) ... ORDER BY object_kind,
            object_name, metric_time DESC over the WHOLE table — the only index was idx_store_metrics_time
@@ -1345,7 +1424,7 @@ public static class PgTableTuning
                         continue;
                     }
 
-                    sql = GuardedAlter(statement);
+                    sql = await GuardedAlterForPartitionsAsync(connection, statement, cancellationToken);
                 }
 
                 using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = commandTimeout };

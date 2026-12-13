@@ -4295,7 +4295,18 @@ END $$;";
         /* V357 (#11213): collect.query_stats_pick_hourly, a continuous aggregate over query_stats (each hash's best text pick and best plan pick per server and hour, as sortable strings), created
            WITH NO DATA where query_stats is a hypertable and nothing elsewhere. The ensure sweep adds its refresh policy and retention. An older build never reads it, so no rollback line. */
         new Migration(PickHourlyRollup.Version, "pick-hourly-rollup", PickHourlyRollup.MigrationSql),
-        /* V358 (#1119): collect.ssrs_execution_log, the report server executions, a new plain table, and config.config_alert_settings.report_failure_enabled
+        /* V358 (#11247): collect.query_stats_io_daily_cnt, a plain table of the stored count of distinct query hashes of each closed io daily day, created empty on every store. The hourly
+           store-maintenance pass fills it. An older build never reads it, so a rollback reads nothing differently. A manual refresh run on the older build can leave a stale count the newer build's
+           verify sweep corrects: docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
+        new Migration(QueryStatsIoDailyCount.Version, "query-stats-io-daily-count", QueryStatsIoDailyCount.MigrationSql),
+        /* V359 (#11247): collect.collection_log_daily, a plain table of the stored run and error counts of each closed day of collect.collection_log, created empty on every store. The housekeeping
+           pass fills it after the hourly rollup. An older build never reads it, so a rollback reads nothing differently. */
+        new Migration(CollectionLogDaily.Version, "collection-log-daily", CollectionLogDaily.MigrationSql),
+        /* V360 (#11220): collect.plan_regression_daily becomes a table partitioned by day, and the table that holds every row is attached to it whole as plan_regression_daily_legacy. Catalog-only:
+           two renames, an empty parent, an ATTACH the column's NOT NULL lets skip its scan, and the parent's two indexes attached to the legacy table's. The background steps (QueryStoreIntervalPartitions,
+           Daily) bound and promote the legacy table and make the day partitions. An older build keeps writing the parent (a day with no partition lands in DEFAULT): docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
+        new Migration(PlanRegressionDailyPartitions.Version, "plan-regression-daily-partitioned", PlanRegressionDailyPartitions.MigrationSql),
+        /* V361 (#1119): collect.ssrs_execution_log, the report server executions, a new plain table, and config.config_alert_settings.report_failure_enabled
            (NOT NULL DEFAULT FALSE) and report_failure_lookback_minutes (NOT NULL DEFAULT 60), the Report Failure alert's settings. An older build never names
            any of them, so no rollback line. */
         new Migration(SsrsExecutionLogTable.Version, "ssrs-execution-log", SsrsExecutionLogTable.MigrationSql),
@@ -12225,7 +12236,7 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     /// #5773: the README section the newer-store warning sends the operator to. It lists, rung by rung, what a
     /// build older than that rung reads differently.
     /// </summary>
-    internal const string RollbackReadmeSection = "\"Rolling back to an older build\" in Darling/README.md";
+    internal const string RollbackReadmeSection = "\"Rolling back to an older build\" in docs/darling/admin.md";
 
     /// <summary>
     /// #5773: logs ONE warning when the store's stamped version is above the highest rung this build knows, and

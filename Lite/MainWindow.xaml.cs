@@ -2739,6 +2739,8 @@ public partial class MainWindow : Window
            deleted by the caller: a tick during that await still found the server registered and re-created the
            state that had just been dropped. */
         _collectorService?.ClearHealthForServer(removedServerId);
+        /* #9994: the plan regression compare's kept buckets of the server go with it. */
+        _databaseInitializer.ForgetBucketServer(removedServerId);
         _agAlertEvaluator.Forget(removedServerId);
         _watchingSince.Forget(server.Id);
         /* #4795: the connection alert keeps its own per-server state, keyed by the connection's id rather than the

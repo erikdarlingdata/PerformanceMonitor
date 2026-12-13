@@ -1184,9 +1184,16 @@ DO $$ BEGIN IF to_regclass('collect.collection_log') IS NOT NULL THEN CREATE OR 
         // V357 (#11213): the pick hourly rollup, a continuous aggregate, the probe's sentinel. The rewind drops it when it is one (a no-op without it), so a re-run of V357 builds it again.
         new(357, "hasPickHourlyRollup",
             DropContinuousAggregateIfPresent("query_stats_pick_hourly")),
-        // V358 (#1119): the Report Failure alert's two settings, the switch the probe's sentinel, and the ssrs_execution_log table. The rewind drops all three, so a re-run
-        // of V358 creates the table again, empty, and adds the settings again, off, at 60 minutes.
-        new(358, "hasSsrsExecutionLog", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS report_failure_enabled, DROP COLUMN IF EXISTS report_failure_lookback_minutes; DROP TABLE IF EXISTS collect.ssrs_execution_log;"),
+        // V358 (#11247): the stored per-day count table, the probe's sentinel. The rewind drops it, so a re-run of V358 creates it empty again.
+        new(358, "hasQueryStatsIoDailyCount", "DROP TABLE IF EXISTS collect.query_stats_io_daily_cnt;"),
+        // V359 (#11247): the stored per-day collection log counts table, the probe's sentinel. The rewind drops it, so a re-run of V359 creates it empty again.
+        new(359, "hasCollectionLogDaily", "DROP TABLE IF EXISTS collect.collection_log_daily;"),
+        // V360 (#11220): collect.plan_regression_daily becomes a table partitioned by day, the probe's sentinel (relkind p). No DropSql, as V172's: no rewind through this helper
+        // targets 357 or above, and the V360 arm needs V359's mark, so a store rewound below it maps to the lower rung. The rung skips a table that is already partitioned, so a re-run is a no-op.
+        new(360, "hasPlanRegressionDailyPartitioned"),
+        // V361 (#1119): the Report Failure alert's two settings, the switch the probe's sentinel, and the ssrs_execution_log table. The rewind drops all three, so a re-run
+        // of V361 creates the table again, empty, and adds the settings again, off, at 60 minutes.
+        new(361, "hasSsrsExecutionLog", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS report_failure_enabled, DROP COLUMN IF EXISTS report_failure_lookback_minutes; DROP TABLE IF EXISTS collect.ssrs_execution_log;"),
     ];
 
     /// <summary>

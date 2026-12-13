@@ -302,6 +302,7 @@ public sealed partial class DarlingWorker
            live list: a reload during the step changes nothing the step is walking, and a server that is still monitored is
            never read as gone. */
         var fleet = SnapshotFleet(servers);
+        _storeVolumeConfig = config;
 
         /* Stage 4 fleet-level self-alert: the store disk-pressure backstop. The daily purge is the ONLY
            other maintenance cadence and it is purely time-based (no disk-free check), so on its own the
@@ -1301,6 +1302,10 @@ public sealed partial class DarlingWorker
                builder fault or an expired budget cannot skip any tenant above it. */
             await ConvergeStoreObjectsAsync(stoppingToken);
             await BuildQueryStoreTopDailyAsync(stoppingToken);
+
+            /* #11247: the stored per-day unique-query count of the io daily's closed days, its own method and catch-all, after the tenants above. It needs the
+               io daily, so it sits inside the TimescaleDB gate. */
+            await BuildQueryStatsIoDailyCountAsync(stoppingToken);
         }
         else
         {
@@ -1357,6 +1362,11 @@ public sealed partial class DarlingWorker
            its built table are plain tables), so it sits outside the gate, directly after the I/O rollup: a builder
            that runs out its budget never makes the cheaper tenants above it wait, and a fault here skips nothing. */
         await BuildPlanRegressionDailyAsync(stoppingToken);
+
+        /* #11499: the index rebuild, after every hourly builder of this tick (the host and heatmap rollups inside the TimescaleDB gate above, the
+           PostgreSQL I/O rollup before the PLAN_REGRESSION builder), so it never rebuilds an index a builder is deleting from and inserting into. It
+           takes the builders' gate, which keeps it from a catch-up run. Its own method, its own catch-all. */
+        await RebuildBloatedStoreIndexesAsync(stoppingToken);
     }
 
     /// <summary>
@@ -1572,6 +1582,60 @@ public sealed partial class DarlingWorker
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning("PerfCast applied changes could not be measured; the next hourly pass retries: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// The hourly store-maintenance tick's tenant for the io daily's stored per-day unique-query count (#11247): the boundary delete, the catch-up and the
+    /// verify sweep of <see cref="QueryStatsIoDailyCount.RunPassAsync"/>. A pass that cannot run (no io daily, an unreadable refresh window, a manual refresh
+    /// holding the lock) records itself as skipped with the reason. Its own catch-all: nothing here can fail the tick.
+    /// </summary>
+    private async Task BuildQueryStatsIoDailyCountAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "query_stats_io_daily_count", async () =>
+            {
+                var pass = await QueryStatsIoDailyCount.RunPassAsync(_postgres!, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(Built: pass.Counted, Removed: pass.Removed, Failed: pass.Failed, Detail: pass.Detail, Skipped: pass.Skipped);
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Query stats io daily counts could not run; the next hourly tick retries: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>The step's detail when the builders' gate is busy: a catch-up run never rebuilds an index, so the next hourly tick is what retries it.</summary>
+    private const string IndexRebuildBusyDetail = "a catch-up tick was still running, so the next hourly tick retries the index rebuild";
+
+    /// <summary>
+    /// #11499: rebuilds the bloated indexes of the tables the hourly builders clear and fill again (<see cref="StoreIndexRebuild"/>). It runs
+    /// after every hourly builder of the tick, and under the builders' own gate so it never overlaps a catch-up run: a catch-up run that holds the gate
+    /// makes this pass record itself as skipped, and the next hourly tick takes it. A pass holds the gate for up to the listed indexes times
+    /// <see cref="StoreIndexRebuild.RebuildCommandTimeoutSeconds"/>, which also delays a catch-up run. Its own catch-all: nothing here can fail the tick.
+    /// </summary>
+    private async Task RebuildBloatedStoreIndexesAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "store_index_rebuild", async () =>
+            {
+                var result = default(StoreIndexRebuild.Result);
+                var ran = await _queryStatsCatchUp.TryRunExclusiveAsync(
+                    async () => result = await StoreIndexRebuild.RunAsync(_postgres!, _logger, StoreIndexRebuild.RebuildThresholdBytes, stoppingToken),
+                    stoppingToken);
+                if (!ran)
+                {
+                    return new StorePassSteps.StepCounts(Skipped: true, Detail: IndexRebuildBusyDetail);
+                }
+
+                return new StorePassSteps.StepCounts(Built: result.Rebuilt, Removed: result.Dropped, Failed: result.Failed);
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Store index rebuild could not run; the next hourly tick retries: {Message}", ex.Message);
         }
     }
 

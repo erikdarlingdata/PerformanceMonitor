@@ -120,20 +120,20 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
             "server_id", "database_name", "replica_role", "runtime_stats_interval_id", "execution_type_desc", "collection_time",
             "execution_count", "collection_id", "query_plan_hash", "avg_cpu_time_us", "last_execution_time", "first_ct", "min_let", "max_let",
         }.Select(c => $"COALESCE(CAST({c} AS VARCHAR), 'NULL')")) + ") " +
-        $"FROM read_parquet('{path}') ORDER BY server_id, database_name, runtime_stats_interval_id, replica_role NULLS FIRST";
+        $"FROM read_parquet('{path}') ORDER BY server_id, database_name, runtime_stats_interval_id, replica_role NULLS FIRST, execution_type_desc";
 
     private string OnlyDerivedFile() => Path.Combine(Folder, Assert.Single(FolderFiles(), f => f.EndsWith(".parquet", StringComparison.Ordinal))).Replace("\\", "/");
 
     /// <summary>
-    /// One row per interval key, across every server in the file: the newest Regular row by (collection_time, execution_count with
-    /// a NULL last, collection_id), carrying that row's own values, plus the bounds over the key's Regular rows. A key with only a
-    /// non-Regular row has none, and a non-Regular row never wins or widens a bound.
+    /// One row per interval key and execution type, across every server in the file (#11245): the newest row of the type by
+    /// (collection_time, execution_count with a NULL last, collection_id), carrying that row's own values, plus the bounds over the
+    /// key's rows of that type. A row of one type never wins or widens the bounds of another type's row of the same key.
     /// </summary>
     [Fact]
-    public async Task ADerivedFile_HoldsTheNewestRegularRowOfEveryKey_WithItsBounds()
+    public async Task ADerivedFile_HoldsTheNewestRowOfEveryKeyAndExecutionType_WithItsBounds()
     {
         WriteSource("202610_query_store_stats.parquet",
-            /* Key A: the 10:05 rows tie on collection_time, so the higher count (9, id 3) wins. The Aborted row is newer and larger. */
+            /* Key A: the 10:05 rows tie on collection_time, so the higher count (9, id 3) wins. The Aborted row is newer and larger, and is the key's Aborted row, with bounds of its own. */
             R(1, "db1", 1, 10, "2026-10-01 10:00:00", 5, 1, 100, "2026-10-01 09:50:00"),
             R(1, "db1", 1, 10, "2026-10-01 10:05:00", 7, 2, 200, "2026-10-01 10:00:00"),
             R(1, "db1", 1, 10, "2026-10-01 10:05:00", 9, 3, 300, "2026-10-01 10:01:00"),
@@ -144,7 +144,7 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
             /* Key C: a replica_role, so it is not key A's. Key D: a different interval id. */
             R(1, "db2", 1, 10, "2026-10-01 12:00:00", 3, 7, 7, "2026-10-01 11:55:00", role: "PRIMARY"),
             R(1, "db1", 1, 11, "2026-10-01 09:00:00", 4, 8, 8, "2026-10-01 08:55:00"),
-            /* Key E has only a non-Regular row. */
+            /* Key E has only a non-Regular row, and has its row. */
             R(1, "db3", 1, 10, "2026-10-01 13:00:00", 4, 9, 9, "2026-10-01 12:55:00", type: "Aborted"));
 
         var result = await ReconcileAsync(_archive);
@@ -152,9 +152,11 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
         Assert.Equal(1, result.Built);
         Assert.Equal(
         [
+            "1|db1|NULL|10|Aborted|2026-10-01 10:10:00|99|4|h4|400|2026-10-01 10:09:00|2026-10-01 10:10:00|2026-10-01 10:09:00|2026-10-01 10:09:00",
             "1|db1|NULL|10|Regular|2026-10-01 10:05:00|9|3|h3|300|2026-10-01 10:01:00|2026-10-01 10:00:00|2026-10-01 09:50:00|2026-10-01 10:01:00",
             "1|db1|NULL|11|Regular|2026-10-01 09:00:00|4|8|h8|8|2026-10-01 08:55:00|2026-10-01 09:00:00|2026-10-01 08:55:00|2026-10-01 08:55:00",
             "1|db2|PRIMARY|10|Regular|2026-10-01 12:00:00|3|7|h7|7|2026-10-01 11:55:00|2026-10-01 12:00:00|2026-10-01 11:55:00|2026-10-01 11:55:00",
+            "1|db3|NULL|10|Aborted|2026-10-01 13:00:00|4|9|h9|9|2026-10-01 12:55:00|2026-10-01 13:00:00|2026-10-01 12:55:00|2026-10-01 12:55:00",
             "2|db1|NULL|10|Regular|2026-10-01 11:00:00|0|6|h6|2|NULL|2026-10-01 11:00:00|NULL|2026-10-01 10:30:00",
         ], Rows(Derived(OnlyDerivedFile())));
     }

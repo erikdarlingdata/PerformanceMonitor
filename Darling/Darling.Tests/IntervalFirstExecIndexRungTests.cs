@@ -211,20 +211,6 @@ FROM generate_series(1, $1) AS g;", connection);
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task<string> ExplainAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct, string sql, DateTime cutoff)
-    {
-        await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + sql, connection);
-        command.Parameters.AddWithValue(cutoff);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        var lines = new System.Text.StringBuilder();
-        while (await reader.ReadAsync(ct))
-        {
-            lines.AppendLine(reader.GetString(0));
-        }
-
-        return lines.ToString();
-    }
-
     private static async Task<string> ExplainParamAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct, string sql, int serverId)
     {
         await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + sql, connection);

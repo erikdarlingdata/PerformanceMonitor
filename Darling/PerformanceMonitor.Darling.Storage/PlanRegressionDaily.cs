@@ -50,6 +50,20 @@ public static class PlanRegressionDaily
     /// <summary>Days of clock skew between a monitored server and the collector that the closing of a day tolerates.</summary>
     public const int PlanRegressionSkewMarginDays = 1;
 
+    /// <summary>
+    /// #11358, #11416: how far before an as-of end a built day must close for its totals to be what the store held at that end: the skew margin
+    /// the analysis reads use (<see cref="PlanRegressionSkewMarginDays"/>), widened to <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>,
+    /// which is that margin plus the collector's catch-up, replica look-back and cadence slack. The wider term is the one that holds for a
+    /// server whose Query Store interval is a full day, where one skew day alone is a few hours short (see
+    /// <see cref="QueryStoreRegressionBaseline.ChooseRecentAsOf"/>, which gives the argument). The PLAN_REGRESSION fact and its drill-down
+    /// take a built day from its totals by this margin. The get_query_store_regressions as_of read cuts by
+    /// <see cref="QueryStoreRegressionBaseline.WholeMarginFor"/>: the read's own measured edge margin, never more than this one.
+    /// </summary>
+    public static readonly TimeSpan AsOfWholeMargin =
+        TimeSpan.FromDays(PlanRegressionSkewMarginDays) > QueryStoreIntervalWide.PurgeEdgeMargin
+            ? TimeSpan.FromDays(PlanRegressionSkewMarginDays)
+            : QueryStoreIntervalWide.PurgeEdgeMargin;
+
     /// <summary>How many days back the hourly cleanup keeps built days: a day older than this can never be read, because
     /// the read's window is <see cref="WindowDays"/> and a row's day can be a day after the day of its first execution.
     /// V168's trigger clamps on the whole day 17 days back, one day wider, so it can mark every day this keeps (a late row
@@ -152,7 +166,7 @@ SELECT count(*)::bigint FROM built;";
     /// delete the day and aggregate it from midnight again. The same SELECT as <see cref="BuildDaySql"/>
     /// (<see cref="DayAggregateHead"/> and <see cref="DayAggregateTail"/>) with one more bound, <c>first_execution_time &gt;= $6</c>,
     /// the <c>built_through</c> the stored totals cover; $1 to $5 as <see cref="BuildDaySql"/> ($5 is the new watermark), $6 the
-    /// stored <c>built_through</c> (timestamp). Returns the rows it wrote and how many of them were new plans (the caller adds those to the day's stored row count).
+    /// stored <c>built_through</c> (timestamp). Returns the rows it wrote (the caller reads the day's row count after it, <see cref="DayRowCountSql"/>).
     ///
     /// <para><b>Why the stored totals need no re-reading.</b> While <c>partial_seq = late_seq</c> no interval row below
     /// <c>built_through</c> has been written since the stored build: V185's trigger fires on every INSERT or UPDATE whose
@@ -190,9 +204,20 @@ WITH merged AS
         rowcount_sum = t.rowcount_sum + EXCLUDED.rowcount_sum,
         -- #10262: the statement hash only when both sides hold the same one, as the whole build's pick over the union of their rows.
         query_hash = CASE WHEN t.query_hash = EXCLUDED.query_hash THEN t.query_hash END
-    RETURNING (t.xmax = 0) AS inserted
+    -- #11220: the table is partitioned by day, and RETURNING a system column (the old (t.xmax = 0)) is refused on a partitioned table. The new
+    -- plans are counted by the caller as the day's row count after the upsert (DayRowCountSql), which needs no join of the written rows to the table.
+    RETURNING 1
 )
-SELECT count(*)::bigint, (count(*) FILTER (WHERE inserted))::bigint FROM merged;";
+SELECT count(*)::bigint FROM merged;";
+
+    /// <summary>The rows of one (server, day) in the totals, read in the transaction after a slice (#11220): the day's <c>source_rows</c>.
+    /// A whole build records the rows it inserted into a day it had just emptied, and a slice only updates rows or inserts new plans, so
+    /// this equals the stored count plus the new plans. $1 server_id, $2 day. An index scan on (server_id, day).</summary>
+    public const string DayRowCountSql = @"
+SELECT count(*)::bigint
+FROM collect.plan_regression_daily
+WHERE server_id = $1::integer
+AND   day = $2::date;";
 
     /// <summary>The most builds of the plan's first queue (days never built, or whose <c>late_seq</c> moved) one tick runs. The
     /// first fill of a store is 15 builds per server (T-14 through today), so a store with many servers takes several ticks;
@@ -618,7 +643,7 @@ AND   day = $2::date;";
     /// the new hours to the day's totals (<see cref="BuildSliceSql"/>, #9458: only for a valid partial day whose watermark
     /// advances and is still inside the day) or deletes the day's totals and inserts them again, then stamps <c>built_seq = s0</c>. A late apply that bumps <c>late_seq</c> after s0 was read
     /// leaves the day invalid for a reader (<c>built_seq &lt;&gt; late_seq</c>) and due again, so a race costs one more build,
-    /// never a wrong total. Returns the rows in the day's totals (the day's stored count plus the plans a slice inserted, for a slice), or null when the lock was not free.
+    /// never a wrong total. Returns the rows in the day's totals (for a slice, counted after the upsert, #11220), or null when the lock was not free.
     /// </summary>
     /// <param name="afterSeqRead">A test seam, called between reading s0 and aggregating, so a pin can land a late apply at
     /// the point the race matters. Null in the service.</param>
@@ -655,7 +680,6 @@ AND   day = $2::date;";
         DateTime builtThrough;
         bool validPartial;
         DateTime? storedThrough;
-        long storedRows;
         await using (var read = new NpgsqlCommand(SeqSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
         {
             AddServerDay(read, serverId, day);
@@ -670,7 +694,6 @@ AND   day = $2::date;";
             builtThrough = seqReader.GetDateTime(1);
             validPartial = seqReader.GetBoolean(2);
             storedThrough = seqReader.IsDBNull(3) ? null : seqReader.GetDateTime(3);
-            storedRows = seqReader.GetInt64(4);
         }
 
         if (afterSeqRead is not null)
@@ -693,9 +716,13 @@ AND   day = $2::date;";
             await using var slice = new NpgsqlCommand(BuildSliceSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
             AddBuildBounds(slice, serverId, day, dayStart, builtThrough);
             slice.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(sliceFrom) });
-            await using var sliceReader = await slice.ExecuteReaderAsync(cancellationToken);
-            await sliceReader.ReadAsync(cancellationToken);
-            sourceRows = storedRows + sliceReader.GetInt64(1);
+            await slice.ExecuteNonQueryAsync(cancellationToken);
+
+            /* #11220: the day's rows after the upsert, which is what the stored count plus the new plans was. The partitioned table cannot
+               return the insert-or-update flag, and joining the written rows back to the day on its nullable key is rows times rows. */
+            await using var count = new NpgsqlCommand(DayRowCountSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+            AddServerDay(count, serverId, day);
+            sourceRows = Convert.ToInt64(await count.ExecuteScalarAsync(cancellationToken));
         }
         else
         {

@@ -1467,13 +1467,19 @@ AND   j.hypertable_name = '{relation}'", connection))
         }
     }
 
+    /// <summary>The config the last fleet pass ran with (#11404), which the re-group drain reads the store volume's free space through
+    /// (<see cref="TryReadStoreFreeBytes"/>). Null before the first pass, which the drain reads as free space that is not known yet.</summary>
+    private volatile DarlingConfig? _storeVolumeConfig;
+
     /// <summary>The perfmon_stats chunk re-group loop (#5574); null until the first hourly pass on a store with TimescaleDB.</summary>
     private PerfmonRegroupDrain? _perfmonRegroupDrain;
 
     /// <summary>Starts the re-group loop unless one is running. Never throws and does no database work on this thread.</summary>
     private void StartPerfmonRegroupDrain(CancellationToken stoppingToken)
     {
-        _perfmonRegroupDrain ??= new PerfmonRegroupDrain(token => _postgres!.OpenConnectionAsync(StoreSessionNames.PerfmonRegroup, token), _logger);
+        _perfmonRegroupDrain ??= new PerfmonRegroupDrain(
+            token => _postgres!.OpenConnectionAsync(StoreSessionNames.PerfmonRegroup, token), _logger,
+            () => _storeVolumeConfig is { } config ? StoreFreeSpace.FromBytes(TryReadStoreFreeBytes(config)) : StoreFreeSpace.NotYetKnown);
         _perfmonRegroupDrain.StartIfIdle(stoppingToken);
     }
 
@@ -2268,6 +2274,17 @@ AND   j.hypertable_name = '{relation}'", connection))
                     (ex as PostgresException)?.SqlState ?? "n/a", ex.Message);
             }
 
+            /* #11247: the per-day counts the Daily Summary reads, after the hourly rollup they sum. Their own step in their own slice of
+               the budget: the first pass after the upgrade reads the raw log for every day older than the hourly table, and a slice that
+               runs out there must not fail the hourly step above, whose counts are already recorded. */
+            if (connection.State != ConnectionState.Open)
+            {
+                await connection.CloseAsync();
+                await connection.OpenAsync(budget.Token);
+            }
+
+            await RunCollectionLogDailyStepAsync(PassSteps, connection, CollectionLogDaily.PassSliceBudget, DateTime.UtcNow, _logger, budget.Token);
+
             /* #8549: the hourly summary of job_history's categories the Job History Category list reads. After the collection log's pass and in
                its own slice, for the same reason: its first passes after the upgrade backfill a few days of history each, and a slow one must not
                cancel the flushes above. A failed or canceled pass rolls its transaction back, so the coverage row never names rows the table
@@ -2321,6 +2338,35 @@ AND   j.hypertable_name = '{relation}'", connection))
             {
                 _logger.LogError(ex, "Store self-metrics sweep failed: {Message}", ex.Message);
             }
+        }
+    }
+
+    /// <summary>
+    /// #11247: the <c>collection_log_daily</c> step of <see cref="SweepStoreSelfMetricsAsync"/>, in its own slice (<paramref name="slice"/>) of the sweep
+    /// budget (<paramref name="budgetToken"/>) so the hourly step before it never sees its failure. Each missing day is its own statement on an autocommit
+    /// connection, so a slice that runs out keeps the days stored before it and the next pass stores the days it lacks. A slice that runs out or a store
+    /// error is logged and the sweep goes on; the sweep's own budget running out, or the service stopping, is not swallowed. The step's row counts the rows
+    /// stored (<c>Built</c>) and the rows trimmed (<c>Removed</c>).
+    /// </summary>
+    internal static async Task RunCollectionLogDailyStepAsync(
+        StorePassSteps.Recorder passSteps, NpgsqlConnection connection, TimeSpan slice, DateTime nowUtc, ILogger logger, CancellationToken budgetToken)
+    {
+        using var dailyBudget = CancellationTokenSource.CreateLinkedTokenSource(budgetToken);
+        dailyBudget.CancelAfter(slice);
+        try
+        {
+            await passSteps.StepAsync(StorePassSteps.StoreSelfMetricsPass, "collection_log_daily", async () =>
+            {
+                var rolled = await CollectionLogDaily.RollUpAsync(connection, nowUtc, logger, dailyBudget.Token);
+                return new StorePassSteps.StepCounts(Built: rolled.RowsStored, Removed: rolled.RowsTrimmed);
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException
+            || (dailyBudget.IsCancellationRequested && !budgetToken.IsCancellationRequested))
+        {
+            logger.LogWarning(
+                "Collection log daily rollup failed (SqlState {SqlState}); the next pass stores the days it lacks: {Message}",
+                (ex as PostgresException)?.SqlState ?? "n/a", ex.Message);
         }
     }
 }

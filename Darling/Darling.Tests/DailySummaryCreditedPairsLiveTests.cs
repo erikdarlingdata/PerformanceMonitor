@@ -45,7 +45,7 @@ public sealed class DailySummaryCreditedPairsLiveTests
         new Dictionary<string, DateTime>(StringComparer.Ordinal), new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.None);
 
     [Fact]
-    public async Task TheRoutedRawTail_ReadsThePairsIndexOnly_AndTheRestartReadUsesThePartialIndex_OnAnUncompressedChunk()
+    public async Task TheRoutedRawTail_ReadsTheOpenDayOnceInOneGroupedPass_AndNoRestartRowProbeRuns_OnAnUncompressedChunk()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
@@ -87,29 +87,16 @@ public sealed class DailySummaryCreditedPairsLiveTests
         Assert.True(allToday > expectedToday, "the seed holds restart-only hashes, so the credited count is lower than the all-rows count");
         Assert.Equal(expectedToday, await DayCountAsync(connection, sql, start, end, today, ct));
 
-        /* The plan. Heap paths off: with them on the planner may still pick a bitmap scan on a chunk this small, which is its costing, not the
-           shape's. With them off, the pair read can only take the index-only scan if no column outside the index is named. */
+        /* The plan. #11482: the routed raw tail is one grouped pass over (day, hash) that reads sample_interval_seconds from the rows, so the open
+           day's rows are read once and the pair read takes the interval from the heap. The restart-row partial index belonged to the second distinct
+           pass and the per-pair credit probe, which the grouped pass replaces, so no node reads it. Heap paths off: with them on the planner may still
+           pick a bitmap scan on a chunk this small, which is its costing, not the shape's. */
         await ExecuteAsync(connection, "SET enable_seqscan = off; SET enable_bitmapscan = off", ct);
         var plan = await PlanAsync(connection, sql, start, end, ct);
         var nodes = new List<(string Type, string Index, double Loops, double Rows)>();
         Collect(plan.RootElement[0].GetProperty("Plan"), nodes);
-        /* #9943: the index-only pair read needs PostgreSQL 18's btree skip scan. The index is (server_id, query_hash, collection_time), and
-           the read has no query_hash bound, so before 18 an index-only scan has to walk the server's whole index range with the time test
-           inside it. The 17 planner costs that above the (server_id, collection_time) index scan and heap fetches for the same rows (the
-           plan on 17.12: Index Scan on idx_query_stats_time, 60,005 rows, with every heap path but that one switched off), so on 17 the
-           pair read is that scan and the shape the plan can show is the restart read's. */
-        if (connection.PostgreSqlVersion.Major >= 18)
-        {
-            Assert.Contains(nodes, n => n.Type == "Index Only Scan" && n.Index.EndsWith("idx_query_stats_server_hash_time", StringComparison.Ordinal)
-                && n.Loops > 0 && n.Rows >= 30000);
-        }
-        else
-        {
-            Assert.Contains(nodes, n => n.Type == "Index Scan" && n.Index.EndsWith("idx_query_stats_time", StringComparison.Ordinal)
-                && n.Loops > 0 && n.Rows >= 30000);
-        }
-
-        Assert.Contains(nodes, n => n.Index.EndsWith(PgTableTuning.QueryStatsServerRestartRowIndexName, StringComparison.Ordinal) && n.Loops > 0);
+        Assert.Contains(nodes, n => n.Loops > 0 && n.Rows >= 30000);
+        Assert.DoesNotContain(nodes, n => n.Index.EndsWith(PgTableTuning.QueryStatsServerRestartRowIndexName, StringComparison.Ordinal) && n.Loops > 0);
         await ExecuteAsync(connection, "RESET enable_seqscan; RESET enable_bitmapscan", ct);
     }
 
@@ -145,9 +132,9 @@ public sealed class DailySummaryCreditedPairsLiveTests
 
         /* The per-day counts equal the credited-row ground truth, both ways. */
         await ExecuteAsync(connection, "DROP TABLE IF EXISTS pg_temp.cp_actual; DROP TABLE IF EXISTS pg_temp.cp_expected; DEALLOCATE ALL", ct);
-        await ExecuteAsync(connection, $"PREPARE cp_q(int, timestamp, timestamp, timestamp) AS {sql}", ct);
+        await ExecuteAsync(connection, $"PREPARE cp_q({DailySummaryRunBinder.PrepareTypes}) AS {sql}", ct);
         await ExecuteAsync(connection,
-            $"CREATE TEMP TABLE cp_actual AS EXECUTE cp_q({ServerId}, '{Ts(start)}', '{Ts(end)}', '{Ts(EventWindowFloor.For(start))}')", ct);
+            $"CREATE TEMP TABLE cp_actual AS EXECUTE cp_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
         await ExecuteAsync(connection,
             $"CREATE TEMP TABLE cp_expected AS SELECT date_trunc('day', collection_time) AS d, count(DISTINCT query_hash)::bigint AS c FROM collect.query_stats "
             + $"WHERE server_id = {ServerId} AND collection_time >= '{Ts(start)}' AND collection_time < '{Ts(end)}' AND sample_interval_seconds IS DISTINCT FROM 0 GROUP BY 1", ct);
@@ -185,9 +172,9 @@ public sealed class DailySummaryCreditedPairsLiveTests
     private static async Task<JsonDocument> PlanAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, CancellationToken ct)
     {
         await ExecuteAsync(connection, "DEALLOCATE ALL", ct);
-        await ExecuteAsync(connection, $"PREPARE cp_plan_q(int, timestamp, timestamp, timestamp) AS {sql}", ct);
+        await ExecuteAsync(connection, $"PREPARE cp_plan_q({DailySummaryRunBinder.PrepareTypes}) AS {sql}", ct);
         var plan = await ScalarAsync<object>(connection,
-            $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE cp_plan_q({ServerId}, '{Ts(start)}', '{Ts(end)}', '{Ts(EventWindowFloor.For(start))}')", ct);
+            $"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE cp_plan_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
         return JsonDocument.Parse(plan.ToString()!);
     }
 
@@ -195,8 +182,8 @@ public sealed class DailySummaryCreditedPairsLiveTests
     private static async Task<long> DayCountAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, DateTime day, CancellationToken ct)
     {
         await ExecuteAsync(connection, "DROP TABLE IF EXISTS pg_temp.cp_day; DEALLOCATE ALL", ct);
-        await ExecuteAsync(connection, $"PREPARE cp_day_q(int, timestamp, timestamp, timestamp) AS {sql}", ct);
-        await ExecuteAsync(connection, $"CREATE TEMP TABLE cp_day AS EXECUTE cp_day_q({ServerId}, '{Ts(start)}', '{Ts(end)}', '{Ts(EventWindowFloor.For(start))}')", ct);
+        await ExecuteAsync(connection, $"PREPARE cp_day_q({DailySummaryRunBinder.PrepareTypes}) AS {sql}", ct);
+        await ExecuteAsync(connection, $"CREATE TEMP TABLE cp_day AS EXECUTE cp_day_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
         return await ScalarAsync<long>(connection, $"SELECT COALESCE(sum(unique_queries), 0)::bigint FROM cp_day WHERE day = '{Ts(day)}'", ct);
     }
 

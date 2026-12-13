@@ -30,8 +30,6 @@ public sealed class DeadlocksCollectorDefinitionTests
 {
     private static readonly RecordingCollectorDeltaCalculator s_deltas = new();
 
-    private static string Collapse(string sql) => Regex.Replace(sql, @"\s+", "");
-
     private static CollectorContext MakeContext(
         bool isAzureSqlDb = false,
         DateTime? watermark = null,

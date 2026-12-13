@@ -101,8 +101,10 @@ Rules, in order:
      readers join the ready and test-only selections. When the rest of the plan runs a suite in scope but not in full and a
      reader is in that suite, or the reader scan fails, it is rule 5. Kept as rule 5, because they can change what every test
      does: `unknown/` paths (a file list that cannot be trusted), the CI scripts (rule 9), pr.yml, build.yml and fork-ci-result.yml,
-     the restore and build inputs (csproj, props, targets, sln, lock files, global.json, nuget.config, KEEP_FULL, .editorconfig,
+     the restore and build inputs (csproj, props, targets, sln, lock files, global.json, nuget.config, KEEP_FULL,
      the test build project and the quarantine list; a project file under tools/ is a repro with its own job, so not one).
+     #11437: .editorconfig (BUILD_SETTINGS_FILES) is not one of them: only the build reads it, so it plans the build, the Guard classes of
+     both suites and the classes that read it as text, and the rest of the change plans as it would alone.
 
 Standard library only. Run: python -I .github/scripts/ci-plan.py --event pull_request --base dev --files-file FILE
 """
@@ -245,9 +247,12 @@ def unknown_paths(rules, files: "list[str]") -> "list[str]":
 # The CI's own workflows: a change to one can change what every pull request runs, so a file no area knows that is one of these
 # keeps rule 5. Any other workflow is checked by actionlint (the `actionlint` output) and by the classes that name it (#9441).
 CI_WORKFLOWS = (".github/workflows/pr.yml", ".github/workflows/build.yml", ".github/workflows/fork-ci-result.yml")
-# Files of the repository that only a build tool or the runner reads, not the product or a test: the compiler settings and the
-# quarantine list (a .csproj and the other restore inputs are handled by ci-select.py's restore_input).
-CI_BUILD_FILES = (".editorconfig", ".github/ci-quarantine.txt")
+# Files of the repository that only a build tool or the runner reads, not the product or a test: the quarantine list (a .csproj and
+# the other restore inputs are handled by ci-select.py's restore_input).
+CI_BUILD_FILES = (".github/ci-quarantine.txt",)
+# #11437: the analyzer and formatting settings. Only the build reads them (a rule's severity, a style that fails the build), so a
+# change to one runs the build and the Guard classes of both suites, plus the classes that read it as text, not every class.
+BUILD_SETTINGS_FILES = (".editorconfig",)
 
 
 def keeps_full(f: str) -> bool:
@@ -437,6 +442,32 @@ def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | 
     quiet: "list[str]" = []
     if decide_only and odd:
         return {**everything, "reason": f"{odd[0]} is a file no area knows, so a build is assumed (decide only)."}
+    # #11437: the compiler settings are read by the build alone. The build runs (any change that is not documentation builds), the
+    # Guard classes of both suites and the classes that read the file as text run, and the rest of the change plans as it would alone.
+    settings = [f for f in files if f in BUILD_SETTINGS_FILES]
+    if settings and not decide_only:
+        cat = catalog if catalog is not None else load_catalog()
+        picks = scripts_only_picks(cat)
+        if picks is None:
+            return {**everything, "reason": f"{settings[0]} is a build setting, but the catalog has no Guard class to run, so every area runs."}
+        try:
+            extra = _readers(cat, settings, selection, readers_of, rules)
+        except Exception as exc:  # a scan that fails is never a reason for a red run
+            return {**everything, "reason": f"the scan for test classes that read {settings[0]} failed ({type(exc).__name__}), so every area runs."}
+        for suite in extra:
+            extra[suite] = picks[suite] + [c for c in extra[suite] if c not in picks[suite]]
+        rest_files = [f for f in files if f not in BUILD_SETTINGS_FILES]
+        if not rest_files:
+            return {"areas": "classes", "darling_scope": "classes" if extra["darling"] else "none",
+                    "lite_scope": "classes" if extra["lite"] else "none",
+                    "darling_classes": extra["darling"], "lite_classes": extra["lite"],
+                    "reason": f"{settings[0]} changed alone: the build, the Guard classes of both suites and the classes that read it (#11437)."}
+        rest = classify(rules, event, base, rest_files, catalog, selection, readers_of)
+        if rest["areas"] == "all":
+            return {**rest, "reason": f"{rest['reason']} {settings[0]} adds the build and the Guard classes."}
+        out = _with_classes(rest, cat, extra)
+        out["reason"] = f"{rest['reason']} {settings[0]} adds the Guard classes of both suites and the classes that read it (#11437)."
+        return out
     # A CI script an area knows (a shard runner in a paths filter) keeps that area's rule. A CI workflow counts even when an area
     # knows it.
     ci = [f for f in files if (f in odd and _is_ci_script(f)) or f in CI_WORKFLOWS]

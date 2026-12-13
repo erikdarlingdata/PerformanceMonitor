@@ -415,16 +415,89 @@ ORDER BY h.bucket;";
     {
         ArgumentNullException.ThrowIfNull(connection);
 
-        await using (var probe = new NpgsqlCommand(TablesExistSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds })
+        if (!await TablesExistAsync(connection, transaction, commandTimeoutSeconds, cancellationToken))
         {
-            if (!(bool)(await probe.ExecuteScalarAsync(cancellationToken))!)
-            {
-                return null;
-            }
+            return null;
         }
 
         var through = await BuiltThroughAsync(connection, transaction, serverId, midStart, midEnd, commandTimeoutSeconds, cancellationToken);
         return through is DateTime end && end - midStart >= MinMid ? end : null;
+    }
+
+    private static async Task<bool> TablesExistAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        await using var probe = new NpgsqlCommand(TablesExistSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+        return (bool)(await probe.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    /// <summary>
+    /// #11356: <see cref="UsableMidEndAsync"/> for a read that takes both ends of the span from raw. The rollup's horizon can be shorter than a
+    /// long window, so the window's oldest whole hours are never built. A run of incomplete hours at the start of the span (built or not) moves
+    /// the start forward to the first complete hour, as a run of unbuilt hours at the end moves the end back, and the statement's raw edge reads
+    /// the start run (<c>collection_time &lt; start</c>). An incomplete hour after the first complete hour, or a stale hour at the end, still
+    /// returns null so the whole read comes from raw, and so does a span that is under <see cref="MinMid"/> once trimmed. Same transaction rule
+    /// as <see cref="UsableMidEndAsync"/>. The Top Queries readers and the viewer keep <see cref="UsableMidEndAsync"/>, which trims the end only.
+    /// </summary>
+    public static async Task<(DateTime MidStart, DateTime MidEnd)?> UsableMidAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime midStart, DateTime midEnd, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
+        (await ChooseMidAsync(connection, transaction, serverId, midStart, midEnd, commandTimeoutSeconds, cancellationToken)).Mid;
+
+    /// <summary>Why <see cref="ChooseMidAsync"/> answered no span: the rollup's tables are missing, an hour inside the span is not whole, or the whole hours left are under <see cref="MinMid"/>.</summary>
+    public enum NoMidReason
+    {
+        /// <summary>A span was answered.</summary>
+        None = 0,
+
+        /// <summary>The store has no rollup, or no ledger the coverage check reads (a store below V287).</summary>
+        RollupMissing,
+
+        /// <summary>An hour that is not at either end of the span is not whole: a hole, a stale build or an hour before the ledger's start.</summary>
+        HoleInSpan,
+
+        /// <summary>Trimming the unbuilt hours at either end left fewer whole hours than <see cref="MinMid"/>.</summary>
+        TrimmedBelowMinimum
+    }
+
+    /// <summary>The span <see cref="ChooseMidAsync"/> answered, or no span and the reason.</summary>
+    public readonly record struct MidChoice((DateTime MidStart, DateTime MidEnd)? Mid, NoMidReason Reason);
+
+    /// <summary>
+    /// #11356: <see cref="UsableMidAsync"/> with the reason it answered no span, so a read that fell back to raw can say why. The span and
+    /// the reason come out of the same statements and the same rules, in the same order. Same transaction rule as <see cref="UsableMidAsync"/>.
+    /// </summary>
+    public static async Task<MidChoice> ChooseMidAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime midStart, DateTime midEnd, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        if (!await TablesExistAsync(connection, transaction, commandTimeoutSeconds, cancellationToken))
+        {
+            return new MidChoice(null, NoMidReason.RollupMissing);
+        }
+
+        var incomplete = await ReadIncompleteHoursAsync(connection, transaction, serverId, midStart, midEnd, commandTimeoutSeconds, cancellationToken);
+        var start = midStart;
+        var first = 0;
+        while (first < incomplete.Count && incomplete[first].Bucket == start)
+        {
+            start = start.AddHours(1);
+            first++;
+        }
+
+        var end = midEnd;
+        var last = incomplete.Count - 1;
+        while (last >= first && incomplete[last].Bucket == end.AddHours(-1) && !incomplete[last].Built)
+        {
+            end = incomplete[last].Bucket;
+            last--;
+        }
+
+        if (last >= first)
+        {
+            return new MidChoice(null, NoMidReason.HoleInSpan);
+        }
+
+        return end - start >= MinMid ? new MidChoice((start, end), NoMidReason.None) : new MidChoice(null, NoMidReason.TrimmedBelowMinimum);
     }
 
     /// <summary>One planned hour and the servers due in it.</summary>

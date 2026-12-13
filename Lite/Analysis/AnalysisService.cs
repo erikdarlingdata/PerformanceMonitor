@@ -100,6 +100,9 @@ public class AnalysisService
     /// </summary>
     public WindowCoverage? LastWindowCoverage { get; private set; }
 
+    /// <summary>The raw tables whose rows start after the last pass's window (#11406), with the hours they cover. Empty when none does.</summary>
+    public IReadOnlyList<RawDataClip> LastRawDataClips { get; private set; } = [];
+
     /// <summary>
     /// The fact families whose read FAILED in the last pass (#3691), carried out the way
     /// <see cref="LastWindowCoverage"/> is and for the same reason: the findings list cannot say it. A pass
@@ -226,7 +229,7 @@ public class AnalysisService
                         "do that, and the Darling twin keeps the same order so the two stay transplantable.")]
     public async Task<List<AnalysisFinding>> AnalyzeAsync(
         int serverId, string serverName, int hoursBack = 4, CancellationToken cancellationToken = default,
-        DateTime? asOfUtc = null, AnalysisPhaseSplit? phases = null, bool onDemand = false)
+        DateTime? asOfUtc = null, AnalysisPhaseSplit? phases = null, bool onDemand = false, bool scheduledPass = false)
     {
         var timeRangeEnd = asOfUtc ?? UtcNow;
         var timeRangeStart = timeRangeEnd.AddHours(-hoursBack);
@@ -238,6 +241,8 @@ public class AnalysisService
             TimeRangeStart = timeRangeStart,
             TimeRangeEnd = timeRangeEnd,
             AsOfUtc = asOfUtc,
+            /* #9994: only the scheduler's pass names itself, so its plan regression family builds the compare's buckets afterwards. */
+            ScheduledPass = scheduledPass,
             WindowEndsAtClock = asOfUtc is null,
             CancellationToken = cancellationToken,
             /* #11246: an on-demand read (analyze_server) runs its collectors and detectors beside each other, as Darling's does (#9149, #9879).
@@ -291,6 +296,7 @@ public class AnalysisService
         WindowEmptyMessage = null;
         WindowEmptyRemovedByRetention = false;
         LastWindowCoverage = null;
+        LastRawDataClips = [];
         LastCollectionFailures = [];
         LastCollectionFamilyCount = 0;
         LastFactCount = null;
@@ -365,6 +371,7 @@ public class AnalysisService
             var facts = await _collector.CollectFactsAsync(context);
             phases.Mark("fact pass");
             LastWindowCoverage = context.Coverage;
+            LastRawDataClips = RawDataClips.For(context); /* #11406 */
             LastCollectionFailures = context.CollectionFailures;
             LastCollectionFamilyCount = context.CollectionFamilyCount;
 

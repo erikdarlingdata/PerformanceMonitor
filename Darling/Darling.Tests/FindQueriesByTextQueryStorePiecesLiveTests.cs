@@ -198,9 +198,6 @@ VALUES (1, 'db_1', 900001, 'SELECT 1 FROM dbo.Notes WHERE note = ''half_done%'' 
     private static long Buffers(JsonElement plan) =>
         plan.GetProperty("Shared Hit Blocks").GetInt64() + plan.GetProperty("Shared Read Blocks").GetInt64();
 
-    private static double Sum(JsonElement plan, string property) =>
-        Nodes(plan).Sum(n => n.TryGetProperty(property, out var v) ? v.GetDouble() : 0);
-
     /// <summary>The trigram index is handed the pieces of a long pattern and not the pattern: its condition names them, and the pattern's
     /// common words are tested on the rows they return. A long pattern that matches nothing reads a fraction of the buffers it read when the
     /// index was handed every trigram of it.</summary>

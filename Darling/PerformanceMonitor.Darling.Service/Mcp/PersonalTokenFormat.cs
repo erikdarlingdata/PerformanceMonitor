@@ -17,6 +17,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// (<c>ToString</c>, and so any interpolation) names the <see cref="TokenId"/> only, never the value or the hash.</summary>
 internal sealed record MintedToken(string Value, string TokenId, byte[] SecretSha256)
 {
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "The compiler-made record ToString calls PrintMembers, so the token value and hash stay out of it.")]
     private bool PrintMembers(StringBuilder builder)
     {
         builder.Append("TokenId = ").Append(TokenId);

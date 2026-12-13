@@ -733,6 +733,8 @@ public static class OptionalTables
 
     /// <summary>Validates the real registry at class load. Runs once, before <c>All</c> is ever read, because a static
     /// field initializer in a class runs in declaration order.</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1823:Avoid unused private fields", Justification = "The initializer is the point: it validates the registry at class load, and the value is never read.")]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("CodeQuality", "IDE0052:Remove unread private members", Justification = "The initializer is the point: it validates the registry at class load, and the value is never read.")]
     private static readonly bool RegistryValidated = ValidateRealRegistry();
 
     private static bool ValidateRealRegistry()

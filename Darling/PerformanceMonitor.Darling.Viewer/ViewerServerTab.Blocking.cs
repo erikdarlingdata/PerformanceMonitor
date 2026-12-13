@@ -423,7 +423,6 @@ public partial class ViewerServerTab
 
     private string _blockingSlicerMetric = "Events";
     private List<TimeSliceBucket>? _blockingSlicerData;
-    private List<TimeSliceBucket>? _deadlockSlicerData;
 
     private async Task LoadBlockingSlicerAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
@@ -439,7 +438,6 @@ public partial class ViewerServerTab
     private async Task LoadDeadlockSlicerAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         var data = await Timed(timer, "Deadlock slicer read", _dataService.GetDeadlockSlicerDataAsync(_server.ServerId, startUtc, endUtc));
-        _deadlockSlicerData = data;
         if (data.Count == 0)
             DeadlockSlicer.ShowEmpty("No deadlocks in the selected time window.");
         else

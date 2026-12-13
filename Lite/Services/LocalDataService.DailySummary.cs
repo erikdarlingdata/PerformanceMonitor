@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
@@ -18,6 +19,9 @@ namespace PerformanceMonitorLite.Services;
 
 public partial class LocalDataService
 {
+    /// <summary>The marker in <see cref="DailySummaryRangeSql"/> that the <c>queries</c> CTE's source text replaces (#11500).</summary>
+    private const string DailyQueriesSourceMarker = "/*daily_queries_source*/";
+
     /// <summary>
     /// The Performance Calendar / Daily Summary aggregate, grouped one row per day over a half-open
     /// [fromDate, toDate) window. One row is returned for every day that had ANY collection (present in
@@ -41,13 +45,17 @@ waits AS (
     GROUP BY d
 ),
 queries AS (
-    SELECT date_trunc('day', collection_time) AS d, COUNT(DISTINCT query_hash) AS c
-    FROM v_query_stats
-    WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
-      /* #8651: unique queries counts queries with credited executions in the window. A restart row (sample_interval_seconds = 0:
-         a first sighting, an uncredited counter reset or a gap, stored beside a 0 delta) does not count its hash. A NULL interval
-         (a row from before the column) passes. Darling's twin is the queries CTE in DailySummarySql. */
-      AND sample_interval_seconds IS DISTINCT FROM 0
+    /* #11500: DISTINCT (day, hash) first, then COUNT(query_hash), which skips a NULL hash as COUNT(DISTINCT query_hash) does. */
+    SELECT d, COUNT(query_hash) AS c
+    FROM (
+        SELECT DISTINCT date_trunc('day', collection_time) AS d, query_hash
+        FROM " + DailyQueriesSourceMarker + @"
+        WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
+          /* #8651: unique queries counts queries with credited executions in the window. A restart row (sample_interval_seconds = 0:
+             a first sighting, an uncredited counter reset or a gap, stored beside a 0 delta) does not count its hash. A NULL interval
+             (a row from before the column) passes. Darling's twin is the queries CTE in DailySummarySql. */
+          AND sample_interval_seconds IS DISTINCT FROM 0
+    )
     GROUP BY 1
 ),
 deadlocks AS (
@@ -201,22 +209,6 @@ ORDER BY s.d";
         var separate = AnalysisService.ResolveSeparatelyMonitoredDatabases(serverId);
         var scoped = separate is { Count: > 0 };
         using var _q = TimeQuery("GetDailySummaryRangeAsync", "daily summary range aggregation");
-        using var connection = await OpenConnectionAsync();
-        using var command = connection.CreateCommand();
-
-        command.CommandText = scoped
-            ? DailySummaryRangeSql.Replace("/*scope*/", SeparatelyMonitoredScope.BprFilter(separate, 4))
-            : DailySummaryRangeSql;
-        command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = fromDate.Date });
-        command.Parameters.Add(new DuckDBParameter { Value = toDate.Date });
-        SeparatelyMonitoredScope.AddParameters(command, separate);
-
-        /* Deadlocks per day: one row per stored identity, minus those wholly inside the separately monitored
-           databases (every process considered). They replace the SQL's per-day count before the band reads it. */
-        Dictionary<DateTime, long>? scopedDeadlocks = scoped
-            ? await SeparatelyMonitoredScope.CountDeadlocksByDayAsync(connection, serverId, fromDate.Date, toDate.Date, separate!, System.Threading.CancellationToken.None)
-            : null;
 
         /* #3525 review: the still-forming day's window clamps against the read's own clock — the anchored
            MCP read hands its resolved window end so a backdated as_of never clamps against the process
@@ -231,15 +223,93 @@ ORDER BY s.d";
            and the same day is judged the same way on both. */
         var retentionHorizon = DailySummaryRetentionHorizon(ReaderUtcNow());
 
-        var results = new List<DailySummaryRow>();
-        using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
+        async Task<List<DailySummaryRow>> ReadAsync(string queriesSource)
         {
-            results.Add(ReadDailySummaryRow(reader, referenceUtc, retentionHorizon, scopedDeadlocks));
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
+
+            var sql = scoped
+                ? DailySummaryRangeSql.Replace("/*scope*/", SeparatelyMonitoredScope.BprFilter(separate, 4))
+                : DailySummaryRangeSql;
+            command.CommandText = sql.Replace(DailyQueriesSourceMarker, queriesSource, StringComparison.Ordinal);
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = fromDate.Date });
+            command.Parameters.Add(new DuckDBParameter { Value = toDate.Date });
+            SeparatelyMonitoredScope.AddParameters(command, separate);
+
+            /* Deadlocks per day: one row per stored identity, minus those wholly inside the separately monitored
+               databases (every process considered). They replace the SQL's per-day count before the band reads it. */
+            Dictionary<DateTime, long>? scopedDeadlocks = scoped
+                ? await SeparatelyMonitoredScope.CountDeadlocksByDayAsync(connection, serverId, fromDate.Date, toDate.Date, separate!, System.Threading.CancellationToken.None)
+                : null;
+
+            var results = new List<DailySummaryRow>();
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                results.Add(ReadDailySummaryRow(reader, referenceUtc, retentionHorizon, scopedDeadlocks));
+            }
+
+            return results;
         }
 
-        return results;
+        /* #11500: the unique-queries count reads the hot table and only the archive files that can hold a row at or after the
+           window start. The v_query_stats view binds the footer of every archive file on every read, which the window never
+           prunes. The generation is sampled before the listing, so an archive move that lands between the listing and the read
+           sends the read to the view. A listing that fails, or a read of the cut list that fails, reads the view too. */
+        var generation = _duckDb.ArchiveViewGeneration;
+        string? cutSource = null;
+        try
+        {
+            cutSource = DailyQueriesSource(_duckDb.ArchiveFilesFrom("query_stats", fromDate.Date));
+            if (DailyArchiveListedForTests is { } held)
+            {
+                await held();
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            AppLogger.Warn("DailySummary", $"Could not list the query_stats archive ({ex.GetType().Name}: {ex.Message}); reading the archive view instead");
+        }
+
+        if (cutSource is not null)
+        {
+            try
+            {
+                var cut = await ReadAsync(cutSource);
+                if (_duckDb.ArchiveViewGeneration == generation)
+                {
+                    return cut;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                AppLogger.Warn("DailySummary", $"Could not read the cut query_stats archive ({ex.GetType().Name}: {ex.Message}); reading the archive view instead");
+            }
+        }
+
+        return await ReadAsync("v_query_stats");
     }
+
+    /// <summary>The text the Daily statement's <c>queries</c> CTE reads in place of <see cref="DailyQueriesSourceMarker"/> (#11500): the hot
+    /// <c>query_stats</c> table and a <c>read_parquet</c> over <paramref name="files"/>, each projecting the four columns the CTE reads.
+    /// With no files it is the hot table alone. File paths are quoted by <see cref="DuckDbInitializer.ParquetSourceSql"/>, the quoting the
+    /// archive views use.</summary>
+    internal static string DailyQueriesSource(IReadOnlyList<ArchiveFileStamp> files)
+    {
+        const string columns = "server_id, collection_time, query_hash, sample_interval_seconds";
+        if (files.Count == 0)
+        {
+            return $"(SELECT {columns} FROM query_stats)";
+        }
+
+        var source = DuckDbInitializer.ParquetSourceSql(files.Select(f => f.Path).ToList());
+        return $"(SELECT {columns} FROM query_stats UNION ALL BY NAME SELECT {columns} FROM read_parquet({source}, union_by_name=true))";
+    }
+
+    /// <summary>Test-only. Runs after the archive files are listed and before the read, so a test changes the archive view generation
+    /// in that gap.</summary>
+    internal Func<Task>? DailyArchiveListedForTests { get; set; }
 
     /// <summary>
     /// The oldest UTC day every daily-summary source still holds on Lite (#3541 A9):

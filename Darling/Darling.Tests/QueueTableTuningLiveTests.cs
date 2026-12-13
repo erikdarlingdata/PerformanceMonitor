@@ -39,6 +39,8 @@ public sealed class QueueTableTuningLiveTests
         ("collect.collector_state", new[] { "fillfactor=80" }),
         ("collect.query_text_dim", new[] { "autovacuum_vacuum_scale_factor=0.02", "autovacuum_vacuum_threshold=1000" }),
         ("collect.pg_statement_text", new[] { "autovacuum_vacuum_scale_factor=0.02", "autovacuum_vacuum_threshold=1000" }),
+        /* #11220: the self-keys table is read index-only on every regressions call, so its visibility map has to stay current. */
+        ("collect.query_store_self_keys", new[] { "autovacuum_vacuum_scale_factor=0.01", "autovacuum_vacuum_insert_scale_factor=0.01", "autovacuum_vacuum_threshold=1000" }),
     };
 
     [Fact]
@@ -67,6 +69,30 @@ public sealed class QueueTableTuningLiveTests
             {
                 Assert.Equal(first[table].OrderBy(o => o, StringComparer.Ordinal), second[table].OrderBy(o => o, StringComparer.Ordinal));
             }
+        });
+    }
+
+    /// <summary>
+    /// #11275: the per-collection summary takes inserts only, so its insert-triggered vacuum keeps the visibility map current for the
+    /// duration trend's Index Only Scans. The pass sets the insert scale factor and threshold on the plain table, and a second pass
+    /// leaves them as they are.
+    /// </summary>
+    [Fact]
+    public async Task TheTuningPass_SetsTheInsertVacuumOptionsOnTheCollectionSummary_AndASecondRunKeepsThem()
+    {
+        await RunAsync(async (connection, ct) =>
+        {
+            await PgTableTuning.ApplyAsync(connection, logger: null, ct);
+            var first = await ReadOptionsAsync(connection, ct);
+
+            Assert.True(first.TryGetValue(QueryStatsCollectionSummary.Table, out var actual), QueryStatsCollectionSummary.Table + " holds no reloptions after the pass");
+            Assert.Contains("autovacuum_vacuum_insert_scale_factor=0.01", actual!);
+            Assert.Contains("autovacuum_vacuum_insert_threshold=1000", actual!);
+            Assert.True(await IsPlainTableAsync(connection, QueryStatsCollectionSummary.Table, ct), QueryStatsCollectionSummary.Table + " is a hypertable or partitioned");
+
+            await PgTableTuning.ApplyAsync(connection, logger: null, ct);
+            var second = await ReadOptionsAsync(connection, ct);
+            Assert.Equal(actual!.OrderBy(o => o, StringComparer.Ordinal), second[QueryStatsCollectionSummary.Table].OrderBy(o => o, StringComparer.Ordinal));
         });
     }
 

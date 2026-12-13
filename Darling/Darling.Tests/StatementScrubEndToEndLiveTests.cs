@@ -357,34 +357,6 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         }
     }
 
-    private static async Task WriteBatchAsync<TRow>(
-        NpgsqlConnection connection, ICollectorDefinition<TRow> definition, CollectorContext context, IReadOnlyList<TRow> rows, CancellationToken ct)
-    {
-        var writer = new PgCollectorRowWriter();
-        var dimensions = new PayloadDimensionBatch();
-        writer.UseDimensions(PayloadDimensions.DiversionPlanFor(definition), dimensions);
-
-        await using var transaction = await connection.BeginTransactionAsync(ct);
-        using (var importer = await connection.BeginBinaryImportAsync(PgCollectorRowWriter.CopyCommandFor(definition), ct))
-        {
-            writer.Importer = importer;
-            foreach (var row in rows)
-            {
-                await importer.StartRowAsync(ct);
-                writer.Value(CollectionIdGenerator.Next());
-                writer.Value(context.CollectionTime).Value(context.ServerId).Value(context.ServerName);
-                writer.BeginPayload();
-                definition.WritePayload(row, writer, context);
-                writer.EndPayload(definition.PayloadColumns.Count);
-            }
-
-            await importer.CompleteAsync(ct);
-        }
-
-        await PayloadDimensionWriter.FlushAsync(connection, transaction, dimensions, context.CollectionTime, ct);
-        await transaction.CommitAsync(ct);
-    }
-
     private static async Task AssertMcpAndWebAsync(Microsoft.AspNetCore.TestHost.TestServer host, string tool, string raw)
     {
         string filtered = (await StatementFilterCensus.FilterThroughHostAsync(host, raw)).Text;

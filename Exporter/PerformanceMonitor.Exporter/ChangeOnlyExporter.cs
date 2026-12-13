@@ -616,7 +616,6 @@ public static class ChangeOnlyExporter
     /// </summary>
     private sealed class ChunkedRawWriter : IDisposable
     {
-        private readonly List<ColumnShape> _columns;
         private readonly string _spillRoot;
         private readonly string _createTableSql;
         private readonly List<ChunkInfo> _chunks = [];
@@ -630,7 +629,6 @@ public static class ChangeOnlyExporter
 
         public ChunkedRawWriter(List<ColumnShape> columns, string spillRoot)
         {
-            _columns = columns;
             _spillRoot = spillRoot;
             Directory.CreateDirectory(_spillRoot);
             var columnDefs = string.Join(", ", columns.Select(c => $"{QuoteIdentifier(c.Name)} {c.DuckDbType}"));

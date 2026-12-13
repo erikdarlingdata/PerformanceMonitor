@@ -65,6 +65,32 @@ public static class ReportFailureAlert
     /// <summary>The characters of the cleaned parameter list a card item keeps.</summary>
     public const int ParametersMaxLength = 500;
 
+    /// <summary>The characters of a report path, user, instance, execution id or dataset name the alert text keeps (<see cref="Display"/>).</summary>
+    public const int DisplayMaxLength = 200;
+
+    /// <summary>
+    /// A value the report server wrote, for the alert text (#1119): control characters (line breaks included) become spaces, so a path or a
+    /// user name cannot start a line of its own in a message, and the text is cut to <paramref name="maxLength"/> with <c>...</c>, so one
+    /// long path cannot push a channel past its field limit. The incident key and the mute pattern read the stored path, never this.
+    /// </summary>
+    public static string Display(string? text, int maxLength = DisplayMaxLength)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return string.Empty;
+        }
+
+        var folded = string.Create(text.Length, text, static (span, source) =>
+        {
+            for (var i = 0; i < source.Length; i++)
+            {
+                var c = source[i];
+                span[i] = char.IsControl(c) || c == '\u2028' || c == '\u2029' ? ' ' : c;
+            }
+        }).Trim();
+        return folded.Length <= maxLength ? folded : folded[..maxLength] + "...";
+    }
+
     /// <summary>The threshold text of every fire.</summary>
     public const string ThresholdText = "Status other than " + SsrsExecutionLogCollector.SuccessStatus;
 
@@ -214,7 +240,7 @@ public static class ReportFailureAlert
         ArgumentNullException.ThrowIfNull(groups);
 
         var failures = groups.Sum(g => g.Failures.Count);
-        var names = string.Join(", ", groups.Take(MaxShownReports).Select(g => g.ReportPath));
+        var names = string.Join(", ", groups.Take(MaxShownReports).Select(g => Display(g.ReportPath)));
         var more = groups.Count > MaxShownReports ? $" and {groups.Count - MaxShownReports} more" : string.Empty;
         return string.Create(CultureInfo.InvariantCulture,
             $"{failures} report {(failures == 1 ? "failure" : "failures")} in {groups.Count} {(groups.Count == 1 ? "report" : "reports")}: {names}{more}");
@@ -230,7 +256,7 @@ public static class ReportFailureAlert
         var others = failures - lead.Failures.Count;
         var tail = others > 0 ? string.Create(CultureInfo.InvariantCulture, $" (+{others} more in {groups.Count - 1} other {(groups.Count == 2 ? "report" : "reports")})") : string.Empty;
         return string.Create(CultureInfo.InvariantCulture,
-            $"{lead.ReportPath} failed {lead.Failures.Count}x ({lead.Newest.Status}){tail}");
+            $"{Display(lead.ReportPath)} failed {lead.Failures.Count}x ({Display(lead.Newest.Status, 60)}){tail}");
     }
 
     /// <summary>
@@ -273,19 +299,19 @@ public static class ReportFailureAlert
         var newest = group.Newest;
         var item = new AlertDetailItem
         {
-            Heading = group.ReportPath,
+            Heading = Display(group.ReportPath),
             Fields = new(),
             OwnerDedupKey = Incident(serverName, group)?.DedupKey, /* #10433 */
         };
 
-        item.Fields.Add(("Report", group.ReportPath));
+        item.Fields.Add(("Report", Display(group.ReportPath)));
         item.Fields.Add(("Status", string.Join(", ", group.Statuses.Select(s =>
-            group.Statuses.Count == 1 ? s.Status : string.Create(CultureInfo.InvariantCulture, $"{s.Status} {s.Count}")))));
+            group.Statuses.Count == 1 ? Display(s.Status, 60) : string.Create(CultureInfo.InvariantCulture, $"{Display(s.Status, 60)} {s.Count}")))));
         item.Fields.Add(("Failures", group.Failures.Count == 1
             ? string.Create(CultureInfo.InvariantCulture, $"1, at {Instant(newest)}")
             : string.Create(CultureInfo.InvariantCulture, $"{group.Failures.Count}, first {Instant(group.Oldest)}, last {Instant(newest)}")));
 
-        var users = group.Failures.Select(f => f.UserName).Where(u => !string.IsNullOrWhiteSpace(u)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var users = group.Failures.Select(f => Display(f.UserName)).Where(u => u.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (users.Count > 0)
         {
             var listed = string.Join(", ", users.Take(MaxShownUsers));
@@ -294,7 +320,7 @@ public static class ReportFailureAlert
                 : listed));
         }
 
-        var request = string.Join(", ", new[] { newest.RequestType, newest.ItemAction, newest.Format, newest.Source }.Where(v => !string.IsNullOrWhiteSpace(v)));
+        var request = string.Join(", ", new[] { newest.RequestType, newest.ItemAction, newest.Format, newest.Source }.Select(v => Display(v, 60)).Where(v => v.Length > 0));
         if (request.Length > 0)
         {
             item.Fields.Add(("Request", request));
@@ -311,7 +337,7 @@ public static class ReportFailureAlert
         {
             item.Fields.Add(("Datasets", string.Join("; ", info.Datasets.Take(MaxShownDatasets).Select(d =>
                 string.Create(CultureInfo.InvariantCulture,
-                    $"{d.Name}: {(d.RowsRead is long r ? r.ToString("N0", CultureInfo.InvariantCulture) : "?")} rows, {(d.RetrievalMs is long ms ? ms.ToString("N0", CultureInfo.InvariantCulture) : "?")} ms")))));
+                    $"{Display(d.Name)}: {(d.RowsRead is long r ? r.ToString("N0", CultureInfo.InvariantCulture) : "?")} rows, {(d.RetrievalMs is long ms ? ms.ToString("N0", CultureInfo.InvariantCulture) : "?")} ms")))));
         }
 
         if (info.ProcessingMemoryKb is long kb and > 0)
@@ -327,15 +353,15 @@ public static class ReportFailureAlert
         var execution = new List<string>();
         if (!string.IsNullOrWhiteSpace(newest.ExecutionId))
         {
-            execution.Add("ID " + newest.ExecutionId);
+            execution.Add("ID " + Display(newest.ExecutionId, 60));
         }
 
         if (!string.IsNullOrWhiteSpace(newest.InstanceName))
         {
-            execution.Add("report server " + newest.InstanceName);
+            execution.Add("report server " + Display(newest.InstanceName));
         }
 
-        execution.Add("catalog " + group.DatabaseName);
+        execution.Add("catalog " + Display(group.DatabaseName));
         item.Fields.Add(("Execution", string.Join(", ", execution)));
         return item;
     }
@@ -365,7 +391,13 @@ public static class ReportFailureAlert
                 continue;
             }
 
-            // the whole pair is judged, as the collector judges it, so a secret-like name withholds its value too
+            // a credential-like name withholds its value, then the whole pair is judged, as the collector judges it
+            if (SsrsExecutionLogCollector.IsSensitiveParameterName(name))
+            {
+                parts.Add(name + "=" + SsrsExecutionLogCollector.WithheldValue);
+                continue;
+            }
+
             var shown = name + "=" + value;
             var judged = judge(shown);
             parts.Add(string.Equals(judged, shown, StringComparison.Ordinal) ? shown : name + "=" + SsrsExecutionLogCollector.WithheldValue);

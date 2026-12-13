@@ -139,6 +139,7 @@ VALUES ($1, $2, $3, $4, $5, 'RESTART', 'RESTARTHANDLE', 0, 0, 0, 0)", connection
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = d0 });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = d0.AddDays(5) });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(d0) });
+        await DailySummaryRunBinder.BindAsync(connection, read, ServerId, d0, d0.AddDays(5), cancellationToken: ct);
         var rows = new List<(DateTime Day, long? Unique)>();
         await using var reader = await read.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -339,6 +340,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 1000, 1000, 10, 300)", connection);
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = d0 });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = d0.AddDays(2) });
         read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(d0) });
+        await DailySummaryRunBinder.BindAsync(connection, read, midDayServerId, d0, d0.AddDays(2), cancellationToken: ct);
         var rows = new List<(DateTime Day, long? Unique)>();
         await using var reader = await read.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))

@@ -725,7 +725,7 @@ LIMIT 1";
         int WaitPileupWindowMinutes,
         /* #10165 (V352): the Long-Running Job alert's absolute limit in minutes, 0 off. APPENDED, same reason. */
         int LongRunningJobMaxMinutes = 0,
-        /* #1119 (V358): the Report Failure switch and its lookback in minutes, NOT NULL in the store. APPENDED, same reason. Carried as stored. */
+        /* #1119 (V361): the Report Failure switch and its lookback in minutes, NOT NULL in the store. APPENDED, same reason. Carried as stored. */
         bool ReportFailureEnabled = false,
         int ReportFailureLookbackMinutes = ReportFailureAlert.DefaultLookbackMinutes);
 
@@ -874,7 +874,7 @@ WHERE id = 1";
             reader.GetBoolean(107),
             /* #10153 (V342): the Wait Pile-up switch, bars and window at 108-111. */
             reader.GetBoolean(108), reader.GetInt32(109), reader.GetInt32(110), reader.GetInt32(111), reader.GetInt32(112),
-            /* #1119 (V358): the Report Failure switch and lookback at 113-114. */
+            /* #1119 (V361): the Report Failure switch and lookback at 113-114. */
             reader.GetBoolean(113), reader.GetInt32(114));
     }
 

@@ -91,8 +91,8 @@ public static class InvestigationFamily
         ["Memory Dumps"] = Availability,
         /* #8890: a corruption or fatal error is an availability question first. */
         ["Severe Error"] = Availability,
-        /* #1119: a failed report is a report server or report question (its query, its data source, its caller), none of the families above. */
-        ["Report Failure"] = Other,
+        /* #1119: a failed execution is mostly a report dataset query or a data source that failed, so it is read as a query performance question; it is never Other, which the census test reserves for custom and external alerts. */
+        ["Report Failure"] = QueryPerformance,
         /* Not in the draft: a missing backup or CHECKDB is a restorability gap, which sits beside Database State. */
         ["Backup Overdue"] = Availability,
         ["Log Backup Overdue"] = Availability,

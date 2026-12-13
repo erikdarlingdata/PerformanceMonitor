@@ -54,6 +54,50 @@ VALUES ($1, $2, $3, 'example', $11, 'RS-NODE-1', $4, 'EXAMPLE\svc-reports', $5, 
             collected.AddMinutes(55), collected.AddMinutes(59), status, (object?)parameters ?? DBNull.Value,
             status == SsrsExecutionLogCollector.SuccessStatus ? DBNull.Value : "<AdditionalInfo/>", database);
 
+    /// <summary>
+    /// The two reads that run every pass have an index each on a migrated store (#1119): the alert's read goes through a partial index of the
+    /// failed rows (a server whose executions nearly all succeed does not read every row of its lookback), and the collector's per-catalog
+    /// watermark read goes through an index that leads with the server and the catalog and ends in the watermark column. Read from the catalog
+    /// (key columns, partial or not, valid), not from the migration's text.
+    /// </summary>
+    [Fact]
+    public async Task TheMigratedStore_HasAPartialIndexOfTheFailedRows_AndAPerCatalogIndexOnTheWatermarkColumn()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the live Report Failure read test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        const string Sql = @"
+SELECT i.relname, ix.indpred IS NOT NULL AS is_partial, ix.indisvalid,
+       (SELECT string_agg(a.attname, ',' ORDER BY k.ord)
+        FROM unnest(ix.indkey::smallint[]) WITH ORDINALITY AS k(attnum, ord)
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+        WHERE k.ord <= ix.indnkeyatts) AS key_columns
+FROM pg_index AS ix
+JOIN pg_class AS i ON i.oid = ix.indexrelid
+JOIN pg_class AS t ON t.oid = ix.indrelid
+JOIN pg_namespace AS n ON n.oid = t.relnamespace
+WHERE n.nspname = 'collect'
+AND   t.relname = 'ssrs_execution_log'";
+
+        var indexes = new List<(string Name, bool Partial, bool Valid, string Keys)>();
+        await using (var command = new NpgsqlCommand(Sql, connection))
+        await using (var reader = await command.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                indexes.Add((reader.GetString(0), reader.GetBoolean(1), reader.GetBoolean(2), reader.GetString(3)));
+            }
+        }
+
+        Assert.Contains(indexes, i => i.Name == SsrsExecutionLogTable.FailedIndexName && i.Partial && i.Valid && i.Keys == "server_id,collection_time");
+        Assert.Contains(indexes, i => i.Name == SsrsExecutionLogTable.CatalogEndIndexName && !i.Partial && i.Valid && i.Keys == "server_id,database_name,time_end");
+    }
+
     [Fact]
     public async Task TheRead_TakesTheServersFailuresStoredAfterTheMarkAndUpToTheClock_OldestFirst()
     {

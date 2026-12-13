@@ -129,6 +129,20 @@ public sealed class McpToolSearchTests
         Assert.Equal(plain, typed);
     }
 
+    /// <summary>#11488: the blocked-process read says "blocked" and never "blocking", so a search for blocking left it off the answer. Its head
+    /// now names blocking, so it lists within the first eight of Lite's tools for the bare word and for the word in brackets.</summary>
+    [Theory]
+    [InlineData("blocking")]
+    [InlineData("(blocking)")]
+    public void ASearchForBlocking_ListsTheBlockedProcessReportsReadWithinTheFirstEight(string query)
+    {
+        var tools = McpToolsListBudgetTests.BuildServedTools().Tools;
+
+        var first = NamesOf(McpToolSearch.Render(tools, query, "names", 8));
+
+        Assert.Contains("get_blocked_process_reports", first);
+    }
+
     /// <summary>#11317: an underscore or a digit at a word's edge is part of the word. No Lite tool holds "get_wait_stats_" or
     /// "get_wait_stats2", so each finds nothing, where a word trimmed to "get_wait_stats" would list get_wait_stats.</summary>
     [Theory]
@@ -157,6 +171,22 @@ public sealed class McpToolSearchTests
         using var document = JsonDocument.Parse(answer);
         Assert.Equal("error", document.RootElement.GetProperty("status").GetString());
         Assert.Equal(McpToolSearch.Render(tools, string.Empty, "names", null), answer);
+    }
+
+    /// <summary>#11467: over Lite's real tools, the query equal to a tool's whole name lists that tool first, even where other tool names
+    /// start with it. The rule is the shared rank in Darling.Tests.McpToolSearchTests.</summary>
+    [Fact]
+    public void EveryToolNameAsTheQuery_ListsThatToolFirst()
+    {
+        var tools = McpToolsListBudgetTests.BuildServedTools().Tools;
+        var names = tools.Select(t => t.ProtocolTool.Name).Where(n => n != McpToolSearch.ToolName).ToArray();
+        Assert.True(names.Length > 80, "the registered tool set should be the full Lite surface");
+
+        foreach (var name in names)
+        {
+            var answer = NamesOf(McpToolSearch.Render(tools, name, "names", 1));
+            Assert.True(answer.SequenceEqual(new[] { name }), $"query {name} at limit 1 answered {string.Join(", ", answer)}");
+        }
     }
 
     [Fact]

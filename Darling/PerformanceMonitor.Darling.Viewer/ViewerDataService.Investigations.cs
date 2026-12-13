@@ -573,44 +573,6 @@ VALUES ($1, $2, $3, $4, $5)";
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = requestId });
         return command;
     }
-
-    private static async Task JournalAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid? requestId,
-        int? serverId, string journalEvent, string actor, string? reason, CancellationToken cancellationToken)
-    {
-        await using var journal = new NpgsqlCommand(InvestigationJournalInsertSql, connection, transaction);
-        journal.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        journal.Parameters.Add(requestId.HasValue
-            ? new NpgsqlParameter<Guid> { TypedValue = requestId.Value }
-            : new NpgsqlParameter { Value = DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid });
-        AddNullableInt(journal, serverId);
-        journal.Parameters.Add(new NpgsqlParameter<string> { TypedValue = journalEvent });
-        journal.Parameters.Add(new NpgsqlParameter<string> { TypedValue = actor });
-        AddNullableText(journal, reason);
-        await journal.ExecuteNonQueryAsync(cancellationToken);
-    }
-
-    /// <summary>Runs a write and its journal row in one transaction, with the house translation of 42501 and a missing
-    /// V184 table.</summary>
-    private async Task<T> InTransactionAsync<T>(
-        Func<NpgsqlConnection, NpgsqlTransaction, Task<T>> body, CancellationToken cancellationToken)
-    {
-        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        try
-        {
-            var result = await body(connection, transaction);
-            await transaction.CommitAsync(cancellationToken);
-            return result;
-        }
-        catch (PostgresException ex) when (ex.SqlState == InsufficientPrivilegeSqlState)
-        {
-            throw new ViewerReadOnlyException(ex);
-        }
-        catch (PostgresException ex) when (ex.SqlState is UndefinedColumnSqlState or UndefinedTableSqlState)
-        {
-            throw new ViewerSchemaSkewException(ex);
-        }
-    }
 }
 
 /// <summary>One investigation request as the Investigations window lists it (#5632).</summary>

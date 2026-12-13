@@ -168,8 +168,8 @@ public sealed class DailySummaryUniqueQueriesCreditedLiveTests
     private static async Task<long> UniqueQueriesAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, CancellationToken ct)
     {
         await ExecuteAsync(connection, "DROP TABLE IF EXISTS pg_temp.qs_sum; DEALLOCATE ALL", ct);
-        await ExecuteAsync(connection, $"PREPARE qs_sum_q(int, timestamp, timestamp, timestamp) AS {sql}", ct);
-        await ExecuteAsync(connection, $"CREATE TEMP TABLE qs_sum AS EXECUTE qs_sum_q({ServerId}, '{Ts(start)}', '{Ts(end)}', '{Ts(EventWindowFloor.For(start))}')", ct);
+        await ExecuteAsync(connection, $"PREPARE qs_sum_q({DailySummaryRunBinder.PrepareTypes}) AS {sql}", ct);
+        await ExecuteAsync(connection, $"CREATE TEMP TABLE qs_sum AS EXECUTE qs_sum_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, start, end, ct)})", ct);
         return await ScalarAsync<long>(connection, "SELECT COALESCE(sum(unique_queries), 0)::bigint FROM qs_sum", ct);
     }
 

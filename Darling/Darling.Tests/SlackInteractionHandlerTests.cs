@@ -38,7 +38,6 @@ public sealed class SlackInteractionHandlerTests
     private const string CardTs = "1700000000.000200";
     private static readonly Guid Request = Guid.Parse("76580000-0000-0000-0000-0000000000e1");
     private static readonly Guid Proposal = Guid.Parse("76580000-0000-0000-0000-0000000000a1");
-    private static readonly DateTime Now = new(2026, 11, 6, 12, 0, 0, DateTimeKind.Utc);
     private static readonly Uri ResponseUrl = new("https://hooks.slack.com/actions/T0TEAM/1/abc");
     private static readonly SlackPerson Erik = new(7, 70, "Erik", true);
 
@@ -200,7 +199,7 @@ public sealed class SlackInteractionHandlerTests
         if (mapped)
             commands.People[Team + ":" + User] = Erik;
         var api = new RecordingApi();
-        var handler = new SlackInteractionHandler(cards, commands, api, logger ?? NullLogger.Instance, detail, () => "https://pm.example", () => Now);
+        var handler = new SlackInteractionHandler(cards, commands, api, logger ?? NullLogger.Instance, detail, () => "https://pm.example");
         return (handler, cards, commands, api);
     }
 

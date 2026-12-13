@@ -38,9 +38,6 @@ public sealed class CollectorRunTimeRungTests
 
     private const string Table = "config_collector_run_times";
 
-    /// <summary>This rung's sentinel; the ordinal is a fact of the probe's shape. A newer rung's sentinel follows it.</summary>
-    private const int ProbeOrdinal = 135;
-
     private const int ServerId = 41;
 
     public static int RungVersion => Rung.Version;

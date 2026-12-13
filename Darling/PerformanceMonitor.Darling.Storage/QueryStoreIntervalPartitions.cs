@@ -153,10 +153,27 @@ public static class QueryStoreIntervalPartitions
     /// <summary>A step's outcome, a line for the log or a test, and a count (days created, partitions dropped, rows drained).</summary>
     public readonly record struct StepResult(StepOutcome Outcome, string Detail, int Count = 0);
 
-    /// <summary>One partitioned interval table.</summary>
+    /// <summary>One table partitioned by day.</summary>
     /// <param name="Name">The table's name inside <c>collect</c>.</param>
-    /// <param name="HorizonDays">How many days of <c>first_execution_time</c> the table keeps (the retention horizon).</param>
-    public sealed record IntervalTable(string Name, int HorizonDays)
+    /// <param name="HorizonDays">How many days of <paramref name="KeyColumn"/> the table keeps (the retention horizon).</param>
+    /// <param name="KeyColumn">The partition key, a <c>timestamp</c> (the interval tables) or a <c>date</c> (#11220).</param>
+    /// <param name="KeyIsDate">True when <paramref name="KeyColumn"/> is a <c>date</c>: bounds are written as dates.</param>
+    /// <param name="BoundIndexName">The name, in <c>collect</c> before the rename, of the btree whose first column is <paramref name="BoundIndexLeadColumn"/>:
+    /// the one that answers the legacy table's newest key in index probes. The legacy table's copy is that name plus <c>_legacy</c>.</param>
+    /// <param name="BoundIndexLeadColumn">The first column of that index.</param>
+    /// <param name="NewestKeySql">The SELECT of the legacy table's newest key; null reads <c>max(KeyColumn)</c>, which one backward probe of an index led by it answers.</param>
+    /// <param name="CheckNameOverride">The legacy table's NOT VALID CHECK; null names it from the table.</param>
+    /// <param name="PartitionOptions">The storage parameters every partition is created with: a partitioned parent refuses them.</param>
+    public sealed record IntervalTable(
+        string Name,
+        int HorizonDays,
+        string KeyColumn = "first_execution_time",
+        bool KeyIsDate = false,
+        string? BoundIndexName = null,
+        string? BoundIndexLeadColumn = null,
+        string? NewestKeySql = null,
+        string? CheckNameOverride = null,
+        string PartitionOptions = "fillfactor = 50")
     {
         /// <summary>The schema every interval table is in.</summary>
         public const string Schema = "collect";
@@ -171,10 +188,24 @@ public static class QueryStoreIntervalPartitions
         public string Default => $"{Schema}.{Name}_default";
 
         /// <summary>The legacy table's btree on <c>(first_execution_time)</c>, which answers its newest row in one index probe.</summary>
-        public string LegacyFirstExecIndex => $"{Schema}.idx_{Name}_first_exec_legacy";
+        public string LegacyFirstExecIndex => $"{Schema}.{BoundIndexName ?? $"idx_{Name}_first_exec"}_legacy";
+
+        /// <summary>The first column of <see cref="LegacyFirstExecIndex"/>.</summary>
+        public string LegacyIndexLeadColumn => BoundIndexLeadColumn ?? KeyColumn;
+
+        /// <summary>The SELECT of the legacy table's newest key (one value, or none for an empty table).</summary>
+        public string LegacyNewestKeySql => NewestKeySql ?? $"SELECT max({KeyColumn}) FROM {Legacy}";
 
         /// <summary>The NOT VALID CHECK that bounds the legacy table.</summary>
-        public string CheckName => $"ck_{Name}_legacy_before";
+        public string CheckName => CheckNameOverride ?? $"ck_{Name}_legacy_before";
+
+        /// <summary>A partition bound or CHECK literal for the day starting at <paramref name="day"/>, in the key's own type.</summary>
+        public string Bound(DateTime day) => KeyIsDate
+            ? day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+            : Literal(day);
+
+        /// <summary>The SQL type of the key, for a cast on a bound literal.</summary>
+        public string KeyType => KeyIsDate ? "date" : "timestamp";
 
         /// <summary>The day partition's schema-qualified name for the day starting at <paramref name="day"/>.</summary>
         public string DayPartition(DateTime day) => $"{Schema}.{Name}_p{day:yyyyMMdd}";
@@ -195,8 +226,42 @@ public static class QueryStoreIntervalPartitions
     /// <summary>The latest-snapshot table (15 days).</summary>
     public static readonly IntervalTable Latest = new("query_store_interval_latest", 15);
 
-    /// <summary>Both tables, in the order the background steps run them.</summary>
+    /// <summary>
+    /// <c>collect.plan_regression_daily</c> (#11220), partitioned by <c>day</c> (a date) by V360 with the same steps as the interval
+    /// tables. Its horizon is the hourly cleanup's (<see cref="PlanRegressionDaily.MarkLateWindowDays"/>): the partition drop (a partition whose
+    /// upper bound is at or before now less the horizon) and the cleanup's built-row delete (<c>day &lt; (now - horizon)::date</c>) select
+    /// exactly the same days, so the two expire the same days together and whichever step runs first goes first. The legacy table's newest day is read through its own
+    /// <c>(server_id, day)</c> btree, because no index of the table leads with <c>day</c>: a recursive skip-scan walks the distinct
+    /// <c>server_id</c> values of the legacy table itself (never <c>plan_regression_daily_built</c>'s, which a server with rows and no built row
+    /// is missing from) and takes one backward <c>max(day)</c> probe per server.
+    /// </summary>
+    public static readonly IntervalTable Daily = new(
+        "plan_regression_daily",
+        PlanRegressionDaily.MarkLateWindowDays,
+        KeyColumn: "day",
+        KeyIsDate: true,
+        BoundIndexName: "ix_plan_regression_daily_server_day",
+        BoundIndexLeadColumn: "server_id",
+        NewestKeySql: "WITH RECURSIVE s AS ("
+            + "(SELECT l.server_id FROM collect.plan_regression_daily_legacy AS l ORDER BY l.server_id LIMIT 1) "
+            + "UNION ALL "
+            + "SELECT (SELECT l.server_id FROM collect.plan_regression_daily_legacy AS l WHERE l.server_id > s.server_id ORDER BY l.server_id LIMIT 1) "
+            + "FROM s WHERE s.server_id IS NOT NULL) "
+            + "SELECT max((SELECT max(l.day) FROM collect.plan_regression_daily_legacy AS l WHERE l.server_id = s.server_id)) FROM s WHERE s.server_id IS NOT NULL",
+        CheckNameOverride: "ck_plan_regression_daily_legacy",
+        PartitionOptions: "autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000");
+
+    /// <summary>
+    /// The two Query Store interval tables, in the order the background steps run them. The steps that belong to those tables (the BRIN
+    /// steps, the covering index, the ANALYZEs, the floor warm-up, the store metrics) loop over this list and never see the daily table.
+    /// </summary>
     public static readonly IReadOnlyList<IntervalTable> All = new[] { Wide, Latest };
+
+    /// <summary>
+    /// Every table the day-partition steps run on (#11220): arm, validate, promote, create days ahead with the DEFAULT drain, and drop
+    /// expired days. It is <see cref="All"/> plus the daily table, and only those steps use it.
+    /// </summary>
+    public static readonly IReadOnlyList<IntervalTable> DayPartitioned = new[] { Wide, Latest, Daily };
 
     /// <summary>
     /// What the catalogs say about one table. <see cref="Promoted"/> means the parent is partitioned and the legacy table,
@@ -233,6 +298,7 @@ public static class QueryStoreIntervalPartitions
 
     private static readonly string[] TimestampFormats =
     {
+        "yyyy-MM-dd",
         "yyyy-MM-dd HH:mm:ss",
         "yyyy-MM-dd HH:mm:ss.f",
         "yyyy-MM-dd HH:mm:ss.ff",
@@ -243,7 +309,7 @@ public static class QueryStoreIntervalPartitions
     };
 
     private static readonly Regex CheckBoundPattern = new(
-        @"first_execution_time\s*<\s*'(?<ts>[^']+)'",
+        @"\b(?:first_execution_time|day)\s*<\s*'(?<ts>[^']+)'",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private static readonly Regex RangeBoundPattern = new(
@@ -493,14 +559,14 @@ AND   NOT EXISTS
 )
 ORDER BY 1;";
 
-    /* $1 the legacy first-execution index, $2 the legacy table: true when it is valid, ready, not partial, on that table
-       and led by first_execution_time, which is what makes max(first_execution_time) one backward index probe. */
+    /* $1 the legacy bound index, $2 the legacy table, $3 the column that index is led by: true when it is valid, ready, not partial, on
+       that table and led by that column, which is what makes the table's newest key an index probe. */
     internal const string LegacyFirstExecIndexUsableSql = @"
 SELECT COALESCE
 (
     (
         SELECT i.indisvalid AND i.indisready AND i.indpred IS NULL AND i.indrelid = to_regclass($2)
-               AND i.indkey[0] = (SELECT a.attnum FROM pg_attribute AS a WHERE a.attrelid = i.indrelid AND a.attname = 'first_execution_time')
+               AND i.indkey[0] = (SELECT a.attnum FROM pg_attribute AS a WHERE a.attrelid = i.indrelid AND a.attname = $3)
         FROM pg_index AS i
         WHERE i.indexrelid = to_regclass($1)
     ),
@@ -513,7 +579,7 @@ SELECT COALESCE
     private static string LockTimeoutSql => $"SET LOCAL lock_timeout = '{LockTimeoutSeconds}s';";
 
     internal static string AddCheckSql(IntervalTable table, DateTime s) =>
-        $"ALTER TABLE {table.Legacy} ADD CONSTRAINT {table.CheckName} CHECK (first_execution_time < '{Literal(s)}'::timestamp) NOT VALID;";
+        $"ALTER TABLE {table.Legacy} ADD CONSTRAINT {table.CheckName} CHECK ({table.KeyColumn} < '{table.Bound(s)}'::{table.KeyType}) NOT VALID;";
 
     internal static string DropCheckSql(IntervalTable table) =>
         $"ALTER TABLE {table.Legacy} DROP CONSTRAINT IF EXISTS {table.CheckName};";
@@ -523,10 +589,10 @@ SELECT COALESCE
 
     internal static string CreateDaySql(IntervalTable table, DateTime day) =>
         $"CREATE TABLE {table.DayPartition(day)} PARTITION OF {table.Parent} "
-        + $"FOR VALUES FROM ('{Literal(day)}') TO ('{Literal(day.AddDays(1))}') WITH (fillfactor = 50);";
+        + $"FOR VALUES FROM ('{table.Bound(day)}') TO ('{table.Bound(day.AddDays(1))}') WITH ({table.PartitionOptions});";
 
     internal static string CreateDefaultSql(IntervalTable table) =>
-        $"CREATE TABLE {table.Default} PARTITION OF {table.Parent} DEFAULT WITH (fillfactor = 50);";
+        $"CREATE TABLE {table.Default} PARTITION OF {table.Parent} DEFAULT WITH ({table.PartitionOptions});";
 
     // ---------------------------------------------------------------------------------------------------------------
     // Connection steps
@@ -649,6 +715,7 @@ SELECT COALESCE
         {
             AddText(probe, table.LegacyFirstExecIndex);
             AddText(probe, table.Legacy);
+            AddText(probe, table.LegacyIndexLeadColumn);
             usable = (bool)(await probe.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
         }
 
@@ -667,7 +734,7 @@ SELECT COALESCE
                 connection, $"SET LOCAL statement_timeout = '{LegacyMaxTimeoutSeconds}s';", ShortTimeoutSeconds, transaction, cancellationToken)
                 .ConfigureAwait(false);
             object? value;
-            await using (var read = Command(connection, $"SELECT max(first_execution_time) FROM {table.Legacy};", LegacyMaxTimeoutSeconds + 5, transaction))
+            await using (var read = Command(connection, table.LegacyNewestKeySql + ";", LegacyMaxTimeoutSeconds + 5, transaction))
             {
                 value = await read.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
             }
@@ -675,7 +742,12 @@ SELECT COALESCE
             /* The timeout was for this read only: the DDL after it keeps the session's own. */
             await ExecuteAsync(connection, "RESET statement_timeout;", ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
             await ExecuteAsync(connection, "RELEASE SAVEPOINT legacy_max;", ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
-            return value is DateTime max ? DateTime.SpecifyKind(max, DateTimeKind.Unspecified) : null;
+            return value switch
+            {
+                DateTime max => DateTime.SpecifyKind(max, DateTimeKind.Unspecified),
+                DateOnly day => day.ToDateTime(TimeOnly.MinValue),
+                _ => null,
+            };
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.QueryCanceled)
         {
@@ -1099,7 +1171,7 @@ SELECT COALESCE
                 .ConfigureAwait(false);
             await ExecuteAsync(
                 connection,
-                $"ALTER TABLE {table.Parent} ATTACH PARTITION {table.Legacy} FOR VALUES FROM (MINVALUE) TO ('{Literal(s)}');",
+                $"ALTER TABLE {table.Parent} ATTACH PARTITION {table.Legacy} FOR VALUES FROM (MINVALUE) TO ('{table.Bound(s)}');",
                 ShortTimeoutSeconds,
                 transaction,
                 cancellationToken).ConfigureAwait(false);
@@ -1509,7 +1581,7 @@ WHERE s.relid = to_regclass($1);";
                 await ExecuteAsync(connection, LockTimeoutSql, ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
                 await ExecuteAsync(
                     connection,
-                    $"CREATE TABLE {name} (LIKE {table.Parent} INCLUDING DEFAULTS) WITH (fillfactor = 50);",
+                    $"CREATE TABLE {name} (LIKE {table.Parent} INCLUDING DEFAULTS) WITH ({table.PartitionOptions});",
                     ShortTimeoutSeconds,
                     transaction,
                     cancellationToken).ConfigureAwait(false);
@@ -1522,8 +1594,8 @@ WHERE s.relid = to_regclass($1);";
                         .ConfigureAwait(false);
                     await using var drain = Command(
                         connection,
-                        $"WITH moved AS (DELETE FROM {table.Default} WHERE first_execution_time >= '{Literal(day)}'::timestamp "
-                        + $"AND first_execution_time < '{Literal(day.AddDays(1))}'::timestamp RETURNING *) "
+                        $"WITH moved AS (DELETE FROM {table.Default} WHERE {table.KeyColumn} >= '{table.Bound(day)}'::{table.KeyType} "
+                        + $"AND {table.KeyColumn} < '{table.Bound(day.AddDays(1))}'::{table.KeyType} RETURNING *) "
                         + $"INSERT INTO {name} SELECT * FROM moved;",
                         DrainTimeoutSeconds,
                         transaction);
@@ -1532,7 +1604,7 @@ WHERE s.relid = to_regclass($1);";
 
                 await ExecuteAsync(
                     connection,
-                    $"ALTER TABLE {table.Parent} ATTACH PARTITION {name} FOR VALUES FROM ('{Literal(day)}') TO ('{Literal(day.AddDays(1))}');",
+                    $"ALTER TABLE {table.Parent} ATTACH PARTITION {name} FOR VALUES FROM ('{table.Bound(day)}') TO ('{table.Bound(day.AddDays(1))}');",
                     ShortTimeoutSeconds,
                     transaction,
                     cancellationToken).ConfigureAwait(false);
@@ -1667,11 +1739,12 @@ WHERE s.relid = to_regclass($1);";
     /// run on the background loop, off the sweep loop (#5571 review H1, M1). One table's failure is logged and counted and
     /// never stops the other table; a lock timeout (55P03) is <see cref="StepOutcome.RetryLater"/>, already logged once by
     /// the step, and is not a failure. If a failure closed the connection it is reopened for the next table. Shutdown
-    /// (cancellation) propagates.
+    /// (cancellation) propagates. It runs on <see cref="DayPartitioned"/>, and the BRIN and covering-index steps only on the
+    /// tables of <see cref="All"/> (#11220).
     /// </summary>
     public static Task<PassResult> RunMaintenancePassAsync(
         NpgsqlConnection connection, DateTime utcNow, ILogger logger, CancellationToken cancellationToken) =>
-        RunMaintenancePassAsync(connection, All, utcNow, logger, cancellationToken);
+        RunMaintenancePassAsync(connection, DayPartitioned, utcNow, logger, cancellationToken);
 
     internal static async Task<PassResult> RunMaintenancePassAsync(
         NpgsqlConnection connection,
@@ -1684,26 +1757,32 @@ WHERE s.relid = to_regclass($1);";
         var failed = 0;
         foreach (var table in tables)
         {
-            /* #5594: first, before any partition work, so the cancel loop ends even when the rest of the pass finds nothing to
-               do or fails. Its own catch: a BRIN step that cannot run (a lock, a permission) is counted as a failure but never
-               stops the table's partitions from being maintained. */
-            try
-            {
-                var brin = await QueryStoreIntervalBrin.TurnOffAutosummarizeAsync(connection, table, logger, cancellationToken).ConfigureAwait(false);
+            /* #11220: the BRIN and covering-index steps are the interval tables' own; the daily table has neither. */
+            var intervalTable = All.Contains(table);
 
-                /* RetryLater still altered the indexes it got to (a lock timeout or a skipped index does not undo the others). */
-                if (brin.Outcome is StepOutcome.Done or StepOutcome.RetryLater)
-                {
-                    changed += brin.Count;
-                }
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            if (intervalTable)
             {
-                failed++;
-                logger.LogWarning(
-                    "Query Store interval table {Table}: turning BRIN autosummarize off failed ({Message}); the partitions are still maintained and the next pass retries.",
-                    table.Parent, ex.Message);
-                await ReopenAsync(connection, logger, cancellationToken).ConfigureAwait(false);
+                /* #5594: first, before any partition work, so the cancel loop ends even when the rest of the pass finds nothing to
+                   do or fails. Its own catch: a BRIN step that cannot run (a lock, a permission) is counted as a failure but never
+                   stops the table's partitions from being maintained. */
+                try
+                {
+                    var brin = await QueryStoreIntervalBrin.TurnOffAutosummarizeAsync(connection, table, logger, cancellationToken).ConfigureAwait(false);
+
+                    /* RetryLater still altered the indexes it got to (a lock timeout or a skipped index does not undo the others). */
+                    if (brin.Outcome is StepOutcome.Done or StepOutcome.RetryLater)
+                    {
+                        changed += brin.Count;
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    failed++;
+                    logger.LogWarning(
+                        "Query Store interval table {Table}: turning BRIN autosummarize off failed ({Message}); the partitions are still maintained and the next pass retries.",
+                        table.Parent, ex.Message);
+                    await ReopenAsync(connection, logger, cancellationToken).ConfigureAwait(false);
+                }
             }
 
             try
@@ -1724,24 +1803,27 @@ WHERE s.relid = to_regclass($1);";
                 await ReopenAsync(connection, logger, cancellationToken).ConfigureAwait(false);
             }
 
-            /* #8549: after the partitions are maintained (a day dropped at retention is not built on, a new one is seen), the covering
-               index on the wide table's closed day leaves. Its own catch, like the BRIN step: a build that cannot run never fails
-               the partition work above, and a lock timeout is RetryLater, not a failure. */
-            try
+            if (intervalTable)
             {
-                var cover = await QueryStoreIntervalWideCoverIndex.EnsureAsync(connection, table, utcNow, logger, cancellationToken).ConfigureAwait(false);
-                if (cover.Outcome is StepOutcome.Done or StepOutcome.RetryLater)
+                /* #8549: after the partitions are maintained (a day dropped at retention is not built on, a new one is seen), the covering
+                   index on the wide table's closed day leaves. Its own catch, like the BRIN step: a build that cannot run never fails
+                   the partition work above, and a lock timeout is RetryLater, not a failure. */
+                try
                 {
-                    changed += cover.Count;
+                    var cover = await QueryStoreIntervalWideCoverIndex.EnsureAsync(connection, table, utcNow, logger, cancellationToken).ConfigureAwait(false);
+                    if (cover.Outcome is StepOutcome.Done or StepOutcome.RetryLater)
+                    {
+                        changed += cover.Count;
+                    }
                 }
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                failed++;
-                logger.LogWarning(
-                    "Query Store interval table {Table}: building the covering index on its closed day leaves failed ({Message}); the next pass retries.",
-                    table.Parent, ex.Message);
-                await ReopenAsync(connection, logger, cancellationToken).ConfigureAwait(false);
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    failed++;
+                    logger.LogWarning(
+                        "Query Store interval table {Table}: building the covering index on its closed day leaves failed ({Message}); the next pass retries.",
+                        table.Parent, ex.Message);
+                    await ReopenAsync(connection, logger, cancellationToken).ConfigureAwait(false);
+                }
             }
         }
 
@@ -1778,7 +1860,8 @@ WHERE s.relid = to_regclass($1);";
     /// ANALYZE of each table's current day partition (<see cref="AnalyzeCurrentPartitionAsync"/>, #7353). The
     /// VALIDATE and a concurrent <c>CREATE INDEX CONCURRENTLY</c> on the legacy table conflict, so the indexes wait for
     /// Phase A. The loop is serial, so one VALIDATE runs at a time per table, and none of it ever runs inside a
-    /// convergence step's budget (#5571 review H1, M1).
+    /// convergence step's budget (#5571 review H1, M1). Promotion runs on <see cref="DayPartitioned"/> (the daily table too, #11220);
+    /// the once-a-day parent ANALYZE runs on them too, and every other step runs on <see cref="All"/>.
     /// </summary>
     public static Task RunDelayedAsync(
         NpgsqlDataSource postgres,
@@ -1812,9 +1895,14 @@ WHERE s.relid = to_regclass($1);";
             {
                 await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.QueryStorePartitions, token).ConfigureAwait(false);
                 return await AnalyzeCurrentPartitionAsync(connection, table, DateTime.UtcNow, logger, token).ConfigureAwait(false);
-            });
+            },
+            DayPartitioned);
 
-    /// <summary><see cref="RunDelayedAsync(NpgsqlDataSource, ILogger, TimeSpan, IReadOnlyList{QueryStoreBackgroundIndexes.IndexSpec}, CancellationToken)"/> with the three actions injected, so the order, the repetition and the isolation run without a store.</summary>
+    /// <summary>
+    /// <see cref="RunDelayedAsync(NpgsqlDataSource, ILogger, TimeSpan, IReadOnlyList{QueryStoreBackgroundIndexes.IndexSpec}, CancellationToken)"/> with the three actions injected, so the order, the repetition and the isolation run without a store.
+    /// <paramref name="promoteTables"/> (#11220) is the tables the promotion step runs on, the daily table among them; null runs it on <paramref name="tables"/>,
+    /// which every other step uses.
+    /// </summary>
     internal static async Task RunDelayedAsync(
         ILogger logger,
         TimeSpan delay,
@@ -1825,7 +1913,8 @@ WHERE s.relid = to_regclass($1);";
         Func<CancellationToken, Task> ensureIndexes,
         CancellationToken cancellationToken,
         Func<IntervalTable, CancellationToken, Task<StepResult>>? summarize = null,
-        Func<IntervalTable, CancellationToken, Task<StepResult>>? analyzeCurrent = null)
+        Func<IntervalTable, CancellationToken, Task<StepResult>>? analyzeCurrent = null,
+        IReadOnlyList<IntervalTable>? promoteTables = null)
     {
         try
         {
@@ -1836,7 +1925,7 @@ WHERE s.relid = to_regclass($1);";
             {
                 var quiet = pass > 0;
                 var refused = new List<IntervalTable>();
-                foreach (var table in tables)
+                foreach (var table in promoteTables ?? tables)
                 {
                     if (await TryStepAsync(logger, table, "promotion", promote, quiet, cancellationToken).ConfigureAwait(false) == StepOutcome.Refused)
                     {
@@ -1862,7 +1951,9 @@ WHERE s.relid = to_regclass($1);";
                     await TryStepAsync(logger, table, "promotion", promote, quiet, cancellationToken).ConfigureAwait(false);
                 }
 
-                foreach (var table in tables)
+                /* #11220: the daily table too. Autovacuum never analyzes a partitioned parent, so without this its group and join estimates fall
+                   back to defaults after the promotion's one ANALYZE. The current-partition, BRIN and index steps below stay on the interval tables. */
+                foreach (var table in promoteTables ?? tables)
                 {
                     await TryStepAsync(logger, table, "analyze", analyze, quiet: true, cancellationToken).ConfigureAwait(false);
                 }

@@ -110,15 +110,16 @@ public sealed class AnalysisFactsBudgetLivePostgresTests
             await RegisterServerAsync(connection, ct);
             var now = TruncateToMinutes(DateTime.UtcNow).AddMinutes(-1);
             await PlantWaitAsync(connection, now.AddHours(-70), "OLD_WAIT", 1_000L, ct);
-            await PlantWindowAsync(connection, now.AddHours(-24), 70, ct);
-            await PlantWindowAsync(connection, now, 70, ct);
+            await PlantComparisonWindowAsync(connection, now.AddHours(-24), ct);
+            await PlantComparisonWindowAsync(connection, now, ct);
 
             var service = new DarlingAnalysisService(postgres);
             var result = await DarlingMcpTools.CompareAnalysis(service, postgres, ServerName, 4, 28);
 
-            Assert.True(Encoding.UTF8.GetByteCount(result) <= McpResponseBudget.DefaultBytes, "the reply stays inside the response budget");
+            Assert.True(Encoding.UTF8.GetByteCount(result) <= McpResponseBudget.DefaultBytes, $"the reply stays inside the response budget ({Encoding.UTF8.GetByteCount(result)} bytes)");
             using var doc = JsonDocument.Parse(result);
             var root = doc.RootElement;
+            Assert.True(root.GetProperty("facts_folded").GetInt32() >= CompareFoldedWaitTypeCount, "the severity-0 keys are in the folded entry, not on the page");
             Assert.True(root.GetProperty("facts").GetArrayLength() < root.GetProperty("facts_total").GetInt32(), "the budget cut something");
             Assert.True(root.GetProperty("budget_truncated").GetBoolean());
             Assert.Contains("hours_back", root.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
@@ -131,6 +132,35 @@ public sealed class AnalysisFactsBudgetLivePostgresTests
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
                 await DeleteRowsAsync(cleanup, cleanupCt));
         }
+    }
+
+    /* #11475: compare_analysis lists only the rows that carry a graded severity in facts and folds the severity-0 keys into one stable_negligible
+       family entry that names every key. A seed of severity-0 waits therefore no longer fills the facts page. The reply goes over the budget from
+       what it does carry: the graded rows below, and the folded entry's key list (long names, so a few hundred keys take the room). */
+    private const int CompareFoldedWaitTypeCount = 300;
+
+    /* Each of these scores above 0 at a fraction of the window this far over its bar, and each is its own fact key. */
+    private static readonly string[] GradedWaitTypes =
+    [
+        "SOS_SCHEDULER_YIELD", "PAGEIOLATCH_SH", "PAGEIOLATCH_EX", "RESOURCE_SEMAPHORE", "RESOURCE_SEMAPHORE_QUERY_COMPILE",
+        "WRITELOG", "HADR_SYNC_COMMIT", "LCK_M_RS_S", "LCK_M_RS_U", "LCK_M_RIn_NL", "LCK_M_RIn_S", "LCK_M_RIn_U", "LCK_M_RIn_X",
+        "LCK_M_RX_S", "LCK_M_RX_U", "LCK_M_RX_X", "LCK_M_S", "LCK_M_IS"
+    ];
+
+    /// <summary>
+    /// One collected series for CXPACKET, a delta far over its bar for each graded wait type, and one small delta for each of the severity-0
+    /// wait types. Their names run to 60 characters, the longest the engine gives a wait type.
+    /// </summary>
+    private static async Task PlantComparisonWindowAsync(NpgsqlConnection connection, DateTime windowEnd, CancellationToken ct)
+    {
+        var start = windowEnd.AddHours(-4);
+        await PlantWaitAsync(connection, start, "CXPACKET", 0L, ct);
+        for (var i = 1; i <= 16; i++)
+            await PlantWaitAsync(connection, start.AddMinutes(15 * i), "CXPACKET", 56_250L, ct);
+        foreach (var waitType in GradedWaitTypes)
+            await PlantWaitAsync(connection, windowEnd.AddMinutes(-60), waitType, 100_000_000L, ct);
+        for (var i = 0; i < CompareFoldedWaitTypeCount; i++)
+            await PlantWaitAsync(connection, windowEnd.AddMinutes(-60), $"B9195_WAIT_{i:000}".PadRight(60, 'X'), 20_000 + (i * 10L), ct);
     }
 
     /// <summary>One fully collected series for CXPACKET, and one delta row inside the window for each of the other wait types.</summary>

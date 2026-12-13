@@ -54,7 +54,6 @@ public partial class ManageQueryTagsWindow : Window
 {
     private readonly LocalDataService _dataService;
     private readonly ManageQueryTagsModel _model;
-    private readonly IReadOnlyList<ServerConnection> _servers;
     private List<QueryTagRow> _tags = new();
     private List<QueryTagRuleRow> _rules = new();
     private List<QueryTagServerChoice> _serverChoices = new();
@@ -68,7 +67,6 @@ public partial class ManageQueryTagsWindow : Window
         InitializeComponent();
         _dataService = dataService;
         _model = new ManageQueryTagsModel(dataService);
-        _servers = servers;
 
         _serverChoices = new List<QueryTagServerChoice> { new(null, "All servers") };
         _serverChoices.AddRange(servers.Select(s => new QueryTagServerChoice(RemoteCollectorService.GetServerId(s), s.DisplayName)));

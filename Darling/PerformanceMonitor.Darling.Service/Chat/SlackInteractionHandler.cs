@@ -98,10 +98,9 @@ public sealed class SlackInteractionHandler : ISlackEventHandlers
     private readonly ILogger _logger;
     private readonly McpDataDetail _dataDetail;
     private readonly Func<string> _baseUrl;
-    private readonly Func<DateTime> _utcNow;
 
     public SlackInteractionHandler(ISlackCardStore cards, ISlackPressCommands commands, ISlackCardApi api, ILogger logger, McpDataDetail dataDetail,
-        Func<string>? baseUrl = null, Func<DateTime>? utcNow = null)
+        Func<string>? baseUrl = null)
     {
         _cards = cards ?? throw new ArgumentNullException(nameof(cards));
         _commands = commands ?? throw new ArgumentNullException(nameof(commands));
@@ -109,7 +108,6 @@ public sealed class SlackInteractionHandler : ISlackEventHandlers
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _dataDetail = dataDetail;
         _baseUrl = baseUrl ?? (static () => "");
-        _utcNow = utcNow ?? (static () => DateTime.UtcNow);
     }
 
     /// <summary>The refusal a press from another workspace gets. The listener drops such a press first; this is the handler's own check.</summary>

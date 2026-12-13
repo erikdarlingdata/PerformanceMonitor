@@ -133,8 +133,12 @@ public sealed class PgTableTuningTests
             "autovacuum_vacuum_insert_scale_factor = 0.02, autovacuum_vacuum_insert_threshold = 10000",
             PgTableTuning.InsertTuningOptions);
 
+        /* The per-collection summary and the Query Store self-keys table are plain tables the hypertable sweep never
+           reaches, so each carries its own spelling (#11275, #11220). */
         var literals = PgTableTuning.Statements
             .Where(s => s.Contains("autovacuum_vacuum_insert_scale_factor", StringComparison.Ordinal))
+            .Where(s => !s.Contains(QueryStatsCollectionSummary.Table, StringComparison.Ordinal))
+            .Where(s => !s.Contains(QueryStoreSelfKeys.TableName, StringComparison.Ordinal))
             .ToList();
 
         Assert.Equal(6, literals.Count);   /* the four high-rate insert hypertables and #9482's two clutter plan rollups */

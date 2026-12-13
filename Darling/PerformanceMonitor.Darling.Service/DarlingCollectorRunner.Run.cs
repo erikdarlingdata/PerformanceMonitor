@@ -2051,13 +2051,38 @@ public sealed partial class DarlingCollectorRunner
                             var readFloor = string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
                                 ? WatermarkPolicy.ReadFloor(collectionTime)
                                 : null;
-                            var raw = readFloor is DateTime cacheFloor
-                                ? await ResolveQueryStoreDatabaseWatermarkAsync(
+                            DateTime? raw;
+                            if (readFloor is DateTime cacheFloor)
+                            {
+                                raw = await ResolveQueryStoreDatabaseWatermarkAsync(
                                     server, definition.TargetTable, definition.WatermarkColumn!,
-                                    definition.PerDatabaseWatermarkColumn!, item, cacheFloor, collectionTime, ct)
-                                : await GetLastCollectedTimeForDatabaseAsync(
+                                    definition.PerDatabaseWatermarkColumn!, item, cacheFloor, collectionTime, ct);
+                            }
+                            else if (string.Equals(definition.Name, SsrsExecutionLogCollector.Instance.Name, StringComparison.Ordinal))
+                            {
+                                /* #1119: a failed read of a catalog's watermark skips that catalog for this pass. The null it
+                                   would return reads as a first run, and the first run re-reads a full day of the report
+                                   server's log: every row stored again, and the alert paged a second time for an execution it
+                                   already paged for. The throw is the driver's per-item failure (counted, logged, no read), and
+                                   the next pass reads the watermark again. */
+                                var (catalogWatermark, catalogReadSucceeded) = await ReadLastCollectedTimeForDatabaseAsync(
                                     server.ServerId, definition.TargetTable, definition.WatermarkColumn!,
                                     definition.PerDatabaseWatermarkColumn!, item, ct, readFloor);
+                                if (!catalogReadSucceeded)
+                                {
+                                    throw new InvalidOperationException(
+                                        $"The stored watermark of catalog '{item}' could not be read, so it is not read this pass.");
+                                }
+
+                                raw = catalogWatermark;
+                            }
+                            else
+                            {
+                                raw = await GetLastCollectedTimeForDatabaseAsync(
+                                    server.ServerId, definition.TargetTable, definition.WatermarkColumn!,
+                                    definition.PerDatabaseWatermarkColumn!, item, ct, readFloor);
+                            }
+
                             /* #6254: the routing decision for this database (null for every other collector), then the cutoff, hole
                                records, adaptive shrink and open-interval choice it implies, which a mid-run fallback to the primary
                                repeats with its own decision (ApplyQueryStoreCutoffAsync). */

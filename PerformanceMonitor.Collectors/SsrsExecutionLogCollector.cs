@@ -43,11 +43,14 @@ namespace PerformanceMonitor.Collectors;
 /// <para><b>Time frame.</b> <c>TimeStart</c> and <c>TimeEnd</c> are the report server machine's local time, stored as read, with the
 /// instance's UTC offset at collection beside them in <c>utc_offset_minutes</c> (the failed-job convention). Daylight saving is not
 /// handled: when the clock goes back, an execution that ends in the repeated hour is below the watermark and is not collected (so not
-/// alerted on); when it goes forward, a failure from the minutes before the change can read as older than the alert's lookback.</para>
+/// alerted on); when it goes forward, a failure from the minutes before the change can read as older than the alert's lookback. The
+/// offset is the one of the SQL Server host the catalog lives on, which is the report server's only when the two share a time zone. An
+/// execution that started more than <see cref="LongestExecutionHours"/> before the watermark is not read, so a report that ran longer than that is not collected.</para>
 ///
 /// <para><b>Parameters.</b> <c>parameters</c> and <c>additional_info</c> are stored only for executions that did not succeed: they are the
 /// two wide columns, and only a failure is alerted on. Each parameter pair is judged by the statement filter on its own, and a pair it
-/// names keeps its name with its value replaced by <see cref="WithheldValue"/>, so one credential-like value does not hide the others.
+/// names keeps its name with its value replaced by <see cref="WithheldValue"/>, so one credential-like value does not hide the others. A parameter whose
+/// name says credential (<see cref="IsSensitiveParameterName"/>) has its value withheld without asking the filter, which reads SQL text.
 /// <c>additional_info</c> is judged whole (it can carry a data source's connection details); a document the filter names is stored as
 /// <see cref="WithheldValue"/>.</para>
 /// </summary>
@@ -392,6 +395,18 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
             }
 
             var pair = pairs[i];
+            var equals = pair.IndexOf('=', StringComparison.Ordinal);
+
+            // a parameter named like a credential is withheld whatever its value looks like: the statement filter reads SQL text,
+            // and a value such as hunter2 under the name UserPassword names nothing it knows
+            if (equals >= 0 && equals < pair.Length - 1 && IsSensitiveParameterName(Decode(pair[..equals])))
+            {
+                result.Append(pair, 0, equals)
+                    .Append('=')
+                    .Append(Uri.EscapeDataString(WithheldValue));
+                continue;
+            }
+
             var decoded = Decode(pair);
             var judged = judge(decoded);
             if (string.Equals(judged, decoded, StringComparison.Ordinal))
@@ -401,7 +416,6 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
             }
 
             // a named pair with no '=' has no name to keep: the whole pair is the text the filter named
-            var equals = pair.IndexOf('=', StringComparison.Ordinal);
             if (equals < 0)
             {
                 result.Append(Uri.EscapeDataString(WithheldValue));
@@ -415,6 +429,47 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
 
         return result.ToString();
     }
+
+    /// <summary>
+    /// Whether a report parameter's name says its value is a credential (#1119): the name, ignoring case and the separators
+    /// <c>_</c>, <c>-</c>, <c>.</c> and space, contains <c>pass</c>, <c>pwd</c>, <c>secret</c>, <c>token</c>, <c>credential</c>,
+    /// <c>connectionstring</c>, <c>connstr</c>, <c>apikey</c>, <c>accesskey</c>, <c>privatekey</c> or <c>signingkey</c>. The statement filter
+    /// reads SQL text and does not know <c>UserPassword=x</c> or <c>ApiKey=x</c> as a credential, so the name decides. A name that matches
+    /// by accident (<c>Bypass</c>) has its value withheld, the safe side of the mistake. The <c>:isnull</c> flag of a parameter is a state, not a value,
+    /// and is never withheld.
+    /// </summary>
+    public static bool IsSensitiveParameterName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return false;
+        }
+
+        var key = name.Trim();
+        if (key.EndsWith(":isnull", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        key = key.Replace("_", string.Empty, StringComparison.Ordinal)
+            .Replace("-", string.Empty, StringComparison.Ordinal)
+            .Replace(".", string.Empty, StringComparison.Ordinal)
+            .Replace(" ", string.Empty, StringComparison.Ordinal);
+        foreach (var marker in SensitiveParameterNameMarkers)
+        {
+            if (key.Contains(marker, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static readonly string[] SensitiveParameterNameMarkers =
+    {
+        "pass", "pwd", "secret", "token", "credential", "connectionstring", "connstr", "apikey", "accesskey", "privatekey", "signingkey",
+    };
 
     /// <summary>
     /// The execution's <c>AdditionalInfo</c> document as stored (#1119): judged whole by the statement filter, because a data source's

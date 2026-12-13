@@ -22,7 +22,6 @@ public partial class CollectorScheduleEditorWindow : Window
     private readonly ScheduleManager _scheduleManager;
     private readonly ServerManager _serverManager;
     private readonly string? _serverId;
-    private readonly string? _serverDisplayName;
     private List<CollectorSchedule> _editingSchedules = new();
     private bool _suppressPresetChange;
     private bool _isEditingDefault;
@@ -45,7 +44,6 @@ public partial class CollectorScheduleEditorWindow : Window
         _scheduleManager = scheduleManager;
         _serverManager = serverManager;
         _serverId = serverId;
-        _serverDisplayName = serverDisplayName;
         _isEditingDefault = false;
 
         Title = $"Collector Schedules - {serverDisplayName}";

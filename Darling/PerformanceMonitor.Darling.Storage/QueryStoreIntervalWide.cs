@@ -775,7 +775,8 @@ SELECT EXISTS
                     AND   h2.capture_time >= $2 - interval '2 days'
                     AND   h2.capture_time <= $3 + interval '1 day'
                 )
-            )
+            ),
+            MIN(h.interval_length_minutes) FILTER (WHERE h.interval_length_minutes > 0)
         FROM v_query_store_health AS h
         LEFT JOIN wide_databases AS d
           ON d.database_name = h.database_name
@@ -811,10 +812,31 @@ SELECT EXISTS
         NpgsqlConnection connection, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds,
         CancellationToken cancellationToken)
     {
-        var span = await ResolveTrustedLongestSpanAsync(connection, null, serverId, readStart, end, commandTimeoutSeconds, cancellationToken);
+        var (edgeMargin, longestSpan, _) = await ResolveEdgeMarginSpanAndGridAsync(connection, serverId, readStart, end, commandTimeoutSeconds, cancellationToken);
+        return (edgeMargin, longestSpan);
+    }
+
+    /// <summary>
+    /// <see cref="ResolveEdgeMarginAndLongestSpanAsync"/>'s answer and, from the same statement, <c>OnUtcDayGrid</c> (#11220): true when every
+    /// database's captures over the trust range report ONE length, and that length divides a day (Query Store takes 1, 5, 10, 15, 30 or 60
+    /// minutes below a day). That is the length test only. Query Store's interval start times have been observed on that length counted from
+    /// UTC midnight, for stores turned on mid-hour too, but that is an observation: a server whose time zone is off the whole hour might cut on
+    /// local time, and an interval then straddles a UTC midnight. So the plan-regression read does not start its high live range at a midnight on
+    /// this flag alone. It passes it to <see cref="QueryStoreRegressionBaseline.ShowsUtcDayGridAsync"/>, which checks the grid from the
+    /// <c>interval_start_time_utc</c> of the rows the raised range reads, and only then to <see cref="QueryStoreRegressionBaseline.WithMeasuredHighStart"/>.
+    /// With the grid shown and one length throughout, a row's <c>last_execution_time</c> at or after a midnight means its <c>first_execution_time</c>
+    /// is at or after it too. False wherever the span cannot be trusted, a length changed inside the range (the interval the change cut need not
+    /// sit on the grid), or a length is a day or more (<see cref="IntervalSpanMargin"/>).
+    /// </summary>
+    public static async Task<(TimeSpan EdgeMargin, TimeSpan LongestSpan, bool OnUtcDayGrid)> ResolveEdgeMarginSpanAndGridAsync(
+        NpgsqlConnection connection, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        var (span, shortest) = await ResolveTrustedLongestSpanAsync(connection, null, serverId, readStart, end, commandTimeoutSeconds, cancellationToken);
         return span is { } trusted
-            ? (EdgeMarginFor(trusted), trusted < IntervalSpanMargin ? trusted : IntervalSpanMargin)
-            : (PurgeEdgeMargin, IntervalSpanMargin);
+            ? (EdgeMarginFor(trusted), trusted < IntervalSpanMargin ? trusted : IntervalSpanMargin,
+               trusted < IntervalSpanMargin && shortest == trusted && trusted > TimeSpan.Zero && IntervalSpanMargin.Ticks % trusted.Ticks == 0)
+            : (PurgeEdgeMargin, IntervalSpanMargin, false);
     }
 
     /// <summary>
@@ -833,12 +855,12 @@ SELECT EXISTS
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime readStart, DateTime end,
         int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        var span = await ResolveTrustedLongestSpanAsync(connection, transaction, serverId, readStart, end, commandTimeoutSeconds, cancellationToken);
+        var (span, _) = await ResolveTrustedLongestSpanAsync(connection, transaction, serverId, readStart, end, commandTimeoutSeconds, cancellationToken);
         return span is { } trusted && trusted < IntervalSpanMargin ? trusted : IntervalSpanMargin;
     }
 
-    /// <summary>The longest interval length <see cref="LongestIntervalSpanSql"/> reports, or null when it cannot be trusted (the fallbacks the edge margin and the live floor share).</summary>
-    private static async Task<TimeSpan?> ResolveTrustedLongestSpanAsync(
+    /// <summary>The longest interval length <see cref="LongestIntervalSpanSql"/> reports, or null when it cannot be trusted (the fallbacks the edge margin and the live floor share), with the shortest one it reports (#11220).</summary>
+    private static async Task<(TimeSpan? Span, TimeSpan? Shortest)> ResolveTrustedLongestSpanAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime readStart, DateTime end,
         int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
@@ -852,15 +874,15 @@ SELECT EXISTS
             || reader.GetInt64(1) == 0 || reader.GetInt64(2) != 0
             || reader.GetBoolean(4))
         {
-            return null;
+            return (null, null);
         }
 
         if (reader.GetDateTime(3) > DateTime.SpecifyKind(readStart, DateTimeKind.Unspecified) - IntervalSpanMargin)
         {
-            return null;
+            return (null, null);
         }
 
-        return TimeSpan.FromMinutes(reader.GetInt64(0));
+        return (TimeSpan.FromMinutes(reader.GetInt64(0)), reader.IsDBNull(5) ? null : TimeSpan.FromMinutes(reader.GetInt64(5)));
     }
 
     /// <summary>
@@ -1404,35 +1426,69 @@ FROM (
     }
 
     /// <summary>The cadence and gap verdict for reading below raw's floor from a table whose floor is <paramref name="tableFloor"/>.
-    /// <paramref name="table"/> (#6750) keys the gap cache, so the wide table's and latest's verdicts are cached apart.</summary>
+    /// <paramref name="table"/> (#6750) keys the gap cache, so the wide table's and latest's verdicts are cached apart.
+    /// <para>#11426: <paramref name="inTransaction"/> says the connection is inside an explicit transaction. The override probe, whose
+    /// failure this method swallows, then runs under a SAVEPOINT and rolls back to it on a fault, as the table floors do
+    /// (<see cref="StoreWideInputsCache.EnsureTableFloorsAsync"/>). Without it a server-side error (a lock or statement timeout, a refused
+    /// grant) aborts the caller's transaction while the gate still answers, and the caller's next statement fails with 25P02. The gap read
+    /// after it is not swallowed here: its fault propagates to <see cref="ResolveReadAsync"/>, which answers <c>DecisionFailed</c>.</para></summary>
     internal static async Task<BelowFloorVerdict> CadenceAllowsAsync(
         NpgsqlConnection connection, int serverId, DateTime tableFloor, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken,
-        string table = TableName)
+        string table = TableName, bool inTransaction = false)
     {
         int? perServer = null;
         int? fleet = null;
+        if (inTransaction)
+        {
+            /* Outside the try: a failure here means the transaction or connection is already gone, and it must reach the caller as the
+               decision's fault, not as a slow cadence. */
+            await StoreWideInputsCache.ExecuteAsync(connection, CadenceSavepointSql, commandTimeoutSeconds, cancellationToken);
+        }
+
         try
         {
-            await using var cadence = new NpgsqlCommand(CadenceOverridesSql, connection) { CommandTimeout = commandTimeoutSeconds };
-            cadence.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
-            await using var reader = await cadence.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            /* The reader is closed before the RELEASE below: a statement cannot run on a connection with an open reader. */
+            await using (var cadence = new NpgsqlCommand(CadenceOverridesSql, connection) { CommandTimeout = commandTimeoutSeconds })
             {
-                var minutes = reader.IsDBNull(1) ? (int?)null : reader.GetInt32(1);
-                if (reader.IsDBNull(0))
+                cadence.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+                await using var reader = await cadence.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
                 {
-                    fleet = minutes;
+                    var minutes = reader.IsDBNull(1) ? (int?)null : reader.GetInt32(1);
+                    if (reader.IsDBNull(0))
+                    {
+                        fleet = minutes;
+                    }
+                    else
+                    {
+                        perServer = minutes;
+                    }
                 }
-                else
-                {
-                    perServer = minutes;
-                }
+            }
+
+            if (inTransaction)
+            {
+                await StoreWideInputsCache.ExecuteAsync(connection, CadenceReleaseSql, commandTimeoutSeconds, cancellationToken);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* The cadence is unknown, so reading below the floor is not allowed; the at-floor table read stands. */
             logger?.LogWarning(ex, "Query Store cadence probe failed for server {ServerId}; not reading below raw's floor", serverId);
+            if (inTransaction)
+            {
+                /* Undo the failed probe only, so the transaction, its snapshot and every later statement on it carry on. If this fails
+                   too, the connection is gone, and the gap read that follows (or the caller's next statement) fails and refuses. */
+                try
+                {
+                    await StoreWideInputsCache.ExecuteAsync(connection, CadenceRollbackSql, commandTimeoutSeconds, cancellationToken);
+                }
+                catch (Exception rollback) when (rollback is not OperationCanceledException)
+                {
+                    logger?.LogWarning("Query Store cadence probe: the rollback to the savepoint failed ({Failure})", rollback.Message);
+                }
+            }
+
             return BelowFloorVerdict.SlowCadence;
         }
 
@@ -1512,11 +1568,12 @@ FROM (
         int commandTimeoutSeconds,
         ILogger? logger,
         LegacyRows legacyRows,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool inTransaction = false)
     {
         var p = await ResolveReadAsync(
             connection, serverId, windowStart, windowEnd, literalWindowEnd, minWindow,
-            commandTimeoutSeconds, logger, legacyRows, cancellationToken);
+            commandTimeoutSeconds, logger, legacyRows, cancellationToken, inTransaction: inTransaction);
         return (p.UseTable, p.ClampedStart);
     }
 
@@ -1563,6 +1620,9 @@ FROM (
 
         private int[]? _floorServers;
         private bool _inTransaction;
+
+        /// <summary>#11426: the caller said the connection is inside an explicit transaction (<see cref="ReadTableFloorsTogether"/>).</summary>
+        internal bool InTransaction => _inTransaction;
         private bool _floorsTried;
 
         /// <summary>
@@ -1694,12 +1754,21 @@ FROM (
             }
         }
 
-        private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        internal static async Task ExecuteAsync(NpgsqlConnection connection, string sql, int commandTimeoutSeconds, CancellationToken cancellationToken)
         {
             await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = commandTimeoutSeconds };
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
     }
+
+    /// <summary>#11426: the savepoint the cadence override probe runs under inside an explicit transaction.</summary>
+    private const string CadenceSavepointSql = "SAVEPOINT query_store_cadence";
+
+    /// <summary>#11426: drops the savepoint once the cadence override probe answered.</summary>
+    private const string CadenceReleaseSql = "RELEASE SAVEPOINT query_store_cadence";
+
+    /// <summary>#11426: undoes a failed cadence override probe, and only it, so the transaction and its snapshot carry on.</summary>
+    private const string CadenceRollbackSql = "ROLLBACK TO SAVEPOINT query_store_cadence; RELEASE SAVEPOINT query_store_cadence";
 
     /// <summary>#6807: the savepoint the fleet floor statement runs under inside an explicit transaction.</summary>
     private const string TableFloorsSavepointSql = "SAVEPOINT query_store_table_floors";
@@ -1724,6 +1793,11 @@ FROM (
     /// <para>#11340: <paramref name="splitAtLiteralEnd"/> is the reader's promise that it handles <see cref="WideReadPlan.SplitAtEnd"/>. Without it a
     /// literal end before <c>applied_through</c> reads raw, as before: a reader that does not know the split would let a snapshot collected
     /// after the end into an as-of answer.</para>
+    /// <para>#11426: <paramref name="inTransaction"/> is the caller's statement that <paramref name="connection"/> is inside an explicit
+    /// transaction. The one probe whose fault this method swallows (the cadence override read) then runs under its own savepoint, so a
+    /// server-side error in it cannot abort the caller's transaction while the gate still answers "table". Every other probe's fault
+    /// propagates to <c>DecisionFailed</c>, and the caller rolls back its own savepoint. A caller whose <paramref name="storeWide"/>
+    /// named the transaction (<see cref="StoreWideInputsCache.ReadTableFloorsTogether"/>) need not repeat it.</para>
     /// </summary>
     public static async Task<WideReadPlan> ResolveReadAsync(
         NpgsqlConnection connection,
@@ -1737,7 +1811,8 @@ FROM (
         LegacyRows legacyRows,
         CancellationToken cancellationToken,
         StoreWideInputsCache? storeWide = null,
-        bool splitAtLiteralEnd = false)
+        bool splitAtLiteralEnd = false,
+        bool inTransaction = false)
     {
         /* The probes bind these as timestamp-without-time-zone, which Npgsql refuses for Kind=Utc; a caller that
            resolves its window from DateTime.UtcNow (the MCP tool) would otherwise fail every decision and read raw. */
@@ -1860,7 +1935,8 @@ FROM (
             var clampReason = (WideStartBound?)null;
             if (below is not null && tableFloor is DateTime tf)
             {
-                var verdict = await CadenceAllowsAsync(connection, serverId, tf, commandTimeoutSeconds, logger, cancellationToken);
+                var verdict = await CadenceAllowsAsync(
+                    connection, serverId, tf, commandTimeoutSeconds, logger, cancellationToken, inTransaction: inTransaction || storeWide is { InTransaction: true });
                 if (verdict != BelowFloorVerdict.Allowed)
                 {
                     below = null;

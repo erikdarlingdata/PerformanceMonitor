@@ -55,7 +55,7 @@ internal static class StageDeadline
             /* A detector under the deadline keeps its facts aside until it finishes, so one the deadline stops leaves
                none behind. */
             var own = new List<Fact>();
-            if (await RunAsync(context, () => detector(context, own), deadline))
+            if (await RunTimedAsync(context, ReadTimeline.DetectorStage, PgAnomalyDetector.DetectorName(detector), () => detector(context, own), deadline))
                 anomalies.AddRange(own);
             else
                 context.DetectorsLeftOutForTime.Add(PgAnomalyDetector.DetectorName(detector));
@@ -95,6 +95,63 @@ internal static class StageDeadline
         finally
         {
             context.UseTokenForThisFlow(null);
+        }
+    }
+
+    /// <summary>
+    /// #11356: <see cref="RunAsync"/> that also records the read in the context's <see cref="AnalysisContext.ReadTimeline"/>:
+    /// started when the read is called (not when the deadline had fired before it could be), and ended with whether the
+    /// deadline stopped it. With no timeline it is <see cref="RunAsync"/>.
+    /// </summary>
+    internal static async Task<bool> RunTimedAsync(
+        AnalysisContext context, string stage, string name, Func<Task> read, CancellationToken deadline)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(read);
+
+        if (context.ReadTimeline is not { } timeline)
+            return await RunAsync(context, read, deadline);
+
+        var stopped = false;
+        try
+        {
+            var ran = await RunAsync(context, async () =>
+            {
+                timeline.Started(stage, name);
+                await read();
+            }, deadline);
+            stopped = !ran;
+            return ran;
+        }
+        finally
+        {
+            timeline.Finished(stage, name, stopped);
+        }
+    }
+
+    /// <summary>
+    /// #11356: runs a read that has no deadline (a family the stage does not put under one) and records its start and end in the
+    /// context's <see cref="AnalysisContext.ReadTimeline"/>.
+    /// </summary>
+    internal static async Task RunRecordedAsync(AnalysisContext context, string stage, string name, Func<Task> read)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(read);
+
+        if (context.ReadTimeline is not { } timeline)
+        {
+            await read();
+            return;
+        }
+
+        timeline.Started(stage, name);
+        try
+        {
+            await read();
+        }
+        finally
+        {
+            timeline.Finished(stage, name, stoppedAtDeadline: false);
         }
     }
 

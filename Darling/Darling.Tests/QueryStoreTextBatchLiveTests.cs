@@ -70,8 +70,6 @@ OFFSET 0
         return old;
     }
 
-    private static string Ts(DateTime value) => value.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
-
     private static async Task InsertStatsAsync(
         NpgsqlConnection connection, int server, string database, long queryId, long planId, DateTime collectionTime, long collectionId, string? text, CancellationToken ct)
     {

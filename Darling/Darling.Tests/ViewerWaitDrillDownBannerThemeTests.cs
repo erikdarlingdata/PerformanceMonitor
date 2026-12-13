@@ -24,8 +24,6 @@ namespace Darling.Tests;
 [Collection("application-theme")] // #8395: changes the application-scope theme
 public sealed class ViewerWaitDrillDownBannerThemeTests
 {
-    private static readonly string[] Themes = ["DarkTheme", "LightTheme", "CoolBreezeTheme"];
-
     private static ResourceDictionary Load(string theme) => new()
     {
         Source = new Uri($"pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/{theme}.xaml"),

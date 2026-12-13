@@ -2127,19 +2127,6 @@ public sealed class DarlingMissingCredentialMessageTests
             """);
         return configPath;
     }
-
-    private static int CountOccurrences(string haystack, string needle)
-    {
-        var count = 0;
-        var index = 0;
-        while ((index = haystack.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            index += needle.Length;
-        }
-
-        return count;
-    }
 }
 
 /// <summary>

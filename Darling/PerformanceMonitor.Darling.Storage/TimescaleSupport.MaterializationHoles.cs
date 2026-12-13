@@ -516,10 +516,46 @@ ORDER BY c.bucket";
     }
 
     /// <summary>The materialized span of one aggregate — its oldest and newest bucket — read off the
-    /// materialization hypertable, both index-endpoint lookups. NULLs for an aggregate that has never
-    /// materialized, which is the backfill's case and not this pass's.</summary>
-    public static string MaterializationSpanSql((string Schema, string Name) materialization)
-        => $"SELECT min(bucket), max(bucket) FROM {QuoteIdentifier(materialization.Schema)}.{QuoteIdentifier(materialization.Name)}";
+    /// materialization hypertable. NULLs for an aggregate that has never materialized, which is the backfill's case and
+    /// not this pass's. With <paramref name="batchMetadata"/> (<see cref="BatchMetadataCatalogSql"/>, #11494) the oldest
+    /// is <see cref="OldestRowSql"/>'s chunk walk and the newest is the newest chunk's own
+    /// <c>ORDER BY bucket DESC LIMIT 1</c> (<see cref="MaterializationNewestRowSql"/>), so a chunk whose compression order
+    /// does not lead with <c>bucket</c> is not decompressed to find an endpoint. Without it, the plain
+    /// <c>min</c> and <c>max</c>. Either way the two values are those of <c>SELECT min(bucket), max(bucket)</c> over the
+    /// hypertable.</summary>
+    public static string MaterializationSpanSql((string Schema, string Name) materialization, bool batchMetadata)
+        => batchMetadata
+            ? $"SELECT {MaterializationOldestRowSql(materialization, batchMetadata: true)}, {MaterializationNewestRowSql(materialization, batchMetadata: true)}"
+            : $"SELECT min(bucket), max(bucket) FROM {MaterializationQualifiedName(materialization)}";
+
+    /// <summary>The oldest bucket of one aggregate's materialization hypertable, for the passes that read only the floor (#11494):
+    /// the walk with <paramref name="batchMetadata"/>, the plain <c>min</c> without it. NULL when it holds no row.</summary>
+    public static string MaterializationFloorSql((string Schema, string Name) materialization, bool batchMetadata)
+        => batchMetadata
+            ? $"SELECT {MaterializationOldestRowSql(materialization, batchMetadata: true)}"
+            : $"SELECT min(bucket) FROM {MaterializationQualifiedName(materialization)}";
+
+    /// <summary>The materialized span of one aggregate (<see cref="MaterializationSpanSql"/>), the oldest and the newest bucket,
+    /// each null when the materialization holds no row.</summary>
+    internal static async Task<(DateTime? Oldest, DateTime? Newest)> ReadMaterializationSpanAsync(
+        NpgsqlConnection connection, (string Schema, string Name) materialization, CancellationToken cancellationToken)
+    {
+        var batchMetadata = await BatchMetadataAvailableAsync(connection, cancellationToken);
+        using var span = new NpgsqlCommand(MaterializationSpanSql(materialization, batchMetadata), connection) { CommandTimeout = SetupTimeoutSeconds };
+        await using var reader = await span.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        return (reader.IsDBNull(0) ? null : reader.GetDateTime(0), reader.IsDBNull(1) ? null : reader.GetDateTime(1));
+    }
+
+    /// <summary>The oldest bucket of one aggregate's materialization hypertable (<see cref="MaterializationFloorSql"/>), null when it
+    /// holds no row.</summary>
+    internal static async Task<DateTime?> ReadMaterializationFloorAsync(
+        NpgsqlConnection connection, (string Schema, string Name) materialization, CancellationToken cancellationToken)
+    {
+        var batchMetadata = await BatchMetadataAvailableAsync(connection, cancellationToken);
+        using var floor = new NpgsqlCommand(MaterializationFloorSql(materialization, batchMetadata), connection) { CommandTimeout = SetupTimeoutSeconds };
+        return await floor.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? oldest : null;
+    }
 
     /// <summary>
     /// Runs of consecutive hole buckets folded into half-open ranges <c>[Start, End)</c>, oldest first — one
@@ -806,15 +842,7 @@ ORDER BY c.bucket";
                     continue;
                 }
 
-                DateTime? floor;
-                DateTime? ceiling;
-                using (var span = new NpgsqlCommand(MaterializationSpanSql(materialization.Value), connection) { CommandTimeout = SetupTimeoutSeconds })
-                {
-                    await using var reader = await span.ExecuteReaderAsync(cancellationToken);
-                    await reader.ReadAsync(cancellationToken);
-                    floor = reader.IsDBNull(0) ? null : reader.GetDateTime(0);
-                    ceiling = reader.IsDBNull(1) ? null : reader.GetDateTime(1);
-                }
+                var (floor, ceiling) = await ReadMaterializationSpanAsync(connection, materialization.Value, cancellationToken);
 
                 if (floor is null || ceiling is null)
                 {
@@ -1211,13 +1239,7 @@ ORDER BY c.bucket";
                             return 0;
                         }
 
-                        DateTime? dailyFloor;
-                        using (var span = new NpgsqlCommand(MaterializationSpanSql(dailyMaterialization.Value), connection) { CommandTimeout = SetupTimeoutSeconds })
-                        {
-                            await using var reader = await span.ExecuteReaderAsync(cancellationToken);
-                            await reader.ReadAsync(cancellationToken);
-                            dailyFloor = reader.IsDBNull(0) ? null : reader.GetDateTime(0);
-                        }
+                        var dailyFloor = await ReadMaterializationFloorAsync(connection, dailyMaterialization.Value, cancellationToken);
 
                         /* A daily that has materialized nothing yet is the plain backfill's case (its own
                            first refresh has not landed), not this catch-up's business — the ordinary daily
@@ -1951,12 +1973,7 @@ FROM d";
                 return new PartialDailyHealOutcome(false, false, 0, 0, 0, 0);
             }
 
-            DateTime? sourceOldest;
-            using (var span = new NpgsqlCommand(MaterializationSpanSql(sourceMaterialization.Value), connection) { CommandTimeout = SetupTimeoutSeconds })
-            await using (var reader = await span.ExecuteReaderAsync(cancellationToken))
-            {
-                sourceOldest = await reader.ReadAsync(cancellationToken) && !reader.IsDBNull(0) ? reader.GetDateTime(0) : null;
-            }
+            var sourceOldest = await ReadMaterializationFloorAsync(connection, sourceMaterialization.Value, cancellationToken);
 
             var sql = PartialDailyDaySamplesSql(sourceMaterialization.Value, dailyMaterialization.Value);
             var healed = new List<DateTime>();
@@ -2137,12 +2154,7 @@ LIMIT $3";
                 }
 
                 scanned++;
-                DateTime? parentOldest;
-                using (var span = new NpgsqlCommand(MaterializationSpanSql(parentMaterialization.Value), connection) { CommandTimeout = SetupTimeoutSeconds })
-                await using (var reader = await span.ExecuteReaderAsync(cancellationToken))
-                {
-                    parentOldest = await reader.ReadAsync(cancellationToken) && !reader.IsDBNull(0) ? reader.GetDateTime(0) : null;
-                }
+                var parentOldest = await ReadMaterializationFloorAsync(connection, parentMaterialization.Value, cancellationToken);
 
                 if (parentOldest is null)
                 {
@@ -2234,13 +2246,7 @@ LIMIT $3";
                 continue;
             }
 
-            DateTime? floor;
-            using (var span = new NpgsqlCommand(MaterializationSpanSql(materialization.Value), connection) { CommandTimeout = SetupTimeoutSeconds })
-            {
-                await using var reader = await span.ExecuteReaderAsync(cancellationToken);
-                await reader.ReadAsync(cancellationToken);
-                floor = reader.IsDBNull(0) ? null : reader.GetDateTime(0);
-            }
+            var floor = await ReadMaterializationFloorAsync(connection, materialization.Value, cancellationToken);
 
             if (floor is null)
             {

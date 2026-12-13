@@ -721,7 +721,7 @@ public sealed partial class DarlingMcpAlertTools
             critical_requests = DarlingMcpThresholdOverrideTools.GlobalValueAsEngineReadsIt(s, "wait_pileup.critical_requests"),
             window_minutes = DarlingMcpThresholdOverrideTools.GlobalValueAsEngineReadsIt(s, "wait_pileup.window_minutes")
         },
-        /* #1119 (V358): the Report Failure alert (a report server execution that did not succeed). Off by default. The lookback is reported the way the
+        /* #1119 (V361): the Report Failure alert (a report server execution that did not succeed). Off by default. The lookback is reported the way the
            engine reads it (ReportFailureAlert.ClampLookback); a threshold override (report_failure.lookback_minutes) replaces it for one server. */
         report_failure = new
         {

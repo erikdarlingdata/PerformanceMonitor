@@ -1157,8 +1157,6 @@ public partial class ServerTab : UserControl
 
     // ── Deadlock Slicer ──
 
-    private List<TimeSliceBucket>? _deadlockSlicerData;
-
     private async System.Threading.Tasks.Task LoadDeadlockSlicerAsync()
     {
         try
@@ -1166,7 +1164,6 @@ public partial class ServerTab : UserControl
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
 
             var data = await Task.Run(() => _dataService.GetDeadlockSlicerDataAsync(_serverId, hoursBack, fromDate, toDate));
-            _deadlockSlicerData = data;
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
                 DeadlockSlicer.ShowEmpty("No deadlocks in the selected time window.");
@@ -1205,7 +1202,15 @@ public partial class ServerTab : UserControl
             LocalDataService.RunningJobsRead read;
             try
             {
-                read = await Task.Run(() => _dataService.ReadRunningJobsAsync(_serverId));
+                /* #11264: a read that waits behind a store write says so at once, in the empty grid's place, rather than showing nothing
+                   until the hold ends. ShowEngineGap puts the tab's own words back (the Tag holds them) when the read answers. */
+                read = await Task.Run(() => _dataService.ReadRunningJobsAsync(_serverId, onStoreBusy: () => Dispatcher.BeginInvoke(() =>
+                {
+                    if (RunningJobsGrid.Items.Count > 0) return; /* rows from an earlier load stay on screen */
+                    RunningJobsNoDataMessage.Tag ??= RunningJobsNoDataMessage.Text;
+                    RunningJobsNoDataMessage.Text = "Waiting for a store write to finish. The running jobs show when it ends.";
+                    RunningJobsNoDataMessage.Visibility = System.Windows.Visibility.Visible;
+                })));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

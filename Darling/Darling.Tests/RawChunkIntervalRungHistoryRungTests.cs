@@ -29,12 +29,6 @@ namespace Darling.Tests;
 public sealed class RawChunkIntervalRungHistoryRungTests
 {
     private const int RungVersion = 144;
-
-    private const int ProbeOrdinal = 119;
-
-    private const string HistoryTable = "raw_chunk_interval_rung_history";
-    private const string RunsTable = "raw_chunk_interval_reconcile_runs";
-
     private static PgMigrations.Migration V144 => PgMigrations.Scripts.Single(m => m.Version == RungVersion);
 
     /* ---- the rung ------------------------------------------------------------------------------------ */

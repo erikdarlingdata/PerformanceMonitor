@@ -113,6 +113,62 @@ public sealed class SsrsExecutionLogRunnerLiveTests
         Assert.Equal(now.AddMinutes(-2), target.Watermarks[Second][^1]);
     }
 
+    [Fact]
+    public async Task ACatalogWhoseStoredWatermarkCannotBeRead_IsNotReadThatPass_SoNoDayOfLogIsStoredTwice()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the ssrs_execution_log runner test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using (var migrate = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await migrate.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(migrate, ct);
+        }
+
+        await using var source = new NpgsqlDataSourceBuilder(scratch.ConnectionString).Build();
+        var runner = new DarlingCollectorRunner(source, new CollectorDeltaCalculator());
+        var target = new Target();
+        runner.TargetProviderOverrideForTests = _ => new FakeTargetProvider(target);
+
+        var now = DateTime.Now;
+        now = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Unspecified);
+        var firstEnd = now.AddHours(-5);
+        var secondEnd = now.AddMinutes(-10);
+        target.Rows[First] = [Row(firstEnd, "/Sales/Daily")];
+        target.Rows[Second] = [Row(secondEnd, "/HR/Headcount")];
+
+        await runner.RunAsync(SsrsExecutionLogCollector.Instance, MakeServer(), ct);
+        Assert.Equal(2, await CountRowsAsync(source, ct));
+        var readsAfterFirstPass = (target.Watermarks[First].Count, target.Watermarks[Second].Count);
+
+        /* The watermark read fails (its column is gone for a while), so the null it would give reads as a first run. Every item failing makes
+           the run throw, which this test does not look at: what it looks at is that neither catalog was read, so nothing was stored again. */
+        await RenameEndColumnAsync(source, "time_end", "time_end_away", ct);
+        await Record.ExceptionAsync(() => runner.RunAsync(SsrsExecutionLogCollector.Instance, MakeServer(), ct));
+        await RenameEndColumnAsync(source, "time_end_away", "time_end", ct);
+
+        Assert.Equal(readsAfterFirstPass, (target.Watermarks[First].Count, target.Watermarks[Second].Count));
+        Assert.Equal(2, await CountRowsAsync(source, ct));
+
+        /* The next pass reads the watermarks again and each catalog is read from its own newest end. */
+        await runner.RunAsync(SsrsExecutionLogCollector.Instance, MakeServer(), ct);
+        Assert.Equal(firstEnd, target.Watermarks[First][^1]);
+        Assert.Equal(secondEnd, target.Watermarks[Second][^1]);
+    }
+
+    private static async Task<long> CountRowsAsync(NpgsqlDataSource source, CancellationToken ct)
+    {
+        await using var command = source.CreateCommand("SELECT count(*) FROM collect.ssrs_execution_log WHERE server_id = " + LiveServerId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return (long)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    private static async Task RenameEndColumnAsync(NpgsqlDataSource source, string from, string to, CancellationToken ct)
+    {
+        await using var command = source.CreateCommand($"ALTER TABLE collect.ssrs_execution_log RENAME COLUMN {from} TO {to}");
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
     private sealed class FakeTargetProvider(Target target) : ITargetProvider
     {
         public CollectorTargetEngine Engine => CollectorTargetEngine.SqlServer;

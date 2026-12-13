@@ -32,8 +32,6 @@ public sealed class QueryStoreWatermarksRungTests
 {
     public const string RungName = "query-store-watermarks";
 
-    private const int ProbeOrdinal = 153;
-
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static PgMigrations.Migration Rung => PgMigrations.Scripts.Single(m => m.Name == RungName);

@@ -35,10 +35,6 @@ public sealed class IndexObjectStatsServerTimeIndexRungTests
 {
     private const int RungVersion = 142;
 
-    /// <summary>This rung's sentinel ordinal in the viewer probe — V143 (#3953) is now above it, so it
-    /// is no longer the last argument.</summary>
-    private const int ProbeOrdinal = 117;
-
     private const string IndexName = "idx_index_object_stats_server_time";
 
     private static PgMigrations.Migration V142 => PgMigrations.Scripts.Single(m => m.Version == RungVersion);

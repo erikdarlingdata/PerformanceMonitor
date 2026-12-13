@@ -181,13 +181,13 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
     }
 
     /// <summary>
-    /// The detectors run beside the collectors (#11246), and the two share one limit. The test asserts only what holds in every schedule
-    /// the gate allows. The anomaly read takes one slot before any collector queues, and the detector's other workers queue for slots
-    /// beside the collectors, so which of them gets a free slot is the gate's to pick: a pass may reach its limit with one detector
-    /// and three collectors, or with three detectors and one collector, and a schedule with detectors in every slot but the read's own is
-    /// legal too. So the test holds the collectors and at most <c>MaxFamilyParallelism - 1</c> detectors, lets any further detector run
-    /// through, and so leaves a slot for a collector in every schedule. It checks that no more than the limit is ever held, and that a
-    /// detector and a collector are held together at one moment, before the test lets any part go.
+    /// The detectors run beside the collectors (#11246, #11370), and the two share one limit. The anomaly read takes one slot of the gate
+    /// before any collector queues, and its worker 0 runs on that slot. Workers 1 to 3 queue for slots beside the collectors, so the gate
+    /// may give every free slot to them. The test therefore lets the read's detectors start only once <c>MaxFamilyParallelism - 1</c>
+    /// collectors are held. The free slots then belong to collectors, the read's worker 0 is the held detector, and the pass reaches its
+    /// limit with one detector and three collectors in every schedule. It checks that no more than the limit is ever held, and that a
+    /// detector and a collector are held together at one moment, before the test lets any part go. A pass that runs the read after the
+    /// collectors reaches the limit with collectors alone, and the second assertion fails.
     /// </summary>
     [Fact]
     public async Task TheDetectorsRunBesideTheCollectors_AndTheyShareTheCollectorsLimit()
@@ -202,6 +202,7 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
         var startedCollectors = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
         using var release = new ManualResetEventSlim(false);
         using var atTheLimit = new ManualResetEventSlim(false);
+        var enoughCollectorsHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         /* A held part waits at its start until the test lets it go. A part that is not held still counts as running until it ends, so the
            limit is checked against every part that holds a slot. */
@@ -218,8 +219,8 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
 
             if (isDetector)
                 Interlocked.Increment(ref heldDetectors);
-            else
-                Interlocked.Increment(ref heldCollectors);
+            else if (Interlocked.Increment(ref heldCollectors) >= DuckDbFactCollector.MaxFamilyParallelism - 1)
+                enoughCollectorsHeld.TrySetResult();
 
             if (Volatile.Read(ref heldDetectors) + Volatile.Read(ref heldCollectors) >= DuckDbFactCollector.MaxFamilyParallelism)
                 atTheLimit.Set();
@@ -233,7 +234,20 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
                 Entered(holds: Interlocked.Increment(ref detectorsEntered) < DuckDbFactCollector.MaxFamilyParallelism, isDetector: true),
             DetectorFinishedForTests = _ => Interlocked.Decrement(ref running)
         };
-        context.AnomalyReadBesideFamilies = new AnomalyReadBesideFamilies(detector.DetectAnomaliesAsync);
+        /* The read's detectors start once enough collectors are held, so the free slots cannot all go to detectors (#11370). */
+        context.AnomalyReadBesideFamilies = new AnomalyReadBesideFamilies(async readContext =>
+        {
+            try
+            {
+                await enoughCollectorsHeld.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            }
+            catch (TimeoutException)
+            {
+                /* The limit assertion below reports a pass whose collectors never held. */
+            }
+
+            return await detector.DetectAnomaliesAsync(readContext);
+        });
         var collector = new DuckDbFactCollector(_duckDb)
         {
             CollectorStartedForTests = (_, name) =>

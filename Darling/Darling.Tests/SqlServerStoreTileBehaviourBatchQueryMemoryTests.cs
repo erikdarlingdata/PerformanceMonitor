@@ -444,26 +444,6 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + i * INTERVAL '5 minutes') AS _(ts)", 
         await plant.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task InsertBatchRowAsync(NpgsqlConnection connection, int serverId, string serverName, DateTime at, double ratePerSec, System.Threading.CancellationToken ct)
-    {
-        var delta = (long)(ratePerSec * 60);
-        await InsertAsync(connection,
-            "INSERT INTO perfmon_stats (collection_id, collection_time, server_id, server_name, object_name, counter_name, instance_name, cntr_value, delta_cntr_value, sample_interval_seconds) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-            CollectionIdGenerator.Next(), at, serverId, serverName, "SQLServer:SQL Statistics", "Batch Requests/sec", "", delta, delta, 60);
-    }
-
-    private static async Task<double> ReadBatchWindowMeanAsync(NpgsqlConnection connection, int serverId, DateTime start, DateTime end, System.Threading.CancellationToken ct)
-    {
-        await using var cmd = new NpgsqlCommand(
-            @"SELECT AVG(delta_cntr_value * 1.0 / NULLIF(sample_interval_seconds, 0)) FROM v_perfmon_stats
-              WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
-              AND counter_name = 'Batch Requests/sec' AND delta_cntr_value >= 0 AND sample_interval_seconds > 0", connection);
-        cmd.Parameters.AddWithValue(serverId);
-        cmd.Parameters.AddWithValue(start);
-        cmd.Parameters.AddWithValue(end);
-        return Convert.ToDouble(await cmd.ExecuteScalarAsync(ct));
-    }
-
     private static async Task InsertQueryStatsRowAsync(NpgsqlConnection connection, long id, DateTime at, int serverId, string serverName, long elapsedUs, System.Threading.CancellationToken ct)
     {
         var queryHash = "0xTILEQD" + id.ToString(System.Globalization.CultureInfo.InvariantCulture);

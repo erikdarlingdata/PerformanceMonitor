@@ -218,6 +218,50 @@ public sealed partial class PgFactCollector : IFactCollector
         FactCollectorHelpers.GroupParallelismWaits(facts, context);
     }
 
+    /// <summary>
+    /// #11356: the family reads one pass runs after the coverage stamp, in the order their facts land in the reply. One
+    /// list, so a test can ask each family for its start tier (<see cref="StartTier"/>).
+    /// </summary>
+    internal List<Func<AnalysisContext, List<Fact>, Task>> Families() =>
+    [
+        WaitStatsAndGroupStepAsync,
+        CollectBlockingFactsAsync,
+        CollectBlockingChainFactsAsync,
+        CollectDeadlockFactsAsync,
+        CollectServerConfigFactsAsync,
+        CollectMemoryFactsAsync,
+        CollectDatabaseSizeFactAsync,
+        CollectServerMetadataFactsAsync,
+        CollectCpuUtilizationFactsAsync,
+        CollectRunnableTaskFactsAsync,
+        CollectIoLatencyFactsAsync,
+        CollectTempDbFactsAsync,
+        CollectMemoryGrantFactsAsync,
+        CollectQueryStatsFactsAsync,
+        CollectParameterSensitivityFactsAsync,
+        CollectPlanRegressionFactsAsync,
+        CollectBadActorFactsAsync,
+        CollectPerfmonFactsAsync,
+        CollectMemoryClerkFactsAsync,
+        CollectPlanCacheFactsAsync,
+        CollectMemoryPressureEventFactsAsync,
+        CollectDatabaseConfigFactsAsync,
+        CollectFileAutogrowthFactsAsync,
+        CollectTempDbFileSetupFactsAsync,
+        CollectProcedureStatsFactsAsync,
+        CollectActiveQueryFactsAsync,
+        CollectRunningJobFactsAsync,
+        CollectSessionFactsAsync,
+        CollectTraceFlagFactsAsync,
+        CollectServerPropertiesFactsAsync,
+        CollectDiskSpaceFactsAsync,
+        CollectPlanAdvisoryFactsAsync
+    ];
+
+    /// <summary>#11356: one opening read, recorded on the call's timeline when it has one.</summary>
+    private static Task RecordPrefixAsync(AnalysisContext context, string name, Func<Task> read) =>
+        context.ReadTimeline is { } timeline ? timeline.RecordAsync(ReadTimeline.PrefixStage, name, read) : read();
+
     public async Task<List<Fact>> CollectFactsAsync(AnalysisContext context)
     {
         var facts = new List<Fact>();
@@ -233,10 +277,14 @@ public sealed partial class PgFactCollector : IFactCollector
            cadence that collector actually runs at. Emits no fact, so it cannot disturb the stamp above.
            #9879: the two are opening reads of the pass, so on an on-demand pass they stop at its last instant. A pass
            that could not finish them reads no family: without the stamp no rate has a denominator. */
+        /* #11356: the two reads neither use nor change the same state (the stamp sets the coverage and may add the gap fact, the
+           bounds set the latest-value starts), so they run side by side and the first family starts when the slower one ends. A failure
+           comes out of the stamp first, as it did when they ran in turn. */
         if (!await StageDeadline.RunUnownedAsync(context, StageTimeBudget.OpeningReads, async () =>
             {
-                await CollectObservedCoverageAsync(context, facts);
-                await PgLatestValueBounds.EnsureAsync(_postgres, context, _logger);
+                var coverage = RecordPrefixAsync(context, "coverage stamp", () => CollectObservedCoverageAsync(context, facts));
+                var bounds = RecordPrefixAsync(context, "latest-value bounds", () => PgLatestValueBounds.EnsureAsync(_postgres, context, _logger));
+                await Task.WhenAll(coverage, bounds);
             }))
         {
             return facts;
@@ -247,41 +295,7 @@ public sealed partial class PgFactCollector : IFactCollector
            parallelism rows) inside its own step, which is where the serial pass grouped them: the list held only the coverage
            stamp and the wait facts at that point. */
         /* #8570: a read asked for some sources only (get_analysis_facts with source) runs the families those sources need. */
-        await RunFamiliesAsync(context, facts, NarrowToRequestedSources(context,
-        [
-            WaitStatsAndGroupStepAsync,
-            CollectBlockingFactsAsync,
-            CollectBlockingChainFactsAsync,
-            CollectDeadlockFactsAsync,
-            CollectServerConfigFactsAsync,
-            CollectMemoryFactsAsync,
-            CollectDatabaseSizeFactAsync,
-            CollectServerMetadataFactsAsync,
-            CollectCpuUtilizationFactsAsync,
-            CollectRunnableTaskFactsAsync,
-            CollectIoLatencyFactsAsync,
-            CollectTempDbFactsAsync,
-            CollectMemoryGrantFactsAsync,
-            CollectQueryStatsFactsAsync,
-            CollectParameterSensitivityFactsAsync,
-            CollectPlanRegressionFactsAsync,
-            CollectBadActorFactsAsync,
-            CollectPerfmonFactsAsync,
-            CollectMemoryClerkFactsAsync,
-            CollectPlanCacheFactsAsync,
-            CollectMemoryPressureEventFactsAsync,
-            CollectDatabaseConfigFactsAsync,
-            CollectFileAutogrowthFactsAsync,
-            CollectTempDbFileSetupFactsAsync,
-            CollectProcedureStatsFactsAsync,
-            CollectActiveQueryFactsAsync,
-            CollectRunningJobFactsAsync,
-            CollectSessionFactsAsync,
-            CollectTraceFlagFactsAsync,
-            CollectServerPropertiesFactsAsync,
-            CollectDiskSpaceFactsAsync,
-            CollectPlanAdvisoryFactsAsync
-        ]));
+        await RunFamiliesAsync(context, facts, NarrowToRequestedSources(context, Families()));
 
         return facts;
     }

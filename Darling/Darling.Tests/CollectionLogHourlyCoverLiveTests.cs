@@ -188,7 +188,7 @@ public sealed class CollectionLogHourlyCoverLiveTests
     private static async Task<Dictionary<DateTime, (long Runs, long Errors)>> ReadSummaryCollAsync(NpgsqlConnection connection, DateTime start, DateTime end, CancellationToken ct)
     {
         var rows = new Dictionary<DateTime, (long, long)>();
-        await using var command = Bind(connection, DailySummarySql.RangeSql, start, end);
+        await using var command = await BindAsync(connection, DailySummarySql.RangeSql, start, end, ct);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var day = reader.GetOrdinal("day");
         var runs = reader.GetOrdinal("collection_runs");
@@ -206,14 +206,14 @@ public sealed class CollectionLogHourlyCoverLiveTests
 
     private static async Task<long> PagesAsync(NpgsqlConnection connection, DateTime start, DateTime end, CancellationToken ct)
     {
-        await using var command = Bind(connection, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + DailySummarySql.RangeSql, start, end);
+        await using var command = await BindAsync(connection, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + DailySummarySql.RangeSql, start, end, ct);
         return ExplainBuffers.DataPages(await command.ExecuteScalarAsync(ct));
     }
 
     private static async Task<List<string>> PlanAsync(NpgsqlConnection connection, DateTime start, DateTime end, CancellationToken ct)
     {
         var plan = new List<string>();
-        await using var command = Bind(connection, "EXPLAIN " + DailySummarySql.RangeSql, start, end);
+        await using var command = await BindAsync(connection, "EXPLAIN " + DailySummarySql.RangeSql, start, end, ct);
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
@@ -223,17 +223,14 @@ public sealed class CollectionLogHourlyCoverLiveTests
         return plan;
     }
 
-    private static NpgsqlCommand Bind(NpgsqlConnection connection, string sql, DateTime start, DateTime end)
+    private static async Task<NpgsqlCommand> BindAsync(NpgsqlConnection connection, string sql, DateTime start, DateTime end, CancellationToken ct)
     {
         var command = new NpgsqlCommand(sql, connection);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = ServerId });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = start });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = end });
-        if (sql.Contains("$4", StringComparison.Ordinal))
-        {
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = EventWindowFloor.For(start) });
-        }
-
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = EventWindowFloor.For(start) });
+        await DailySummaryRunBinder.BindAsync(connection, command, ServerId, start, end, cancellationToken: ct);
         return command;
     }
 

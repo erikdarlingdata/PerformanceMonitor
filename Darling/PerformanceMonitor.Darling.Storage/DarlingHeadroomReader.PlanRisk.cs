@@ -89,10 +89,12 @@ public static partial class DarlingHeadroomReader
     /// with no database name), $9 <see cref="PlanRiskWalkRows"/>.
     /// <list type="bullet">
     /// <item>recent: each hash's rows in its database among the hash's newest $9 rows in ($5, $3] (#11115), at most $6. The inner walk is
-    /// one LIMIT $9 read per hash over (server_id, query_hash, collection_time) across all its databases, on
-    /// idx_query_stats_server_hash_time where the store has it, so each candidate reads no further back than the hash's newest $9 rows
-    /// however few samples its database holds (on a hypertable, the hash's rows in each chunk the walk crosses, newest chunk first, until
-    /// it holds $9), and none from before the lookback start. The database is a filter on those rows, then LIMIT $6. A database with no sample
+    /// one read per hash over (server_id, query_hash, collection_time) across all its databases, on
+    /// idx_query_stats_server_hash_time where the store has it, ordered by collection_time alone with FETCH FIRST $9 ROWS WITH TIES, so
+    /// the index walk stops at the $9th row and the rows tied with it at its collection_time (#11404), and the other keys sort only that
+    /// set, whose first $9 rows are the same $9 a four-key sort would keep. Each candidate reads no further back than the hash's newest $9
+    /// rows however few samples its database holds (on a hypertable, the hash's rows in each chunk the walk crosses, newest chunk first,
+    /// until it holds $9), and none from before the lookback start. The database is a filter on those rows, then LIMIT $6. A database with no sample
     /// among them reads no plan, and the hash counts in plans_missing. No content test runs in the inner walk: the xml
     /// column passes through it unread, and the content test reads the first toast chunk of each kept row's inline xml (below), at most $6
     /// per hash. Rows at one collection_time keep picked's tie order (#10978), in both walks: one
@@ -145,24 +147,28 @@ WITH recent AS MATERIALIZED (
         FROM (
             SELECT w.*
             FROM (
-                SELECT
-                    s.collection_id,
-                    s.collection_time,
-                    s.query_plan_digest,
-                    s.query_plan_xml,
-                    s.query_plan_xml_bytes,
-                    s.max_grant_kb,
-                    s.plan_handle,
-                    s.sql_handle,
-                    s.statement_start_offset,
-                    s.statement_end_offset,
-                    s.database_name
-                FROM collect.query_stats AS s
-                WHERE s.server_id = $1
-                AND   s.query_hash = h.query_hash
-                AND   s.collection_time > $5
-                AND   s.collection_time <= $3
-                ORDER BY s.collection_time DESC, s.max_grant_kb DESC NULLS LAST, s.query_plan_digest DESC NULLS LAST, s.collection_id DESC
+                SELECT w0.*
+                FROM (
+                    SELECT
+                        s.collection_id,
+                        s.collection_time,
+                        s.query_plan_digest,
+                        s.query_plan_xml,
+                        s.query_plan_xml_bytes,
+                        s.max_grant_kb,
+                        s.plan_handle,
+                        s.sql_handle,
+                        s.statement_start_offset,
+                        s.statement_end_offset,
+                        s.database_name
+                    FROM collect.query_stats AS s
+                    WHERE s.server_id = $1
+                    AND   s.query_hash = h.query_hash
+                    AND   s.collection_time > $5
+                    AND   s.collection_time <= $3
+                    ORDER BY s.collection_time DESC FETCH FIRST $9 ROWS WITH TIES
+                ) AS w0
+                ORDER BY w0.collection_time DESC, w0.max_grant_kb DESC NULLS LAST, w0.query_plan_digest DESC NULLS LAST, w0.collection_id DESC
                 LIMIT $9
             ) AS w
             WHERE w.database_name IS NOT DISTINCT FROM h.database_name
@@ -570,8 +576,8 @@ days AS (
     /// the days of [$8, $9) whose 24 hours all hold a CPU sample come from the io daily, one row a day, and every other hour of [$6, $7) from
     /// the io hourly. The io hourly reads [$6, $8), [$9, $7) and each day of [$8, $9) that is not full as range scans, so the full days'
     /// buckets are never decompressed. A day's io daily sums are its 24 io hourly buckets' sums, so the arm sums both sources' worker_time_sum
-    /// before it converts to ms once, and its rows are the stitched form's, ties included. The hash pass ranks in one step: the rollup arm's
-    /// per-hash CPU joins the raw arms' per-hash total and the join is cut once (<see cref="PlanRiskRankDaysRanked"/>). The database pass
+    /// before it converts to ms once, and its rows are the stitched form's, ties included. The hash pass ranks in one aggregate: the rollup's
+    /// source rows and the raw arms' per-hash rows are grouped by hash together and cut once (<see cref="PlanRiskRankDaysRanked"/>). The database pass
     /// takes the kept hashes as a condition on every scan. $8 is at or below $9, else the two io hourly ranges overlap.
     /// </summary>
     internal static readonly string PlanRiskRankStitchedDaysSql = PlanRiskRankStitchedDaysSqlOver(PlanRiskRankHours);
@@ -635,7 +641,13 @@ days AS (
     SELECT
         r.query_hash AS consumer_key,{(byDatabase ? @"
         r.database_name," : "")}
-        sum(r.worker_time_sum::bigint)::double precision / 1000.0 AS cpu_ms
+        sum(r.worker_time_sum::bigint)::double precision / 1000.0 AS cpu_ms{PlanRiskRankDaysRollupRows(byDatabase)}{(byDatabase ? @"
+    GROUP BY r.query_hash, r.database_name" : @"
+    GROUP BY r.query_hash")}";
+
+    /* The rollup arm's source rows (alias r), one per io daily day, io hourly bucket and hash (and database): the arm's own FROM clause,
+       and the hash pass's rows before they are summed (#11404). */
+    private static string PlanRiskRankDaysRollupRows(bool byDatabase) => $@"
     FROM
     ({PlanRiskRankDailyScan(byDatabase)}
         UNION ALL{PlanRiskRankDayRollupScan("f.bucket >= $6 AND f.bucket < $8", byDatabase)}
@@ -651,28 +663,34 @@ days AS (
             OFFSET 0
         ) AS p
         WHERE NOT y.whole
-    ) AS r{(byDatabase ? @"
-    GROUP BY r.query_hash, r.database_name" : @"
-    GROUP BY r.query_hash")}";
+    ) AS r";
 
-    /* #11206: the days form's hash pass in one ranked step. The rollup arm's per-hash CPU and the raw arms' per-hash total join on the hash
-       (a hash with CPU in one side only still ranks) and the join's rows are cut once, on the two sides' sum, ties to the smaller hash. The
-       raw and stitched forms keep PlanRiskRankHashPass (#11311). */
+    /* #11206, #11404: the days form's hash pass in one aggregate. One row per rollup source row (microseconds, cpu_us) and one per raw arm
+       hash (milliseconds, cpu_ms) are grouped by hash once, and the groups are cut on the two sums, ties to the smaller hash. The rollup's
+       microseconds are whole numbers, summed exactly in double and converted to ms once, then the raw ms are added: the same two operands
+       as the rollup arm's per-hash cpu_ms plus the raw arms' per-hash total, so ranks and ties do not move. A hash with CPU in one source
+       only still ranks. The raw and stitched forms keep PlanRiskRankHashPass (#11311). */
     private static string PlanRiskRankDaysRanked() => $@"
 ranked AS (
-    SELECT coalesce(r.consumer_key, a.consumer_key) AS consumer_key
-    FROM ({PlanRiskRankDaysRollupArm(false)}
-    ) AS r
-    FULL JOIN (
-        SELECT p.consumer_key, sum(p.cpu_ms) AS cpu_ms
+    SELECT u.consumer_key
+    FROM (
+        SELECT
+            r.query_hash AS consumer_key,
+            r.worker_time_sum::bigint::double precision AS cpu_us,
+            NULL::double precision AS cpu_ms{PlanRiskRankDaysRollupRows(false)}
+        UNION ALL
+        SELECT
+            p.consumer_key,
+            NULL::double precision AS cpu_us,
+            p.cpu_ms
         FROM ({PlanRiskRankDaysLowRaw(false)}
             UNION ALL
 {PlanRiskRankDaysHighRaw(false)}
         ) AS p
-        GROUP BY p.consumer_key
-    ) AS a ON a.consumer_key = r.consumer_key
-    WHERE coalesce(r.cpu_ms, 0) + coalesce(a.cpu_ms, 0) > 0
-    ORDER BY coalesce(r.cpu_ms, 0) + coalesce(a.cpu_ms, 0) DESC, coalesce(r.consumer_key, a.consumer_key)
+    ) AS u
+    GROUP BY u.consumer_key
+    HAVING coalesce(sum(u.cpu_us), 0) / 1000.0 + coalesce(sum(u.cpu_ms), 0) > 0
+    ORDER BY coalesce(sum(u.cpu_us), 0) / 1000.0 + coalesce(sum(u.cpu_ms), 0) DESC, u.consumer_key
     LIMIT $5
 ),";
 

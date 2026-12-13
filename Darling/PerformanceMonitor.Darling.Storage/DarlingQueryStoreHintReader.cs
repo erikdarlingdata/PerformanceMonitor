@@ -89,11 +89,14 @@ ORDER BY database_name";
     /// <summary>
     /// The hints in each database's newest capture. $1 server, $2 start, $3 end, $4 database filter, $5 query_id or NULL. The hints share
     /// the marker row's collection_time (one pass stamps one time), so the join is on equality. First seen (#6876) comes from one grouped pass
-    /// over the hint rows (<c>firsts</c>): the earliest row after the hint's last absence. A correlated per-hint minimum scanned every captured
-    /// row once per hint (345 hints over 24 hours of captures took 2 seconds).
+    /// over the hint rows (<c>firsts</c>): the earliest row after the hint's last absence.
+    /// <para>The last absence (<c>absent</c>, #11471) is found without joining the markers to the hint rows, so the work is linear in the hint rows
+    /// of the window: <c>marks</c> numbers each database's markers newest first, <c>presence</c> numbers the markers each hint is present at in
+    /// that order, and the first present marker whose number differs from its position names the newest marker the hint missed (a hint present
+    /// at every marker misses none). A join of markers to hint rows replays every hint's rows once per marker.</para>
     /// <para>#8909: the read runs under <see cref="NoNestLoopRead"/>. While the window lies past the end of the <c>collection_time</c> histogram (the
-    /// table is plain, so its statistics lag by a day or more on a busy store), the planner estimates the window at one row and runs the <c>absent</c>
-    /// step as nested loops over tens of thousands of rows on each side: 60 s and a timeout for 310 hints, against 0.5 s with nested loops off.</para>
+    /// table is plain, so its statistics lag by a day or more on a busy store), the planner estimates the window at one row and joins the grouped
+    /// steps as nested loops over tens of thousands of rows on each side. With nested loops off it takes the set-based joins on the real counts.</para>
     /// </summary>
     public static string HintsSql(DatabaseFilter databases) => $@"
 WITH {Ctes(databases)},
@@ -133,16 +136,36 @@ GROUP BY h.database_name";
     WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3{databases.Clause("database_name", 4)}),
 hints AS (
     SELECT * FROM win WHERE query_hint_id IS NOT NULL AND ($5::bigint IS NULL OR query_id = $5)),
-absent AS (
-    SELECT p.database_name, p.query_id, p.query_hint_id, MAX(m.collection_time) AS last_absent
-    FROM (SELECT DISTINCT database_name, query_id, query_hint_id FROM hints) AS p
-    JOIN win AS m ON m.database_name = p.database_name AND m.query_hint_id IS NULL
-    WHERE NOT EXISTS (SELECT 1 FROM hints AS x
-                      WHERE x.database_name = p.database_name AND x.query_id = p.query_id AND x.query_hint_id = p.query_hint_id
-                      AND x.collection_time = m.collection_time)
-    GROUP BY p.database_name, p.query_id, p.query_hint_id),
+{AbsentCtes},
 newest AS (
     SELECT database_name, MAX(collection_time) AS newest_capture FROM win WHERE query_hint_id IS NULL GROUP BY database_name)";
+
+    /// <summary>
+    /// #11471: the steps that define <c>absent</c> (database_name, query_id, query_hint_id, last_absent: the newest marker the hint is not
+    /// present at), by rank, with no join of markers to hint rows. <c>marks</c> is each database's distinct marker times,
+    /// numbered <c>mr</c> newest first. <c>presence</c> is each hint's distinct times that are marker times, numbered <c>i</c> in the same order.
+    /// Present at the markers numbered 1, 2, 4 gives i = 1, 2, 3: the first position where <c>mr</c> differs from <c>i</c> (3) is the newest
+    /// marker the hint is missing, so <c>miss_rank</c> is that position, or one past the last present marker when every position matches. The
+    /// marker with that number is <c>last_absent</c>; a <c>miss_rank</c> past the last marker has none (the hint is present at every marker).
+    /// A hint row at a time with no marker has no position and changes no listed hint (a listed hint has a row at its database's newest marker,
+    /// so it has positions). A hint with a NULL query_id has a group of its own and never joins to <c>firsts</c>.
+    /// </summary>
+    private const string AbsentCtes = @"marks AS MATERIALIZED (
+    SELECT database_name, collection_time,
+           row_number() OVER (PARTITION BY database_name ORDER BY collection_time DESC) AS mr
+    FROM (SELECT DISTINCT database_name, collection_time FROM win WHERE query_hint_id IS NULL) AS s),
+presence AS (
+    SELECT x.database_name, x.query_id, x.query_hint_id, m.mr,
+           row_number() OVER (PARTITION BY x.database_name, x.query_id, x.query_hint_id ORDER BY m.mr) AS i
+    FROM (SELECT DISTINCT database_name, query_id, query_hint_id, collection_time FROM hints) AS x
+    JOIN marks AS m ON m.database_name = x.database_name AND m.collection_time = x.collection_time),
+absent AS (
+    SELECT g.database_name, g.query_id, g.query_hint_id, mk.collection_time AS last_absent
+    FROM (SELECT database_name, query_id, query_hint_id,
+                 COALESCE(MIN(i) FILTER (WHERE mr <> i), MAX(i) + 1) AS miss_rank
+          FROM presence
+          GROUP BY database_name, query_id, query_hint_id) AS g
+    JOIN marks AS mk ON mk.database_name = g.database_name AND mk.mr = g.miss_rank)";
 
     /// <summary>
     /// The text of each listed query. $1 server, $2 start, $3 end, then two parallel arrays (database, query_id). The text dimension first

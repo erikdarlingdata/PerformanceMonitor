@@ -92,7 +92,7 @@ public sealed class ClientTimeoutsSettingsSurfaceTests
         select = select[(select.IndexOf("SELECT", StringComparison.Ordinal) + 6)..select.IndexOf("FROM config_alert_settings WHERE id = 1", StringComparison.Ordinal)];
         var serviceColumns = select.Split(',').Select(c => c.Trim()).Where(c => c.Length > 0).ToList();
         /* #10165 (V352): the service's and the MCP's reads carry the Long-Running Job limit as a 113th column, which the viewer adds only above V352. */
-        /* #1119 (V358): and the Report Failure switch and lookback as the 114th and 115th, which the viewer adds only at V358. */
+        /* #1119 (V361): and the Report Failure switch and lookback as the 114th and 115th, which the viewer adds only at V361. */
         Assert.Equal(115, serviceColumns.Count);
         Assert.Equal(Expected, serviceColumns.Skip(73).Take(3).ToArray());
         Assert.Contains("ClientTimeoutsEnabled = reader.GetBoolean(73),", service, StringComparison.Ordinal);

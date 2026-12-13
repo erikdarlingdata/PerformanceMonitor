@@ -50,7 +50,8 @@ public sealed class AnalyzeServerLightFamiliesFirstTests
             return Task.CompletedTask;
         };
 
-    private bool IsHeavy(Func<AnalysisContext, List<Fact>, Task> family) => family.Target == this;
+    private PgFactCollector.FamilyStartTier TierOf(Func<AnalysisContext, List<Fact>, Task> family) =>
+        family.Target == this ? PgFactCollector.FamilyStartTier.Heavy : PgFactCollector.FamilyStartTier.Cheap;
 
     [Fact]
     public async Task LightFamiliesListedAfterSlowOnes_StartFirst_AndOnlyTheSlowOnesAreLeftOut()
@@ -64,7 +65,7 @@ public sealed class AnalyzeServerLightFamiliesFirstTests
             Light("A"), Light("B"), Light("C"), Light("D"), Light("E")
         ];
 
-        var pass = PgFactCollector.RunFamiliesAsync(context, facts, families, underDeadline: null, startsLate: IsHeavy);
+        var pass = PgFactCollector.RunFamiliesAsync(context, facts, families, underDeadline: null, startTier: TierOf);
         await Task.WhenAny(_everyLightFinished.Task, _everyHeavyStarted.Task).WaitAsync(TestContext.Current.CancellationToken);
         deadline.Cancel();
 

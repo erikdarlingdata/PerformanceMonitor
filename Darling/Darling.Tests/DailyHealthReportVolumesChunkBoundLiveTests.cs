@@ -29,7 +29,6 @@ namespace Darling.Tests;
 public sealed class DailyHealthReportVolumesChunkBoundLiveTests
 {
     private const int ServerCount = 3;
-    private const int DaysSeeded = 4;
 
     /// <summary>The statement as it read before #8570: the outer read had no period bounds.</summary>
     private static readonly string UnboundedSql = @"

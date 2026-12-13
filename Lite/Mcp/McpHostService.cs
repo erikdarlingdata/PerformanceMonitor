@@ -141,6 +141,7 @@ public sealed class McpHostService : BackgroundService
         bool ServerAdmin = false, bool AskedServerAdmin = false)
     {
         /// <summary>The compiler-made <c>ToString</c> would print the token, so it shows only whether there is one.</summary>
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "The compiler-made record ToString calls PrintMembers, so the token stays out of it.")]
         private bool PrintMembers(System.Text.StringBuilder builder)
         {
             builder.Append("Token = ").Append(Token is null ? "<none>" : "<set>")

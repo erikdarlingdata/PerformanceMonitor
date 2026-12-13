@@ -33,6 +33,8 @@ public sealed class PickHourlyRollupLiveTests
 {
     private const int ServerId = -1121304;
     private const string ServerName = "a11213-pick-rollup";
+    private const int OtherServerId = -1148301;
+    private const string OtherServerName = "a11483-pick-rollup-other";
     private const string View = PickHourlyRollup.View;
 
     private static readonly DateTime Now = At(12, 10, 20);
@@ -114,6 +116,40 @@ public sealed class PickHourlyRollupLiveTests
 
             var raw = await RunAsync(source, DarlingFinOpsHighImpactReader.HighImpactSampleLookupSql, cutoff, null, ct);
             Assert.Null(raw.Single(r => r.Hash == "0xDIGONLY").Full);
+        });
+
+    /// <summary>
+    /// #11483: a second server's rollup rows share every kept hash and outrank the first server's on every key of the pick (execution count, collection time, plan creation
+    /// time), so a read of the rollup that does not stay on its own server returns the other server's picks, which the lookup then cannot find among its own raw rows.
+    /// The first server's lookup returns the rows the raw statement returns for it, and none of the other server's text or plans.
+    /// </summary>
+    [Fact]
+    public Task TheRollupStatementReadsOnlyTheServersOwnPicks_WhenAnotherServerSharesTheHashes() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await SeedAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, OtherServerId, OtherServerName, ct);
+            foreach (var (hash, _) in Hashes)
+            {
+                await PlantAsync(connection, ct, At(12, 6, 45), hash, 1000, "other server text", null, "<OtherServerPlan/>", null, At(12, 0, 0), OtherServerId, OtherServerName);
+            }
+
+            await RefreshAsync(connection, RollupFrom, Ceiling, ct);
+            Assert.True(await RollupRowsOfServerAsync(connection, OtherServerId, ct) >= Hashes.Length, "the rollup holds the other server's picks for every kept hash");
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            var cutoff = Now.AddHours(-168);
+            var ceiling = await DarlingFinOpsHighImpactReader.ResolvePickRollupCeilingAsync(source, null, DarlingFinOpsHighImpactReader.SpanStart(cutoff, Now), 60, ct);
+            Assert.Equal(At(12, 7, 0), ceiling);
+
+            var raw = await RunAsync(source, DarlingFinOpsHighImpactReader.HighImpactSampleLookupSql, cutoff, null, ct);
+            var rolled = await RunAsync(source, DarlingFinOpsHighImpactReader.HighImpactSampleLookupSqlForPickRollup, cutoff, ceiling, ct);
+            Assert.Equal(raw, rolled);
+            Assert.DoesNotContain(rolled, r => r.Full == "other server text" || r.Plan == "<OtherServerPlan/>");
+            var byHash = rolled.ToDictionary(r => r.Hash);
+            Assert.Equal("aa tie", byHash["0xTIE"].Full);
+            Assert.Equal("<P1/>", byHash["0xTIE"].Plan);
+            Assert.Equal("old text", byHash["0xOLD"].Full);
         });
 
     /// <summary>A rollup that has not reached the hour after the one holding the span start, or holds nothing, has no ceiling: the raw statement is the one that runs, and it answers.</summary>
@@ -287,7 +323,7 @@ public sealed class PickHourlyRollupLiveTests
     }
 
     private static async Task PlantAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string hash, long exec, string? text, byte[]? textDigest,
-        string? plan, byte[]? planDigest, DateTime? creation)
+        string? plan, byte[]? planDigest, DateTime? creation, int serverId = ServerId, string serverName = ServerName)
     {
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name,
@@ -295,8 +331,15 @@ public sealed class PickHourlyRollupLiveTests
                 delta_logical_writes, sample_interval_seconds, last_execution_time, creation_time,
                 query_text, query_text_digest, query_plan_xml, query_plan_digest)
               VALUES ($1,$2,$3,$4,'Db1',$5,$6,10,10,1,0,60,$2,$7,$8,$9,$10,$11)",
-            CollectionIdGenerator.Next(), at, ServerId, ServerName, hash, exec, (object?)creation ?? DBNull.Value,
+            CollectionIdGenerator.Next(), at, serverId, serverName, hash, exec, (object?)creation ?? DBNull.Value,
             (object?)text ?? DBNull.Value, (object?)textDigest ?? DBNull.Value, (object?)plan ?? DBNull.Value, (object?)planDigest ?? DBNull.Value);
+    }
+
+    private static async Task<long> RollupRowsOfServerAsync(NpgsqlConnection connection, int serverId, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand($"SELECT count(*) FROM collect.{View} WHERE server_id = $1", connection);
+        command.Parameters.AddWithValue(serverId);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(ct));
     }
 
     private static async Task RefreshAsync(NpgsqlConnection connection, DateTime from, DateTime to, CancellationToken ct)

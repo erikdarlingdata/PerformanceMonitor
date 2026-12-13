@@ -44,8 +44,13 @@ public class StoredEventCopiesSweepTests
         [("DrillDownCollector.Config.cs", "v_deadlocks")] = 1, // #7448: the per-database RCSI deadlock count, DeadlockDistinctCount grouped by database
 
         /* The two last-capture reads, MAX(collection_time) with no time window: a batch that stored only copies of
-           events already held still read the session, so its collection_time is a true capture. */
-        [("LocalDataService.SystemEvents.cs", "v_system_health_events")] = 2,
+           events already held still read the session, so its collection_time is a true capture.
+           #11244: the memory broker store read makes five more. Its probe asks whether any (server, event time) of the window holds
+           two rows and returns one count, no event, and the reads that follow read the view directly only when the probe found none, so the
+           copies rule would drop nothing: the count by stored notification, the statement over the rows with no stored notification and the
+           top-N and sentinel XML read (one statement). When the probe finds a pair, one statement goes through StoredEventCopies. The fifth
+           is the catalog read that asks whether the view has the stored notification column: it names the view and reads no event. */
+        [("LocalDataService.SystemEvents.cs", "v_system_health_events")] = 7,
 
         /* The window-floor probe (#4966): its QueryWindowRelationView map names the views, and the probe asks only for the
            earliest time inside a window and whether any row sits before its start (LIMIT 1). A copy of an event is stored

@@ -2666,6 +2666,26 @@ COPY (
         }
     }
 
+    /// <summary>
+    /// #11388: the one pass after a start that builds the derived files a format change or a missing file left out, so the plan-regression
+    /// cost read does not fall back to raw rows for the hour before the archive pass is first due. It runs only when at least one source has
+    /// no file in the current format, and otherwise logs at Debug and does nothing. It is the same pass the archive pass runs, behind the
+    /// same per-folder gate, so the two never overlap. Returns true when it ran a pass.
+    /// </summary>
+    internal async Task<bool> ReconcileQueryStoreDerivedFilesAtStartupAsync(CancellationToken cancellationToken)
+    {
+        var missing = QueryStoreDerivedFiles.SourcesWithoutCurrentFile(_archivePath);
+        if (missing == 0)
+        {
+            _logger?.LogDebug("Query Store derived files are current for every source; no startup pass");
+            return false;
+        }
+
+        _logger?.LogDebug("{Missing} Query Store source(s) have no derived file in format {Format}; running the startup pass", missing, QueryStoreDerivedFiles.FormatVersion);
+        await ReconcileQueryStoreDerivedFilesAsync(cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
     private string ResetMarkerPath => Path.Combine(_archivePath, ResetMarkerFileName);
     private string RestoreMarkerPath => Path.Combine(_archivePath, PreservedTableRestore.RestoreMarkerFileName);
     private string RestoreMarkerWritingPath => Path.Combine(_archivePath, PreservedTableRestore.RestoreMarkerWritingFileName);
@@ -2962,6 +2982,10 @@ COPY (
                because the lock does not nest, and a failure before it removes the promoted files inside the lock
                too, so a reader never finds files the tables still cover. */
             var allRestoresSucceeded = true;
+
+            /* The plan regression bucket builds stop before the lock is taken (#9994): the wait is an await, and the lock is thread-affine.
+               The reset starts them again, and the finally below does on every other exit. */
+            await _duckDb.StopBucketBuildsAsync();
             using (_duckDb.AcquireWriteLock())
             {
                 try
@@ -3172,6 +3196,8 @@ COPY (
             IsArchiving = false;
             ReleaseCollectionGate();
             s_archiveLock.Release();
+            /* Bucket builds stopped for the reset start again on every exit (#9994); a call that stopped none leaves them as they are. */
+            _duckDb.ResumeBucketBuilds();
         }
 
         if (reconcileDerivedFiles)

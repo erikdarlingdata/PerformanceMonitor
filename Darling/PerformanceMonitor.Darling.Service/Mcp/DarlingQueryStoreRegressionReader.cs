@@ -115,11 +115,23 @@ internal static class DarlingQueryStoreRegressionReader
     /// live <c>first_execution_time</c> bounds. #6750 put the failure arm's two starts at $12 (its row filters) and $13 (its hours
     /// held), so the recent days' three parameters are $14 to $16. #9606: $17 is the watermark of their partial last day
     /// (<see cref="QueryStoreRegressionBaseline.Plan.RecentPartialThrough"/>, timestamp or NULL).
+    /// <para>#11220: <paramref name="runBlocks"/> and <paramref name="recentBlocks"/> (an arm that takes whole blocks,
+    /// <see cref="QueryStoreRegressionBaseline.TakesRunBlocks"/> and <see cref="QueryStoreRegressionBaseline.TakesRecentBlocks"/>) name the block parameters after the
+    /// fixed ones: from $14, or from $18 on the recent-days form. The baseline arm's loose days and blocks come first, then the recent arm's
+    /// (<see cref="QueryStoreRegressionBaseline.BlockParameterReferences"/>).</para>
     /// </summary>
-    internal static string BuildSql(bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false, bool splitAtEnd = false) =>
-        QueryStoreRegressionBaseline.Bind(
-            QueryStoreRegressionBaseline.Statement(wide, useDailyTotals, regularFromLatest, recentFromDaily, splitAtEnd),
-            "$6", "$7", "$8", "$9", "$5", "$10", "$11", "$12", "$13", "$14", "$15", "$16", "$17");
+    internal static string BuildSql(
+        bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false, bool splitAtEnd = false,
+        bool runBlocks = false, bool recentBlocks = false)
+    {
+        var recentForm = wide && regularFromLatest && recentFromDaily;
+        var (runLoose, runBlockStarts, recentLoose, recentBlockStarts) = QueryStoreRegressionBaseline.BlockParameterReferences(
+            recentForm ? 18 : 14, runBlocks && useDailyTotals, recentBlocks && recentForm);
+        return QueryStoreRegressionBaseline.Bind(
+            QueryStoreRegressionBaseline.Statement(wide, useDailyTotals, regularFromLatest, recentFromDaily, splitAtEnd, runBlocks, recentBlocks),
+            "$6", "$7", "$8", "$9", "$5", "$10", "$11", "$12", "$13", "$14", "$15", "$16", "$17",
+            runLooseDays: runLoose, runBlocks: runBlockStarts, recentLooseDays: recentLoose, recentBlocks: recentBlockStarts);
+    }
 
     /// <summary>
     /// Where each arm of a regressions read started (#6750), for the answer's notice. <see cref="CostStart"/> is the start of the
@@ -127,8 +139,11 @@ internal static class DarlingQueryStoreRegressionReader
     /// its own per-hour rates divide by. <see cref="BelowRawFloor"/> is true only when the table read reached below raw's floor (raw's
     /// floor is after the requested baseline start): the answer then names these starts and the tables that served them. Otherwise
     /// (raw served, or raw holds the whole baseline) the answer keeps raw's notice, and both starts are raw's effective start.
-    /// <see cref="EdgeMargin"/> is the first_execution_time margin the read itself used (the measured one when the read resolved it,
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> otherwise), so the coverage probe scans no wider than the read.
+    /// <see cref="EdgeMargin"/> is the edge margin the read resolved (the measured one when the read resolved it,
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> otherwise), which is now wider than the floor the live arms use
+    /// (<c>QueryStoreRegressionBaseline.LiveFloorFor</c>, #11220). The coverage probe still reads on it, so it
+    /// can scan wider than the live arms do. That is fine: the probe asks about the table's cost arms, which place their ranges
+    /// by the edge margin, and the live arms' narrower floor does not apply to it.
     /// </summary>
     public sealed record RegressionSpans(DateTime CostStart, DateTime FailureStart, bool BelowRawFloor, bool CostFromLatest, TimeSpan EdgeMargin);
 
@@ -312,9 +327,15 @@ internal static class DarlingQueryStoreRegressionReader
     /// <c>query_store_interval_latest</c> when its gate allows (#5506), else on the wide table. With recent days, the recent
     /// window's whole days come from the daily totals too.</summary>
     internal static string TableSqlFor(QueryStoreRegressionBaseline.Plan plan, bool splitAtEnd = false) =>
-        splitAtEnd
-            /* #11340: an as-of read never reads the recent days from the totals (its plan is resolved without a window end). */
-            ? BuildSql(wide: true, useDailyTotals: plan.BuiltDayCount > 0, regularFromLatest: plan.RegularFromLatest, splitAtEnd: true)
+        /* #11220: an arm that takes whole blocks names the block tokens, so the text is built for the plan's block shape. */
+        QueryStoreRegressionBaseline.TakesRunBlocks(plan) || QueryStoreRegressionBaseline.TakesRecentBlocks(plan)
+            ? BuildSql(wide: true, useDailyTotals: plan.BuiltDayCount > 0, regularFromLatest: plan.RegularFromLatest,
+                recentFromDaily: QueryStoreRegressionBaseline.ReadsRecentDays(plan), splitAtEnd: splitAtEnd,
+                runBlocks: QueryStoreRegressionBaseline.TakesRunBlocks(plan), recentBlocks: QueryStoreRegressionBaseline.TakesRecentBlocks(plan))
+        : splitAtEnd
+            /* #11358: an as-of read takes the recent days that were whole by its end from the totals (ChooseRecentAsOf), the late part kept. */
+            ? BuildSql(wide: true, useDailyTotals: plan.BuiltDayCount > 0, regularFromLatest: plan.RegularFromLatest,
+                recentFromDaily: QueryStoreRegressionBaseline.ReadsRecentDays(plan), splitAtEnd: true)
             : QueryStoreRegressionBaseline.ReadsRecentDays(plan)
             ? (plan.BuiltDayCount > 0 ? s_recentDailySql : s_recentLiveSql)
             : plan.RegularFromLatest
@@ -328,7 +349,7 @@ internal static class DarlingQueryStoreRegressionReader
             ? QueryStoreRegressionBaseline.WithSelfKeys(sql)
             : sql;
 
-    private static async Task SetReadOnlyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken)
+    internal static async Task SetReadOnlyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken)
     {
         await using var readOnly = new NpgsqlCommand(DarlingDataReader.SetTransactionReadOnlySql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
         await readOnly.ExecuteNonQueryAsync(cancellationToken);
@@ -368,6 +389,17 @@ internal static class DarlingQueryStoreRegressionReader
         DatabaseFilter databases, int limit, DateTime baselineStartUtc, DateTime? dataStartUtc, CancellationToken cancellationToken)
         => (await TryReadFromTableAsync(postgres, serverId, startUtc, endUtc, databases, limit, baselineStartUtc, dataStartUtc, cancellationToken))?.Rows;
 
+    /// <summary>
+    /// #11358: where the read's edge-margin lookup starts: the lowest start the plan can choose for any arm, the lower of the two arm starts and
+    /// <see cref="QueryStoreRegressionBaseline.ArmSpans.BaselineDay"/> (the Regular start moves down to it when the built first day serves the
+    /// baseline). The lookup's trust test is relative to its start, so a later one could trust a measured margin that the plan's own start would not.
+    /// </summary>
+    internal static DateTime EdgeMarginLookupStart(QueryStoreRegressionBaseline.ArmSpans spans)
+    {
+        var start = spans.RegularStart < spans.FailureStart ? spans.RegularStart : spans.FailureStart;
+        return spans.BaselineDay is DateTime baselineDay && baselineDay < start ? baselineDay : start;
+    }
+
     private static async Task<RegressionRead?> TryReadFromTableAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,
         DatabaseFilter databases, int limit, DateTime baselineStartUtc, DateTime? dataStartUtc, CancellationToken cancellationToken)
@@ -387,7 +419,7 @@ internal static class DarlingQueryStoreRegressionReader
             var wide = await QueryStoreIntervalWide.ResolveReadAsync(
                 connection, serverId, baselineStartUtc, endUtc, endUtc, DarlingDataReader.QueryStoreTopMinWindow,
                 McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken,
-                splitAtLiteralEnd: true);
+                splitAtLiteralEnd: true, inTransaction: true);
             if (!wide.UseTable)
             {
                 if (wide.DecisionFailed)
@@ -407,27 +439,41 @@ internal static class DarlingQueryStoreRegressionReader
             /* #6750: each arm's own exact start, from the table that serves it. */
             var spans = await QueryStoreRegressionBaseline.ResolveSpansAsync(
                 connection, transaction, serverId, baselineStartUtc, wide, McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, cancellationToken);
+            /* #5506 step 2: the first_execution_time floors of the live arms reach PurgeEdgeMargin (26 hours) before their bound,
+               because an interval may span a day. When the server's own intervals are shorter, the floors shrink to what they need
+               (three hours at 60-minute intervals), so the day before the baseline start and the day before the window are not
+               read whole (#5882, the same lookup as get_query_store_top and the aborts read). A server with no trustworthy
+               measurement keeps the 26 hours. The lookup is one extra round trip, 5 to 9 ms warm.
+               #11358: resolved before the plan, because an as-of read takes its whole days by the same margin it writes into asof_late. The
+               lookup's trust test is relative to its start, and the plan can move the Regular start down to spans.BaselineDay (the midnight
+               before it), so the lookup starts at the lowest start the plan can choose. A later start would trust a measured margin on a
+               young store where the lookup after the plan fell back to the full margin.
+               #11220: the same lookup returns whether this server's rows show the UTC day grid, used after the plan. */
+            var (edgeMargin, longestSpan, onUtcDayGrid) = await QueryStoreIntervalWide.ResolveEdgeMarginSpanAndGridAsync(
+                connection, serverId, EdgeMarginLookupStart(spans), endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
             var plan = await QueryStoreRegressionBaseline.ResolveAsync(
                 connection, transaction, serverId, spans.RegularStart, startUtc, McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, cancellationToken,
-                windowEnd: wide.SplitAtEnd ? null : endUtc, spans: spans);
+                windowEnd: endUtc, spans: spans, anchored: wide.SplitAtEnd, asOfWholeMargin: edgeMargin, takeBlocks: true);
             /* #6750: the cost start the plan chose (the baseline's first midnight when its built day serves it) is the one every
                Regular bind, the hours held and cost_baseline_start use. */
             spans = QueryStoreRegressionBaseline.WithPlanStart(spans, plan);
             plan = QueryStoreRegressionBaseline.WithArmStarts(plan, spans, wide.ClampedStart, dataStartUtc);
             var wideSql = await WithSelfKeysWhenReadyAsync(connection, transaction, TableSqlFor(plan, wide.SplitAtEnd), cancellationToken);
 
-            /* #5506 step 2: the first_execution_time floors of the live arms reach PurgeEdgeMargin (26 hours) before their bound,
-               because an interval may span a day. When the server's own intervals are shorter, the floors shrink to what they need
-               (three hours at 60-minute intervals), so the day before the baseline start and the day before the window are not
-               read whole (#5882, the same lookup as get_query_store_top and the aborts read). A server with no trustworthy
-               measurement keeps the 26 hours. The lookup is one extra round trip, 5 to 9 ms warm. */
-            var edgeMargin = await QueryStoreIntervalWide.ResolveEdgeMarginAsync(
-                connection, serverId, spans.RegularStart < spans.FailureStart ? spans.RegularStart : spans.FailureStart, endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
             wideSql = WithMeasuredMargin(wideSql, edgeMargin);
 
-            /* #5506: on the latest form the high live range starts at the next midnight minus the same margin, not at the last
+            /* #11220: the live arms keep a row by its last execution and floor its first execution below the edge, and the two lie inside one
+               interval, so the floor is the longest interval and not the margin above, which adds the collector's catch-up for reads placed by
+               collection_time (QueryStoreRegressionBaseline.LiveFloorFor). The as-of probe keeps the margin. */
+            var liveFloor = QueryStoreRegressionBaseline.LiveFloorFor(longestSpan);
+            wideSql = QueryStoreRegressionBaseline.WithLiveFloor(wideSql, liveFloor);
+
+            /* #5506: on the latest form the high live range starts at the next midnight minus the same floor, not at the last
                run day's midnight, so that day's rows are not read only to be dropped. */
-            plan = QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, edgeMargin);
+            /* #11220: the midnight start is kept only where this server's rows show the UTC day grid (one statement, once per read). */
+            onUtcDayGrid = await QueryStoreRegressionBaseline.ShowsUtcDayGridAsync(
+                connection, transaction, serverId, plan, liveFloor, longestSpan, onUtcDayGrid, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            plan = QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, liveFloor, onUtcDayGrid);
 
             await using (var workMem = new NpgsqlCommand(TableReadWorkMemSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
             {
@@ -560,6 +606,9 @@ internal static class DarlingQueryStoreRegressionReader
                 Value = plan.RecentPartialThrough is DateTime through ? DateTime.SpecifyKind(through, DateTimeKind.Unspecified) : DBNull.Value,
             });
         }
+
+        /* #11220: the block parameters follow, from $14 or from $18, only where an arm takes a block (the only text that names them). */
+        QueryStoreRegressionBaseline.AddBlockParameters(command, plan);
     }
 
     private static double? NullableDouble(NpgsqlDataReader reader, int ordinal) =>

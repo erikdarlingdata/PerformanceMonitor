@@ -340,7 +340,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
             var plan = await QueryStoreIntervalWide.ResolveReadAsync(
                 connection, serverId, start, end, end, DarlingDataReader.QueryStoreTopMinWindow,
                 McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken,
-                splitAtLiteralEnd: asOfTableSql is not null);
+                splitAtLiteralEnd: asOfTableSql is not null, inTransaction: true);
             if (!plan.UseTable)
             {
                 if (plan.DecisionFailed) ReadScope.Note(ReadFallback.GateFailed);

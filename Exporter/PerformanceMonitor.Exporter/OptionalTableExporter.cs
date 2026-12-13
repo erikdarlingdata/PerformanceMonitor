@@ -286,7 +286,6 @@ public static class OptionalTableExporter
     private sealed class OptionalPartWriter : IDisposable
     {
         private readonly string _table;
-        private readonly List<ColumnShape> _columns;
         private readonly string _outDir;
         private readonly string _store;
         private readonly DateTime _fromUtc;
@@ -305,7 +304,6 @@ public static class OptionalTableExporter
             string table, List<ColumnShape> columns, string outDir, string store, DateTime fromUtc, DateTime toUtc, string? orderBy)
         {
             _table = table;
-            _columns = columns;
             _outDir = outDir;
             _store = store;
             _fromUtc = fromUtc;

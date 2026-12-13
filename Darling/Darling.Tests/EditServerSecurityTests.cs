@@ -113,8 +113,6 @@ public sealed class EditServerSecurityTests
     /// <summary>The second high finding's name: in Windows PowerShell 5.1 its quotes end the word and the rest become arguments.</summary>
     private const string SplittingName = "sql01\" --set host=evil.example --set \"trustServerCertificate= true";
 
-    private const string WindowsFolder = @"C:\Program Files\Darling";
-
     private const string WindowsEntry = @"& 'C:\Program Files\Darling\PerformanceMonitor.Darling.Service.exe'";
 
     public static IEnumerable<object[]> WindowsWords() =>

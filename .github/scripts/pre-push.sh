@@ -39,11 +39,25 @@
 # (a map-select selection JSON used instead of the nightly map, for replays and the script's tests); PRE_PUSH_MAP (a test-map
 # file, test-map.json.gz, used instead of fetching one: for a box with no GitHub login, #11366); PRE_PUSH_CACHE
 # (test-map cache, default pre-push-cache in the repository's common .git directory, which every worktree shares and
-# git never commits).
+# git never commits); PRE_PUSH_STOP_SUBSET_CAP (the most classes per suite the stop subset runs, default 25, #11389).
+# PRE_PUSH_SKIP_CLASSES (a file path, unset by default, #11409): one simple class name per line, blank lines and # comment lines allowed.
+# The classes a machine cannot pass (WPF layout tests need an interactive desktop, so they fail falsely over a remote shell with no
+# desktop). A listed class is dropped from the selection before batching and is left out of the two Stage=Guard runs with the runner's
+# -class- option; the gate prints "not run here (PRE_PUSH_SKIP_CLASSES): <full name>" per class and a count, and the class runs on a
+# desktop or in CI. A listed class that was not selected prints nothing; with the variable unset nothing changes. A path that is no file is a GATE RED.
 # Outcomes: GATE GREEN (exit 0). GATE RED (exit 1): a build, a run or a class listing failed, or a run reported
 # Total: 0 (it matched nothing, which the runner does not count as a failure). GATE STOP (exit 3): the selection is
 # the whole suite (over PRE_PUSH_MAX_CLASSES, or CI's map answers FULL), which the laptop never runs, or no test map could be
 # used for a diff of more than tests and documents (#11366); the Guard stage still ran, and a red in it wins over the stop.
+# A whole-suite STOP (over PRE_PUSH_MAX_CLASSES or FULL, not the no-map stop) still runs a capped subset of the most specific classes
+# before it stops (#11389): ci-select.py stop-subset gives, per suite and in this order, the classes of a changed test file, the
+# map's classes whose text patterns match a changed file (a class that names one exactly first, then a "tree" class that enumerates
+# only a folder holding one), the map's classes that cover a changed product file (a class whose name carries the distinctive words
+# of a changed file's name first, then the fewest covered files), then the classes that name a changed symbol (local-classes order). A class is taken once, at most
+# PRE_PUSH_STOP_SUBSET_CAP per suite (default 25, 0 turns the subset off), and Stage=Guard classes are left out (stage 2 ran them).
+# A failed class in the subset is a GATE RED. A green subset still ends in GATE STOP, after one line that names the subset size per
+# suite and the cap. Three classes CI ran first because the stop ran none: StorageCommandTimeoutTests and
+# RetentionCollectionYieldLiveTests (#11386), ComparisonWindowUtcTests (#11383).
 # A selected class that ran no test at all (0 passed, 0 failed, 0 skipped) is a GATE RED as well (#11349).
 # Each selected batch also writes the runner's XML results; after the batches the gate writes class-counts.txt in its log
 # folder (one line per class: full name, passed, failed, skipped), prints its path, one line per class with a failure, one per
@@ -269,6 +283,32 @@ if [ $BUILD -eq 1 ] && grep -qE '(^|/)Directory\.Packages\.props$|\.csproj$|(^|/
     echo "restore: locked mode clean (a package file changed)"
   fi
 fi
+list_classes() { # list_classes <project> <outfile> [runner filter...]: one full class name per line, from the runner's -list classes/json
+  local proj=$1 out=$2; shift 2
+  dotnet run --project "$proj" -c Debug --no-build -- -list classes/json "$@" > "$out.raw" 2>&1 || return 1
+  python -c '
+import json, sys
+rows = [l for l in open(sys.argv[1], encoding="utf-8", errors="replace") if l.lstrip().startswith("[")]
+names = json.loads(rows[0]) if len(rows) == 1 else []
+open(sys.argv[2], "w", encoding="utf-8", newline="\n").write("".join(n + "\n" for n in names))
+sys.exit(0 if names else 1)' "$out.raw" "$out"
+}
+
+# #11409: PRE_PUSH_SKIP_CLASSES names the classes this machine cannot pass. SCRATCH/skip.txt holds the simple names.
+skip_total=0; : > "$SCRATCH/skip.txt"
+if [ -n "${PRE_PUSH_SKIP_CLASSES:-}" ]; then
+  [ -f "$PRE_PUSH_SKIP_CLASSES" ] || { echo "GATE RED: PRE_PUSH_SKIP_CLASSES is not a file: $PRE_PUSH_SKIP_CLASSES"; exit 1; }
+  sed -e 's/\r$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$PRE_PUSH_SKIP_CLASSES" | grep -vE '^(#|$)' > "$SCRATCH/skip.txt" || true
+fi
+skip_gone() { # skip_gone <file of full names or simple names> <out>: the lines whose simple name (split on [.+/]) is listed, one per line, to <out>
+  awk 'NR == FNR { skip[$0] = 1; next } { k = $0; sub(/.*[.+\/]/, "", k); if (k in skip) print }' "$SCRATCH/skip.txt" "$1" > "$2"
+}
+skip_say() { # skip_say <file of removed full names>: the gate's line per removed class, and the running count
+  [ -s "$1" ] || return 0
+  sed 's/^/not run here (PRE_PUSH_SKIP_CLASSES): /' "$1"
+  skip_total=$((skip_total + $(wc -l < "$1" | tr -d ' ')))
+}
+
 # 1. build
 # A documentation-only diff (#10035) builds only the project that holds a selected class, and runs no Guard stage.
 if [ $DRY -eq 0 ] && [ $BUILD -eq 1 ]; then
@@ -288,25 +328,29 @@ if [ $docs_only -eq 1 ]; then
   echo "guard: skipped, documentation-only diff (CI's docs fast path runs no Guard stage)"
 elif [ $DRY -eq 0 ]; then
   echo "guard: Stage=Guard of both suites"
-  run_suite guard-darling "Stage=Guard" "$DARLING" -trait Stage=Guard -failSkips
-  run_suite guard-lite "Stage=Guard" "$LITE" -trait Stage=Guard -failSkips
+  # #11409: a listed class in the Guard trait is left out with the runner's -class- (the full name, from the Guard listing)
+  for suite in darling lite; do
+    if [ $suite = darling ]; then proj=$DARLING; else proj=$LITE; fi
+    gx=()
+    if [ -s "$SCRATCH/skip.txt" ]; then
+      if list_classes "$proj" "$SCRATCH/guardall-$suite.txt" -trait Stage=Guard; then
+        skip_gone "$SCRATCH/guardall-$suite.txt" "$SCRATCH/guardskip-$suite.txt"
+        skip_say "$SCRATCH/guardskip-$suite.txt"
+        while IFS= read -r c; do gx+=(-class- "$c"); done < "$SCRATCH/guardskip-$suite.txt"
+      else
+        # the stage fails open: with no listing there is no full name to exclude, so a listed Guard class runs here
+        echo "PRE_PUSH_SKIP_CLASSES: the Guard listing of $suite failed, so listed Guard classes run in this stage"
+      fi
+    fi
+    run_suite "guard-$suite" "Stage=Guard" "$proj" -trait Stage=Guard -failSkips "${gx[@]}"
+  done
 fi
 
 # #5868: the runner's -class filter takes a full name, and a simple name matches nothing (Total: 0, exit 0), so every
 # selected name is resolved against the build's own class listing, keyed by the simple name split on [.+/] as
 # test-map.py, ci-select.py and run-darling-pg-shard.ps1 key it. A name with no test class in the listing (a helper
 # class of a symbol file, a class the map holds but this build no longer has) is counted, not run.
-list_classes() { # list_classes <project> <outfile> [runner filter...]: one full class name per line, from the runner's -list classes/json
-  local proj=$1 out=$2; shift 2
-  dotnet run --project "$proj" -c Debug --no-build -- -list classes/json "$@" > "$out.raw" 2>&1 || return 1
-  python -c '
-import json, sys
-rows = [l for l in open(sys.argv[1], encoding="utf-8", errors="replace") if l.lstrip().startswith("[")]
-names = json.loads(rows[0]) if len(rows) == 1 else []
-open(sys.argv[2], "w", encoding="utf-8", newline="\n").write("".join(n + "\n" for n in names))
-sys.exit(0 if names else 1)' "$out.raw" "$out"
-}
-declare -A sel_n=() miss_n=(); resolved=1; guard_out=""
+declare -A sel_n=() miss_n=() list_failed=(); resolved=1; guard_out=""
 for suite in darling lite; do
   if [ $suite = darling ]; then proj=$DARLING; keys=("${!want_d[@]}"); else proj=$LITE; keys=("${!want_l[@]}"); fi
   : > "$SCRATCH/keys-$suite.txt"; : > "$SCRATCH/selected-$suite.txt"; : > "$SCRATCH/unlisted-$suite.txt"
@@ -318,6 +362,7 @@ for suite in darling lite; do
       # no Debug build to list: the batches below are cut from the simple names, so their lengths run short
       resolved=0; cp "$SCRATCH/keys-$suite.txt" "$SCRATCH/selected-$suite.txt"
     else
+      list_failed[$suite]=1
       echo "  [classes-$suite] the class listing of $proj failed (log $SCRATCH/listing-$suite.txt.raw)"
       red+=("classes-$suite class listing failed (log $SCRATCH/listing-$suite.txt.raw)")
     fi
@@ -366,6 +411,71 @@ if [ $nomap -eq 1 ] && [ $docs_only -eq 0 ]; then
       nomap_stop=1
     fi
   fi
+fi
+
+# #11389: a whole-suite STOP still runs the most specific classes it can, capped per suite: ci-select's stop-subset (a changed test
+# file's classes, the map's text-pattern classes, the map's classes that cover a changed product file, the symbol classes). It takes
+# the place of the whole-suite selection below, resolved against the build's own class listing like any selection. The no-map STOP
+# (nomap_stop, without a size or FULL stop) keeps running its symbol set as before.
+SUBCAP=${PRE_PUSH_STOP_SUBSET_CAP:-25}; subset_on=0; declare -A sub_n=([darling]=0 [lite]=0)
+if [ $stop -eq 1 ] && [ "$SUBCAP" -gt 0 ]; then
+  if timeout 300 python .github/scripts/ci-select.py stop-subset --base "$base" --cap "$SUBCAP" ${mapfile:+--map "$mapfile"} > "$SCRATCH/subset.tsv" 2> "$SCRATCH/subset.log"; then
+    subset_on=1
+    for suite in darling lite; do
+      if [ $suite = darling ]; then proj=$DARLING; else proj=$LITE; fi
+      awk -F'\t' -v s=$suite '$1 == s { sub(/\r$/, "", $2); print $2 }' "$SCRATCH/subset.tsv" | sort -u > "$SCRATCH/keys-$suite.txt"
+      # the subset replaces the suite's selection and its unlisted names
+      : > "$SCRATCH/selected-$suite.txt"; : > "$SCRATCH/unlisted-$suite.txt"
+      if [ -s "$SCRATCH/keys-$suite.txt" ]; then
+        # #11395: a suite whose own selection was empty was never listed, and a bare name matches no class of the runner's -class
+        # filter (a run of no test, RED by #11349). List it now, as the selection above does. A listing that failed there is already RED.
+        if [ ! -s "$SCRATCH/listing-$suite.txt" ] && [ -z "${list_failed[$suite]:-}" ] && ! list_classes "$proj" "$SCRATCH/listing-$suite.txt"; then
+          if [ $DRY -eq 1 ]; then
+            resolved=0; cp "$SCRATCH/keys-$suite.txt" "$SCRATCH/selected-$suite.txt"
+          else
+            list_failed[$suite]=1
+            echo "  [classes-$suite] the class listing of $proj failed (log $SCRATCH/listing-$suite.txt.raw)"
+            red+=("classes-$suite class listing failed (log $SCRATCH/listing-$suite.txt.raw)")
+          fi
+        elif [ -s "$SCRATCH/listing-$suite.txt" ]; then
+          # a key with no class in the listing is counted as unlisted, never run as a bare name
+          awk -v miss="$SCRATCH/unlisted-$suite.txt" '
+            NR == FNR { want[$0] = 1; next }
+            { k = $0; sub(/.*[.+\/]/, "", k); if (k in want) { print; hit[k] = 1 } }
+            END { for (w in want) if (!(w in hit)) print w > miss }' "$SCRATCH/keys-$suite.txt" "$SCRATCH/listing-$suite.txt" | sort -u > "$SCRATCH/selected-$suite.txt"
+        fi
+      fi
+      sub_n[$suite]=$(wc -l < "$SCRATCH/selected-$suite.txt" | tr -d ' ')
+      miss_n[$suite]=$(wc -l < "$SCRATCH/unlisted-$suite.txt" | tr -d ' ')
+    done
+    if [ $resolved -eq 1 ] && [ $((miss_n[darling] + miss_n[lite])) -gt 0 ]; then
+      echo "stop subset unlisted: darling ${miss_n[darling]}, lite ${miss_n[lite]} names are no test class of this build, not run (e.g. $(cat "$SCRATCH/unlisted-darling.txt" "$SCRATCH/unlisted-lite.txt" | sort | head -n 5 | tr '\n' ' ' | cut -c1-160))"
+    fi
+    grep -E '^stop-subset: (darling|lite) ' "$SCRATCH/subset.log" | cut -c1-200
+  else
+    echo "stop subset: ci-select stop-subset failed (log $SCRATCH/subset.log); the gate stops with the Guard stage only"
+  fi
+fi
+
+# #11409: the classes this machine cannot pass are dropped from the final selection (the symbol and map selection above, or the stop
+# subset that replaced it), matched on the simple name, so what the batches below run and class-counts.txt reports leave them out
+if [ -s "$SCRATCH/skip.txt" ]; then
+  for suite in darling lite; do
+    skip_gone "$SCRATCH/selected-$suite.txt" "$SCRATCH/skipsel-$suite.txt"
+    if [ -s "$SCRATCH/skipsel-$suite.txt" ]; then
+      grep -vxFf "$SCRATCH/skipsel-$suite.txt" "$SCRATCH/selected-$suite.txt" > "$SCRATCH/selected-$suite.kept" || true
+      mv "$SCRATCH/selected-$suite.kept" "$SCRATCH/selected-$suite.txt"
+      skip_say "$SCRATCH/skipsel-$suite.txt"
+    fi
+  done
+fi
+if [ $skip_total -gt 0 ]; then
+  echo "PRE_PUSH_SKIP_CLASSES: $skip_total listed class(es) not run here (run them on a desktop or in CI)"
+  # every count the gate prints below is the classes that ran: recount the kept selection (the stop subset's, or the whole one's)
+  for suite in darling lite; do
+    kept=$(wc -l < "$SCRATCH/selected-$suite.txt" | tr -d ' ')
+    if [ $subset_on -eq 1 ]; then sub_n[$suite]=$kept; else sel_n[$suite]=$kept; fi
+  done
 fi
 
 # batches cut by the length of their -class arguments, under the command-line limit (32,767 characters on Windows)
@@ -473,14 +583,22 @@ if [ $DRY -eq 1 ]; then
   if [ $nomap_stop -eq 1 ]; then echo "$nomap_line (dry run, nothing built or run)"; exit 3; fi
   echo "GATE DRY-RUN: nothing built or run"; exit 0
 fi
-# a red Guard stage or listing already decides the gate, and a STOP runs no selected class at all
-if [ ${#red[@]} -eq 0 ] && [ $stop -eq 0 ]; then
+# a red Guard stage or listing already decides the gate; a STOP runs no selected class but its stop subset (#11389)
+if [ ${#red[@]} -eq 0 ] && { [ $stop -eq 0 ] || [ $subset_on -eq 1 ]; }; then
   run_batches darling "$DARLING"; run_batches lite "$LITE"
   [ ${#result_pairs[@]} -gt 0 ] && class_report
 fi
 
 if [ ${#red[@]} -gt 0 ]; then echo "GATE RED: ${red[*]}"; exit 1; fi
-if [ $stop -eq 1 ]; then echo "$stopline ($stop_why; no selected class ran; logs $SCRATCH)"; exit 3; fi
+if [ $stop -eq 1 ]; then
+  if [ $subset_on -eq 1 ]; then
+    echo "stop subset: darling ${sub_n[darling]}, lite ${sub_n[lite]} classes passed (cap $SUBCAP per suite, PRE_PUSH_STOP_SUBSET_CAP)"
+    echo "$stopline ($stop_why; only the stop subset ran; logs $SCRATCH)"
+  else
+    echo "$stopline ($stop_why; no selected class ran; logs $SCRATCH)"
+  fi
+  exit 3
+fi
 # #11366: after RED and the whole-suite STOP, so a red wins; the symbol set's classes above did run
 if [ $nomap_stop -eq 1 ]; then echo "$nomap_line"; exit 3; fi
 if [ $docs_only -eq 1 ]; then echo "GATE GREEN: documentation-only diff, no Guard stage, and ${sel_n[darling]}+${sel_n[lite]} classes that read a changed file as text in $nbatch batches passed (logs $SCRATCH)"; exit 0; fi

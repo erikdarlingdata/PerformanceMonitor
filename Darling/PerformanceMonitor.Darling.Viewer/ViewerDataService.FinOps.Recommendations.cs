@@ -48,9 +48,6 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 public sealed partial class ViewerDataService
 {
-    /// <summary>The four system databases (master/model/msdb/tempdb) — Lite's <c>database_id &gt; 4</c> filter by name.</summary>
-    private static readonly IReadOnlySet<string> RecommendationsSystemDatabases = FinOpsRecommendationFigures.SystemDatabases;
-
     /// <summary>
     /// The server's latest collected edition / product version / logical CPU count for the license audit, plus the
     /// collected AG replica role + Always On master switch that drive the AG-aware branches. $1 server_id.
@@ -198,9 +195,6 @@ public sealed partial class ViewerDataService
         var rows = await GetRecommendationsAsync(serverId, monthlyCost, secondary, cancellationToken);
         return (rows, AgReplicaScope.SkippedNote(secondary));
     }
-
-    /// <summary>Human-readable duration formatting for the maintenance-window finding (Lite's FinOps FormatDuration, verbatim).</summary>
-    private static string FormatDuration(long seconds) => FinOpsRecommendationFigures.FormatDuration(seconds);
 }
 
 /// <summary>

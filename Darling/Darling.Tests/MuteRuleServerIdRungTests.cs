@@ -35,9 +35,6 @@ public sealed class MuteRuleServerIdRungTests
 {
     public const string RungName = "mute-rule-server-id";
 
-    /// <summary>This rung's sentinel ordinal in the probe; the ordinal is a fact of the probe's shape.</summary>
-    private const int ProbeOrdinal = 132;
-
     public static int RungVersion => Rung.Version;
 
     private static PgMigrations.Migration Rung => PgMigrations.Scripts.Single(m => m.Name == RungName);

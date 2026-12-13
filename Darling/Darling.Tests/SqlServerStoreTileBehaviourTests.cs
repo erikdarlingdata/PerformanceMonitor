@@ -42,8 +42,6 @@ public sealed class SqlServerStoreTileBehaviourTests
     /* Wednesday 2026-01-14, 10:00 — the fixed analysis-window start every scenario anchors to. No
        server_properties row is seeded, so keying is UTC. */
     private static readonly DateTime T = new(2026, 1, 14, 10, 0, 0, DateTimeKind.Unspecified);
-    private const int Wednesday = (int)DayOfWeek.Wednesday;
-
     // mu = 30, sigmaAmp = 5 gives a sample stddev of about 3.69 (CpuBaselineStdDev, below), so mu + 6 sigma is
     // about 52.1 — clears CpuFloorPct (50.0 %) with margin, which mu = 20 amp = 2 (stddev about 1.48, mu + 6
     // sigma about 28.9) never did (#4172 lane T4172-2 diagnosis: no fact fired because nothing cleared the floor).

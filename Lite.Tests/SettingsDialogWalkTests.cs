@@ -165,8 +165,4 @@ public sealed class SettingsDialogWalkTests
         ClippedTextProbe.Settle(window);
         return (DependencyObject)tab.Content;
     }
-
-    private static string Describe((double FontSize, double Left, double Top) at) => $"{at.FontSize} px at ({at.Left}, {at.Top}) in its card";
-
-    private static string Describe((double Left, double Gap) at) => $"{at.Left} px in from the card's edge, {at.Gap} px below the heading";
 }

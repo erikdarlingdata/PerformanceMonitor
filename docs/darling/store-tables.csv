@@ -13,6 +13,7 @@ blocked_process_baseline,derived,derived,rollup view
 blocked_process_reports,collected,yes,
 collection_health_hourly,derived,derived,rollup view
 collection_log,internal,no,collector run log
+collection_log_daily,derived,derived,per-day run and error counts of collection_log for the Daily Summary
 collection_log_hourly,derived,derived,hourly rollup of collection_log
 collector_cost,internal,no,collector cost telemetry
 collector_stall_probes,internal,no,collector stall telemetry
@@ -154,6 +155,7 @@ query_stats_interval_daily,derived,derived,rollup view
 query_stats_interval_hour_counts,derived,derived,sample count per server and hour of the interval hourly rollup
 query_stats_interval_hourly,derived,derived,rollup view
 query_stats_io_daily,derived,derived,rollup view
+query_stats_io_daily_cnt,derived,derived,stored count of distinct query hashes per server and closed io daily day
 query_stats_io_hour_counts,derived,derived,sample count per server and hour of the io hourly rollup
 query_stats_io_hourly,derived,derived,rollup view
 query_stats_pick_hourly,derived,derived,hourly best text and plan pick per hash kept 3 days

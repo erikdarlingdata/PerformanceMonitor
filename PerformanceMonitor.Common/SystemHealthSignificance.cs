@@ -203,14 +203,32 @@ public static partial class SystemHealthSignificance
     /// <summary>
     /// The one shape a stored broker event has: an <c>event</c> element, then <c>data</c> elements (a name, an optional type, a value, an optional text), each
     /// a flat run of printable ASCII with no ampersand or angle bracket in it (so no reference, CDATA, comment or other markup, no carriage return to fold and no
-    /// character the XML reader could refuse). Whitespace between the elements is allowed. A match is well formed whatever else the event holds.
+    /// character the XML reader could refuse). Whitespace between the elements is allowed. A value or text with nothing in it may be the self-closing
+    /// <c>&lt;value/&gt;</c> or <c>&lt;text/&gt;</c>, which is how SQL Server serializes an empty element, and the call_stack data element of every broker event is
+    /// one (#11244). A match is well formed whatever else the event holds.
     /// </summary>
-    [GeneratedRegex(
+    public const string PlainBrokerEventPattern =
         "\\A<event name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\" timestamp=\"[0-9TZ:.+-]+\">[ \\t\\r\\n]*"
-        + "(?:<data name=\"[A-Za-z0-9_]+\">(?:<type name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\"/>)?<value>[\\x20-\\x25\\x27-\\x3B\\x3D\\x3F-\\x7E]*</value>(?:<text>[\\x20-\\x25\\x27-\\x3B\\x3D\\x3F-\\x7E]*</text>)?</data>[ \\t\\r\\n]*)*"
-        + "</event>[ \\t\\r\\n]*\\z",
-        RegexOptions.CultureInvariant)]
+        + "(?:<data name=\"[A-Za-z0-9_]+\">(?:<type name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\"/>)?(?:<value>[\\x20-\\x25\\x27-\\x3B\\x3D\\x3F-\\x7E]*</value>|<value/>)(?:<text>[\\x20-\\x25\\x27-\\x3B\\x3D\\x3F-\\x7E]*</text>|<text/>)?</data>[ \\t\\r\\n]*)*"
+        + "</event>[ \\t\\r\\n]*\\z";
+
+    /// <summary>
+    /// The notification value of a <see cref="PlainBrokerEventPattern"/> event, as <see cref="TryReadPlainNotification"/> reads it: the first
+    /// value after the first notification node, past an optional type element. The one capture group is the value. It is for a store that
+    /// counts events itself (#11244): Lite's DuckDB runs it, with <see cref="PlainBrokerEventPattern"/>, as an RE2 pattern.
+    /// <para>The empty self-closing <c>&lt;value/&gt;</c> is an arm of the pattern, as it is of <see cref="PlainBrokerEventPattern"/> (#11452), so the
+    /// leftmost match is always the first notification node: a first node that holds <c>&lt;value/&gt;</c> matches with the group not taking part, and a
+    /// later notification node is never read in its place. DuckDB's <c>regexp_extract</c> returns an empty string for that group, the .NET read gets an
+    /// empty value and PostgreSQL's <c>substring</c> returns NULL; each reads as no notification value, the answer a full shred gives.</para>
+    /// </summary>
+    public const string PlainBrokerNotificationPattern =
+        "<data name=\"notification\">(?:<type name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\"/>)?(?:<value>([^<]*)</value>|<value/>)";
+
+    [GeneratedRegex(PlainBrokerEventPattern, RegexOptions.CultureInvariant)]
     private static partial Regex PlainBrokerEvent();
+
+    [GeneratedRegex("\\G" + PlainBrokerNotificationPattern, RegexOptions.CultureInvariant)]
+    private static partial Regex PlainBrokerNotificationAtNode();
 
     private const string NotificationNode = "<data name=\"notification\">";
 
@@ -221,12 +239,32 @@ public static partial class SystemHealthSignificance
         if (node < 0 || !PlainBrokerEvent().IsMatch(xml))
             return false;
 
-        const string open = "<value>";
-        var start = xml.IndexOf(open, node, StringComparison.Ordinal) + open.Length;
-        var end = xml.IndexOf("</value>", start, StringComparison.Ordinal);
-        notification = xml.Substring(start, end - start);
+        /* The read is anchored at the first notification node, and the pattern matches that node whatever its value holds: an empty
+           self-closing <value/> there matches on its empty arm and reads as an empty notification, which counts as no notification value
+           and never takes the next data element's value (#11244, #11452). */
+        var read = PlainBrokerNotificationAtNode().Match(xml, node);
+        if (!read.Success)
+            return false;
+
+        notification = read.Groups[1].Value;
         return true;
     }
+
+    /// <summary>
+    /// The value a store keeps for an event beside its XML (Lite's <c>system_health_events.plain_notification</c>): the notification value of an
+    /// event in the plain shape, which counts the event without a read of its XML, or <see cref="NoStoredPlainNotification"/> for any other event
+    /// (one in another shape, one with no notification node, one with no XML at all), which a read shreds. A store never keeps NULL for an event it
+    /// wrote: NULL means a row written by a build that did not keep the value.
+    /// </summary>
+    public static string StoredPlainNotification(string? xml) =>
+        xml is not null && TryReadPlainNotification(xml, out var notification) ? notification : NoStoredPlainNotification;
+
+    /// <summary>
+    /// What a store keeps for an event that has no plain notification value (see <see cref="StoredPlainNotification"/>). A plain notification value
+    /// is the pattern's <c>[^&lt;]*</c>, which never holds a <c>&lt;</c>, so a value that opens with one is no notification value and no
+    /// event's plain value can equal it. It is also not NULL, which marks a row written before the value was kept.
+    /// </summary>
+    public const string NoStoredPlainNotification = "<shred>";
 
     /// <summary>The start of the notification followed by markup, for each place XML can split the word: <c>S&lt;</c>, <c>SH&lt;</c> and so on.</summary>
     private static readonly string[] ShrinkSplitByMarkup =
@@ -278,6 +316,65 @@ public static partial class SystemHealthSignificance
             counts[key] = counts.TryGetValue(key, out var n) ? n + 1 : 1;
         }
         return counts;
+    }
+
+    /// <summary>Adds <paramref name="events"/> events of one notification value to counts <see cref="CountBrokerNotifications"/> made, under the key it
+    /// would have used, for a store that counted those events itself (#11244).</summary>
+    public static void AddBrokerNotificationCount(SortedDictionary<string, int> counts, string? notification, int events)
+    {
+        var key = string.IsNullOrEmpty(notification) ? NoBrokerNotification : notification;
+        counts[key] = counts.TryGetValue(key, out var n) ? n + events : events;
+    }
+
+    /// <summary>
+    /// What a memory-broker read answers when the store counts the events in the plain shape itself (#11244): the SHRINK rows to show, how many
+    /// SHRINK rows the window held in all, the count of events by notification value and the number of broker events read.
+    /// </summary>
+    public readonly record struct BrokerWindowAnswer(List<MemoryBrokerRecord> Shown, int SignificantCount, SortedDictionary<string, int> NotificationCounts, int RawEventCount, DateTime? EarliestSignificant);
+
+    /// <summary>
+    /// Folds a store's broker read into the answer shredding every event would give (#11244). <paramref name="counted"/> is the store's count of
+    /// the events in the plain shape by notification value, SHRINK included. <paramref name="xmls"/> is the XML the store handed back, newest
+    /// first: every event that is not in the plain shape (it may still be a SHRINK, so it is shredded) and the newest plain SHRINK events, flagged
+    /// with <c>IsPlainShrink</c>. A flagged event is counted in <paramref name="counted"/> already, so it is shredded to be shown and not counted
+    /// again. <paramref name="limit"/> caps the rows shown (null shows every SHRINK row), and <c>SignificantCount</c> is every SHRINK row of the window
+    /// whatever the cap.
+    /// </summary>
+    public static BrokerWindowAnswer FoldBrokerWindow(
+        IReadOnlyList<(string Notification, int Events)> counted, IReadOnlyList<(string Xml, bool IsPlainShrink)> xmls, int? limit,
+        Func<string, MemoryBrokerRecord?>? shred = null)
+    {
+        var records = new List<MemoryBrokerRecord>();
+        var others = new List<MemoryBrokerRecord>();
+        var otherEvents = 0;
+        foreach (var (xml, isPlainShrink) in xmls)
+        {
+            var record = isPlainShrink ? (shred ?? SystemHealthParser.ParseMemoryBroker)(xml) : ShredBrokerForCounting(xml, shred);
+            if (!isPlainShrink)
+            {
+                otherEvents++;
+                if (record != null)
+                    others.Add(record);
+            }
+
+            if (record != null && IsSignificant(record))
+                records.Add(record);
+        }
+
+        var counts = CountBrokerNotifications(others);
+        var raw = otherEvents;
+        var plainShrinkEvents = 0;
+        foreach (var (notification, events) in counted)
+        {
+            AddBrokerNotificationCount(counts, notification, events);
+            raw += events;
+            if (string.Equals(notification, BrokerShrinkNotification, StringComparison.Ordinal))
+                plainShrinkEvents += events;
+        }
+
+        var significant = plainShrinkEvents + others.Count(IsSignificant);
+        var earliest = records.Select(r => r.EventTime).Where(t => t.HasValue).Min();
+        return new BrokerWindowAnswer(limit is { } cap ? records.Take(cap).ToList() : records, significant, counts, raw, earliest);
     }
 
     /// <summary>The key <see cref="CountBrokerNotifications"/> uses for a broker event that carried no notification value.</summary>

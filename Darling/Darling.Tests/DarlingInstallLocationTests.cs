@@ -5562,15 +5562,6 @@ function Get-CimInstance {
         return script.Substring(start, end - start + 1);
     }
 
-    /// <summary>Returns the body of the first brace-balanced block introduced by <paramref name="header"/> —
-    /// the same idiom <c>DarlingFirewallCheckTests</c> uses.</summary>
-    private static string ExtractBracedBlock(string script, string header)
-    {
-        var start = script.IndexOf(header, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"expected '{header}' in the script");
-        return ExtractBracedBlockAt(script, script.IndexOf('{', start), out _);
-    }
-
     private static string ExtractBracedBlockAt(string script, int open, out int end)
     {
         Assert.True(open >= 0, "expected an opening brace");

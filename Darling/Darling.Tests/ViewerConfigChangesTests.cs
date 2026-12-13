@@ -32,9 +32,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ViewerConfigChangesSqlTests
 {
-    private static string StripWhitespace(string sql) =>
-        new string(sql.Where(c => !char.IsWhiteSpace(c)).ToArray());
-
     [Fact]
     public void ServerConfigChangesSnapshotsSql_ReadsView_UpperBounded_OrderedForPerNameDiff()
     {

@@ -131,7 +131,4 @@ public class FileGrowthAlertStoreTests
         Assert.Contains("growth_window_minutes", darling, StringComparison.Ordinal);
         Assert.Contains("growth_window_minutes", lite, StringComparison.Ordinal);
     }
-
-    private static string ReadViewerSource() =>
-        ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
 }

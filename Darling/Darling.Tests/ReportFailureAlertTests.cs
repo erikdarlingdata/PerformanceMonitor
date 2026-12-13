@@ -167,6 +167,67 @@ public sealed class ReportFailureAlertTests
     }
 
     [Fact]
+    public void AParameterNamedLikeACredential_HasItsValueWithheld_WhateverTheValueLooksLike_AndTheOthersStayReadable()
+    {
+        /* The statement filter reads SQL text: a bare value under these names is nothing it knows, so the name has to decide (#1119). */
+        const string Raw = "Region=North&UserPassword=hunter2&DbPwd=hunter2&Client_Secret=abc&api-key=abc&AccessToken=abc&ConnectionString=abc&Team=A";
+
+        var identity = new Func<string?, string?>(v => v);
+        var stored = SsrsExecutionLogCollector.ScrubParameters(Raw, identity)!;
+        var withheld = Uri.EscapeDataString(SsrsExecutionLogCollector.WithheldValue);
+        Assert.Equal(
+            "Region=North&UserPassword=" + withheld + "&DbPwd=" + withheld + "&Client_Secret=" + withheld + "&api-key=" + withheld
+            + "&AccessToken=" + withheld + "&ConnectionString=" + withheld + "&Team=A",
+            stored);
+
+        var card = ReportFailureAlert.CleanParameters(Raw, identity)!;
+        var shown = SsrsExecutionLogCollector.WithheldValue;
+        Assert.Equal(
+            "Region=North; UserPassword=" + shown + "; DbPwd=" + shown + "; Client_Secret=" + shown + "; api-key=" + shown
+            + "; AccessToken=" + shown + "; ConnectionString=" + shown + "; Team=A",
+            card);
+        Assert.DoesNotContain("hunter2", card, StringComparison.Ordinal);
+        Assert.DoesNotContain("hunter2", stored, StringComparison.Ordinal);
+
+        /* The null flag of a parameter and an empty value are states, not secrets: they are not withheld. */
+        Assert.Equal("Token%3Aisnull=true&Pwd=", SsrsExecutionLogCollector.ScrubParameters("Token%3Aisnull=true&Pwd=", identity));
+        Assert.False(SsrsExecutionLogCollector.IsSensitiveParameterName("Region"));
+        Assert.True(SsrsExecutionLogCollector.IsSensitiveParameterName("USERPASSWORD"));
+    }
+
+    [Fact]
+    public void ThePathUserAndInstance_AreCutAndFoldedInEveryAlertText_ButTheIncidentKeepsTheStoredPath()
+    {
+        var longPath = "/Sales/" + new string('p', 3000);
+        var hostile = Failure("/Sales/Daily\r\n@here injected\u2028line", user: "bad\r\nuser");
+
+        var groups = ReportFailureAlert.GroupByReport(new[] { hostile });
+        var texts = new List<string>
+        {
+            ReportFailureAlert.CurrentValue(groups),
+            ReportFailureAlert.ShortMessage(groups),
+        };
+        var item = ReportFailureAlert.BuildItem(Name, groups[0], SensitiveStatements.Text);
+        texts.Add(item.Heading);
+        texts.AddRange(item.Fields.Select(f => f.Value));
+        foreach (var text in texts)
+        {
+            Assert.False(text.Any(c => char.IsControl(c) || c == '\u2028' || c == '\u2029'), text);
+        }
+
+        /* The incident (and with it the mute pattern) still reads the path as stored. */
+        Assert.Equal(new[] { hostile.ItemPath }, ReportFailureAlert.Incident(Name, groups[0])!.InvolvedObjects);
+        Assert.Equal(hostile.ItemPath, groups[0].ReportPath);
+
+        var longGroups = ReportFailureAlert.GroupByReport(new[] { Failure(longPath) });
+        var longItem = ReportFailureAlert.BuildItem(Name, longGroups[0], SensitiveStatements.Text);
+        Assert.True(ReportFailureAlert.CurrentValue(longGroups).Length < ReportFailureAlert.DisplayMaxLength + 200);
+        Assert.True(ReportFailureAlert.ShortMessage(longGroups).Length < ReportFailureAlert.DisplayMaxLength + 200);
+        Assert.True(longItem.Heading.Length <= ReportFailureAlert.DisplayMaxLength + 3);
+        Assert.All(longItem.Fields.Where(f => f.Label != "Parameters"), f => Assert.True(f.Value.Length < ReportFailureAlert.DisplayMaxLength + 200, f.Label));
+    }
+
+    [Fact]
     public void TheAdditionalInfo_GivesItsDatasetsAndMemory_AndACutOrHostileDocumentNeverThrows()
     {
         const string Info = """

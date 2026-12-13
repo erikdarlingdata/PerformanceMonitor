@@ -30,6 +30,12 @@
          tests. This WPF switch (WindowsBase, BaseAppContextSwitches) makes the handler purge the table directly.
          WpfExitSwitchTests pins that the switch is set, and that the runtime still knows its name. -->
     <RuntimeHostConfigurationOption Include="Switch.MS.Internal.DoNotInvokeInWeakEventTableShutdownListener" Value="true" />
+    <!-- #11458: the log redactor withholds a field whose pattern runs past its bound, one second in the shipped
+         service. On a CI runner starved of CPU a correct match passed that second and a shape test saw the
+         withheld text. The bound is baked into each pattern when the type initializes, so a test cannot set it
+         afterwards: the host states it here, and the tests that exercise the timeout path force their own
+         near-zero bound through PgSettingRedactor.MatchTimeoutForTest. PgLogTextRedactorBoundTests checks it arrives. -->
+    <RuntimeHostConfigurationOption Include="PerformanceMonitor.PgLogRedactor.MatchTimeoutMs" Value="30000" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1052,12 +1052,6 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         Assert.Contains("\"blocking.wait_threshold_seconds\", 0, int.MaxValue", tools, StringComparison.Ordinal);
     }
 
-    /// <summary>The reader's SELECT list, split from the SHIPPED constant the same way
-    /// <see cref="AlertSettingsSelect_ColumnCount_MatchesTheOrdinalsRead"/> counts it — so it cannot drift
-    /// from what the reader actually asks the store for.</summary>
-    private static IReadOnlyList<string> SelectedAlertSettingsColumns() =>
-        SelectedColumnsOf(DarlingMcpAlertTools.AlertSettingsTable);
-
     /// <summary>The SELECT list of whichever SHIPPED read constant serves <paramref name="table"/>, split the
     /// same way. Mapped from the table name rather than taking the SQL as a parameter so a caller iterating
     /// <c>WritableTables</c> cannot silently compare a plane against the wrong read — an unmapped table

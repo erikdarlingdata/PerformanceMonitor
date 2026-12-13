@@ -751,9 +751,10 @@ ORDER BY p.last_collected DESC, p.server_id, p.query_hash, p.database_name";
     /// <summary>#8570: one server's sample read for a pattern that matched at most <see cref="ProbeDigestCap"/> texts, one span of the raw window, run
     /// newest span first in place of <see cref="PlanCacheSql"/> when the plan-cache text index is <c>Ready</c>. $1 server_id, $2 database or null, $3 the
     /// matched digests, $4 and $5 the span's floor and ceiling (naive UTC, floor inclusive), $6 the rows still wanted, $7 and $8 the query_hash and
-    /// database_name of the rows earlier spans found, $9 the escaped pattern. $3 is empty when the match read found no text after a span had been
-    /// read (#10937): <c>= ANY</c> of an empty array is false and <c>&lt;&gt; ALL</c> of one is true, so the first arm reads nothing and <c>late</c> is
-    /// every matching text this snapshot holds. The texts were matched before this span, so it tests no sample's
+    /// database_name of the rows earlier spans found, $9 the escaped pattern. $3 is empty only when a statement is bound with no digests (#10937): <c>= ANY</c>
+    /// of an empty array is false and <c>&lt;&gt; ALL</c> of one is true, so the first arm reads nothing and <c>late</c> is every matching text this
+    /// snapshot holds. #11371: the one-server search no longer binds that after a span was read. A match with no text then sets one more match for the
+    /// spans left, so the digests of a span left are that match's, or the search ends complete when it finds none. The texts were matched before this span, so it tests no sample's
     /// text: it reads the server's samples by the digests, as <see cref="PlanCacheAllServersProbeSql"/> does for every server, and by the matching
     /// texts stored since (below). One row per query_hash and database, the newest
     /// sighting of each, paged and read back in <see cref="PlanCacheSql"/>'s order; the first column is <c>hit</c>, so the rows read as that
@@ -1112,7 +1113,10 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
         SourceBudget planCacheBudget, QueryTextTrigramIndexTracker tracker, CancellationToken cancellationToken)
     {
         using var matchCancel = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var matchAhead = ReadMatchAheadAsync(postgres, tracker, text, escaped, planCacheBudget, cancellationToken, matchCancel.Token);
+        /* #11371: set once the match read is under way, which it is only with the index Ready, so the stopped advice blames the pattern's common
+           pieces only for a search whose index read was still running at the stop. */
+        var matchReading = false;
+        var matchAhead = ReadMatchAheadAsync(postgres, tracker, text, escaped, planCacheBudget, cancellationToken, matchCancel.Token, () => matchReading = true);
         planCacheBudget.MatchReadStarted?.Invoke(matchAhead);
         try
         {
@@ -1134,6 +1138,14 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
             var nothingMatched = false;
             byte[][]? digests = null;
 
+            /* #11371: a match, the first or the one for the spans left, found more texts than the cap, so the spans took the span read: the stopped
+               advice says how many texts the pattern matches and asks for a more specific one. */
+            var matchedOverCap = false;
+
+            /* #11371: the match read came back with no text after a span was read, so the spans left are matched once more, in place of a
+               probe per span (each probe's late matched the pattern again, #10933), and the answer decides how they are read. */
+            var rematchDue = false;
+
             /* #10940: a probe span whose late found more texts than the cap lists no row and says so (PlanCacheLateOverRowKind). That span and
                the spans left take the span read, and the reply says plain. redone counts the statements that read no span to the end, so the
                span a statement reads is its step less redone, and the spans the reply says were searched are the completed steps less redone. */
@@ -1143,21 +1155,28 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
             {
                 settled = true;
                 probeWanted = answer.Probe;
+                if (answer.Probe && answer.Matched is { } over && over.Count > planCacheBudget.DigestCap)
+                {
+                    matchedOverCap = true;
+                }
+
                 if (answer.Probe && answer.Matched is { } matched && matched.Count <= planCacheBudget.DigestCap)
                 {
                     /* Each probe span matches the pattern again in its own statement (PlanCacheProbeSql), so it lists the matching texts stored
                        after the match read's snapshot as well. #10933: the zero-match end is taken only before any span is read. The reply is then
-                       the match read's answer, and no span read after it could have seen a text stored since. #10937: once a span has been read, a
-                       text stored since may have samples in the spans left, so they are bound to the probe with no digests: the statement's
-                       pattern match is then the whole of what they list, and no span left tests every text it holds. */
+                       the match read's answer, and no span read after it could have seen a text stored since. #10937, #11371: once a span has been
+                       read, a text stored since may have samples in the spans left, so a match with no text sets rematchDue, and the source matches
+                       the pattern once more before the next span (MatchedDigestsSql again, under what is left of the budget) and reads the spans
+                       left by that answer: none ends the search complete, some within the cap are the digests, more take the span read. */
                     digests = matched.ToArray();
                     nothingMatched = matched.Count == 0 && step == 0;
+                    rematchDue = matched.Count == 0 && step > 0;
                 }
             }
 
             var planCacheOutcome = await RunSourceAsync<PlanCacheHit, object>(
                 postgres, planCacheBudget, limit,
-                async (_, _, step, collected, elapsed, ct) =>
+                async (connection, transaction, step, collected, elapsed, ct) =>
                 {
                     if (lateOver)
                     {
@@ -1183,6 +1202,34 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
                         if (matchAhead.IsCompleted)
                         {
                             Settle(await matchAhead, step);
+                        }
+                    }
+
+                    /* #11371: one more match for the spans left (MatchedDigestsSql again, under what is left of the budget: a timeout ends the
+                       source as any statement's does). None: no text is stored that a span left could hold, so the answer is complete, as a
+                       match with no text before any span is. Some, at most the cap: the spans left read by those digests. More: the span read. */
+                    if (rematchDue)
+                    {
+                        rematchDue = false;
+                        var rematchLeft = planCacheBudget.Milliseconds - (long)elapsed().TotalMilliseconds;
+                        if (rematchLeft > 0)
+                        {
+                            var rematchArmSql = "SET LOCAL statement_timeout = " + rematchLeft.ToString(CultureInfo.InvariantCulture);
+                            await using (var arm = new NpgsqlCommand(rematchArmSql, connection, transaction) { CommandTimeout = McpCommandDeadlines.ReadSeconds })
+                            {
+                                await arm.ExecuteNonQueryAsync(ct);
+                            }
+
+                            var again = await ReadMatchedDigestsAsync(connection, transaction, escaped, planCacheBudget.DigestCap, ct);
+                            if (again.Count == 0)
+                            {
+                                nothingMatched = true;
+                            }
+                            else
+                            {
+                                digests = again.Count <= planCacheBudget.DigestCap ? again.ToArray() : null;
+                                matchedOverCap |= again.Count > planCacheBudget.DigestCap;
+                            }
                         }
                     }
 
@@ -1212,7 +1259,14 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
                     return new SourceStatement(
                         PlanCacheSql, p => BindPlanCacheSpan(p, serverId, database, escaped, wanted, span, collected, judgedDigests, judgedVerdicts));
                 },
-                StoppedAdvice(database, text),
+                () => PlanCacheStoppedAdvice(
+                    database, text, tracker.Read(),
+                    /* #11371: a match read under way with no answer at the stop is the cause: still running, or ended on its own timeout or a failure (matchCancel fires
+                       only after the source returns, so a null answer here is not the source's doing). */
+                    matchReading && (!matchAhead.IsCompletedSuccessfully || matchAhead.Result.Matched is null),
+                    /* #11371: a match read that answered over the cap while a span statement ran reaches the stop with no Settle after it. */
+                    matchedOverCap || (matchAhead.IsCompletedSuccessfully && matchAhead.Result is (true, { Count: var matchedCount }) && matchedCount > planCacheBudget.DigestCap)
+                        ? planCacheBudget.DigestCap : null),
                 completedSteps => completedSteps == 0
                     ? $"before the newest span of the {RawTierDays} raw tier had been searched"
                     : $"after the newest {DescribeSearched(completedSteps, floor, now)} of the {RawTierDays} raw tier had been searched, newest first, and the rest had not",
@@ -1484,7 +1538,7 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
                         p.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = matchLimit });
                     });
                 },
-                "Use a longer, more specific pattern, or name a server with server_name (and database_name) to search it directly.",
+                () => "Use a longer, more specific pattern, or name a server with server_name (and database_name) to search it directly.",
                 _ => covered is null
                     ? $"before the newest span of the {RawTierDays} raw tier had been searched through"
                     : $"after the newest {DescribeSearchedFrom(covered.Value, now)} of the {RawTierDays} raw tier had been searched, newest first, and the rest had not",
@@ -1620,6 +1674,47 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
         return StoppedAdvice(database, pattern) + index;
     }
 
+    /// <summary>#11371: the plan-cache source's stopped advice. The common-pieces sentence (#11214) is for a stop whose cause is known: the plan-cache
+    /// text index is Ready and its match read was still running or had ended with no answer (its own timeout, or a failure) when the budget ran out, which is a pattern whose pieces match most texts.
+    /// Any other stop of a long pattern only says the search reached its time budget, and names the opt-in index when it is off or where its
+    /// state is when it is on, as <see cref="QueryStoreStoppedAdvice"/> does for the Query Store text. A short pattern keeps the advice to
+    /// lengthen it. <paramref name="matchedMoreThan"/> is the digest cap when a match read found more texts than it (#11371): the stop then says
+    /// the pattern matches more than that many texts and asks for a more specific one, whatever its length. For a long pattern with a database named,
+    /// a stop with the match read still running says the text index reads every text that holds any of the pattern's common pieces even when the whole
+    /// phrase matches nothing (#11371): a rare phrase whose pieces are common still reads their posting lists, so the shared
+    /// <c>StoppedAdvice</c> wording (everyday words match most texts) read as wrong to a user whose phrase is rare. Pure.</summary>
+    internal static string PlanCacheStoppedAdvice(
+        string? database, string pattern, QueryTextTrigramIndexTracker.Snapshot snapshot, bool matchReadStillRunning, int? matchedMoreThan = null)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        if (matchReadStillRunning)
+        {
+            return database is not null && pattern.Length >= LongPatternLength
+                ? "The database named is large, and the pattern is already long, so the stop came from its common pieces: the text index reads every text that holds any of its keywords or everyday words, even when the whole phrase matches nothing. "
+                  + "Put a rare name, such as a table, column or procedure name, in the pattern in place of the common words."
+                : StoppedAdvice(database, pattern);
+        }
+
+        if (matchedMoreThan is { } cap)
+        {
+            return "The pattern matches more than " + cap.ToString(CultureInfo.InvariantCulture) + " texts, so the search reached its time budget before it finished. "
+                + "Use a more specific pattern: put a rare name, such as a table, column or procedure name, in place of the common words."
+                + (database is null ? " Naming a database with database_name narrows the search too." : "");
+        }
+
+        var lead = database is null
+            ? "Name a database with database_name to narrow the search; one server and one database is much faster."
+            : pattern.Length < LongPatternLength
+                ? "The database named is large; use a longer, more specific pattern."
+                : "The database named is large, and the search reached its time budget before it finished.";
+        var index = !snapshot.Configured
+            ? ""
+            : snapshot.Enabled
+                ? " The trigram index on the plan cache text is turned on; get_store_metrics query_text_index says whether it is ready."
+                : " The opt-in trigram index on the plan cache text makes this search an index read: update_service_flags query_text_trigram_index_enabled, or queryTextTrigramIndexEnabled in darling.json.";
+        return lead + index;
+    }
+
     /// <summary>One plan-cache row as the statement hands it back, before the judge sees its text.</summary>
     private sealed record PlanCacheHit(string? Hash, string? Database, DateTime LastCollected, string? Stored);
 
@@ -1728,7 +1823,7 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
         string horizon, string stoppedAdvice, Func<NpgsqlDataReader, TRaw> read, Func<TRaw, TRow> shape, CancellationToken cancellationToken)
     {
         var outcome = await RunSourceAsync(
-            postgres, budget, limit, (_, _, step, _, _, _) => Task.FromResult(step == 0 ? new SourceStatement(sql, bind) : null), stoppedAdvice, null, read, null, shape, cancellationToken);
+            postgres, budget, limit, (_, _, step, _, _, _) => Task.FromResult(step == 0 ? new SourceStatement(sql, bind) : null), () => stoppedAdvice, null, read, null, shape, cancellationToken);
         return new
         {
             status = outcome.Status,
@@ -1759,7 +1854,7 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
     private static async Task<SourceOutcome<TRow>> RunSourceAsync<TRaw, TRow>(
         NpgsqlDataSource postgres, SourceBudget budget, int limit,
         Func<NpgsqlConnection, NpgsqlTransaction, int, IReadOnlyList<TRaw>, Func<TimeSpan>, CancellationToken, Task<SourceStatement?>> next,
-        string stoppedAdvice, Func<int, string?>? searched, Func<NpgsqlDataReader, TRaw> read, Func<NpgsqlDataReader, bool>? aside, Func<TRaw, TRow> shape,
+        Func<string> stoppedAdvice, Func<int, string?>? searched, Func<NpgsqlDataReader, TRaw> read, Func<NpgsqlDataReader, bool>? aside, Func<TRaw, TRow> shape,
         CancellationToken cancellationToken, Func<int>? redone = null)
     {
         var rows = new List<TRaw>();
@@ -1773,14 +1868,19 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
         string? stoppedMessage = null;
         void Stop()
         {
+            /* #11371: a source that ends on its budget answered with something left out for time, and it can do so inside the slow-read
+               threshold, so its read is recorded whatever its length (ReadScope.NoteLeftOutForTime, #9879). The advice is read here, at the
+               stop, because the plan-cache source's wording depends on whether its match read is still running now. */
+            ReadScope.NoteLeftOutForTime();
+            var advice = stoppedAdvice();
             var count = rows.Count == 0 ? "none" : Math.Min(rows.Count, limit).ToString(CultureInfo.InvariantCulture);
             var head = $"Stopped after {Elapsed().TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)} s: the {budget.Milliseconds / 1000.0:0.#} s budget for this source ran out ";
             var said = searched?.Invoke(Searched());
             stoppedMessage = said is null
-                ? head + "before the search finished, so the rows below (" + count + ") are not a complete answer. " + stoppedAdvice
+                ? head + "before the search finished, so the rows below (" + count + ") are not a complete answer. " + advice
                 : head + said + ", so the rows below (" + count + ") are "
                     + (Searched() == 0 ? "not an answer: nothing was searched. " : "the matches in the part searched and not a complete answer. ")
-                    + stoppedAdvice;
+                    + advice;
         }
 
         try
@@ -1980,7 +2080,7 @@ LIMIT 1";
     /// <c>Matched</c> is null, so the spans take the span read.</summary>
     private static async Task<(bool Probe, List<byte[]>? Matched)> ReadMatchAheadAsync(
         NpgsqlDataSource postgres, QueryTextTrigramIndexTracker tracker, string text, string escaped, SourceBudget budget,
-        CancellationToken cancellationToken, CancellationToken matchToken)
+        CancellationToken cancellationToken, CancellationToken matchToken, Action? reading = null)
     {
         var option = tracker.Read();
         if (!option.Configured || !option.Enabled)
@@ -2012,6 +2112,7 @@ LIMIT 1";
                     await set.ExecuteNonQueryAsync(matchToken);
                 }
 
+                reading?.Invoke();
                 budget.MatchStarting?.Invoke();
                 if (budget.MatchHeld is not null)
                 {
