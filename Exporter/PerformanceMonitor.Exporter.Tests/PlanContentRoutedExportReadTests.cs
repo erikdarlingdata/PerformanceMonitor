@@ -27,14 +27,39 @@ public sealed class PlanContentRoutedExportReadTests : IClassFixture<PlanContent
 
         public NpgsqlConnectionStringBuilder? Legacy { get; }
 
+        /// <summary>The server's superuser connection when the tests use DARLING_TEST_PG instead of a Docker container, else null.</summary>
+        private readonly NpgsqlConnectionStringBuilder? shared;
+
+        private readonly string routedName = "routed_store_" + Guid.NewGuid().ToString("N")[..8];
+
+        private readonly string legacyName = "legacy_store_" + Guid.NewGuid().ToString("N")[..8];
+
         public Stores()
         {
-            if (pg.Builder is null) { return; }
+            // Without Docker, the PostgreSQL server DARLING_TEST_PG names is used (#11571), so the class asserts where Docker is missing.
+            var env = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+            if (pg.Builder is null && !string.IsNullOrWhiteSpace(env))
+            {
+                shared = new NpgsqlConnectionStringBuilder(env) { Pooling = false };
+            }
 
-            var created = pg.Psql("CREATE DATABASE routed_store; CREATE DATABASE legacy_store;");
-            Assert.True(created.code == 0, created.output);
+            var admin = pg.Builder ?? shared;
+            if (admin is null) { return; }
 
-            var routed = new NpgsqlConnectionStringBuilder(pg.Builder.ConnectionString) { Database = "routed_store" };
+            if (shared is not null)
+            {
+                using var connection = new NpgsqlConnection(shared.ConnectionString);
+                connection.Open();
+                Exec(connection, $"CREATE DATABASE {routedName}");
+                Exec(connection, $"CREATE DATABASE {legacyName}");
+            }
+            else
+            {
+                var created = pg.Psql($"CREATE DATABASE {routedName}; CREATE DATABASE {legacyName};");
+                Assert.True(created.code == 0, created.output);
+            }
+
+            var routed = new NpgsqlConnectionStringBuilder(admin.ConnectionString) { Database = routedName };
             using (var connection = new NpgsqlConnection(routed.ConnectionString))
             {
                 connection.Open();
@@ -42,7 +67,7 @@ public sealed class PlanContentRoutedExportReadTests : IClassFixture<PlanContent
                 Exec(connection, SeedRoutedSql);
             }
 
-            var legacy = new NpgsqlConnectionStringBuilder(pg.Builder.ConnectionString) { Database = "legacy_store" };
+            var legacy = new NpgsqlConnectionStringBuilder(admin.ConnectionString) { Database = legacyName };
             using (var connection = new NpgsqlConnection(legacy.ConnectionString))
             {
                 connection.Open();
@@ -53,7 +78,18 @@ public sealed class PlanContentRoutedExportReadTests : IClassFixture<PlanContent
             Legacy = legacy;
         }
 
-        public void Dispose() => pg.Dispose();
+        public void Dispose()
+        {
+            if (shared is not null)
+            {
+                using var connection = new NpgsqlConnection(shared.ConnectionString);
+                connection.Open();
+                Exec(connection, $"DROP DATABASE IF EXISTS {routedName} WITH (FORCE)");
+                Exec(connection, $"DROP DATABASE IF EXISTS {legacyName} WITH (FORCE)");
+            }
+
+            pg.Dispose();
+        }
     }
 
     private static string Dg(int n) => $"decode('{n.ToString("x32", CultureInfo.InvariantCulture)}', 'hex')";
