@@ -81,7 +81,7 @@ public static partial class DuckDbSession
 
         try
         {
-            return owner.Duplicate();
+            return Connect(owner);
         }
         catch
         {
@@ -100,8 +100,20 @@ public static partial class DuckDbSession
     /// </summary>
     public static DuckDBConnection Open(string databasePath) =>
         WindowDatabases.TryGetValue(databasePath, out var window)
-            ? window.Duplicate()
+            ? Connect(window)
             : OpenWithSpillDirectory($"Data Source={databasePath}", SpillDirectoryFor(databasePath));
+
+    /// <summary>A new connection to <paramref name="window"/>'s database. DuckDB.NET returns a duplicate closed; opening it attaches it to the same instance.</summary>
+    private static DuckDBConnection Connect(DuckDBConnection window)
+    {
+        var connection = window.Duplicate();
+        if (connection.State != System.Data.ConnectionState.Open)
+        {
+            connection.Open();
+        }
+
+        return connection;
+    }
 
     /// <summary>Opens a new in-memory DuckDB instance with the configured limits, spilling to <paramref name="spillDirectory"/>.</summary>
     public static DuckDBConnection OpenInMemory(string spillDirectory) =>
