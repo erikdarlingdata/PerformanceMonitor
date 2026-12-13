@@ -317,7 +317,10 @@ INCLUDE (total_spills, max_dop, total_executions, total_cpu_us, raw_rows) NULLS 
             /* Dev's index: the only index of the statement is the narrow one and it holds none of the value columns, so the heap is read for each row. */
             var narrow = await PlanAsync(c, statement, onlyTheIndexScans: true, ct);
             Assert.Contains("Index Scan using ux_query_stats_host_hourly on query_stats_host_hourly", narrow, StringComparison.Ordinal);
-            Assert.DoesNotContain("Index Only Scan", narrow, StringComparison.Ordinal);
+
+            /* The assertion names the rollup's own scan. The raw hours of each statement read v_query_stats, whose routed plan read
+               probes the plan tables by their keys (an Index Only Scan on query_plan_dim), and those probes are not the rollup's. */
+            Assert.DoesNotContain("Index Only Scan using ux_query_stats_host_hourly on query_stats_host_hourly", narrow, StringComparison.Ordinal);
         }
 
         await QueryStoreBackgroundIndexes.EnsureAsync(c, QueryStoreBackgroundIndexes.HostHourlyUnique, NullLogger.Instance, ct);
