@@ -1,6 +1,6 @@
 ---
 name: duckdb
-description: Query the Lite app's DuckDB database safely while the collector is running
+description: Query the Lite app's DuckDB database read-only while Lite is closed (a running Lite holds the file, so use its MCP tools then)
 argument-hint: [SQL query or description of what to look up]
 disable-model-invocation: false
 ---
@@ -41,7 +41,7 @@ con.close()
 
 ## Rules
 
-1. **Pass `read_only=True` to `duckdb.connect()`.** The default is read-write. So this reader never takes the write lock, and Lite can start while it reads.
+1. **Pass `read_only=True` to `duckdb.connect()`.** The default is read-write. A read-write open can change the file. While any reader holds the file, Lite cannot open its store, so close the connection as soon as the query ends.
 2. **Use forward slashes** in the path (Python on Windows handles this fine)
 3. **Close the connection** when done, so no read lock is left dangling
 4. **Use Python** with its `duckdb` module
