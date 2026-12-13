@@ -26,9 +26,10 @@ namespace Darling.Tests;
 /// <summary>
 /// #11356: <see cref="PgFactCollector.PlanAdvisorySql"/> runs in a transaction of its own with the two parallel-plan costs at
 /// zero (<see cref="PgFactCollector.PlanAdvisoryParallelCostsSql"/>), as the parameter sensitivity read over the same rows does
-/// (#8570). The first test holds the statement's rows under a parallel plan to its rows under a serial one. The second holds
-/// the collector to setting the costs before the statement, in the same transaction, and to the MISSING_INDEX and PLAN_WARNING
-/// facts the serial rows give.
+/// (#8570), and with sorts off (<see cref="PgFactCollector.PlanAdvisorySortOffSql"/>) right after the first-row stamp. The first
+/// test holds the statement's rows under a parallel plan, and under the collector's full sequence (the pair plus sorts off), to
+/// its rows under a serial one. The second holds the collector to setting the costs before the statement and sorts off between the
+/// stamp and the statement, in the same transaction, and to the MISSING_INDEX and PLAN_WARNING facts the serial rows give.
 ///
 /// <para>#1776 own-store: mints its own scratch database (<see cref="ScratchPostgres"/>).</para>
 /// </summary>
@@ -158,9 +159,20 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", connection);
             plan = await ExplainAsync(connection, transaction, periodEnd, ct);
         }
 
+        /* The collector's sequence: the pair, then sorts off. The statement keeps its window, DISTINCT ON and LIMIT sorts, which have no other path. */
+        List<string> collectorSettings;
+        await using (var transaction = await connection.BeginTransactionAsync(ct))
+        {
+            collectorSettings = await ReadPlansAsync(connection, transaction,
+                PgFactCollector.PlanAdvisoryParallelCostsSql + "; " + PgFactCollector.PlanAdvisorySortOffSql
+                + " SET LOCAL min_parallel_table_scan_size TO 0; SET LOCAL min_parallel_index_scan_size TO 0; SET LOCAL max_parallel_workers_per_gather TO 2",
+                periodEnd, ct);
+        }
+
         Assert.Contains("Gather", plan, StringComparison.Ordinal);
         Assert.Equal(10, serial.Count);
         Assert.Equal(serial, parallel);
+        Assert.Equal(serial, collectorSettings);
     }
 
     [Fact]
@@ -206,6 +218,15 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", connection);
         Assert.True(statement >= 0, "the collector did not run the plan advisory statement");
         Assert.Equal(2, settings.Count);
         Assert.Contains(settings, i => i < statement);
+
+        /* #11356: sorts off is the last thing set before the statement, and after the plan advisory first-row stamp (the nearest
+           MIN(collection_time) read before it), so the stamp's own read keeps its plan. */
+        var executing = all.Where(m => m.StartsWith("Executing ", StringComparison.Ordinal)).ToList();
+        var sortOff = Assert.Single(executing.Select((m, i) => (m, i)).Where(x => x.m.Contains(PgFactCollector.PlanAdvisorySortOffSql, StringComparison.Ordinal))).i;
+        var statementAmongExecuting = executing.FindIndex(m => m.Contains(PgFactCollector.PlanAdvisorySql.Trim(), StringComparison.Ordinal));
+        Assert.Equal(statementAmongExecuting - 1, sortOff);
+        var stamp = executing.FindLastIndex(sortOff, m => m.Contains("MIN(collection_time)", StringComparison.Ordinal));
+        Assert.True(stamp >= 0, "the plan advisory first-row stamp did not run before sorts were turned off");
 
         /* The plans the fact parses are the serial rows, and the facts are what those plans give. */
         Assert.Equal(serial, context.PlanAdvisoryPlanXmls);
