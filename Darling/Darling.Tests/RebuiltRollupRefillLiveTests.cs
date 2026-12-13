@@ -1019,7 +1019,10 @@ END $$", connection) { CommandTimeout = SetupTimeoutSeconds };
     }
 
     /// <summary>#11622: a store only minutes old holds every raw row in the open hour, so the refill has no closed bucket to write and the
-    /// hourly stays empty. That is not a gap the verb could fill either, so the pass says nothing at Warning and still clears the marker.</summary>
+    /// hourly stays empty. That is not a gap the verb could fill either, so the pass says nothing at Warning and still clears the marker.
+    /// From 00:00 to 00:59 UTC the plan's range, from the source's oldest day to the start of the open hour, is under one bucket, so the plan
+    /// is complete and the floor check, which sits inside the refill's <c>if (!plan.IsComplete)</c> block, never runs: the old code passes then too, and no seed can change that, because a row from an earlier
+    /// day sits in a closed bucket the slices write and the floor reaches. The test separates old code from new at every other hour.</summary>
     [Fact]
     public async Task ASourceWhoseRowsAreAllInTheOpenHour_RefillsWithoutAWarning_AndClearsTheMarker()
     {
