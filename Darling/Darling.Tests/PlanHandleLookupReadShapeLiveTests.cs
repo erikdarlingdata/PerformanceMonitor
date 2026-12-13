@@ -22,6 +22,9 @@ using Xunit;
 
 namespace PerformanceMonitor.Darling.Tests;
 
+/* #1776 own-store: the test mints its own scratch database through ScratchPostgres and touches nothing on the shared one, so it is not
+   serialized against the live-postgres collection. */
+
 /// <summary>
 /// #11246: Lite reads the plan handle of every bad actor in one pass over the window, because a DuckDB lookup per plan scans every
 /// archived file of the window again. Darling keeps one lookup per plan, and this pins why that is cheap here: the lookup walks
