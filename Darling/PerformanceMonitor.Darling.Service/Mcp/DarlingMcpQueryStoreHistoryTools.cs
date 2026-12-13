@@ -280,7 +280,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     {
         var kept = keptPlanIds.ToHashSet();
         return FoldPoints(rows.Where(r => kept.Contains(r.PlanId)))
-            .Select(r => new HistoryPoint(r.CollectionTime.ToString("o", CultureInfo.InvariantCulture), r.PlanId, r.ExecutionCount, WholeMicroseconds(r.AvgDurationMs), WholeMicroseconds(r.AvgCpuMs)))
+            .Select(r => new HistoryPoint(McpHelpers.FormatUtcInstant(r.CollectionTime), r.PlanId, r.ExecutionCount, WholeMicroseconds(r.AvgDurationMs), WholeMicroseconds(r.AvgCpuMs)))
             .ToList();
     }
 
@@ -534,8 +534,8 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                     total_duration_ms = WholeMicroseconds(p.TotalDurationMs),
                     avg_cpu_ms = WholeMicroseconds(p.AvgCpuMs),
                     total_cpu_ms = WholeMicroseconds(p.TotalCpuMs),
-                    first_execution_time = p.FirstExecutionTime?.ToString("o", CultureInfo.InvariantCulture),
-                    last_execution_time = p.LastExecutionTime?.ToString("o", CultureInfo.InvariantCulture),
+                    first_execution_time = McpHelpers.FormatUtcInstant(p.FirstExecutionTime),
+                    last_execution_time = McpHelpers.FormatUtcInstant(p.LastExecutionTime),
                     is_forced_plan = IsForced(p.IsForcedPlan, forcedById.GetValueOrDefault(p.PlanId)),
                     forced_state = forcedById.TryGetValue(p.PlanId, out var forcedFact) ? DarlingMcpForcedPlanTools.StateName(forcedFact.State) : null
                 }),

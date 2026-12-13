@@ -1282,8 +1282,8 @@ public sealed class DarlingMcpDataTools
 
         var times = new
         {
-            last_execution_time = d.LastExecutionTime?.ToString("o"),
-            creation_time = d.CreationTime?.ToString("o"),
+            last_execution_time = McpHelpers.FormatUtcInstant(d.LastExecutionTime),
+            creation_time = McpHelpers.FormatUtcInstant(d.CreationTime),
         };
         Put("last_execution_time", times.last_execution_time);
         Put("creation_time", times.creation_time);
@@ -1330,8 +1330,8 @@ public sealed class DarlingMcpDataTools
 
         var times = new
         {
-            last_execution_time = d.LastExecutionTime?.ToString("o"),
-            cached_time = d.CachedTime?.ToString("o"),
+            last_execution_time = McpHelpers.FormatUtcInstant(d.LastExecutionTime),
+            cached_time = McpHelpers.FormatUtcInstant(d.CachedTime),
         };
         Put("last_execution_time", times.last_execution_time);
         Put("cached_time", times.cached_time);
@@ -1904,7 +1904,7 @@ public sealed class DarlingMcpDataTools
                 avg_logical_writes = Average(r.AvgLogicalWrites),
                 avg_physical_reads = Average(r.AvgPhysicalReads),
                 avg_rowcount = Average(r.AvgRowcount),
-                last_execution_time = r.LastExecutionTime?.ToString("o"),
+                last_execution_time = McpHelpers.FormatUtcInstant(r.LastExecutionTime),
                 query_text = full_text ? r.QueryText : McpHelpers.TruncateStatement(r.QueryText, previewLength),
                 query_text_truncated = !full_text && r.QueryText != null && r.QueryText.Length > previewLength,
                 /* Emitted because it is a grouping key: on a 2022+ AG the same query can appear once per
@@ -2535,8 +2535,8 @@ ORDER BY server_name";
                    So all three ride together: the instant of the newest failure of either class, the
                    instant of the newest DENIAL specifically, and the derived answer to the only question a
                    reader actually has — is this current, or a fossil. */
-                last_error_at = r.LastErrorTime?.ToString("o"),
-                last_denied_at = r.LastDeniedTime?.ToString("o"),
+                last_error_at = McpHelpers.FormatUtcInstant(r.LastErrorTime),
+                last_denied_at = McpHelpers.FormatUtcInstant(r.LastDeniedTime),
                 denied_since_last_success = r.DeniedSinceLastSuccess,
                 /* #3017's third term, and the whole reason this waited for #3010. rows_stored = 0 spans
                    two collectors that want opposite actions: one that read and found nothing, and one
@@ -2577,7 +2577,7 @@ ORDER BY server_name";
                    have stored nothing" is worth answering on every row, and on a HEALTHY row below the
                    N=3 boundary it is exactly what says how close this collector is to it. */
                 regressed_from_productive = r.AnyRegression,
-                last_productive_at = r.LastProductiveTime?.ToString("o"),
+                last_productive_at = McpHelpers.FormatUtcInstant(r.LastProductiveTime),
                 rows_in_prior_7d = r.AnyRegression ? r.RowsStored : (long?)null,
                 regression_finding = r.AnyRegressionFinding,
                 zero_row_success_runs = r.TrailingZeroRowSuccessRuns,
@@ -2945,7 +2945,7 @@ ORDER BY server_name";
         status = s is null ? SkippedCyclesUnavailable : SkippedCyclesRead,
         count_24h = s?.Count,
         slots_skipped_24h = s?.SlotsSkipped,
-        last_at = s?.LastAtUtc?.ToString("o"),
+        last_at = McpHelpers.FormatUtcInstant(s?.LastAtUtc),
         last_slowest_step = s?.LastSlowestStep,
         last_slowest_step_ms = s?.LastSlowestStepMs,
         last_message = s?.LastMessage
@@ -3167,9 +3167,12 @@ ORDER BY server_name";
         return row;
     }
 
-    /// <summary>#7643: a partial row's time, the round-trip form to the whole second (its kind suffix kept). Field-for-field Lite's twin.</summary>
+    /// <summary>#7643: a partial row's time to the whole second. #11469: always UTC with the Z, like the full row's (a stored time is
+    /// Kind=Unspecified, and the "K" suffix printed nothing for it). Field-for-field Lite's twin.</summary>
     internal static string? WholeSecond(DateTime? value) =>
-        value?.ToString("yyyy-MM-dd'T'HH:mm:ssK", CultureInfo.InvariantCulture);
+        value is { } instant
+            ? DateTime.SpecifyKind(instant, DateTimeKind.Utc).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)
+            : null;
 
     /// <summary>#5748: adds a partial row's key unless the value is null, false or 0. Three overloads rather than one
     /// object check, so a number is compared as a number and a bool as a bool. Field-for-field Lite's twin.</summary>

@@ -72,9 +72,9 @@ public sealed class ActiveQueriesTempDbLogColumnsTests : IClassFixture<SharedDuc
         var t = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Utc).AddMinutes(-2);
         var stamp = DateTime.SpecifyKind(t, DateTimeKind.Unspecified);
 
-        /* Server is UTC-4 (-240 minutes): tran_start_time stored as server-local must come back as naive UTC (+4h). */
+        /* Server is UTC-4 (-240 minutes): tran_start_time stored as server-local must come back as UTC (+4h), printed with the Z. */
         var localTranStart = stamp.AddHours(-4).AddMinutes(-3);
-        var expectedUtcTranStart = DateTime.SpecifyKind(localTranStart.AddHours(4), DateTimeKind.Unspecified).ToString("o");
+        var expectedUtcTranStart = DateTime.SpecifyKind(localTranStart.AddHours(4), DateTimeKind.Utc).ToString("o");
 
         using (var conn = _duckDb.CreateConnection())
         {

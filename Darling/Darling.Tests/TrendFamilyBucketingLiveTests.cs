@@ -432,9 +432,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         }
     }
 
-    /// <summary>The store's own stamp format (<c>TrendPayloads.Stamp</c>): round-trip ("o"), which always carries
-    /// seven fractional digits even on a whole second.</summary>
-    private static string Stamp(DateTime value) => value.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+    /// <summary>The store's own stamp format (<c>TrendPayloads.Stamp</c>): round-trip ("o") as UTC, which always carries
+    /// seven fractional digits even on a whole second and ends in Z (#11469, #11487).</summary>
+    private static string Stamp(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc).ToString("o", System.Globalization.CultureInfo.InvariantCulture);
 
     private static JsonElement Root(string json) => JsonDocument.Parse(json).RootElement;
 }

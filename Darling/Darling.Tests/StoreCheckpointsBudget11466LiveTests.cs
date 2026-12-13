@@ -35,8 +35,8 @@ public sealed class StoreCheckpointsBudget11466LiveTests
     private const int PerHour = 3;
 
     /// <summary>The rows the 24 hour read keeps under the budget, and so the offset it names next. The seeded day holds 72 checkpoints, 24 hourly
-    /// rollup entries leave room for 60 of them. A window of 72 hours and under keeps the hourly rollup.</summary>
-    private const int DayWindowRowsKept = 60;
+    /// rollup entries leave room for 59 of them (each hour_start ends in Z since #11469, 24 bytes more than before, which pushes the 60th row out). A window of 72 hours and under keeps the hourly rollup.</summary>
+    private const int DayWindowRowsKept = 59;
 
     private static Task SeedAsync(NpgsqlConnection connection, CancellationToken ct) => ExecAsync(connection, $@"
 INSERT INTO collect.store_checkpoints

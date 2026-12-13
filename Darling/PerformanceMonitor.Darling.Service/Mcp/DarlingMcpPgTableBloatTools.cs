@@ -399,8 +399,8 @@ public sealed class DarlingMcpPgTableBloatTools
                         ? r.BloatBytesEstimate - r.FirstBloatBytesEstimate
                         : (long?)null,
                     sample_count = r.SampleCount,
-                    first_seen_at = r.FirstSeenAt.ToString("o"),
-                    measured_at = r.MeasuredAt.ToString("o"),
+                    first_seen_at = McpHelpers.FormatUtcInstant(r.FirstSeenAt),
+                    measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
                 };
             })
             .ToList();
