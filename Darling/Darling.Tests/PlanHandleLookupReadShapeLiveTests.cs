@@ -113,8 +113,9 @@ public sealed class PlanHandleLookupReadShapeLiveTests
         await DarlingMcpTestData.RegisterServerAsync(connection, serverId, ServerName, ct);
         var tie = DarlingMcpTestData.Naive(DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc)).AddMinutes(-30);
 
-        /* All at one instant. The lowercase name and the larger handle go in first, so neither insert order nor a case-insensitive collation picks the expected row. */
-        foreach (var (database, handle, start) in new[] { ("dbA", "H2", 3), ("DbB", "H1", 1), ("DbB", "H0", 5) })
+        /* All at one instant. A wrong row goes in first and another goes in last, so a scan of the heap in either direction, or a collation that
+           ignores case, does not land on the expected one. */
+        foreach (var (database, handle, start) in new[] { ("dbA", "H2", 3), ("DbB", "H0", 5), ("DbB", "H1", 1) })
         {
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 @"INSERT INTO query_stats
