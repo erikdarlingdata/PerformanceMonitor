@@ -104,7 +104,17 @@ FROM generate_series(0, 3) AS dbs(d)
 CROSS JOIN generate_series(now()::timestamp - interval '9 days', now()::timestamp, interval '12 hours') AS caps(c)", ct);
         await Exec(connection, "UPDATE collect.query_store_interval_wide_coverage SET filled_since = now()::timestamp - interval '12 days' WHERE server_id = " + ServerId, ct);
 
-        var dev = ViewerDataService.QueryStoreComparisonSql;
+        /* #11493 text step: query_store_text holds a text of a few kilobytes for every query_id, as a store does once the text moved to it, so the
+           statement that joins text for every row of a period pays a lookup and a detoast for each. */
+        await Exec(connection, @"
+INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen)
+SELECT DISTINCT server_id, database_name, query_id, repeat(md5(query_id::text || database_name), 200), now()
+FROM collect.query_store_stats
+WHERE server_id = " + ServerId, ct);
+        await Exec(connection, "ANALYZE collect.query_store_text", ct);
+
+        var dev = QueryStoreComparisonReferenceSql.Sql;
+        var rawNew = ViewerDataService.QueryStoreComparisonSql;
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
         var curStart = top.AddHours(-24);
         var curEnd = top;
@@ -114,10 +124,14 @@ CROSS JOIN generate_series(now()::timestamp - interval '9 days', now()::timestam
             ("Last week", curStart, curEnd, curStart.AddDays(-7), curEnd.AddDays(-7) > curStart ? curStart : curEnd.AddDays(-7)),
         };
 
-        async Task<(double Ms, long N)> RunDev((string Name, DateTime S, DateTime E, DateTime BS, DateTime BE) p)
+        async Task<(double Ms, long N)> RunDev((string Name, DateTime S, DateTime E, DateTime BS, DateTime BE) p) => await RunSql(dev, p);
+
+        async Task<(double Ms, long N)> RunRawNew((string Name, DateTime S, DateTime E, DateTime BS, DateTime BE) p) => await RunSql(rawNew, p);
+
+        async Task<(double Ms, long N)> RunSql(string sql, (string Name, DateTime S, DateTime E, DateTime BS, DateTime BE) p)
         {
             var t = Stopwatch.StartNew();
-            await using var cmd = new NpgsqlCommand(dev, connection);
+            await using var cmd = new NpgsqlCommand(sql, connection);
             cmd.CommandTimeout = 300;
             ViewerDataService.AddComparisonParameters(cmd, ServerId, p.S, p.E, p.BS, p.BE);
             cmd.Parameters.Add(ViewerDataService.DatabaseFilterParameter(null));
@@ -139,12 +153,17 @@ CROSS JOIN generate_series(now()::timestamp - interval '9 days', now()::timestam
         {
             var devTimes = new List<double>();
             var productTimes = new List<double>();
+            var rawNewTimes = new List<double>();
+            long rawNewRows = 0;
             long devRows = 0;
             long productRows = 0;
             for (var i = 0; i < 9; i++)
             {
                 var d = await RunDev(p);
                 var n = await RunProduct(p);
+                var r = await RunRawNew(p);
+                rawNewTimes.Add(r.Ms);
+                rawNewRows = r.N;
                 devTimes.Add(d.Ms);
                 productTimes.Add(n.Ms);
                 devRows = d.N;
@@ -157,15 +176,44 @@ CROSS JOIN generate_series(now()::timestamp - interval '9 days', now()::timestam
                 return $"first={t[0]:F0}ms warm median={warm[warm.Count / 2]:F0} min={warm[0]:F0} max={warm[^1]:F0}";
             }
 
-            L($"TIME pick={p.Name} rows dev={devRows} product={productRows}");
+            L($"TIME pick={p.Name} rows dev={devRows} product={productRows} rawNew={rawNewRows}");
             L($"TIME pick={p.Name} dev: {Describe(devTimes)}");
             L($"TIME pick={p.Name} product: {Describe(productTimes)}");
+            L($"TIME pick={p.Name} rawNew (text after the cut, raw dedupe): {Describe(rawNewTimes)}");
         }
 
         File.WriteAllText("qs-lab.txt", log.ToString());
         foreach (var line in log.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             Console.WriteLine("KEEP: " + line.TrimEnd());
+        }
+    }
+
+    /// <summary>
+    /// Prints the two statements the Viewer sends for a 24 hour current window with the key test applied, `$1` to `$6` left as placeholders:
+    /// both windows on the table path (a 60 minute interval, so its edge margin) and both on the raw path. Each is gzip + base64 in lines of
+    /// 200 characters, `name index text`, so a build run's kept lines carry it whole.
+    /// </summary>
+    [Fact]
+    public void PrintFinalStatements()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_PRINT_STATEMENTS") == "1", "Set PM_PRINT_STATEMENTS=1 to print the statements.");
+        var margin = QueryStoreIntervalWide.EdgeMarginFor(TimeSpan.FromMinutes(60));
+        var table = QueryStoreSelfStatement.WithComparisonKeyTest(ViewerDataService.QueryStoreComparisonTableSql(true, margin, true, margin));
+        var raw = QueryStoreSelfStatement.WithComparisonKeyTest(ViewerDataService.QueryStoreComparisonSql);
+        foreach (var (name, sql) in new[] { ("table", table), ("raw", raw) })
+        {
+            using var packed = new MemoryStream();
+            using (var gz = new System.IO.Compression.GZipStream(packed, System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true))
+            {
+                gz.Write(Encoding.UTF8.GetBytes(sql));
+            }
+
+            var b64 = Convert.ToBase64String(packed.ToArray());
+            for (var i = 0; i * 200 < b64.Length; i++)
+            {
+                Console.WriteLine($"KEEP: {name} {i} {b64.Substring(i * 200, Math.Min(200, b64.Length - i * 200))}");
+            }
         }
     }
 

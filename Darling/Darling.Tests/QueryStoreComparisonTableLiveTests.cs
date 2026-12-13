@@ -24,7 +24,8 @@ namespace Darling.Tests;
 /// <summary>
 /// #11493: the Viewer's Query Store comparison read takes each window's newest-snapshot-per-interval from
 /// <c>query_store_interval_wide</c> where the gate lets it, and from raw where it does not. The rows must be exactly the old statement's
-/// (<see cref="ViewerDataService.QueryStoreComparisonSql"/>), every column, whichever source each window got. The seed holds hourly
+/// (<see cref="QueryStoreComparisonReferenceSql"/>, a frozen copy of the statement before the text step moved behind the top-100 cut),
+/// every column, text included, whichever source each window got. The seed holds hourly
 /// intervals of three snapshots each, so a window that ends part way through an interval has that interval open: its table row was collected
 /// after the window's end, and only the edge arm of <see cref="ViewerDataService.QueryStoreComparisonTableSql"/> brings back the snapshot
 /// the old statement kept.
@@ -142,7 +143,7 @@ CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 h
         string[]? databaseFilter, bool expectTable, string label, CancellationToken ct)
     {
         var oldRows = new List<QueryStatsComparisonItem>();
-        await using (var command = new NpgsqlCommand(ViewerDataService.QueryStoreComparisonSql, connection))
+        await using (var command = new NpgsqlCommand(QueryStoreComparisonReferenceSql.Sql, connection))
         {
             ViewerDataService.AddComparisonParameters(command, ServerId, currentStart, currentEnd, baselineStart, baselineEnd);
             command.Parameters.Add(ViewerDataService.DatabaseFilterParameter(databaseFilter));
@@ -168,6 +169,9 @@ CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 h
 
         var expected = Sorted(oldRows);
         Assert.True(expected.Count > 0, $"{label}: the old statement returned no rows, so the comparison would prove nothing");
+        /* The text column is compared too, so the reference must hold both kinds of text for the comparison to prove the text step. */
+        Assert.Contains(expected, i => i.Text.StartsWith("inline text of ", StringComparison.Ordinal));
+        Assert.Contains(expected, i => i.Text.StartsWith("side text of ", StringComparison.Ordinal));
 
         await using var tableConnection = new NpgsqlConnection(connection.ConnectionString);
         await tableConnection.OpenAsync(ct);
@@ -229,23 +233,39 @@ CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 h
                             continue;
                         }
 
-                        list.Add(new QueryStoreCollector.Row
+                        list.Add(MemberRow(d, q, qid, h, start, collectedAt, snap));
+                        if (q % 10 == 0)
                         {
-                            DatabaseName = Databases[d], QueryId = qid, PlanId = qid * 10, ExecutionTypeDesc = "Regular",
-                            FirstExecutionTime = start, LastExecutionTime = collectedAt < start.AddHours(1) ? collectedAt : start.AddMinutes(59),
-                            QueryHash = "0x" + (d * 100 + q).ToString("X8", System.Globalization.CultureInfo.InvariantCulture),
-                            QueryPlanHash = "0x" + (qid * 10).ToString("X8", System.Globalization.CultureInfo.InvariantCulture),
-                            ExecutionCount = (snap + 1) * (1 + q % 5) * (1 + (h % 3)),
-                            AvgCpuTimeUs = 100 + q + snap * 10 + h % 7, AvgDurationUs = 300 + q * 2 + snap * 20, AvgLogicalIoReads = 50 + q + snap * 5,
-                            ReplicaRole = null, RuntimeStatsIntervalId = 1000 + h, IntervalStartTimeUtc = start, IntervalEndTimeUtc = start.AddHours(1),
-                        });
+                            /* A second query_id under the same hash, so MAX has two members' text to choose from (#2150). */
+                            list.Add(MemberRow(d, q, qid + 500, h, start, collectedAt, snap));
+                        }
                     }
                 }
 
                 await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, list, server, collectedAt, context, ct);
             }
         }
+
+        /* Text for every third query_id lives in the side table and wins over the inline text, so the statement's COALESCE is read both ways. */
+        await using var connection = await postgres.OpenConnectionAsync(ct);
+        await ExecAsync(connection, @"
+INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen)
+SELECT DISTINCT server_id, database_name, query_id, 'side text of ' || query_id, now()
+FROM collect.query_store_stats
+WHERE server_id = @server_id AND query_id % 3 = 0", ct, ("server_id", ServerId));
     }
+
+    private static QueryStoreCollector.Row MemberRow(int d, int q, int qid, int h, DateTime start, DateTime collectedAt, int snap) => new()
+    {
+        QueryText = "inline text of " + qid.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        DatabaseName = Databases[d], QueryId = qid, PlanId = qid * 10, ExecutionTypeDesc = "Regular",
+        FirstExecutionTime = start, LastExecutionTime = collectedAt < start.AddHours(1) ? collectedAt : start.AddMinutes(59),
+        QueryHash = "0x" + (d * 100 + q).ToString("X8", System.Globalization.CultureInfo.InvariantCulture),
+        QueryPlanHash = "0x" + (qid * 10).ToString("X8", System.Globalization.CultureInfo.InvariantCulture),
+        ExecutionCount = (snap + 1) * (1 + q % 5) * (1 + (h % 3)),
+        AvgCpuTimeUs = 100 + q + snap * 10 + h % 7, AvgDurationUs = 300 + q * 2 + snap * 20, AvgLogicalIoReads = 50 + q + snap * 5,
+        ReplicaRole = null, RuntimeStatsIntervalId = 1000 + h, IntervalStartTimeUtc = start, IntervalEndTimeUtc = start.AddHours(1),
+    };
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct, params (string Name, object Value)[] parameters)
     {
