@@ -518,7 +518,11 @@ internal static class ManagedConfMigration
     /// is): every whole-MB value from 256 (1024/4) up to <paramref name="capMb"/>, plus <paramref name="capMb"/>
     /// itself for every RAM at or above 4*capMb.</summary>
     private static bool IsInMinRamQuarterImage(long valueMb, long capMb)
-        => valueMb == capMb || (valueMb >= V3MinRamMb / 4 && valueMb <= capMb - 1 && valueMb == (valueMb * 4L));
+        /* #11613: this used to also demand valueMb == valueMb * 4, which only 0 satisfies, so every value under the cap
+           (any host under 4 GB RAM, 511 MB on a 2 GB machine) read as a hand edit. The migration then left the
+           product's own v3 and v5 shared_buffers lines in postgresql.conf, and the settings check WARNed that
+           nobody-touched store had an override. The range is the whole image, as the summary above says. */
+        => valueMb == capMb || (valueMb >= V3MinRamMb / 4 && valueMb <= capMb - 1);
 
     /// <summary>Whether <paramref name="valueMb"/> is <c>min(ram/4, capMb)</c> for SOME whole-MB RAM in
     /// [<see cref="V3MinRamMb"/>, <see cref="V3MaxRamMb"/>]: uncapped, ram/4 sweeps every integer from
