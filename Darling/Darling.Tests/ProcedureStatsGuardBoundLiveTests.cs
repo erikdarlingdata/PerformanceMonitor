@@ -117,18 +117,21 @@ public sealed class ProcedureStatsGuardBoundLiveTests
             var plan = await ExplainAsync(c, IntervalRollupCountGuard.SqlForBound(Source, false, View, byResolvedIds: true), from, to, mark, pendingHours, ct);
             var reached = PlanRelations(plan);
 
+            /* An unexpanded hypertable in the plan means the planner could not narrow the relation to chunks. The unbound text plans that way. */
+            Assert.DoesNotContain(reached, name => name.StartsWith("_materialized_hypertable_", StringComparison.Ordinal));
+
+            /* A compressed chunk is scanned through its twin, named for the chunk it holds. */
+            var reachedChunks = reached.Where(name => name.StartsWith("_hyper_", StringComparison.Ordinal))
+                .Select(name => name.EndsWith("_compressed", StringComparison.Ordinal) ? name[..^"_compressed".Length] : name).ToHashSet(StringComparer.Ordinal);
+            Assert.NotEmpty(reachedChunks);
             foreach (var relation in new[] { View, ChildView })
             {
-                var (outside, total) = await ChunksAroundAsync(c, relation, from, to, ct);
+                var outside = await ChunksOutsideAsync(c, relation, from, to, ct);
                 Assert.True(outside.Count >= 3, $"{relation} holds chunks outside the window, so a plan that reaches none of them proves the exclusion");
-                Assert.Empty(reached.Intersect(outside));
-                if (relation == View)
-                {
-                    /* A compressed chunk's name does not carry its original's, so count them: the plan opens at least one and no more than the window has chunks. */
-                    var compressed = reached.Count(name => name.StartsWith("compress_hyper_", StringComparison.Ordinal));
-                    Assert.InRange(compressed, 1, total - outside.Count);
-                }
+                Assert.Empty(reachedChunks.Intersect(outside));
             }
+
+            Assert.Contains(reached, name => name.StartsWith("_hyper_", StringComparison.Ordinal) && name.EndsWith("_compressed", StringComparison.Ordinal));
         });
 
     /// <summary>
@@ -241,29 +244,26 @@ public sealed class ProcedureStatsGuardBoundLiveTests
         }
     }
 
-    /// <summary>The names of the relation's chunks that lie wholly before the window or at and after its end, and how many chunks the relation holds in all.</summary>
-    private static async Task<(HashSet<string> Outside, int Total)> ChunksAroundAsync(NpgsqlConnection c, string view, DateTime from, DateTime to, CancellationToken ct)
+    /// <summary>The names of the relation's chunks that lie wholly before the window or at and after its end.</summary>
+    private static async Task<HashSet<string>> ChunksOutsideAsync(NpgsqlConnection c, string view, DateTime from, DateTime to, CancellationToken ct)
     {
         var materialization = await TimescaleSupport.ResolveMaterializationAsync(c, view, ct);
         Assert.NotNull(materialization);
         var relation = $"\"{materialization.Value.Schema}\".\"{materialization.Value.Name}\"";
         var names = new HashSet<string>(StringComparer.Ordinal);
-        await using (var command = new NpgsqlCommand($@"
+        await using var command = new NpgsqlCommand($@"
 SELECT split_part(ch::text, '.', 2) FROM show_chunks('{relation}'::regclass, older_than => $1::timestamp) AS ch
 UNION
-SELECT split_part(ch::text, '.', 2) FROM show_chunks('{relation}'::regclass, newer_than => $2::timestamp) AS ch", c))
+SELECT split_part(ch::text, '.', 2) FROM show_chunks('{relation}'::regclass, newer_than => $2::timestamp) AS ch", c);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = from });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = to });
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
         {
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = from });
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = to });
-            await using var reader = await command.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct))
-            {
-                names.Add(reader.GetString(0).Trim('"'));
-            }
+            names.Add(reader.GetString(0).Trim('"'));
         }
 
-        await using var count = new NpgsqlCommand($"SELECT count(*) FROM show_chunks('{relation}'::regclass)", c);
-        return (names, Convert.ToInt32(await count.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture));
+        return names;
     }
 
     /// <summary>Four hours of seed rows from the window start, the rollup and its child refreshed over them, the ledger counted from the year 2000.</summary>
