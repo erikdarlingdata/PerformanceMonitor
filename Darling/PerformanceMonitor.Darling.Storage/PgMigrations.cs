@@ -4302,6 +4302,10 @@ END $$;";
         /* V359 (#11247): collect.collection_log_daily, a plain table of the stored run and error counts of each closed day of collect.collection_log, created empty on every store. The housekeeping
            pass fills it after the hourly rollup. An older build never reads it, so a rollback reads nothing differently. */
         new Migration(CollectionLogDaily.Version, "collection-log-daily", CollectionLogDaily.MigrationSql),
+        /* V360 (#11220): collect.plan_regression_daily becomes a table partitioned by day, and the table that holds every row is attached to it whole as plan_regression_daily_legacy. Catalog-only:
+           two renames, an empty parent, an ATTACH the column's NOT NULL lets skip its scan, and the parent's two indexes attached to the legacy table's. The background steps (QueryStoreIntervalPartitions,
+           Daily) bound and promote the legacy table and make the day partitions. An older build keeps writing the parent (a day with no partition lands in DEFAULT): docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
+        new Migration(PlanRegressionDailyPartitions.Version, "plan-regression-daily-partitioned", PlanRegressionDailyPartitions.MigrationSql),
     };
 
     /// <summary>

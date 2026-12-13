@@ -34,6 +34,10 @@ namespace Darling.Tests;
 /// reach, a late interval that invalidates the days it can touch (the stale day is left out of the built set, as the
 /// collector's built-days read leaves it), and the same store after the rebuild. A last case proves the late-interval
 /// case is not vacuous: reading the stale day anyway gives a different answer.</para>
+///
+/// <para>#11220: the same cases run on each shape the table has: the partitioned parent with its one legacy partition (what a migrated
+/// store holds until days age out), a plain table (a store before V360, which the same read text names), and the parent with a
+/// partition for each day (what it holds once the legacy partition is dropped). The answer is the table read's in every one.</para>
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test here reaches DARLING_TEST_PG only to
    CREATE and DROP its own database through ScratchPostgres and then works entirely inside it. */
@@ -50,8 +54,24 @@ public sealed class PlanRegressionDailyParityLiveTests
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    [Fact]
-    public async Task EveryBuiltSet_EqualsTheTableRead_AndALateIntervalInvalidatesThenRebuilds()
+    /// <summary>The shapes <c>collect.plan_regression_daily</c> has (#11220).</summary>
+    public enum DailyShape
+    {
+        /// <summary>Partitioned by V360, with the one legacy partition that holds every row.</summary>
+        LegacyPartition,
+
+        /// <summary>A plain table, as a store before V360 holds it.</summary>
+        PlainTable,
+
+        /// <summary>Partitioned, with a partition for each day and a DEFAULT, and no legacy partition.</summary>
+        DayPartitions,
+    }
+
+    [Theory]
+    [InlineData(DailyShape.LegacyPartition)]
+    [InlineData(DailyShape.PlainTable)]
+    [InlineData(DailyShape.DayPartitions)]
+    public async Task EveryBuiltSet_EqualsTheTableRead_AndALateIntervalInvalidatesThenRebuilds(DailyShape shape)
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #5448 parity test.");
@@ -61,6 +81,7 @@ public sealed class PlanRegressionDailyParityLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
+        await GiveTheTableTheShapeAsync(connection, shape, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
 
@@ -87,6 +108,15 @@ public sealed class PlanRegressionDailyParityLiveTests
         var all = await BuiltDaysAsync(connection, ct);
         Assert.Equal(allDays, all);
         Assert.Equal(expected, await DailyRowsAsync(connection, ct));
+        if (shape == DailyShape.DayPartitions)
+        {
+            /* Not vacuous: the totals really are spread over the day partitions, none in DEFAULT. */
+            await using var spread = new NpgsqlCommand(
+                "SELECT count(DISTINCT tableoid) FROM collect.plan_regression_daily WHERE tableoid <> to_regclass('collect.plan_regression_daily_default')", connection);
+            Assert.True((long)(await spread.ExecuteScalarAsync(ct))! >= 10);
+            await using var inDefault = new NpgsqlCommand("SELECT count(*) FROM collect.plan_regression_daily_default", connection);
+            Assert.Equal(0L, (long)(await inDefault.ExecuteScalarAsync(ct))!);
+        }
 
         /* ---- mixed: four days unbuilt, the rest built ---- */
         await ExecAsync(connection, "DELETE FROM collect.plan_regression_daily_built WHERE server_id = @s AND day IN (@d1, @d2, @d3, @d4)", ct,
@@ -160,6 +190,61 @@ public sealed class PlanRegressionDailyParityLiveTests
     }
 
     /* ---------------------------------------------------------------------------------------------------------- */
+
+    /// <summary>A migrated store holds the partitioned parent and its legacy partition. A plain table is what a store before V360 holds
+    /// (the table made again from the parent's columns, with V168's two indexes). The day shape drops the legacy partition, which is empty
+    /// before the seed, and makes a partition for every day the test builds, plus the DEFAULT.</summary>
+    private static async Task GiveTheTableTheShapeAsync(NpgsqlConnection connection, DailyShape shape, CancellationToken ct)
+    {
+        switch (shape)
+        {
+            case DailyShape.PlainTable:
+                await RunAsync(connection,
+                    "CREATE TABLE collect.pr_shape (LIKE collect.plan_regression_daily INCLUDING DEFAULTS);"
+                    + "DROP TABLE collect.plan_regression_daily CASCADE;"
+                    + "ALTER TABLE collect.pr_shape RENAME TO plan_regression_daily;"
+                    + "CREATE UNIQUE INDEX ux_plan_regression_daily ON collect.plan_regression_daily (server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash) NULLS NOT DISTINCT;"
+                    + "CREATE INDEX ix_plan_regression_daily_server_day ON collect.plan_regression_daily (server_id, day);",
+                    ct);
+                Assert.Equal("r", await RelKindAsync(connection, ct));
+                break;
+
+            case DailyShape.DayPartitions:
+                await RunAsync(
+                    connection,
+                    "ALTER TABLE collect.plan_regression_daily DETACH PARTITION collect.plan_regression_daily_legacy;"
+                    + "DROP TABLE collect.plan_regression_daily_legacy;"
+                    + "CREATE TABLE collect.plan_regression_daily_default PARTITION OF collect.plan_regression_daily DEFAULT;",
+                    ct);
+                for (var day = T0.AddDays(-6); day <= T0.AddDays(14); day = day.AddDays(1))
+                {
+                    await RunAsync(
+                        connection,
+                        $"CREATE TABLE collect.plan_regression_daily_p{day:yyyyMMdd} PARTITION OF collect.plan_regression_daily "
+                        + $"FOR VALUES FROM ('{day:yyyy-MM-dd}') TO ('{day.AddDays(1):yyyy-MM-dd}');",
+                        ct);
+                }
+
+                Assert.Equal("p", await RelKindAsync(connection, ct));
+                break;
+
+            default:
+                Assert.Equal("p", await RelKindAsync(connection, ct));
+                break;
+        }
+    }
+
+    private static async Task RunAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task<string> RelKindAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("SELECT relkind::text FROM pg_class WHERE oid = to_regclass('collect.plan_regression_daily')", connection);
+        return (string)(await command.ExecuteScalarAsync(ct))!;
+    }
 
     private static QueryStoreCollector.Row Row(
         string database, long queryId, long planId, long intervalId, DateTime first, DateTime last, long executions,
