@@ -315,6 +315,12 @@ GROUP BY database_name, query_hash", connection);
         await ExecAsync(tableConnection, "SET search_path = collect, config, public", ct);
         var viaTable = await viewer.TryGetQueryStoreComparisonFromTableAsync(
             tableConnection, ServerId, currentStart, currentEnd, baselineStart, baselineEnd, databaseFilter, keyTestReady: false, ct);
+        if (expectTable && viaTable is null)
+        {
+            /* #11559: the read gave up where the table was expected. Name why in the failure, so a CI failure shows its own cause. */
+            Assert.Fail($"{label}: the table read returned null where the table was expected. {await DescribeFallbackAsync(tableConnection, currentStart, currentEnd, baselineStart, baselineEnd, ct)}");
+        }
+
         Assert.Equal(expectTable, viaTable is not null);
         if (viaTable is not null)
         {
@@ -325,6 +331,43 @@ GROUP BY database_name, query_hash", connection);
         var endToEnd = await viewer.GetQueryStoreComparisonAsync(ServerId, currentStart, currentEnd, baselineStart, baselineEnd, databaseFilter, ct);
         Assert.Equal(expected, Sorted(endToEnd));
         return expected;
+    }
+
+    /// <summary>
+    /// #11559: why the table read may have returned null. The batches the interval table's apply recorded as pending (any pending batch
+    /// makes the gate say raw for every window) with their failure text, the coverage row, and the gate's answer for each window (a window
+    /// the gate sends to the table means the read's own statement failed instead).
+    /// </summary>
+    private static async Task<string> DescribeFallbackAsync(
+        NpgsqlConnection connection, DateTime currentStart, DateTime currentEnd, DateTime baselineStart, DateTime baselineEnd, CancellationToken ct)
+    {
+        var parts = new List<string>();
+        await using (var pending = new NpgsqlCommand(
+            "SELECT count(*), string_agg(DISTINCT left(failure, 200), ' | ') FROM collect.query_store_interval_wide_pending WHERE server_id = @server_id", connection))
+        {
+            pending.Parameters.AddWithValue("server_id", ServerId);
+            await using var reader = await pending.ExecuteReaderAsync(ct);
+            await reader.ReadAsync(ct);
+            parts.Add($"pending batches {reader.GetInt64(0)}, failure text [{(reader.IsDBNull(1) ? "" : reader.GetString(1))}]");
+        }
+
+        await using (var coverage = new NpgsqlCommand(
+            "SELECT coalesce(filled_since::text, 'null'), coalesce(applied_through::text, 'null') FROM collect.query_store_interval_wide_coverage WHERE server_id = @server_id", connection))
+        {
+            coverage.Parameters.AddWithValue("server_id", ServerId);
+            await using var reader = await coverage.ExecuteReaderAsync(ct);
+            parts.Add(await reader.ReadAsync(ct) ? $"coverage filled_since {reader.GetString(0)}, applied_through {reader.GetString(1)}" : "no coverage row");
+        }
+
+        foreach (var (name, start, end) in new[] { ("current", currentStart, currentEnd), ("baseline", baselineStart, baselineEnd) })
+        {
+            var plan = await QueryStoreIntervalWide.ResolveReadAsync(
+                connection, ServerId, start, end, end, QueryStoreIntervalWide.GridWideMinWindow, 30, null,
+                QueryStoreIntervalWide.LegacyRows.Allow, ct, splitAtLiteralEnd: true);
+            parts.Add($"{name} window gate: {(plan.UseTable ? "table" : plan.DecisionFailed ? "decision failed" : "raw")}");
+        }
+
+        return string.Join("; ", parts);
     }
 
     /// <summary>
