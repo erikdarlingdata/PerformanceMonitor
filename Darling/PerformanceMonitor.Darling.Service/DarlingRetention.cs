@@ -1781,6 +1781,11 @@ public static class DarlingRetention
                 }
             }
 
+            /* #11516: the plan content's effective retention in days, computed once and handed to the day-partition expiry and to the legacy
+               drain. With the dedicated horizon on it is the knob. With it off (0) it follows the dimension cutoff, which needs the measured
+               fact floor: a pass that cannot measure it (the GC deferral below) has no value, and the drain waits for a pass that does. */
+            int? planContentEffectiveDays = planContentRetentionDays > 0 ? planContentRetentionDays : null;
+
             if (floorUnmeasurable)
             {
                 /* One line, deliberately a fixed string never interpolated: the field signature an operator
@@ -1792,6 +1797,8 @@ public static class DarlingRetention
             {
                 var dimensionCutoff = ComputeDimensionCutoff(utcNow, widestFactRetentionDays, oldestSurvivingDigestFact);
                 var planDimensionCutoff = ComputeDimensionCutoff(utcNow, widestFactRetentionDays, oldestSurvivingDigestFact, planContentRetentionDays);
+                var effectivePlanContentDays = EffectivePlanContentDays(utcNow, planDimensionCutoff, planContentRetentionDays);
+                planContentEffectiveDays = effectivePlanContentDays;
                 if (dimensionCutoff < utcNow.AddDays(-(widestFactRetentionDays + TimescaleSupport.ChunkIntervalDays + 1)))
                 {
                     /* Fixed string, same reasoning as the defer line: the greppable signature of a store
@@ -1973,13 +1980,10 @@ public static class DarlingRetention
                         var routed = await RunRoutedStampGcAsync(
                             postgres, dimCutoff, logger, cancellationToken, walPacer);
 
-                        /* The gated expiry of the day partitions, then the daily dangling-stamp sweep. */
-                        /* With the dedicated horizon off (0), the stamp GC runs on the fact-coupled cutoff, so the expiry follows that cutoff's age. */
-                        var expiryDays = planContentRetentionDays > 0
-                            ? planContentRetentionDays
-                            : Math.Max(1, (int)Math.Ceiling((utcNow - dimCutoff).TotalDays));
+                        /* The gated expiry of the day partitions, then the daily dangling-stamp sweep. With the dedicated horizon off (0), the
+                           stamp GC runs on the fact-coupled cutoff, so the expiry follows that cutoff's age (EffectivePlanContentDays). */
                         var lifecycle = await RunPlanContentLifecycleAsync(
-                            postgres, utcNow, expiryDays, routed, logger, cancellationToken);
+                            postgres, utcNow, effectivePlanContentDays, routed, logger, cancellationToken);
                         if (lifecycle.Failed)
                         {
                             tablesFailed++;
@@ -2000,28 +2004,33 @@ public static class DarlingRetention
 
             /* #11516: the legacy drain of the plan dimension moves the long-lived rows of query_plan_dim into plan_content once the store is old
                enough, then truncates the empty table. It runs every pass (an older build rolled back writes NULL-routed stamps again), paced and
-               budgeted like the GCs above. */
-            if (walPacer?.Yield is not { } drainYield || !drainYield.SkipTableOnBudget(PlanContentLegacyDrain.LegacyIndexName))
+               budgeted like the GCs above. It is handed the same effective retention days as the day-partition expiry, so the move is due
+               when the legacy GC (which runs on the same cutoff) has left only the long-lived rest. */
+            if (planContentEffectiveDays is { } drainRetentionDays
+                && (walPacer?.Yield is not { } drainYield || !drainYield.SkipTableOnBudget(PlanContentLegacyDrain.LegacyIndexName)))
             {
                 var legacyDrain = await PlanContentLegacyDrain.RunAsync(
-                    postgres, utcNow, planContentRetentionDays, logger, cancellationToken,
+                    postgres, utcNow, drainRetentionDays, logger, cancellationToken,
                     drainLoop: (drainBatch, drainCt) => DrainBatchesAsync(drainBatch, walPacer, drainCt),
                     readWal: walPacer is null ? null : (drainConn, drainCt) => walPacer.ReadWalPositionAsync(drainConn, drainCt),
                     walSince: walPacer is null ? null : (drainConn, drainBefore, drainCt) => walPacer.WalWrittenSinceAsync(drainConn, drainBefore, drainCt));
-                walPacer?.Yield?.FinishTable(PlanContentLegacyDrain.LegacyIndexName, legacyDrain.Moved);
+                walPacer?.Yield?.FinishTable(PlanContentLegacyDrain.LegacyIndexName, legacyDrain.Moved + legacyDrain.Dropped);
                 if (legacyDrain.Failed)
                 {
                     tablesFailed++;
                 }
                 else
                 {
-                    tablesPurged += legacyDrain.Moved > 0 || legacyDrain.Finish == PlanContentLegacyDrain.FinishOutcome.Truncated ? 1 : 0;
-                    totalRowsDeleted += legacyDrain.Moved;
+                    tablesPurged += legacyDrain.Moved > 0 || legacyDrain.Dropped > 0 || legacyDrain.Finish == PlanContentLegacyDrain.FinishOutcome.Truncated ? 1 : 0;
+                    totalRowsDeleted += legacyDrain.Moved + legacyDrain.Dropped;
                 }
 
                 logger?.LogInformation(
-                    "Plan content drain: due {Due}, {Moved} stamp(s) moved, legacy table {Finish}",
-                    legacyDrain.Due, legacyDrain.Moved, legacyDrain.Finish);
+                    "Plan content drain: due {Due}, {Moved} stamp(s) moved, {Dropped} stamp(s) with no legacy row deleted, legacy table {Finish}{CapNote}",
+                    legacyDrain.Due, legacyDrain.Moved, legacyDrain.Dropped, legacyDrain.Finish,
+                    legacyDrain.StoppedOnCap
+                        ? string.Create(CultureInfo.InvariantCulture, $"; the pass stopped at its cap of {PlanContentLegacyDrain.DrainStampsPerPass:N0} stamps, so it made no finish attempt and the next pass goes on")
+                        : string.Empty);
             }
 
             /* #5592: a table the spent budget kept from starting came back as "0 rows, fine" from PurgeOneAsync and was
@@ -3448,6 +3457,16 @@ WHERE NOT EXISTS
         var dedicated = utcNow.AddDays(-(planContentRetentionDays + 1));
         return dedicated > coupled ? dedicated : coupled;
     }
+
+    /// <summary>
+    /// The plan content's effective retention in whole days (#11516), the one value the day-partition expiry and the legacy drain share. With
+    /// the dedicated horizon on it is <paramref name="planContentRetentionDays"/>. With it off (0) the legacy and routed stamp GCs run on the
+    /// fact-coupled cutoff, so it is that cutoff's age rounded up, at least one day.
+    /// </summary>
+    internal static int EffectivePlanContentDays(DateTime utcNow, DateTime planDimensionCutoff, int planContentRetentionDays) =>
+        planContentRetentionDays > 0
+            ? planContentRetentionDays
+            : Math.Max(1, (int)Math.Ceiling((utcNow - planDimensionCutoff).TotalDays));
 
     /// <summary>
     /// Routes each payload dimension to its cutoff (#2316 review catch): the dedicated plan-content

@@ -14,6 +14,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -72,8 +73,10 @@ public sealed class PlanContentLegacyDrainLiveTests
     private static async Task<long> CountAsync(NpgsqlConnection connection, string sql, CancellationToken ct, params NpgsqlParameter[] parameters) =>
         Convert.ToInt64(await ScalarAsync(connection, sql, ct, parameters), CultureInfo.InvariantCulture);
 
+    private static NpgsqlParameter RungVersion() => new() { NpgsqlDbType = NpgsqlDbType.Integer, Value = PlanContentPartitions.Version };
+
     private static Task SetAppliedAtAsync(NpgsqlConnection connection, DateTime appliedAt, CancellationToken ct) =>
-        ExecAsync(connection, "UPDATE darling_schema_version SET applied_at = $1 WHERE version = 361", ct, Ts(appliedAt));
+        ExecAsync(connection, "UPDATE darling_schema_version SET applied_at = $1 WHERE version = $2", ct, Ts(appliedAt), RungVersion());
 
     private static async Task SeedLegacyAsync(NpgsqlConnection connection, int n, DateTime lastSeen, CancellationToken ct)
     {
@@ -131,9 +134,11 @@ public sealed class PlanContentLegacyDrainLiveTests
 
     private static Task<PlanContentLegacyDrain.DrainResult> DrainAsync(
         NpgsqlDataSource source, DateTime now, CancellationToken ct, int batchCap = PlanContentLegacyDrain.BatchCap,
-        TimeSpan? lockTimeout = null, Func<int, CancellationToken, Task>? afterBatch = null) =>
+        TimeSpan? lockTimeout = null, Func<int, CancellationToken, Task>? afterBatch = null,
+        int stampsPerPass = PlanContentLegacyDrain.DrainStampsPerPass) =>
         PlanContentLegacyDrain.RunAsync(
-            source, now, RetentionDays, logger: null, ct, batchCap: batchCap, lockTimeout: lockTimeout, afterBatch: afterBatch);
+            source, now, RetentionDays, logger: null, ct, batchCap: batchCap, lockTimeout: lockTimeout, afterBatch: afterBatch,
+            stampsPerPass: stampsPerPass);
 
     private static async Task<long> RoutedWithoutContentAsync(NpgsqlConnection connection, CancellationToken ct) =>
         await CountAsync(
@@ -158,17 +163,12 @@ public sealed class PlanContentLegacyDrainLiveTests
             await SeedLegacyAsync(connection, n, AppliedAt, ct);
         }
 
-        /* A stamp with no legacy row: it cannot move, so the finish must refuse while it exists. */
-        await SeedNullStampAsync(connection, 6, AppliedAt, ct);
-
         /* NULL-routed stamps read the legacy table. */
-        var before = await ReadAsync(connection, 6, ct);
+        var before = await ReadAsync(connection, 5, ct);
         for (var n = 1; n <= 5; n++)
         {
             Assert.Equal("legacy-" + n.ToString(CultureInfo.InvariantCulture), before[n]);
         }
-
-        Assert.Null(before[6]);
 
         var batches = 0;
         var first = await DrainAsync(
@@ -180,35 +180,40 @@ public sealed class PlanContentLegacyDrainLiveTests
                 {
                     /* A touch between two batches: it refreshes last_seen of stamps of both kinds and never changes a route. */
                     await TouchAsync(connection, [1, 2, 3, 4, 5], Now, token);
+
+                    /* A stamp and its legacy row that appear below the cursor, as an older build's write does: the pass has walked past
+                       it, so the finish must refuse while it exists. */
+                    await SeedLegacyAsync(connection, 0, AppliedAt, token);
                 }
             });
 
         Assert.True(first.Due);
         Assert.False(first.Failed);
         Assert.Equal(5, first.Moved);
-        Assert.Equal(4, batches);
+        Assert.Equal(0, first.Dropped);
+        Assert.Equal(3, batches);
         Assert.Equal(PlanContentLegacyDrain.FinishOutcome.NotReady, first.Finish);
         for (var n = 1; n <= 5; n++)
         {
             Assert.Equal(Today, await StampDayAsync(connection, n, ct));
         }
 
-        Assert.Null(await StampDayAsync(connection, 6, ct));
+        Assert.Null(await StampDayAsync(connection, 0, ct));
         Assert.Equal(0L, await RoutedWithoutContentAsync(connection, ct));
         Assert.Equal(5L, await CountAsync(connection, "SELECT count(*) FROM collect.plan_content WHERE day = $1", ct, new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Date, Value = Today }));
-        Assert.Equal(5L, await CountAsync(connection, "SELECT count(*) FROM collect.query_plan_dim", ct));
+        Assert.Equal(6L, await CountAsync(connection, "SELECT count(*) FROM collect.query_plan_dim", ct));
         Assert.Equal(Now, (DateTime)(await ScalarAsync(connection, "SELECT last_seen FROM collect.query_plan_dim_seen WHERE digest = $1", ct, Bytea(Dg(1))))!);
-        var routed = await ReadAsync(connection, 6, ct);
+        var routed = await ReadAsync(connection, 5, ct);
         for (var n = 1; n <= 5; n++)
         {
             Assert.Equal("legacy-" + n.ToString(CultureInfo.InvariantCulture), routed[n]);
         }
 
-        /* The stamp that has no row is retired (the legacy GC's job): the next pass moves nothing and truncates. */
-        await ExecAsync(connection, "DELETE FROM collect.query_plan_dim_seen WHERE digest = $1", ct, Bytea(Dg(6)));
+        /* The next pass starts at the first stamp again: it moves the late one and truncates. */
         var second = await DrainAsync(source, Now, ct, batchCap: 2);
-        Assert.Equal(0, second.Moved);
+        Assert.Equal(1, second.Moved);
         Assert.Equal(PlanContentLegacyDrain.FinishOutcome.Truncated, second.Finish);
+        Assert.Equal(Today, await StampDayAsync(connection, 0, ct));
         Assert.Equal(0L, await CountAsync(connection, "SELECT count(*) FROM collect.query_plan_dim", ct));
         var afterFinish = await ReadAsync(connection, 5, ct);
         for (var n = 1; n <= 5; n++)
@@ -236,6 +241,175 @@ public sealed class PlanContentLegacyDrainLiveTests
     }
 
     [Fact]
+    public async Task ANullRoutedStampWithNoLegacyRow_IsDeletedByThePass_SoTheFinishTruncatesWhileItIsStillSeen()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await ExecAsync(connection, PlanContentPartitions.CreateDaySql(Today), ct);
+        await SetAppliedAtAsync(connection, AppliedAt, ct);
+
+        /* A pair, and a NULL-routed stamp with no legacy row that is still seen: the touch refreshes its last_seen, so the legacy GC
+           never retires it and no upsert writes its content again. */
+        await SeedLegacyAsync(connection, 1, AppliedAt, ct);
+        await SeedNullStampAsync(connection, 2, AppliedAt, ct);
+        await TouchAsync(connection, [1, 2], Now, ct);
+        Assert.Equal(Now, (DateTime)(await ScalarAsync(connection, "SELECT last_seen FROM collect.query_plan_dim_seen WHERE digest = $1", ct, Bytea(Dg(2))))!);
+
+        var pass = await DrainAsync(source, Now, ct);
+
+        Assert.True(pass.Due);
+        Assert.False(pass.Failed);
+        Assert.Equal(1, pass.Moved);
+        Assert.Equal(PlanContentLegacyDrain.FinishOutcome.Truncated, pass.Finish);
+        Assert.Equal(1, pass.Dropped);
+        Assert.False(pass.StoppedOnCap);
+        Assert.Equal(0L, await CountAsync(connection, "SELECT count(*) FROM collect.query_plan_dim_seen WHERE digest = $1", ct, Bytea(Dg(2))));
+        Assert.Equal(Today, await StampDayAsync(connection, 1, ct));
+        Assert.Equal(0L, await CountAsync(connection, "SELECT count(*) FROM collect.query_plan_dim", ct));
+        Assert.Equal("legacy-1", (await ReadAsync(connection, 1, ct))[1]);
+        Assert.Equal(0L, await RoutedWithoutContentAsync(connection, ct));
+    }
+
+    [Fact]
+    public async Task ANullRoutedStampWithNoLegacyRow_ThatIsRoutedWhileTheBatchRuns_IsLeftAlone()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        await using var writerSession = await OpenAsync(scratch, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await ExecAsync(connection, PlanContentPartitions.CreateDaySql(Today), ct);
+        await SetAppliedAtAsync(connection, AppliedAt, ct);
+        await SeedNullStampAsync(connection, 2, AppliedAt, ct);
+
+        /* The index exists before the writer opens its transaction: a concurrent index build would wait on that transaction instead of the
+           move batch. */
+        await PlanContentLegacyDrain.EnsureLegacyIndexAsync(connection, ct);
+
+        /* A writer is routing the stamp to today, with its content, in a transaction that is open while the move batch starts. */
+        var day = new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Date, Value = Today };
+        await using (var writer = await writerSession.BeginTransactionAsync(ct))
+        {
+            await ExecAsync(
+                writerSession,
+                "INSERT INTO collect.plan_content (digest, query_plan_xml, day) VALUES ($1, 'routed-2', $2)",
+                ct, Bytea(Dg(2)), day);
+            await ExecAsync(
+                writerSession,
+                "UPDATE collect.query_plan_dim_seen SET content_day = $2 WHERE digest = $1",
+                ct, Bytea(Dg(2)), new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Date, Value = Today });
+
+            var drain = Task.Run(() => DrainAsync(source, Now, ct), ct);
+            await WaitForALockWaitAsync(connection, ct);
+            await writer.CommitAsync(ct);
+
+            var pass = await drain;
+            Assert.False(pass.Failed);
+            Assert.Equal(0, pass.Moved);
+            Assert.Equal(0, pass.Dropped);
+        }
+
+        Assert.Equal(Today, await StampDayAsync(connection, 2, ct));
+        Assert.Equal("routed-2", (await ReadAsync(connection, 2, ct))[2]);
+        Assert.Equal(0L, await RoutedWithoutContentAsync(connection, ct));
+    }
+
+    [Fact]
+    public async Task APass_CoversAtMostItsStampCap_AndOnlyThePassThatWalksToTheEndTruncates()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await ExecAsync(connection, PlanContentPartitions.CreateDaySql(Today), ct);
+        await SetAppliedAtAsync(connection, AppliedAt, ct);
+        for (var n = 1; n <= 12; n++)
+        {
+            await SeedLegacyAsync(connection, n, AppliedAt, ct);
+        }
+
+        var first = await DrainAsync(source, Now, ct, batchCap: 5, stampsPerPass: 10);
+
+        Assert.True(first.Due);
+        Assert.False(first.Failed);
+        Assert.Equal(10, first.Moved);
+        Assert.True(first.StoppedOnCap);
+        Assert.Equal(PlanContentLegacyDrain.FinishOutcome.NotReady, first.Finish);
+        Assert.Equal(12L, await CountAsync(connection, "SELECT count(*) FROM collect.query_plan_dim", ct));
+        Assert.Equal(10L, await CountAsync(connection, "SELECT count(*) FROM collect.query_plan_dim_seen WHERE content_day IS NOT NULL", ct));
+
+        var second = await DrainAsync(source, Now, ct, batchCap: 5, stampsPerPass: 10);
+
+        Assert.Equal(2, second.Moved);
+        Assert.False(second.StoppedOnCap);
+        Assert.Equal(PlanContentLegacyDrain.FinishOutcome.Truncated, second.Finish);
+        Assert.Equal(0L, await CountAsync(connection, "SELECT count(*) FROM collect.query_plan_dim", ct));
+        Assert.Equal(0L, await RoutedWithoutContentAsync(connection, ct));
+        var read = await ReadAsync(connection, 12, ct);
+        for (var n = 1; n <= 12; n++)
+        {
+            Assert.Equal("legacy-" + n.ToString(CultureInfo.InvariantCulture), read[n]);
+        }
+    }
+
+    [Fact]
+    public async Task TheRetentionPass_WithTheDedicatedHorizonOff_DuesTheMoveAtTheAgeOfTheDimensionCutoff()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await ExecAsync(connection, PlanContentPartitions.CreateDaySql(Today), ct);
+
+        /* With the dedicated horizon off and no digest-carrying fact, the plan dimension's cutoff is the widest fact retention, the chunk
+           interval and one day back: the legacy GC runs on it and the move is due that many days (and the grace) after the rung. */
+        var cutoffAgeDays = DarlingRetention.WidestDimensionFactRetentionDays(null) + TimescaleSupport.ChunkIntervalDays + 1;
+        Assert.True(cutoffAgeDays > 10 + PlanContentLegacyDrain.GraceDays + 1, "the cutoff must be older than the pass below");
+        await SeedLegacyAsync(connection, 1, Now, ct);
+
+        /* A pass 10 days after the rung: the raw horizon (0) would have it due after the grace days, the cutoff's age does not. */
+        await SetAppliedAtAsync(connection, Now.AddDays(-10), ct);
+        await DarlingRetention.PurgeWithPacerAsync(source, false, null, ct, planContentRetentionDays: 0, nowUtc: Now);
+
+        Assert.Null(await StampDayAsync(connection, 1, ct));
+        Assert.Equal(1L, await CountAsync(connection, "SELECT count(*) FROM collect.query_plan_dim", ct));
+
+        /* Past the cutoff's age and the grace days the same pass moves the stamp and truncates the table. */
+        await SetAppliedAtAsync(connection, Now.AddDays(-(cutoffAgeDays + PlanContentLegacyDrain.GraceDays + 1)), ct);
+        await DarlingRetention.PurgeWithPacerAsync(source, false, null, ct, planContentRetentionDays: 0, nowUtc: Now);
+
+        Assert.Equal(Today, await StampDayAsync(connection, 1, ct));
+        Assert.Equal(0L, await CountAsync(connection, "SELECT count(*) FROM collect.query_plan_dim", ct));
+        Assert.Equal("legacy-1", (await ReadAsync(connection, 1, ct))[1]);
+    }
+
+    /// <summary>Waits until a statement on another session is waiting on a lock, then returns.</summary>
+    private static async Task WaitForALockWaitAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        var waiting = 0L;
+        for (var attempt = 0; attempt < 600 && waiting == 0; attempt++)
+        {
+            waiting = await CountAsync(
+                connection,
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND state = 'active'",
+                ct);
+            if (waiting == 0)
+            {
+                await Task.Delay(50, ct);
+            }
+        }
+
+        Assert.True(waiting > 0, "the move batch never waited on the writer's open transaction");
+    }
+
+    [Fact]
     public async Task ALegacyGcDeleteOfAStampDuringAMoveBatch_LeavesNoStampRoutedToTodayWithoutContent()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
@@ -250,6 +424,10 @@ public sealed class PlanContentLegacyDrainLiveTests
         {
             await SeedLegacyAsync(connection, n, AppliedAt, ct);
         }
+
+        /* The index exists before the GC's transaction opens: a concurrent index build would wait on that transaction instead of the move
+           batch. */
+        await PlanContentLegacyDrain.EnsureLegacyIndexAsync(connection, ct);
 
         /* The legacy GC's delete of digest 2 (row and stamp) is open and uncommitted while the move batch starts. */
         await using (var gc = await gcSession.BeginTransactionAsync(ct))
@@ -312,7 +490,7 @@ public sealed class PlanContentLegacyDrainLiveTests
 
         /* No row for the rung: the age cannot be known, so nothing moves. */
         await SeedLegacyAsync(connection, 2, AppliedAt, ct);
-        await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version = 361", ct);
+        await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version = $1", ct, RungVersion());
         var unreadable = await DrainAsync(source, DueAt.AddDays(400), ct);
         Assert.False(unreadable.Due);
         Assert.Equal(0, unreadable.Moved);
