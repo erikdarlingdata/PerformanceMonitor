@@ -9042,6 +9042,13 @@ WHERE c.is_enabled";
     /// one family that cannot take the advice is told the lever that does work while the other three keep
     /// the concrete sentence. Softening it for all four instead would have made every alert vaguer to fix
     /// one of them.</para>
+    ///
+    /// <para><b>The query_stats io hourly has an <c>end_offset</c> of its own (#11477).</b> Its policy (and its
+    /// sample-count child's) is answered false by <see cref="TimescaleSupport.ScheduleIntervalDoublesAsEndOffset"/>,
+    /// and its advice names that policy's own end offset (<see cref="TimescaleSupport.OwnRefreshEndOffsetOfLabel"/>)
+    /// rather than the schedule interval: widening the interval delays each run and leaves the end offset where it
+    /// is, so the lever is the same as the other refresh policies' (reduce raw volume or scale the host), for a
+    /// different reason.</para>
     /// </summary>
     internal async Task ApplyStoreJobCadenceAsync(
         IReadOnlyList<StoreJobCadenceReading> jobs, CancellationToken cancellationToken)
@@ -9090,7 +9097,13 @@ WHERE c.is_enabled";
                                   "store is outgrowing its job schedule. An onboarding wave moves this number first. ") +
                             "Compare the job's duration series in collect.store_metrics (object_kind = " +
                             "'background_job') to see the trend, and " +
-                            (TimescaleSupport.ScheduleIntervalDoublesAsEndOffset(job.JobName)
+                            (TimescaleSupport.OwnRefreshEndOffsetOfLabel(job.JobName) is { } ownEndOffset
+                                ? "either reduce raw volume or scale the store host. Do NOT widen this job's " +
+                                  "schedule_interval: this continuous-aggregate refresh policy has its own " +
+                                  $"end_offset ({ownEndOffset}), so widening the interval does not move it, it " +
+                                  "only delays when each hour lands. Narrow the refresh window or re-phase the " +
+                                  "grid instead."
+                            : TimescaleSupport.ScheduleIntervalDoublesAsEndOffset(job.JobName)
                                 ? "either reduce raw volume or scale the store host. Do NOT widen this job's " +
                                   "schedule_interval: on a continuous-aggregate refresh policy it is also the " +
                                   "aggregate's end_offset, so widening it changes what the refresh " +
