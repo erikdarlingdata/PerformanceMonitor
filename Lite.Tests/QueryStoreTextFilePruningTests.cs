@@ -177,6 +177,31 @@ public sealed class QueryStoreTextFilePruningTests : IDisposable
         Assert.Equal(locates, seen.Count(IsLocate));
     }
 
+    /// <summary>
+    /// A read given a store and a relation that is not the view (the regressions read passes a cut file list from <c>plan.SourceFor</c>, #7256) reads that
+    /// relation's rows only. The located files would add rows the window's relation does not hold.
+    /// </summary>
+    [Fact]
+    public async Task ARelationThatIsNotTheView_IsReadAsItIs_NeverLocated()
+    {
+        await SeedAsync();
+        using var connection = await new LocalDataService(_duckDb!).OpenConnectionAsync();
+        var seen = new List<string>();
+        QueryStoreTextFiles.Recorder.Value = seen;
+
+        /* The window's relation holds the hot source and the file named for the 20th only. Rows 2 and 3 live in that file, row 1 in the file
+           named for the 18th. Three days make the 3 slices at which the locate would run for the view. */
+        var cutRelation = QueryStoreTextFiles.SourceFor(LiteTextDimensions.HotSource("query_store_stats"), [FilePath("20261120_2300")]);
+        var keys = new (long, DateTime)[] { (1L, Day18), (2L, Day19), (3L, Day20) };
+        var texts = await LocalDataService.ReadQueryStoreTextByRowAsync(connection, ServerId, keys, cutRelation, _duckDb);
+
+        Assert.Equal("text two, a day before the file name", texts[(2, Day19)]);
+        Assert.Equal("text three", texts[(3, Day20)]);
+        Assert.False(texts.ContainsKey((1, Day18)));
+        Assert.Empty(seen.Where(IsLocate));
+        Assert.DoesNotContain(TextStatements(seen), s => s.Contains("20261118_2300", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task ARewrittenFile_IsSeenByTheNextRead_AndADeletedFileIsNotRead()
     {

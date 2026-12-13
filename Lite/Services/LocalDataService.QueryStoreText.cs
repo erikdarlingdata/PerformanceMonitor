@@ -35,8 +35,8 @@ public partial class LocalDataService
     /// Reads <c>query_text</c> for the named <c>v_query_store_stats</c> rows (keyed by collection_id and
     /// collection_time), one statement per UTC day of collection_time and per <see cref="QueryStoreTextKeyChunk"/> ids.
     /// A row that is not found is absent from the result; a row found with no text maps to null.
-    /// <para>#11245: given the <paramref name="store"/>, each day's statement reads the hot table and only the archive files whose
-    /// holds the day's rows (<see cref="QueryStoreTextFiles"/>), in place of the view over every file.</para>
+    /// <para>#11245: given the <paramref name="store"/>, each day's statement reads the hot table and only the archive files that
+    /// hold the day's rows (<see cref="QueryStoreTextFiles"/>), in place of the view over every file.</para>
     /// </summary>
     internal static async Task<Dictionary<(long CollectionId, DateTime CollectionTime), string?>> ReadQueryStoreTextByRowAsync(
         LockedConnection connection, int serverId, IEnumerable<(long CollectionId, DateTime CollectionTime)> rows,
@@ -81,24 +81,22 @@ public partial class LocalDataService
         var files = slices.Count < QueryStoreTextFiles.MinSlicesForLocate ? null : await LocateTextFilesAsync(connection, serverId, store, relation, slices);
         for (var n = 0; n < slices.Count; n++)
         {
+            var slice = slices[n];
+            using var command = connection.CreateCommand();
+            /* #7256: the rows were found in the window's relation, so their text is read from it too. */
+            var source = files is null ? relation : QueryStoreTextFiles.SourceFor(LiteTextDimensions.HotSource("query_store_stats"), files[n]);
+            command.CommandText = SwapArchiveView(TextByRowSql(slice.Ids), "query_store_stats", source);
+            QueryStoreTextFiles.Recorder.Value?.Add(command.CommandText);
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = slice.Min });
+            command.Parameters.Add(new DuckDBParameter { Value = slice.Max });
+            using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-text-by-row");
+            while (await reader.ReadAsync())
             {
-                var slice = slices[n];
-                using var command = connection.CreateCommand();
-                /* #7256: the rows were found in the window's relation, so their text is read from it too. */
-                var source = files is null ? relation : QueryStoreTextFiles.SourceFor(LiteTextDimensions.HotSource("query_store_stats"), files[n]);
-                command.CommandText = SwapArchiveView(TextByRowSql(slice.Ids), "query_store_stats", source);
-                QueryStoreTextFiles.Recorder.Value?.Add(command.CommandText);
-                command.Parameters.Add(new DuckDBParameter { Value = serverId });
-                command.Parameters.Add(new DuckDBParameter { Value = slice.Min });
-                command.Parameters.Add(new DuckDBParameter { Value = slice.Max });
-                using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-text-by-row");
-                while (await reader.ReadAsync())
-                {
-                    /* A row held twice (a hot row with no text and the same row archived with its text) keeps the text. */
-                    var key = (reader.GetInt64(0), reader.GetDateTime(1));
-                    if (!reader.IsDBNull(2) || !result.ContainsKey(key))
-                        result[key] = reader.IsDBNull(2) ? null : reader.GetString(2);
-                }
+                /* A row held twice (a hot row with no text and the same row archived with its text) keeps the text. */
+                var key = (reader.GetInt64(0), reader.GetDateTime(1));
+                if (!reader.IsDBNull(2) || !result.ContainsKey(key))
+                    result[key] = reader.IsDBNull(2) ? null : reader.GetString(2);
             }
         }
 
@@ -108,8 +106,11 @@ public partial class LocalDataService
     /// <summary>
     /// The archive files that hold each slice's rows (#11245), or null when the read takes the relation as it is: fewer slices than
     /// <see cref="QueryStoreTextFiles.MinSlicesForLocate"/> (the locate costs more than the per-day view statements it would save), no store was given, the
-    /// relation is not the archive view (the hot table has no files), or the files could not be located (one left between the listing and
-    /// the read), where the view, which globs at run time, is the safe answer.
+    /// relation is not the archive view (the hot table has no files, and a cut file list from the window's relation is read as it is), or the
+    /// locate statement itself failed, where the view, which globs at run time, is the safe answer. The fallback covers that failure only. A
+    /// file deleted after the locate and before a per-day statement makes that statement throw. Compaction swaps run under the write lock
+    /// while this read holds its read lock, so only the retention cleanup can delete a file then, and it deletes only expired files, which hold
+    /// no row inside a read window.
     /// </summary>
     private static async Task<List<List<string>>?> LocateTextFilesAsync(
         LockedConnection connection, int serverId, DuckDbInitializer? store, string relation, List<(DateTime Min, DateTime Max, IReadOnlyList<long> Ids)> slices)

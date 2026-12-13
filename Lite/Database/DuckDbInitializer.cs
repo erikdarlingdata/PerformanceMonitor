@@ -1483,7 +1483,8 @@ public partial class DuckDbInitializer : IDisposable
             /* No key for cpu_utilization_stats: an exact copy of a sample changes no average, maximum or chart
                line, and a window over the largest table would cost every read of it. */
             /* No key for query_store_stats: its rows are cumulative snapshots of an interval, the open interval is
-               read again every cycle by design, and every reader takes the latest snapshot per interval or plan. */
+               read again every cycle by design, and every reader takes the latest snapshot per interval or plan.
+               QueryStoreTextFiles.SourceFor builds a copy of this plain-union source shape, so a change here changes it there too (#11245). */
             /* sysjobhistory.instance_id: a unique monotonic IDENTITY per server that survives
                sp_purge_jobhistory — JobHistoryCollector's exact-and-complete dedup watermark.
                run_datetime is in the key so DuckDB can run a reader's run_datetime filter BELOW the window
