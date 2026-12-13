@@ -42,7 +42,7 @@ public sealed class QueryStorePlanTiersLiveTests
         $"<StmtSimple StatementText=\"SELECT '{label}'\" StatementId=\"1\" StatementType=\"SELECT\" />" +
         "</Statements></Batch></BatchSequence></ShowPlanXML>";
 
-    private static async Task WithStoreAsync(Func<NpgsqlConnection, NpgsqlDataSource, CancellationToken, Task> body)
+    private static async Task WithStoreAsync(Func<NpgsqlConnection, NpgsqlDataSource, string, CancellationToken, Task> body)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
@@ -56,7 +56,7 @@ public sealed class QueryStorePlanTiersLiveTests
         await using var postgres = NpgsqlDataSource.Create(storeString);
         try
         {
-            await body(connection, postgres, ct);
+            await body(connection, postgres, scratch.DatabaseName, ct);
         }
         finally
         {
@@ -69,7 +69,7 @@ public sealed class QueryStorePlanTiersLiveTests
 
     [Fact]
     public Task WhenTheNewestDayHoldsAPlanWithContent_TheReplyIsThatPlan_NotAnOlderOne() =>
-        WithStoreAsync(async (connection, postgres, ct) =>
+        WithStoreAsync(async (connection, postgres, _, ct) =>
         {
             var newest = Plan("newest-day");
             var older = Plan("three-days-back");
@@ -86,7 +86,7 @@ public sealed class QueryStorePlanTiersLiveTests
 
     [Fact]
     public Task WhenTheNewestDayHoldsOnlyPlansWithoutContent_TheReplyIsTheNewestOlderPlanWithContent() =>
-        WithStoreAsync(async (connection, postgres, ct) =>
+        WithStoreAsync(async (connection, postgres, _, ct) =>
         {
             var threeDays = Plan("three-days-back");
             var fiveDays = Plan("five-days-back");
@@ -106,7 +106,7 @@ public sealed class QueryStorePlanTiersLiveTests
 
     [Fact]
     public Task WhenOnlyPlansOlderThanTheLookbackHaveContent_TheReplyIsTheNewestOfThem() =>
-        WithStoreAsync(async (connection, postgres, ct) =>
+        WithStoreAsync(async (connection, postgres, _, ct) =>
         {
             var nineDays = Plan("nine-days-back");
             var twelveDays = Plan("twelve-days-back");
@@ -123,7 +123,7 @@ public sealed class QueryStorePlanTiersLiveTests
 
     [Fact]
     public Task AQueryWithNoPlanWithContentAnywhere_HasNoReply() =>
-        WithStoreAsync(async (connection, postgres, ct) =>
+        WithStoreAsync(async (connection, postgres, _, ct) =>
         {
             await SeedMarkerAsync(connection, queryId: 4, planId: 41, AsOf.AddHours(-2), ct);
             await SeedMarkerAsync(connection, queryId: 4, planId: 42, AsOf.AddDays(-3), ct);
@@ -131,6 +131,136 @@ public sealed class QueryStorePlanTiersLiveTests
 
             Assert.Null(await ReadAsync(postgres, 4, ct));
             Assert.Null(await ReadAsync(postgres, 5, ct));
+        });
+
+    /* The statements one read ran, counted on the scratch database by the product's own statement constants: the bounded candidate
+       list, the unbounded candidate list and the by-id plan read. A zero from every counter means the counter saw nothing, which the
+       bounded count asserts against first in each test (every read runs the bounded list at least once). */
+    private sealed record Reads(QueryStorePlanRead? Read, long Bounded, long Unbounded, long ById);
+
+    private static async Task<Reads> CountedReadAsync(NpgsqlDataSource postgres, string databaseName, long queryId, CancellationToken ct)
+    {
+        using var bounded = new NpgsqlCommandCounter(databaseName, DarlingStoredPlanReader.QueryStorePlanCandidatesSql);
+        using var unbounded = new NpgsqlCommandCounter(databaseName, DarlingStoredPlanReader.QueryStorePlanCandidatesUnboundedSql);
+        using var byId = new NpgsqlCommandCounter(databaseName, DarlingStoredPlanReader.QueryStorePlanViaMapSql);
+        var read = await ReadAsync(postgres, queryId, ct);
+        return new Reads(read, bounded.Count, unbounded.Count, byId.Count);
+    }
+
+    [Fact]
+    public Task AContentPlanInTheNewestDay_CostsOneBoundedCandidateRead_AndNoUnboundedRead() =>
+        WithStoreAsync(async (connection, postgres, databaseName, ct) =>
+        {
+            var newest = Plan("newest-day");
+            await SeedPlanAsync(connection, queryId: 6, planId: 61, newest, AsOf.AddHours(-2), ct);
+            await SeedPlanAsync(connection, queryId: 6, planId: 62, Plan("three-days-back"), AsOf.AddDays(-3), ct);
+
+            var reads = await CountedReadAsync(postgres, databaseName, 6, ct);
+            Assert.NotNull(reads.Read);
+            Assert.Equal(61, reads.Read.PlanId);
+            Assert.Equal(newest, reads.Read.PlanXml);
+            Assert.Equal((1L, 0L, 1L), (reads.Bounded, reads.Unbounded, reads.ById));
+        });
+
+    [Fact]
+    public Task AContentPlanOnlyInTheOlderTier_CostsTwoBoundedReads_AndResolvesEachPlanOnce() =>
+        WithStoreAsync(async (connection, postgres, databaseName, ct) =>
+        {
+            var threeDays = Plan("three-days-back");
+            /* Two plans seen in the newest day with no content, then the first plan with content three days back. The second
+               bounded list holds the two slice plans again, and a plan already resolved is not resolved a second time: three by-id
+               reads in all, the two slice plans and the plan with content. */
+            await SeedMarkerAsync(connection, queryId: 2, planId: 21, AsOf.AddHours(-1), ct);
+            await SeedMarkerAsync(connection, queryId: 2, planId: 22, AsOf.AddDays(-3), ct);
+            await SeedMarkerAsync(connection, queryId: 2, planId: 22, AsOf.AddHours(-5), ct);
+            await SeedPlanAsync(connection, queryId: 2, planId: 23, threeDays, AsOf.AddDays(-3).AddHours(-1), ct);
+            await SeedPlanAsync(connection, queryId: 2, planId: 24, Plan("five-days-back"), AsOf.AddDays(-5), ct);
+
+            var reads = await CountedReadAsync(postgres, databaseName, 2, ct);
+            Assert.NotNull(reads.Read);
+            Assert.Equal(23, reads.Read.PlanId);
+            Assert.Equal(threeDays, reads.Read.PlanXml);
+            Assert.Equal((2L, 0L, 3L), (reads.Bounded, reads.Unbounded, reads.ById));
+        });
+
+    [Fact]
+    public Task AContentPlanOlderThanTheLookback_RunsTheUnboundedReadOnce_AndResolvesEachPlanOnce() =>
+        WithStoreAsync(async (connection, postgres, databaseName, ct) =>
+        {
+            var nineDays = Plan("nine-days-back");
+            await SeedMarkerAsync(connection, queryId: 3, planId: 31, AsOf.AddHours(-2), ct);
+            await SeedMarkerAsync(connection, queryId: 3, planId: 32, AsOf.AddDays(-3), ct);
+            await SeedPlanAsync(connection, queryId: 3, planId: 33, nineDays, AsOf.AddDays(-9), ct);
+            await SeedPlanAsync(connection, queryId: 3, planId: 34, Plan("twelve-days-back"), AsOf.AddDays(-12), ct);
+
+            var reads = await CountedReadAsync(postgres, databaseName, 3, ct);
+            Assert.NotNull(reads.Read);
+            Assert.Equal(33, reads.Read.PlanId);
+            Assert.Equal(nineDays, reads.Read.PlanXml);
+            Assert.Equal((2L, 1L, 3L), (reads.Bounded, reads.Unbounded, reads.ById));
+        });
+
+    [Fact]
+    public Task ARowAtTheSliceFloorIsInTheSlice_AndARowASecondBeforeItIsNot() =>
+        WithStoreAsync(async (connection, postgres, databaseName, ct) =>
+        {
+            var atFloor = Plan("exactly-at-the-floor");
+            var beforeFloor = Plan("a-second-before-the-floor");
+            await SeedPlanAsync(connection, queryId: 7, planId: 71, atFloor, AsOf.AddHours(-24), ct);
+            await SeedPlanAsync(connection, queryId: 8, planId: 81, beforeFloor, AsOf.AddHours(-24).AddSeconds(-1), ct);
+
+            var inSlice = await CountedReadAsync(postgres, databaseName, 7, ct);
+            Assert.NotNull(inSlice.Read);
+            Assert.Equal(71, inSlice.Read.PlanId);
+            Assert.Equal(atFloor, inSlice.Read.PlanXml);
+            Assert.Equal((1L, 0L, 1L), (inSlice.Bounded, inSlice.Unbounded, inSlice.ById));
+
+            var outOfSlice = await CountedReadAsync(postgres, databaseName, 8, ct);
+            Assert.NotNull(outOfSlice.Read);
+            Assert.Equal(81, outOfSlice.Read.PlanId);
+            Assert.Equal(beforeFloor, outOfSlice.Read.PlanXml);
+            Assert.Equal((2L, 0L, 1L), (outOfSlice.Bounded, outOfSlice.Unbounded, outOfSlice.ById));
+        });
+
+    [Fact]
+    public Task TwoSlicePlansWithTheSameNewestRow_TheHigherPlanIdWinsWhenBothHaveContent_AndTheLowerWhenOnlyItDoes() =>
+        WithStoreAsync(async (connection, postgres, databaseName, ct) =>
+        {
+            var higher = Plan("higher-plan-id");
+            var lower = Plan("lower-plan-id");
+            var lowerOnly = Plan("lower-plan-id-alone");
+            var tied = AsOf.AddHours(-2);
+            await SeedPlanAsync(connection, queryId: 9, planId: 91, lower, tied, ct);
+            await SeedPlanAsync(connection, queryId: 9, planId: 92, higher, tied, ct);
+            await SeedPlanAsync(connection, queryId: 10, planId: 101, lowerOnly, tied, ct);
+            await SeedMarkerAsync(connection, queryId: 10, planId: 102, tied, ct);
+
+            var both = await CountedReadAsync(postgres, databaseName, 9, ct);
+            Assert.NotNull(both.Read);
+            Assert.Equal(92, both.Read.PlanId);
+            Assert.Equal(higher, both.Read.PlanXml);
+            Assert.Equal((1L, 0L, 1L), (both.Bounded, both.Unbounded, both.ById));
+
+            var onlyLower = await CountedReadAsync(postgres, databaseName, 10, ct);
+            Assert.NotNull(onlyLower.Read);
+            Assert.Equal(101, onlyLower.Read.PlanId);
+            Assert.Equal(lowerOnly, onlyLower.Read.PlanXml);
+            Assert.Equal((1L, 0L, 2L), (onlyLower.Bounded, onlyLower.Unbounded, onlyLower.ById));
+        });
+
+    [Fact]
+    public Task ARowNewerThanAsOf_IsInTheSlice_AndItsPlanIsTheNewest() =>
+        WithStoreAsync(async (connection, postgres, databaseName, ct) =>
+        {
+            var future = Plan("newer-than-as-of");
+            await SeedPlanAsync(connection, queryId: 11, planId: 111, future, AsOf.AddHours(1), ct);
+            await SeedPlanAsync(connection, queryId: 11, planId: 112, Plan("three-days-back"), AsOf.AddDays(-3), ct);
+
+            var reads = await CountedReadAsync(postgres, databaseName, 11, ct);
+            Assert.NotNull(reads.Read);
+            Assert.Equal(111, reads.Read.PlanId);
+            Assert.Equal(future, reads.Read.PlanXml);
+            Assert.Equal((1L, 0L, 1L), (reads.Bounded, reads.Unbounded, reads.ById));
         });
 
     private static async Task SeedPlanAsync(NpgsqlConnection connection, long queryId, long planId, string plan, DateTime collectionTime, CancellationToken ct)
