@@ -1022,6 +1022,18 @@ public static class PgTableTuning
            row floor starts a vacuum (dead rows) and an insert vacuum (new rows, which is what sets the map) after about 1% of the table
            moves, and the table is small enough that the extra passes cost little. */
         "ALTER TABLE collect.query_store_self_keys SET (autovacuum_vacuum_scale_factor = 0.01, autovacuum_vacuum_insert_scale_factor = 0.01, autovacuum_vacuum_threshold = 1000)",
+        /* #11356: the hourly host rollup is a plain table the builder writes an hour at a time: it deletes the hour and inserts it again
+           (QueryStatsHostHourly.DeleteHourSql, BuildHourSql), and the prune deletes the oldest hours, so it follows the delete-and-rebuild
+           rollups above. The analysis reads of the rollup's middle hours (PgFactCollector.QueryStatsHostHourlySql, QuerySpillsRankedHostHourlySql and
+           BadActorHostHourlySql) are Index Only Scans on ux_query_stats_host_hourly (its INCLUDE list is built in the background,
+           QueryStoreBackgroundIndexes.HostHourlyUnique, and holds the columns of those three statements), and a page the visibility map does not cover yet costs a heap
+           fetch for each row the scan finds on it. An hour the builder wrote or rewrote since the last vacuum is such a page, and the newest hours are
+           always inside the read's window. One hour is about 1/(24 x the retention days) of the table, so the stock 0.2 lets a fifth of the table
+           (days of builds) sit unvacuumed. 0.02 starts a vacuum when about two percent of the rows are dead, a few hours of builds: the dead rows of
+           the prune and of a rebuild, and the vacuum they start also sets the map for the hours inserted since. The threshold keeps a small
+           store from vacuuming after a handful of rows. The insert trigger is left at stock: a newly closed hour comes with an hour pruned, so
+           the dead rows reach this trigger first. */
+        "ALTER TABLE collect.query_stats_host_hourly SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         /* #3934: the store-metrics latest read (DarlingStoreMetricsReader.StoreMetricsLatestSql) took each
            object's newest row with DISTINCT ON (object_kind, object_name) ... ORDER BY object_kind,
            object_name, metric_time DESC over the WHOLE table — the only index was idx_store_metrics_time
