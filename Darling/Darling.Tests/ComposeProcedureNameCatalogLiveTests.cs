@@ -84,7 +84,7 @@ ANALYZE collect.procedure_name_catalog;";
         + "\"groupBy\":[\"database_name\",\"schema_name\",\"object_name\"],\"viz\":\"table\","
         + "\"filters\":[{\"dimension\":\"object_name\",\"op\":\"like\",\"value\":\"%c\"}]}";
 
-    private static async Task<(ScratchPostgres Scratch, NpgsqlConnection Connection, DateTime End)> OpenStoreAsync(CancellationToken ct)
+    private static async Task<(ScratchPostgres Scratch, NpgsqlConnection Connection, DateTime End)> OpenStoreAsync(CancellationToken ct, bool compressed = false)
     {
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11583 live test.");
@@ -93,6 +93,14 @@ ANALYZE collect.procedure_name_catalog;";
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
         await ExecAsync(connection, ProcedureNameCatalog.MigrationSql, ct);
+        if (compressed)
+        {
+            /* #11583 round 2: the store as a TimescaleDB one keeps its past days, procedure_stats a hypertable segmented by server_id. */
+            Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The compressed-chunk test needs TimescaleDB.");
+            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        }
+
         await ExecAsync(connection, ProcedureStatsNameIndex.CreateSql, ct);
         for (var id = 1; id <= 4; id++)
         {
@@ -109,6 +117,13 @@ ANALYZE collect.procedure_name_catalog;";
         {
             var text = statement.TrimEnd(';');
             await ExecAsync(connection, text, ct, text.Contains("$1", StringComparison.Ordinal) ? [end] : []);
+        }
+
+        if (compressed)
+        {
+            var chunks = (long)(await ScalarAsync(connection, "SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('collect.procedure_stats') AS c", ct))!;
+            Assert.True(chunks > 0, "the seeded window must sit in compressed chunks");
+            await ExecAsync(connection, "ANALYZE collect.procedure_stats", ct);
         }
 
         return (scratch, connection, end);
@@ -136,32 +151,38 @@ ANALYZE collect.procedure_name_catalog;";
         var bodySucceeded = false;
         try
         {
-            var cases = new (string Name, string Panel, IReadOnlyList<string>? Servers)[]
-            {
-                ("field shape: fleet, minute, ratio, eq one name", Field, null),
-                ("in-list, hour grain, grouped", InListGrouped, null),
-                ("like, per server", LikeGrouped, null),
-                ("two keys that spell one qualified name", TwinKeys, null),
-                ("scoped to a covered and an uncovered server", Field, s_scopedNames),
-                ("scoped like", LikeGrouped, s_scopedNames),
-            };
-            foreach (var (name, panel, servers) in cases)
-            {
-                var dev = Compile(panel, end, catalogReady: false, servers);
-                var catalog = Compile(panel, end, catalogReady: true, servers);
-                Assert.NotEqual(dev.Sql, catalog.Sql);
-                var devRows = await RowsAsync(connection, dev, ct);
-                var catalogRows = await RowsAsync(connection, catalog, ct);
-                Assert.True(devRows.Count > 0, name + ": the panel must return rows");
-                Assert.True(devRows.SequenceEqual(catalogRows), name + ": the catalog read must return dev's rows.\n dev:     " + string.Join(" ; ", devRows.Take(6))
-                    + "\n catalog: " + string.Join(" ; ", catalogRows.Take(6)) + $"\n counts dev={devRows.Count} catalog={catalogRows.Count}");
-            }
+            await AssertCatalogRowsMatchDevAsync(connection, end, ct);
 
             bodySucceeded = true;
         }
         finally
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+        }
+    }
+
+    /// <summary>The six panels the catalog read must answer with dev's rows, row for row, on the store as seeded.</summary>
+    private static async Task AssertCatalogRowsMatchDevAsync(NpgsqlConnection connection, DateTime end, CancellationToken ct)
+    {
+        var cases = new (string Name, string Panel, IReadOnlyList<string>? Servers)[]
+        {
+            ("field shape: fleet, minute, ratio, eq one name", Field, null),
+            ("in-list, hour grain, grouped", InListGrouped, null),
+            ("like, per server", LikeGrouped, null),
+            ("two keys that spell one qualified name", TwinKeys, null),
+            ("scoped to a covered and an uncovered server", Field, s_scopedNames),
+            ("scoped like", LikeGrouped, s_scopedNames),
+        };
+        foreach (var (name, panel, servers) in cases)
+        {
+            var dev = Compile(panel, end, catalogReady: false, servers);
+            var catalog = Compile(panel, end, catalogReady: true, servers);
+            Assert.NotEqual(dev.Sql, catalog.Sql);
+            var devRows = await RowsAsync(connection, dev, ct);
+            var catalogRows = await RowsAsync(connection, catalog, ct);
+            Assert.True(devRows.Count > 0, name + ": the panel must return rows");
+            Assert.True(devRows.SequenceEqual(catalogRows), name + ": the catalog read must return dev's rows.\n dev:     " + string.Join(" ; ", devRows.Take(6))
+                + "\n catalog: " + string.Join(" ; ", catalogRows.Take(6)) + $"\n counts dev={devRows.Count} catalog={catalogRows.Count}");
         }
     }
 
@@ -187,7 +208,7 @@ ANALYZE collect.procedure_name_catalog;";
     }
 
     [Fact]
-    public async Task CoveredServers_AreReadWithOneIndexSeekPerCatalogKey()
+    public async Task CoveredServers_AreReadWithOneIndexProbePerServer_NotOnePerCatalogKey()
     {
         var ct = TestContext.Current.CancellationToken;
         var (scratch, connection, end) = await OpenStoreAsync(ct);
@@ -200,9 +221,13 @@ ANALYZE collect.procedure_name_catalog;";
             var keys = (long)(await ScalarAsync(connection,
                 "SELECT count(*) FROM collect.procedure_name_catalog AS k JOIN collect.procedure_name_catalog_coverage AS cv ON cv.server_id = k.server_id "
                 + "WHERE k.object_name = 'usp_Target' AND cv.covered_from <= $1::timestamp - interval '4 hours'", ct, end))!;
+            var servers = (long)(await ScalarAsync(connection,
+                "SELECT count(DISTINCT k.server_id) FROM collect.procedure_name_catalog AS k JOIN collect.procedure_name_catalog_coverage AS cv ON cv.server_id = k.server_id "
+                + "WHERE k.object_name = 'usp_Target' AND cv.covered_from <= $1::timestamp - interval '4 hours'", ct, end))!;
             Assert.Equal(8, keys);
+            Assert.Equal(2, servers);
 
-            /* the planner is held to indexes so a store this small plans like a large one: the seeks must come from the name index, once per key */
+            /* the planner is held to indexes so a store this small plans like a large one: the probes must come from the name index, once per server */
             await using var transaction = await connection.BeginTransactionAsync(ct);
             await ExecAsync(connection, "SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off; SET LOCAL enable_hashjoin = off; SET LOCAL enable_mergejoin = off", ct);
             /* A table this small plans on whichever index is smallest. Inside this transaction (rolled back below) the other plain indexes are dropped,
@@ -213,10 +238,42 @@ ANALYZE collect.procedure_name_catalog;";
             await using var command = Command(connection, "EXPLAIN (ANALYZE, FORMAT JSON) " + catalog.Sql, catalog);
             var plan = Convert.ToString(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture)!;
             using var document = JsonDocument.Parse(plan);
-            var loops = new List<double>();
-            CollectLoops(document.RootElement[0].GetProperty("Plan"), ProcedureStatsNameIndex.IndexName, loops);
-            Assert.True(loops.Select(l => (long)l).Contains(keys), $"one seek per key: {keys} keys, the name index's loops {string.Join(",", loops)}, plan:\n{Summarize(document.RootElement[0].GetProperty("Plan"), 0)}");
+            /* Arm (a)'s probe is the one that names the database: arms (b) and (c) read by server and time alone. */
+            var loops = new List<long>();
+            CollectLoops(document.RootElement[0].GetProperty("Plan"), ProcedureStatsNameIndex.IndexName, "database_name", loops);
+            Assert.True(loops.Count > 0, "arm (a) must read through the name index:\n" + Summarize(document.RootElement[0].GetProperty("Plan"), 0));
+            Assert.True(loops.All(l => l == servers), $"one probe per covered server: {servers} servers, {keys} keys, the name index's database probes ran {string.Join(",", loops)} times, plan:\n{Summarize(document.RootElement[0].GetProperty("Plan"), 0)}");
             await transaction.RollbackAsync(ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+        }
+    }
+
+    [Fact]
+    public async Task CompressedChunks_ReturnDevsRows_AndDecompressEachCoveredServerOnce()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, end) = await OpenStoreAsync(ct, compressed: true);
+        await using var _ = scratch;
+        await using var __ = connection;
+        var bodySucceeded = false;
+        try
+        {
+            await AssertCatalogRowsMatchDevAsync(connection, end, ct);
+
+            /* A compressed chunk has no name index and is segmented by server_id alone, so every probe of a server decompresses all of that server's
+               batches in the chunk: a node that ran once per catalog key (8 here, 4 per covered server) decompressed each server's segment 4 times. */
+            var catalog = Compile(Field, end, catalogReady: true, null);
+            await using var command = Command(connection, "EXPLAIN (ANALYZE, FORMAT JSON) " + catalog.Sql, catalog);
+            var plan = Convert.ToString(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture)!;
+            using var document = JsonDocument.Parse(plan);
+            var loops = new List<long>();
+            CollectDecompressLoops(document.RootElement[0].GetProperty("Plan"), loops);
+            Assert.True(loops.Count > 0, "the window must be read through a compressed chunk's scan:\n" + Summarize(document.RootElement[0].GetProperty("Plan"), 0));
+            Assert.True(loops.All(l => l <= 2), $"a covered server (2 of them) is decompressed once per probe: the scans ran {string.Join(",", loops)} times, plan:\n{Summarize(document.RootElement[0].GetProperty("Plan"), 0)}");
             bodySucceeded = true;
         }
         finally
@@ -240,18 +297,38 @@ ANALYZE collect.procedure_name_catalog;";
         return line;
     }
 
-    private static void CollectLoops(JsonElement node, string indexName, List<double> loops)
+    /// <summary>The loops of every node on <paramref name="indexName"/> whose index condition names <paramref name="column"/>.</summary>
+    private static void CollectLoops(JsonElement node, string indexName, string column, List<long> loops)
     {
-        if (node.TryGetProperty("Index Name", out var name) && name.GetString() == indexName && node.TryGetProperty("Actual Loops", out var l))
+        if (node.TryGetProperty("Index Name", out var name) && name.GetString() == indexName && node.TryGetProperty("Actual Loops", out var l)
+            && node.TryGetProperty("Index Cond", out var cond) && (cond.GetString() ?? "").Contains(column, StringComparison.Ordinal))
         {
-            loops.Add(l.GetDouble());
+            loops.Add((long)l.GetDouble());
         }
 
         if (node.TryGetProperty("Plans", out var children))
         {
             foreach (var child in children.EnumerateArray())
             {
-                CollectLoops(child, indexName, loops);
+                CollectLoops(child, indexName, column, loops);
+            }
+        }
+    }
+
+    /// <summary>The loops of every node that decompresses a chunk (TimescaleDB names its scan DecompressChunk, and ColumnarScan from 2.18).</summary>
+    private static void CollectDecompressLoops(JsonElement node, List<long> loops)
+    {
+        if (node.TryGetProperty("Custom Plan Provider", out var provider) && provider.GetString() is "DecompressChunk" or "ColumnarScan"
+            && node.TryGetProperty("Actual Loops", out var l))
+        {
+            loops.Add((long)l.GetDouble());
+        }
+
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var child in children.EnumerateArray())
+            {
+                CollectDecompressLoops(child, loops);
             }
         }
     }

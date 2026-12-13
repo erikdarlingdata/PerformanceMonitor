@@ -82,6 +82,22 @@ public sealed class ProcedureNameCatalogLiveTests
         await command.ExecuteNonQueryAsync(ct);
     }
 
+    /// <summary>The physical identity of each catalog row of a server as "name|ctid|xmin|xmax": a row version a batch wrote moves ctid and xmin, and a row it only locked sets xmax.</summary>
+    private static async Task<List<string>> RowVersionsAsync(NpgsqlConnection connection, int serverId, CancellationToken ct)
+    {
+        var rows = new List<string>();
+        await using var command = new NpgsqlCommand(
+            "SELECT object_name || '|' || ctid::text || '|' || xmin::text || '|' || xmax::text FROM collect.procedure_name_catalog WHERE server_id = "
+            + serverId.ToString(CultureInfo.InvariantCulture) + " ORDER BY object_name", connection);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add(reader.GetString(0));
+        }
+
+        return rows;
+    }
+
     [Fact]
     public async Task ABatchLeavesOneCatalogRowPerServerDatabaseSchemaAndName()
     {
@@ -176,5 +192,42 @@ public sealed class ProcedureNameCatalogLiveTests
         var b = ProcedureStatsHourLedgerLiveTests.Rig.Server(ServerB, NameB);
         await rig.WriteAsync(b, T0, new List<ProcedureStatsCollector.Row> { Row(null, "dbo", "NoDatabase") }, ct);
         Assert.Equal(Ts(T0.AddTicks(10)) + "|" + Ts(T0), await CoverageAsync(rig.Connection, ServerB, ct));
+    }
+
+    [Fact]
+    public async Task ABatchThatChangesNothing_WritesNoRowVersionAndLocksNoRow_AndABatchThatNeedsAnUpdateStillUpdates()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await ProcedureStatsHourLedgerLiveTests.Rig.OpenAsync(ct, timescale: false);
+        var a = ProcedureStatsHourLedgerLiveTests.Rig.Server(ServerA, NameA);
+        var rows = new List<ProcedureStatsCollector.Row> { Row("Db1", "dbo", "Orders"), Row("Db1", "dbo", "Billing") };
+
+        await rig.WriteAsync(a, T0, rows, ct);
+        var afterFirst = await RowVersionsAsync(rig.Connection, ServerA, ct);
+
+        /* A second batch inside the hour of the same names: the DO UPDATE's WHERE is false, and PostgreSQL still locks a conflicting row (xmax
+           set) unless the row is filtered out before the insert reaches it. Neither a new version nor a lock may be written. */
+        await rig.WriteAsync(a, T0.AddMinutes(1), rows, ct);
+        Assert.Equal(afterFirst, await RowVersionsAsync(rig.Connection, ServerA, ct));
+        Assert.Equal(new[] { "Db1|dbo|Billing|" + Ts(T0) + "|" + Ts(T0), "Db1|dbo|Orders|" + Ts(T0) + "|" + Ts(T0) }, await CatalogAsync(rig.Connection, ServerA, ct));
+
+        /* A batch that moves last_seen by more than the hour updates only the names it holds, and a new name is inserted. */
+        await rig.WriteAsync(a, T0.AddMinutes(61), new List<ProcedureStatsCollector.Row> { Row("Db1", "dbo", "Orders"), Row("Db1", "dbo", "Brand") }, ct);
+        Assert.Equal(
+            new[]
+            {
+                "Db1|dbo|Billing|" + Ts(T0) + "|" + Ts(T0),
+                "Db1|dbo|Brand|" + Ts(T0.AddMinutes(61)) + "|" + Ts(T0.AddMinutes(61)),
+                "Db1|dbo|Orders|" + Ts(T0) + "|" + Ts(T0.AddMinutes(61)),
+            },
+            await CatalogAsync(rig.Connection, ServerA, ct));
+        var afterThird = await RowVersionsAsync(rig.Connection, ServerA, ct);
+        Assert.Equal(afterFirst[0], afterThird[0]);
+        Assert.NotEqual(afterFirst[1], afterThird[2]);
+
+        /* An earlier time moves first_seen back, and that is an update too. */
+        await rig.WriteAsync(a, T0.AddMinutes(-5), new List<ProcedureStatsCollector.Row> { Row("Db1", "dbo", "Billing") }, ct);
+        Assert.Equal("Db1|dbo|Billing|" + Ts(T0.AddMinutes(-5)) + "|" + Ts(T0), (await CatalogAsync(rig.Connection, ServerA, ct))[0]);
     }
 }

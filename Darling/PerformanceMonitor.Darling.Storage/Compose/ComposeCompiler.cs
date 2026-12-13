@@ -629,18 +629,23 @@ public static class ComposeCompiler
     /// name catalog. A UNION ALL of three arms that partition the rows of the window by server, so the rows are dev's rows:
     /// <list type="bullet">
     /// <item>(a) a server whose coverage holds from the window start (<c>covered_from &lt;= start</c>), collection times from the start through
-    /// the lesser of the end and <c>covered_through</c>: the catalog keys whose name matches the filter and whose <c>[first_seen, last_seen + 1 hour]</c>
-    /// reaches the window, each read as one seek on <see cref="ProcedureStatsNameIndex"/> (a LATERAL probe per key, on the index's own key
-    /// expression, with OFFSET 0 so the planner keeps a nested loop of probes and never flattens the probe into a join it may hash). Every row of a covered server has its key in the catalog, so no matching row is missed.</item>
+    /// the lesser of the end and <c>covered_through</c>: the server's catalog keys whose name matches the filter and whose <c>[first_seen, last_seen + 1 hour]</c>
+    /// reaches the window are folded into two arrays (their databases and their full names), and the server's rows are read in ONE LATERAL probe on
+    /// <see cref="ProcedureStatsNameIndex"/> (<c>server_id = cv.server_id AND database_name = ANY(dbs) AND full name = ANY(names)</c>, with OFFSET 0 so the
+    /// planner keeps a nested loop of probes and never flattens the probe into a join it may hash). One probe per server and not one per key (#11583
+    /// round 2): a compressed chunk has no name index and is segmented by server_id alone, so each probe decompresses every batch of its server, and a probe
+    /// per key did that once per key. A server with no matching key has no group, so it reads nothing. Every row of a covered server has its key in the
+    /// catalog, so no matching row is missed. The database x name cross product can name a pair that is no key: a row read through it still carries the
+    /// panel's object_name filters (the fact clauses below), is a row of the server in the window, and so is a row dev returns, and each row is read once.</item>
     /// <item>(b) the same servers, collection times after <c>covered_through</c> up to the end: the plain predicate, a short tail on
     /// (server_id, collection_time).</item>
     /// <item>(c) every other server id with a row in the window, a server the registry no longer lists included: the plain predicate, on the
-    /// walk's server list less the covered servers, so an index probe is never spent on a covered server's rows.</item>
+    /// walk's server list less the covered servers, so an index probe is never spent on a covered server's rows. A one-time gate skips the arm when that list is empty.</item>
     /// </list>
     /// A row is in exactly one arm: arm (c) takes the servers arms (a) and (b) do not (<c>covered_from &gt; start</c> or no coverage row), and
     /// the two coverage arms split the window at <c>covered_through</c>. Every arm re-applies the object_name filters and the server scope, and
-    /// the statement's own predicates follow the relation unchanged, so a catalog that over-names a key adds no row. The key seek also pins the
-    /// row's own schema and name, so two keys that spell one qualified name read each row once.
+    /// the statement's own predicates follow the relation unchanged, so a catalog that over-names a key adds no row. Two keys that spell one qualified
+    /// name fold into one name in the array, so their rows are read once.
     /// </summary>
     internal static string ProcedureNameCatalogRelation(
         string startParam, string endParam, string timeColumn, string? factScope, string? unprefixedScope, string? coverageScope,
@@ -658,22 +663,29 @@ public static class ComposeCompiler
         var covered = $"ARRAY(SELECT cov.server_id FROM {coverage} AS cov WHERE cov.covered_from <= {startParam})";
         var walk = DistinctServerIdsSql(ProcedureStatsTable, timeColumn, startParam, endParam, unprefixedScope);
 
-        var keyWhere = string.Concat(keyClauses.Select(c => $"\n      AND {c}"));
+        var keyWhere = string.Concat(keyClauses.Select(c => $"\n          AND {c}"));
         var tail = coverageScope is null ? "" : $"\n      AND {coverageScope}";
+        /* Arm (c)'s server list, spelled twice: once as the filter and once as the gate that skips the arm when the list is empty. Each copy is an
+           uncorrelated InitPlan the planner runs once. */
+        var uncovered = $"ARRAY(SELECT w.id FROM unnest({walk}) AS w(id) WHERE w.id <> ALL({covered}))";
         return "(\n"
-            /* (a) covered servers, the covered part of the window: one seek per matching catalog key */
+            /* (a) covered servers, the covered part of the window: one probe per server, over the server's matching keys. The GROUP BY gives a
+               server with no matching key no row, so no probe runs for it. */
             + $"    SELECT f.* FROM {coverage} AS cv\n"
-            + $"    JOIN {catalog} AS k ON k.server_id = cv.server_id\n"
+            + "    CROSS JOIN LATERAL (\n"
+            + $"        SELECT array_agg(DISTINCT k.database_name) AS dbs, array_agg(DISTINCT {FullName("k")}) AS names FROM {catalog} AS k\n"
+            + "        WHERE k.server_id = cv.server_id\n"
+            + $"          AND k.last_seen >= {startParam} - interval '1 hour' AND k.first_seen <= {endParam}{keyWhere}\n"
+            + "        GROUP BY k.server_id\n"
+            + "    ) AS ks\n"
             + "    CROSS JOIN LATERAL (\n"
             + $"        SELECT f.* FROM {table} AS f\n"
-            + "        WHERE f.server_id = k.server_id AND f.database_name = k.database_name\n"
-            + $"          AND {FullName("f")} = {FullName("k")}\n"
-            + "          AND f.object_name = k.object_name AND COALESCE(f.schema_name, '') = k.schema_name\n"
+            + "        WHERE f.server_id = cv.server_id AND f.database_name = ANY(ks.dbs)\n"
+            + $"          AND {FullName("f")} = ANY(ks.names)\n"
             + $"          AND f.{timeColumn} >= {startParam} AND f.{timeColumn} <= LEAST({endParam}, cv.covered_through){factWhere}\n"
             + "        OFFSET 0\n"
             + "    ) AS f\n"
             + $"    WHERE cv.covered_from <= {startParam} AND cv.covered_through >= {startParam}{tail}\n"
-            + $"      AND k.last_seen >= {startParam} - interval '1 hour' AND k.first_seen <= {endParam}{keyWhere}\n"
             + "    UNION ALL\n"
             /* (b) the same servers, after covered_through: a short tail on (server_id, collection_time) */
             + $"    SELECT f.* FROM {coverage} AS cv\n"
@@ -685,10 +697,11 @@ public static class ComposeCompiler
             + "    ) AS f\n"
             + $"    WHERE cv.covered_from <= {startParam}{tail}\n"
             + "    UNION ALL\n"
-            /* (c) every other server with a row in the window: dev's predicate on the servers the two arms above do not read */
+            /* (c) every other server with a row in the window: dev's predicate on the servers the two arms above do not read. The cardinality gate
+               holds no column of the table, so the planner makes it a one-time filter and a window whose servers are all covered reads nothing here. */
             + $"    SELECT f.* FROM {table} AS f\n"
             + $"    WHERE f.{timeColumn} >= {startParam} AND f.{timeColumn} <= {endParam}\n"
-            + $"      AND f.server_id = ANY(ARRAY(SELECT w.id FROM unnest({walk}) AS w(id) WHERE w.id <> ALL({covered}))){factWhere}\n"
+            + $"      AND f.server_id = ANY({uncovered}) AND cardinality({uncovered}) > 0{factWhere}\n"
             + ")";
     }
 

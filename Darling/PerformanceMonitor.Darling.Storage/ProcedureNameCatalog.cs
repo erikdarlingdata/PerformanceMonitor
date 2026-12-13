@@ -82,13 +82,30 @@ ON CONFLICT (server_id) DO UPDATE SET
     /// The catalog step, run on the same transaction. $1 server_id, $2 the batch's stored collection_time. Reads the batch's rows back from the
     /// table (so an import or a second batch at the same time is covered the same way). first_seen only moves back, last_seen moves forward only
     /// when it advances by more than an hour.
+    ///
+    /// <para>#11583 round 2: PostgreSQL row-locks every row an ON CONFLICT DO UPDATE conflicts with, even when the DO UPDATE's WHERE is false, so
+    /// a batch of names the catalog already holds locked and WAL-logged every one of its rows for no change. The NOT EXISTS drops a grouped key
+    /// whose existing row needs no update (the exact negation of the DO UPDATE's WHERE), so that row is never reached. A key that is new, or
+    /// whose row needs the update, passes and ends as before, and ON CONFLICT stays for a key another transaction inserts after the filter ran.</para>
     /// </summary>
     public const string CatalogUpsertSql = @"
+WITH b AS
+(
+    SELECT p.server_id, p.database_name, COALESCE(p.schema_name, '') AS schema_name, p.object_name,
+           min(p.collection_time) AS first_seen, max(p.collection_time) AS last_seen
+    FROM collect.procedure_stats AS p
+    WHERE p.server_id = $1 AND p.collection_time = $2 AND p.database_name IS NOT NULL AND p.object_name IS NOT NULL
+    GROUP BY p.server_id, p.database_name, COALESCE(p.schema_name, ''), p.object_name
+)
 INSERT INTO collect.procedure_name_catalog AS k (server_id, database_name, schema_name, object_name, first_seen, last_seen)
-SELECT p.server_id, p.database_name, COALESCE(p.schema_name, ''), p.object_name, min(p.collection_time), max(p.collection_time)
-FROM collect.procedure_stats AS p
-WHERE p.server_id = $1 AND p.collection_time = $2 AND p.database_name IS NOT NULL AND p.object_name IS NOT NULL
-GROUP BY p.server_id, p.database_name, COALESCE(p.schema_name, ''), p.object_name
+SELECT b.server_id, b.database_name, b.schema_name, b.object_name, b.first_seen, b.last_seen
+FROM b
+WHERE NOT EXISTS
+(
+    SELECT 1 FROM collect.procedure_name_catalog AS e
+    WHERE e.server_id = b.server_id AND e.database_name = b.database_name AND e.schema_name = b.schema_name AND e.object_name = b.object_name
+      AND e.last_seen >= b.last_seen - interval '1 hour' AND e.first_seen <= b.first_seen
+)
 ON CONFLICT (server_id, database_name, schema_name, object_name) DO UPDATE SET
     first_seen = LEAST(k.first_seen, excluded.first_seen),
     last_seen = GREATEST(k.last_seen, excluded.last_seen)
