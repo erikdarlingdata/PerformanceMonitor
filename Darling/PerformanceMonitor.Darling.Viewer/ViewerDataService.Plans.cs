@@ -144,8 +144,8 @@ public sealed partial class ViewerDataService
     /// back and the C# side resolves text-else-gz. $1 server_id, $2 database_name, $3 plan_id.
     /// </summary>
     public static readonly string QueryStorePlanViaMapSql = $"""
-        SELECT c.query_plan_xml, c.query_plan_gz
-        FROM collect.query_store_plan_map AS m{PayloadDimensions.RoutedPlanContentLateral("s", "m.digest")}
+        SELECT d.query_plan_xml, d.query_plan_gz
+        FROM collect.query_store_plan_map AS m{PayloadDimensions.RoutedPlanContentLateral("ds", "m.digest", "d")}
         WHERE m.server_id = $1
         AND   m.database_name = $2
         AND   m.plan_id = $3
