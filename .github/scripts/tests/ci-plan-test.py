@@ -1802,7 +1802,7 @@ _rung_pair = {RUNG_MIG: _rung_ladder % (_rung_entry, "a"), RUNG_VER: _rung_versi
 files, built, r = rung_selection(_rung_pair)
 check("rung: a change that only adds a rung passes the check", (sorted(files), built.get("rung", {}).get("versions"), built.get("rung_reason")),
       (sorted([RUNG_MIG, RUNG_VER]), [355], None))
-check("rung: it runs the Guard class and the rung classes, not every class", (r.get("darling_scope"), r.get("darling_classes")), ("classes", "D1,D4"))
+check("rung: it runs the Guard class and the rung classes, not every class", (r.get("darling_scope"), r.get("darling_classes"), r.get("why")[:400], built.get("error"), sorted(built)), ("classes", "D1,D4", "", "", []))
 check("rung: the why line says the rung rule applied", "migration rung rule applied" in r.get("why", ""), True)
 files, built, r = rung_selection({**_rung_pair, SERVICE: "class X { int a = 2; }\n"})
 check("rung: with another file, the check still passes", built.get("rung", {}).get("versions"), [355])
