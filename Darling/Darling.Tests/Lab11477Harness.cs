@@ -141,55 +141,59 @@ WHERE (q + k) % 2 = 0", ct);
             var ctx = new ComposeRunContext(null, start, now, ComposeRunContext.NoVariables, rollups, now, coverage, HourlyEdges: verdict, ModuleMapThrough: watermark, ScopeByResolvedIds: true);
             var (compiled, cerr) = ComposeCompiler.Compile(plan!, ctx);
             Assert.Null(cerr);
-            Out($"explain {name} verdict={verdict is not null} tier={compiled!.Route.Tier}");
-            if (name == "none")
+            if (name != "dbobj") { continue; }
+            var flat = System.Text.RegularExpressions.Regex.Replace(compiled!.Sql, @"\s+", " ");
+            var foldStart = flat.IndexOf("FROM ( SELECT f.server_name, CASE WHEN", StringComparison.Ordinal);
+            var unionStart = flat.IndexOf("FROM (SELECT mid.server_id", StringComparison.Ordinal);
+            var unionEnd = flat.IndexOf(" GROUP BY f.server_name, CASE WHEN", unionStart, StringComparison.Ordinal);
+            var tailStart = flat.IndexOf(" ) AS f LEFT JOIN m ON", unionEnd, StringComparison.Ordinal);
+            Assert.True(foldStart > 0 && unionStart > foldStart && unionEnd > unionStart && tailStart > unionEnd, "shape not found");
+            var head = flat.Substring(0, foldStart);
+            var between = flat.Substring(unionStart, unionEnd - unionStart);
+            var tail = flat.Substring(tailStart);
+            const string foldCase = "CASE WHEN (f.server_name, f.sql_handle) IN (SELECT mk.server_name, mk.sql_handle FROM m AS mk) THEN f.sql_handle END";
+            var partial = "SELECT f.server_name, f.sql_handle, f.database_name, SUM(f.delta_worker_time) FILTER (WHERE f.sample_interval_seconds IS DISTINCT FROM 0) AS p0 " + between + " GROUP BY f.server_name, f.sql_handle, f.database_name";
+            var variants = new (string Label, string Sql)[]
             {
-                var flat = System.Text.RegularExpressions.Regex.Replace(compiled.Sql, @"\s+", " ");
-                for (var i = 0; i < flat.Length; i += 170) { Out("SQL| " + flat.Substring(i, Math.Min(170, flat.Length - i))); }
-            }
-
-            for (var pass = 0; pass < 3; pass++)
+                ("A dev", compiled.Sql),
+                ("F partial-agg then fold", head + "FROM ( SELECT f.server_name, " + foldCase + " AS sql_handle, f.database_name, SUM(f.p0) AS p0 FROM ( " + partial + " ) AS f GROUP BY f.server_name, " + foldCase + ", f.database_name" + tail),
+                ("F2 partial-agg then join", head + "FROM ( " + partial + " ) AS f LEFT JOIN m ON m.sql_handle = f.sql_handle AND m.server_name = f.server_name GROUP BY f.database_name, COALESCE(m.object_name, '(ad hoc)') ORDER BY value DESC NULLS LAST, database_name, object_name LIMIT $6"),
+            };
+            var f2 = variants[2].Sql.Replace("SUM(f.p0)", "SUM(f.p0)");
+            var ref0 = new List<string>();
+            var cold = variants.Select(_ => new List<double>()).ToArray();
+            var warm = variants.Select(_ => new List<double>()).ToArray();
+            for (var round = 0; round < 8; round++)
             {
-                await using var c2 = new NpgsqlConnection(scratch.ConnectionString);
-                await c2.OpenAsync(ct);
-                for (var rep = 0; rep < (pass == 0 ? 1 : 2); rep++)
+                for (var v = 0; v < variants.Length; v++)
                 {
-                    await using var cmd = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, SUMMARY) " + compiled.Sql, c2) { CommandTimeout = 300 };
-                    foreach (var p in compiled.Parameters) { cmd.Parameters.Add(p.Clone()); }
-                    var lines = new List<string>();
-                    await using var rd = await cmd.ExecuteReaderAsync(ct);
-                    while (await rd.ReadAsync(ct)) { lines.Add(rd.GetString(0)); }
-                    var plan_t = lines.FirstOrDefault(l => l.StartsWith("Planning Time")) ?? "";
-                    var exec_t = lines.FirstOrDefault(l => l.StartsWith("Execution Time")) ?? "";
-                    Out($"  {name} {(pass == 0 ? "cold-conn" : "warm")} {plan_t.Trim()} | {exec_t.Trim()}");
-                    if (pass == 0)
+                    await using var c3 = new NpgsqlConnection(scratch.ConnectionString);
+                    await c3.OpenAsync(ct);
+                    for (var pass = 0; pass < 2; pass++)
                     {
-                        File.WriteAllText($"plan_{name}.txt", string.Join("\n", lines));
+                        var sw3 = Stopwatch.StartNew();
+                        await using var cmd = new NpgsqlCommand(variants[v].Sql, c3) { CommandTimeout = 300 };
+                        foreach (var p in compiled.Parameters) { cmd.Parameters.Add(p.Clone()); }
+                        var sb = new StringBuilder();
+                        await using (var rd = await cmd.ExecuteReaderAsync(ct))
+                        {
+                            while (await rd.ReadAsync(ct))
+                            {
+                                for (var k = 0; k < rd.FieldCount; k++) { sb.Append(rd.IsDBNull(k) ? "~" : Convert.ToString(rd.GetValue(k), System.Globalization.CultureInfo.InvariantCulture)).Append('|'); }
+                                sb.Append('\n');
+                            }
+                        }
+
+                        (pass == 0 ? cold : warm)[v].Add(sw3.Elapsed.TotalMilliseconds);
+                        if (round == 0 && pass == 0) { ref0.Add(sb.ToString()); }
                     }
                 }
             }
-        }
 
-        foreach (var name in new[] { "dbobj", "hash" })
-        {
-            var lines = File.ReadAllLines($"plan_{name}.txt");
-            Out($"  plan {name} lines={lines.Length}");
-            foreach (var l in lines)
+            for (var v = 0; v < variants.Length; v++)
             {
-                var at = l.IndexOf("actual time=", StringComparison.Ordinal);
-                if (at < 0) { continue; }
-                var rest = l.Substring(at + 12);
-                var dots = rest.IndexOf("..", StringComparison.Ordinal);
-                var sp = rest.IndexOf(' ');
-                if (dots < 0 || sp < dots) { continue; }
-                var total = double.Parse(rest.Substring(dots + 2, sp - dots - 2), System.Globalization.CultureInfo.InvariantCulture);
-                var li = rest.IndexOf("loops=", StringComparison.Ordinal);
-                var loops = li < 0 ? 1.0 : double.Parse(new string(rest.Substring(li + 6).TakeWhile(char.IsDigit).ToArray()));
-                if (total * loops >= 60)
-                {
-                    var t = System.Text.RegularExpressions.Regex.Replace(l.Replace("  ", " ").TrimStart(), @"\(cost=[^)]*\) ", "");
-                    Out("    " + name + ": " + (l.Length - l.TrimStart().Length) + "| " + t.Substring(0, Math.Min(190, t.Length)));
-                }
+                double Med(List<double> l) { var o = l.OrderBy(x => x).ToList(); return (o[3] + o[4]) / 2; }
+                Out($"LAB {variants[v].Label}: cold med={Med(cold[v]):F0} range={cold[v].Min():F0}-{cold[v].Max():F0} | warm med={Med(warm[v]):F0} range={warm[v].Min():F0}-{warm[v].Max():F0} | sameRows={ref0[v] == ref0[0]}");
             }
         }
 
