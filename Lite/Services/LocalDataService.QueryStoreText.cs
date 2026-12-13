@@ -23,8 +23,16 @@ namespace PerformanceMonitorLite.Services;
  * Why a separate read instead of a join: the archive's parquet files hold one row group per day, and DuckDB decodes a
  * row group's whole query_text column chunk when anything in the group is read, so a join that probes the wide
  * column over the window pays for every day the window touches, at the same time. A statement that names the rows it
- * wants lets the scan skip every row group whose min/max cannot hold them, and one statement per day keeps a single
- * day's text in memory at a time. The text that comes back is then per row asked for, not per row in the window.
+ * wants lets the scan skip every row group whose min/max cannot hold them. The text that comes back is then per row asked
+ * for, not per row in the window.
+ *
+ * #11245: one statement carries every day of its keys, one time range per day. The old per-day statements pruned as well, but
+ * each paid the archive view's fixed cost again: the view reads the footer of every archive file (union_by_name), so a store
+ * with weeks of files spent ~0.2 s a statement to return a handful of rows. The profile of a statement over the view reports
+ * the rows of ALL its files as "scanned" whatever it prunes, so that figure is no sign of what is decoded; the scan's output
+ * rows are. The ranges are OR-ed on collection_time alone, which DuckDB pushes into the scan as one filter, so the scan emits
+ * the rows of the days' ranges, the same rows the per-day statements emitted together. The scan streams its row groups to a
+ * filter and keeps no text of the rows it drops, so the text in memory is the named rows' text, not a day's.
  */
 public partial class LocalDataService
 {
@@ -33,7 +41,7 @@ public partial class LocalDataService
 
     /// <summary>
     /// Reads <c>query_text</c> for the named <c>v_query_store_stats</c> rows (keyed by collection_id and
-    /// collection_time), one statement per UTC day of collection_time and per <see cref="QueryStoreTextKeyChunk"/> ids.
+    /// collection_time), one statement per <see cref="QueryStoreTextKeyChunk"/> ids, whatever days they fall on (#11245).
     /// A row that is not found is absent from the result; a row found with no text maps to null.
     /// </summary>
     internal static async Task<Dictionary<(long CollectionId, DateTime CollectionTime), string?>> ReadQueryStoreTextByRowAsync(
@@ -64,26 +72,31 @@ public partial class LocalDataService
         LockedConnection connection, int serverId, IEnumerable<(long CollectionId, DateTime CollectionTime)> rows, string relation)
     {
         var result = new Dictionary<(long, DateTime), string?>();
-        foreach (var day in rows.Distinct().GroupBy(r => r.CollectionTime.Date).OrderBy(g => g.Key))
+        /* Day by day, then by id: a chunk takes the oldest days first and a day's ids stay together, so a chunk holds as few days as it can. */
+        var ordered = rows.Distinct().OrderBy(r => r.CollectionTime.Date).ThenBy(r => r.CollectionId).ToList();
+        for (var i = 0; i < ordered.Count; i += QueryStoreTextKeyChunk)
         {
-            var ordered = day.OrderBy(r => r.CollectionId).ToList();
-            for (var i = 0; i < ordered.Count; i += QueryStoreTextKeyChunk)
+            var slice = ordered.Skip(i).Take(QueryStoreTextKeyChunk).ToList();
+            /* One range per UTC day of the chunk: the earliest and the latest stamp of that day's rows. */
+            var ranges = slice.GroupBy(r => r.CollectionTime.Date).OrderBy(g => g.Key)
+                .Select(g => (From: g.Min(r => r.CollectionTime), To: g.Max(r => r.CollectionTime))).ToList();
+            using var command = connection.CreateCommand();
+            /* #7256: the rows were found in the window's relation, so their text is read from it too. */
+            command.CommandText = SwapArchiveView(TextByRowSql(slice.Select(r => r.CollectionId), ranges.Count), "query_store_stats", relation);
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            foreach (var (from, to) in ranges)
             {
-                var slice = ordered.Skip(i).Take(QueryStoreTextKeyChunk).ToList();
-                using var command = connection.CreateCommand();
-                /* #7256: the rows were found in the window's relation, so their text is read from it too. */
-                command.CommandText = SwapArchiveView(TextByRowSql(slice.Select(r => r.CollectionId)), "query_store_stats", relation);
-                command.Parameters.Add(new DuckDBParameter { Value = serverId });
-                command.Parameters.Add(new DuckDBParameter { Value = slice.Min(r => r.CollectionTime) });
-                command.Parameters.Add(new DuckDBParameter { Value = slice.Max(r => r.CollectionTime) });
-                using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-text-by-row");
-                while (await reader.ReadAsync())
-                {
-                    /* A row held twice (a hot row with no text and the same row archived with its text) keeps the text. */
-                    var key = (reader.GetInt64(0), reader.GetDateTime(1));
-                    if (!reader.IsDBNull(2) || !result.ContainsKey(key))
-                        result[key] = reader.IsDBNull(2) ? null : reader.GetString(2);
-                }
+                command.Parameters.Add(new DuckDBParameter { Value = from });
+                command.Parameters.Add(new DuckDBParameter { Value = to });
+            }
+
+            using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-text-by-row");
+            while (await reader.ReadAsync())
+            {
+                /* A row held twice (a hot row with no text and the same row archived with its text) keeps the text. */
+                var key = (reader.GetInt64(0), reader.GetDateTime(1));
+                if (!reader.IsDBNull(2) || !result.ContainsKey(key))
+                    result[key] = reader.IsDBNull(2) ? null : reader.GetString(2);
             }
         }
 
@@ -91,18 +104,22 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// The by-key text statement for the given ids: $1 server, $2 and $3 the time bounds. The bounds sit beside the ids so
-    /// a parquet row group is skipped on either. They are the earliest and the latest stamp of the named rows themselves,
-    /// not a window, so both are inclusive: the row stamped on either is one of the rows asked for. Ids are BIGINTs read
+    /// The by-key text statement for the given ids: $1 server, then each time range as a pair ($2 and $3, $4 and $5, ...). The
+    /// ranges sit beside the ids so a parquet row group is skipped on either. Each is the earliest and the latest stamp of the
+    /// named rows of one day, not a window, so both ends are inclusive: the row stamped on either is one of the rows asked for.
+    /// More than one range is OR-ed on the one column, which DuckDB pushes into the scan as a single filter. Ids are BIGINTs read
     /// back from the store and formatted by hand: no user text reaches this IN list.
     /// </summary>
-    internal static string TextByRowSql(IEnumerable<long> collectionIds) => @"
+    internal static string TextByRowSql(IEnumerable<long> collectionIds, int timeRanges = 1)
+    {
+        var ranges = string.Join(" OR ", Enumerable.Range(0, timeRanges).Select(n => $"collection_time >= ${2 + 2 * n} AND collection_time <= ${3 + 2 * n}"));
+        return @"
 SELECT collection_id, collection_time, query_text
 FROM v_query_store_stats
 WHERE server_id = $1
-AND   collection_time >= $2
-AND   collection_time <= $3
+AND   " + (timeRanges == 1 ? ranges : "(" + ranges + ")") + @"
 AND   collection_id IN (" + string.Join(",", collectionIds.Select(id => id.ToString(CultureInfo.InvariantCulture))) + ")";
+    }
 
     /// <summary>The window text statement: $1 server, $2 database, $3 query_id, $4 and $5 the window.</summary>
     internal const string WindowTextSql = @"
