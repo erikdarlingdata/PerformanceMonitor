@@ -219,11 +219,8 @@ AND   ca.view_name = '{QueryStoreStatsHourlyView}'";
         return await read.ExecuteScalarAsync(cancellationToken) is string;
     }
 
-    private static async Task<DateTime?> ReadOldestBucketAsync(NpgsqlConnection connection, string view, CancellationToken cancellationToken)
-    {
-        using var probe = new NpgsqlCommand(BaselineCoverageOldestSql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
-        return await probe.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? oldest : null;
-    }
+    private static Task<DateTime?> ReadOldestBucketAsync(NpgsqlConnection connection, string view, CancellationToken cancellationToken)
+        => ReadBaselineCoverageOldestAsync(connection, view, cancellationToken);
 
     /// <summary>
     /// The corrected hourly's oldest bucket, null when it holds none: the answer <c>min(bucket)</c> over the view gives
