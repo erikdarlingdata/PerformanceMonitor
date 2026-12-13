@@ -774,7 +774,9 @@ GROUP BY b";
     /// The days of the scan whose buckets are kept per hour: the day each window's start cuts and the day each window's end falls in,
     /// so each cut leaves at most one hour to read. A day bucket of the end day is never closed for a window that ends inside it (its
     /// latest collection runs past the window's end), so kept as a day the whole day up to the end is edge: about a full day's raw rows
-    /// for a compare late in the UTC day, past the edge count's cap (#9994). A kept day is never also a day bucket.
+    /// for a compare late in the UTC day, past the edge count's cap (#9994). A window that ends exactly at the start of a day has no end
+    /// day to keep: the day holds only rows collected at the end instant itself, so the cut leaves nothing to read per hour. A kept day
+    /// is never also a day bucket.
     /// </summary>
     private static HashSet<long> HourKeptDays(PlanRegressionCostWindow[] windows)
     {
@@ -782,7 +784,8 @@ GROUP BY b";
         foreach (var w in windows)
         {
             set.Add(BucketOf(w.ScanStart, BucketHours));
-            set.Add(BucketOf(w.ScanEnd, BucketHours));
+            var endDay = BucketOf(w.ScanEnd, BucketHours);
+            if (BucketStart(endDay, BucketHours) < w.ScanEnd) set.Add(endDay);
         }
         return set;
     }
