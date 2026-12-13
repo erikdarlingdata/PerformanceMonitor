@@ -318,7 +318,7 @@ GROUP BY database_name, query_hash", connection);
         if (expectTable && viaTable is null)
         {
             /* #11559: the read gave up where the table was expected. Name why in the failure, so a CI failure shows its own cause. */
-            Assert.Fail($"{label}: the table read returned null where the table was expected. Swallowed exception: [{viewer.LastComparisonTableReadFailure ?? "none"}]. {await DescribeFallbackAsync(tableConnection, currentStart, currentEnd, baselineStart, baselineEnd, ct)}");
+            Assert.Fail($"{label}: the table read returned null where the table was expected. Table read failure: [{viewer.LastComparisonTableReadFailure ?? "none"}]. {await DescribeFallbackAsync(tableConnection, currentStart, currentEnd, baselineStart, baselineEnd, ct)}");
         }
 
         Assert.Equal(expectTable, viaTable is not null);

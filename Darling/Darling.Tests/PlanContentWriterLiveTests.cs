@@ -563,6 +563,115 @@ public sealed class PlanContentWriterLiveTests
         Assert.Equal(0L, await CountAsync(observer, "SELECT count(*) FROM collect.query_plan_dim WHERE digest = $1", ct, Bytea(untouched)));
     }
 
+    /// <summary>
+    /// The legacy GC's batch has locked a stale legacy stamp and not committed (#11570). A touch of the same digest skips the locked stamp,
+    /// and the legacy row is still visible to its snapshot, so the plan would read as present while the GC went on to delete it. The test
+    /// asserts the touch reports the digest absent, so the collector fetches the plan again. When the batch rolls back instead (the stamp was only
+    /// locked, not deleted), the next touch refreshes the stamp and reports nothing absent: the skipped stamp costs one extra fetch.
+    /// </summary>
+    [Fact]
+    public async Task ATouch_OfALegacyStampTheGcHasLocked_ReportsTheDigestAbsent_UntilTheBatchLetsGo()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var gc = await OpenAsync(scratch, ct);
+        await using var toucher = await OpenAsync(scratch, ct);
+
+        var old = T.AddDays(-30);
+        var locked = Dg(1);
+        await SeedLegacyAsync(toucher, locked, "locked-content", old, ct);
+
+        await using (var gcTransaction = await gc.BeginTransactionAsync(ct))
+        {
+            await using (var batch = new NpgsqlCommand(PayloadDimensions.CursoredDeleteSql(PayloadDimensions.QueryPlanDimTable, 1000, hasCursor: false), gc, gcTransaction))
+            {
+                batch.Parameters.Add(Ts(T.AddDays(-10)));
+                var deleted = 0;
+                await using var reader = await batch.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    deleted++;
+                }
+
+                Assert.Equal(1, deleted);
+            }
+
+            Assert.Equal([Convert.ToHexString(locked)], await TouchAsync(toucher, [locked], T, ct));
+            await gcTransaction.RollbackAsync(ct);
+        }
+
+        Assert.Empty(await TouchAsync(toucher, [locked], T, ct));
+        Assert.Equal(T, await StampLastSeenAsync(toucher, locked, ct));
+        Assert.Equal("locked-content", (await RoutedReadAsync(toucher, [locked], ct))[Convert.ToHexString(locked)]);
+    }
+
+    /// <summary>
+    /// The routed stamp GC's batch has locked a stale routed stamp and not committed (#11570). A touch of the same digest skips the locked
+    /// stamp, and a stamp that names a day would read as present while the GC went on to delete it. The test asserts the touch reports the
+    /// digest absent. When the batch rolls back instead, the next touch refreshes the stamp and reports nothing absent.
+    /// </summary>
+    [Fact]
+    public async Task ATouch_OfARoutedStampTheGcHasLocked_ReportsTheDigestAbsent_UntilTheBatchLetsGo()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var gc = await OpenAsync(scratch, ct);
+        await using var toucher = await OpenAsync(scratch, ct);
+
+        var old = T.AddDays(-30);
+        var locked = Dg(1);
+        await SeedRoutedStampAsync(toucher, locked, old, DateOnly.FromDateTime(old), ct);
+
+        await using (var gcTransaction = await gc.BeginTransactionAsync(ct))
+        {
+            await using (var batch = new NpgsqlCommand(PayloadDimensions.RoutedStampDeleteSql(1000, hasCursor: false), gc, gcTransaction))
+            {
+                batch.Parameters.Add(Ts(T.AddDays(-10)));
+                var deleted = 0;
+                await using var reader = await batch.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    deleted++;
+                }
+
+                Assert.Equal(1, deleted);
+            }
+
+            Assert.Equal([Convert.ToHexString(locked)], await TouchAsync(toucher, [locked], T, ct));
+            await gcTransaction.RollbackAsync(ct);
+        }
+
+        Assert.Empty(await TouchAsync(toucher, [locked], T, ct));
+        Assert.Equal(T, await StampLastSeenAsync(toucher, locked, ct));
+    }
+
+    /// <summary>
+    /// A fresh stamp is inside the refresh guard, so the touch leaves it alone and reports nothing absent (#11570). The skipped-stale-stamp
+    /// arm of the touch applies only to a stamp older than the guard: without that condition every fresh stamp, a legacy NULL-routed
+    /// one with its legacy row and a routed one, would read absent on every touch and send the collector to fetch its plan again each cycle.
+    /// No lock is held, and the stamps keep the <c>last_seen</c> they were seeded with.
+    /// </summary>
+    [Fact]
+    public async Task ATouch_OfAFreshStamp_ReportsNothingAbsent_AndLeavesItsLastSeenAlone()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+
+        var fresh = T.AddHours(-1);
+        var legacy = Dg(1);
+        var routed = Dg(2);
+        await SeedLegacyAsync(connection, legacy, "legacy-content", fresh, ct);
+        await SeedRoutedStampAsync(connection, routed, fresh, DateOnly.FromDateTime(fresh), ct);
+
+        Assert.Empty(await TouchAsync(connection, [legacy, routed], T, ct));
+        Assert.Equal(fresh, await StampLastSeenAsync(connection, legacy, ct));
+        Assert.Equal(fresh, await StampLastSeenAsync(connection, routed, ct));
+    }
+
     [Fact]
     public async Task TheInsert_IsAtomic_AFailureInTheContentInsertLeavesNoStamp()
     {
