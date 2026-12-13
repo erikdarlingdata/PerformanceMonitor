@@ -103,7 +103,7 @@ public partial class LocalDataService
     /// </summary>
     private static async Task<List<QueryStoreTextFiles.FileRange>?> TextFileRangesAsync(LockedConnection connection, DuckDbInitializer? store, string relation)
     {
-        if (store is null || relation != "v_query_store_stats")
+        if (!QueryStoreTextFiles.Enabled || store is null || relation != "v_query_store_stats")
             return null;
         try
         {

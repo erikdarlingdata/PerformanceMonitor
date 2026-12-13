@@ -43,6 +43,12 @@ internal static class QueryStoreTextFiles
     /// <summary>Most files one bounds statement reads.</summary>
     private const int BoundsChunk = 64;
 
+    /// <summary>Timing seam: false makes the text reads use the view as they did before #11245, so a harness times both in one process. True in the shipped app.</summary>
+    internal static volatile bool Enabled = true;
+
+    /// <summary>Timing seam: forgets the kept ranges, as a fresh process has none.</summary>
+    internal static void ClearRanges() => s_bounds.Clear();
+
     /// <summary>Test seam: when set, every text statement of the by-key and window reads adds its SQL here. Null in the shipped app.</summary>
     internal static readonly AsyncLocal<List<string>?> Recorder = new();
 

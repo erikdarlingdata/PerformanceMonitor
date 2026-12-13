@@ -575,6 +575,90 @@ FROM ({source}) s";
         }
     }
 
+    /// <summary>
+    /// #11245: the by-key text step and the whole regressions read with the per-day statements over the archive view (before) and over only the
+    /// files that can hold each day (after), interleaved, <c>PM_RUNS</c> rounds. Cold forgets the kept file ranges first, as a fresh process has
+    /// none, and repeat is the next call. DuckDB's own footer cache stays warm in both, so the cold figures understate a fresh process for both sides.
+    /// Every round asserts both sides return the same texts.
+    /// </summary>
+    [Fact]
+    public async Task ArchivedQueryStore_TextFilePruning_BeforeAndAfter()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
+        var token = TestContext.Current.CancellationToken;
+        var report = new StringBuilder();
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(new ServerConnection { Id = "x", ServerName = ServerName }));
+        await SeedArchiveAsync(serverId, EnvInt("PM_QS_DAYS", 10), EnvInt("PM_QS_ROWS", 3000), report);
+        await QueryStoreDerivedFiles.ReconcileAsync(_duckDb!.ArchivePath, logger: null, token);
+        var service = new LocalDataService(_duckDb!);
+        var end = DateTime.UtcNow;
+        var start = end.AddHours(-168);
+        var baselineStart = start.AddDays(-LocalDataService.BaselineLookbackDays);
+        var plan = await service.PlanArchiveReadAsync(token, new ArchiveWindow("query_store_stats", "collection_time", baselineStart));
+        var relation = plan.SourceFor("query_store_stats");
+
+        using var held = await service.OpenConnectionAsync();
+        var keys = new List<(long, DateTime)>();
+        using (var cmd = held.CreateCommand())
+        {
+            cmd.CommandText = LocalDataService.RegressionsSql("", 4, "", "168", "168", "FALSE", "CAST($5 AS INTEGER)");
+            cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = start });
+            cmd.Parameters.Add(new DuckDBParameter { Value = end });
+            cmd.Parameters.Add(new DuckDBParameter { Value = baselineStart });
+            cmd.Parameters.Add(new DuckDBParameter { Value = 31 });
+            await QueryStoreReducedSource.RunAsync(held.Connection, _duckDb, plan, serverId, [new QueryStoreReducedSource.Window(baselineStart, end)],
+                async source =>
+                {
+                    cmd.CommandText = source.Apply(cmd, cmd.CommandText);
+                    using var reader = await cmd.ExecuteReaderAsync(token);
+                    while (await reader.ReadAsync(token))
+                        if (!reader.IsDBNull(39) && !reader.IsDBNull(14) && !reader.IsDBNull(16))
+                            keys.Add((reader.GetInt64(14), reader.GetDateTime(16)));
+                    return 0;
+                }, token, QueryStoreReducedSource.Kind.Regressions);
+        }
+
+        Keep($"keys {keys.Count} over {keys.Select(k => k.Item2.Date).Distinct().Count()} days, archive files {_duckDb!.ArchiveParquetFiles("query_store_stats").Count}");
+        var names = new[] { "text before cold", "text before repeat", "text after cold", "text after repeat", "whole before cold", "whole before repeat", "whole after cold", "whole after repeat" };
+        var times = names.ToDictionary(n => n, _ => new List<long>());
+        try
+        {
+            for (var rep = 0; rep < EnvInt("PM_RUNS", 7); rep++)
+            {
+                foreach (var after in rep % 2 == 0 ? new[] { false, true } : new[] { true, false })
+                {
+                    var side = after ? "after" : "before";
+                    QueryStoreTextFiles.Enabled = after;
+                    QueryStoreTextFiles.ClearRanges();
+                    Dictionary<(long, DateTime), string?>? first = null;
+                    foreach (var phase in new[] { "cold", "repeat" })
+                    {
+                        Dictionary<(long, DateTime), string?>? texts = null;
+                        times[$"text {side} {phase}"].Add(await TimeAsync(async () =>
+                            texts = (await LocalDataService.ReadQueryStoreTextByRowAsync(held, serverId, keys, relation, _duckDb)).ToDictionary(kv => (kv.Key.CollectionId, kv.Key.CollectionTime), kv => kv.Value)));
+                        first ??= texts;
+                        Assert.Equal(first!.OrderBy(kv => kv.Key).ToList(), texts!.OrderBy(kv => kv.Key).ToList());
+                    }
+
+                    QueryStoreTextFiles.ClearRanges();
+                    foreach (var phase in new[] { "cold", "repeat" })
+                    {
+                        times[$"whole {side} {phase}"].Add(await TimeAsync(async () =>
+                            await service.GetQueryStoreRegressionsWithCoverageAsync(serverId, 168, 31, null, asOfUtc: end, dataStartUtc: baselineStart)));
+                    }
+                }
+            }
+        }
+        finally
+        {
+            QueryStoreTextFiles.Enabled = true;
+        }
+
+        foreach (var name in names)
+            Keep($"{name}: {Spread(times[name])}; runs {string.Join(",", times[name])}");
+    }
+
     /* Appends one line to PM_TIMING_OUT only (no stdout), for a long report the run prints with sed. */
     private static void Note(string line)
     {
