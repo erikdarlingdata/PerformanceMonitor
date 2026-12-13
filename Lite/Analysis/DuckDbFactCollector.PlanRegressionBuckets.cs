@@ -1204,12 +1204,8 @@ GROUP BY b";
         var holdTarget = PlanRegressionHoldTargetForTests ?? PlanRegressionComparePairHoldTarget;
         double LimitMicros() => PlanRegressionOneSampleHoldCeiling(holdTarget).TotalMicroseconds;
 
-        /* The raw rows an edge count reads before it stops: the final read's limit in intervals, never fewer than the floor or than the
-           compare's go/no-go budget for its missing buckets (#11449). The limit in intervals follows the measured time per interval, so
-           an as-of compare whose edge sits near it went to the keyed read on a run whose holds measured slow and not on the next. An
-           edge counted past the limit and under that budget is priced over the limit and takes more than one hold, as before. */
-        long EdgeCountCapRows() => Math.Max(Math.Max(BucketEdgeCountFloorRows, BucketCompareBudgetFloorRowsForTests ?? BucketPreFitHoldBudgetRows),
-            (long)Math.Min(int.MaxValue, LimitMicros() / MicrosPerInterval()));
+        /* The raw rows an edge count reads before it stops: the final read's limit in intervals, never fewer than the floor. */
+        long EdgeCountCapRows() => Math.Max(BucketEdgeCountFloorRows, (long)Math.Min(int.MaxValue, LimitMicros() / MicrosPerInterval()));
 
         /* True once an edge count stopped at its cap: that count is a floor, not an estimate, so its price says nothing of the rows the
            edge holds and the compare is answered through the keyed read. */
