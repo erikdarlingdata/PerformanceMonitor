@@ -815,7 +815,9 @@ internal static class TrendPayloads
         + "blocked_count is the distinct blocked sessions of a database in ONE collection, averaged the same way. "
         + "A collection in which a wait type or database had nothing waiting or blocked writes no row but still counts as 0, so a series seen in 1 of 60 collections reads about 1/60 of one seen in all 60 (blocked_count is given to three decimals so that stays visible). "
         + "peak_wait_ms and peak_blocked_count are the largest single collection in the bucket, so a spike survives the rollup, and collection_count is how many collections ran in the bucket, the divisor of the average. "
-        + "A bucket that holds one collection is that collection's own figure.";
+        + "A bucket that holds one collection is that collection's own figure. "
+        /* #11474: the engine's health-diagnostics task (sp_server_diagnostics) is always waiting by design. */
+        + "Idle background waits are left out: the wait types wait statistics ignores, and any wait type with SP_SERVER_DIAGNOSTICS in its name (the engine's health-diagnostics task, which is always waiting).";
 
     /// <summary>
     /// <c>get_current_waits_trend</c>'s data envelope (#7877, #7904), both SKUs: the waiting-task series per wait type and the

@@ -860,6 +860,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
     private static long SplitDayBudget =>
         (long)((DuckDbFactCollector.PlanRegressionComparePairHoldTarget.TotalMicroseconds - 1.0) / 130_000);
 
+    /// <summary>The price of a count hold the split-day builds set (#11442): the grouped hour count's limit is the fit over the count holds, so it is priced here and not read off the timer.</summary>
+    private static readonly (double MicrosPerRow, double FixedMicros) SplitDayCountPrice = (2_000, 1_000);
+
     /// <summary>Mar 5 holds 16 raw rows, past the budget of nine and within two budgets, so a build splits it into its hours.</summary>
     private async Task<Compare> SeedASplitDayAsync()
     {
@@ -884,6 +887,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         _collector.BucketBuildMicrosPerRowForTests = microsPerRow;
         _collector.BucketGroupedHourCountOffForTests = groupedOff;
         _collector.BucketGroupedHourCountLimitRowsForTests = limitRows;
+        _collector.BucketCountPriceForTests = SplitDayCountPrice;
         _collector.BucketCappedCountForTests = (read, limit) => run.Counts.Add((read, limit));
         _collector.BucketBuildHoldPlannedForTests = (width, buckets, rows, budget) => run.Planned.Add((width, [.. buckets], rows, budget));
         _collector.BucketGroupedCountFellBackForTests = line => run.Fallbacks.Add(line);
@@ -896,6 +900,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
             _collector.BucketBuildMicrosPerRowForTests = null;
             _collector.BucketGroupedHourCountOffForTests = false;
             _collector.BucketGroupedHourCountLimitRowsForTests = null;
+            _collector.BucketCountPriceForTests = null;
             _collector.BucketCappedCountForTests = null;
             _collector.BucketBuildHoldPlannedForTests = null;
             _collector.BucketGroupedCountFellBackForTests = null;
@@ -945,6 +950,21 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
 
         AssertAnswerIsNotVacuous(keyed);
         Assert.Equal(keyed, viaBuckets);
+    }
+
+    /// <summary>#11442: the limit of a split day's grouped hour count is the one-sample ceiling over the fit of the count holds, and the count holds' price a test sets is that fit's input.</summary>
+    [Fact]
+    public async Task ASplitDaysGroupedHourCount_TakesTheLimitTheCountHoldsFitGivesAtTheTestsCountPrice()
+    {
+        var c = await SeedASplitDayAsync();
+        var grouped = await BuildSplitDayStoreAsync(c);
+
+        var (microsPerRow, fixedMicros) = SplitDayCountPrice;
+        var expected = (long)((FinalReadLimitMicros - fixedMicros) / microsPerRow);
+        Assert.True(expected > 16, "the priced limit leaves the split day's 16 rows under it");
+        var groupedCounts = grouped.Counts.Where(x => x.Limit != SplitDayBudget + 1).ToList();
+        Assert.Contains(groupedCounts, x => Math.Abs(x.Limit - 1 - expected) <= 1);
+        Assert.Empty(grouped.Fallbacks);
     }
 
     [Fact]

@@ -1,0 +1,236 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Globalization;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/* #1776 own-store: every test mints its own scratch database through ScratchPostgres and touches nothing on the shared one. */
+
+/// <summary>
+/// #11499 on a real store: the hourly host rollup's unique index, bloated by deleting most of its rows and vacuuming (the shape the builder's
+/// delete and insert of an hour leaves), is rebuilt in place when the estimate clears the threshold, and an index under it is left alone. An invalid
+/// <c>_ccnew</c> index a failed concurrent build left on a listed table is dropped by the next pass, and an invalid index with another name is not.
+/// </summary>
+public sealed class StoreIndexRebuildLiveTests
+{
+    private const string Table = "collect.query_stats_host_hourly";
+    private const string Index = "collect.ux_query_stats_host_hourly";
+
+    /// <summary>The test threshold: the bloat the test builds is several times this, and the unbloated index is far under it.</summary>
+    private const long TestThresholdBytes = 1024 * 1024;
+
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    [Fact]
+    public async Task ABloatedListedIndex_IsRebuiltInPlace_SmallerAndWithTheSameDefinition()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the index rebuild live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+            await BloatTheIndexAsync(connection, ct);
+
+            var sizeBefore = await SizeAsync(connection, ct);
+            var oidBefore = await ScalarAsync(connection, $"SELECT '{Index}'::regclass::oid::bigint", ct);
+            var definitionBefore = await ScalarAsync(connection, $"SELECT pg_get_indexdef('{Index}'::regclass)", ct);
+            Assert.True(sizeBefore > 4 * TestThresholdBytes, $"the loop should leave a bloated index, it holds {sizeBefore} bytes");
+
+            var result = await StoreIndexRebuild.RunAsync(dataSource, NullLogger.Instance, TestThresholdBytes, ct);
+
+            Assert.Equal(1, result.Rebuilt);
+            Assert.Equal(0, result.Failed);
+            var sizeAfter = await SizeAsync(connection, ct);
+            Assert.True(sizeAfter < sizeBefore / 2, $"the rebuild should return the dead space: {sizeBefore} bytes before, {sizeAfter} after");
+            Assert.Equal(sizeBefore, result.BytesBefore);
+            Assert.Equal(sizeAfter, result.BytesAfter);
+            Assert.NotEqual(oidBefore, await ScalarAsync(connection, $"SELECT '{Index}'::regclass::oid::bigint", ct));
+            Assert.Equal(definitionBefore, await ScalarAsync(connection, $"SELECT pg_get_indexdef('{Index}'::regclass)", ct));
+            Assert.Equal("0", await ScalarAsync(connection, $"SELECT count(*) FROM pg_index WHERE indrelid = '{Table}'::regclass AND NOT indisvalid", ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task ABloatedListedIndex_UnderTheThreshold_IsLeftAlone()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the index rebuild live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+            await BloatTheIndexAsync(connection, ct);
+
+            var sizeBefore = await SizeAsync(connection, ct);
+            var oidBefore = await ScalarAsync(connection, $"SELECT '{Index}'::regclass::oid::bigint", ct);
+
+            var result = await StoreIndexRebuild.RunAsync(dataSource, NullLogger.Instance, StoreIndexRebuild.RebuildThresholdBytes, ct);
+
+            Assert.Equal(0, result.Rebuilt);
+            Assert.Equal(0, result.Failed);
+            Assert.Equal(sizeBefore, await SizeAsync(connection, ct));
+            Assert.Equal(oidBefore, await ScalarAsync(connection, $"SELECT '{Index}'::regclass::oid::bigint", ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /* #11499: REINDEX CONCURRENTLY waits for older transactions (a lock on the table, then an older snapshot) before and after its build. A
+       lock_timeout shorter than such a transaction fails the statement with 55P03 after the new index is built, so the rebuild never swaps on a store
+       that always has a transaction a few seconds old. The holder here keeps both waits busy for longer than the old five second bound, and the rebuild
+       has to wait it out and finish. */
+    [Fact]
+    public async Task ABloatedListedIndex_IsRebuilt_WhenAnOlderTransactionHoldsTheTableForLongerThanFiveSeconds()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the index rebuild live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var holder = new NpgsqlConnection(scratch.ConnectionString);
+        await holder.OpenAsync(ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+            await BloatTheIndexAsync(connection, ct);
+            var oidBefore = await ScalarAsync(connection, $"SELECT '{Index}'::regclass::oid::bigint", ct);
+
+            await using var older = await holder.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+            await ExecAsync(holder, $"LOCK TABLE {Table} IN ROW EXCLUSIVE MODE", ct);
+            await ExecAsync(holder, $"SELECT count(*) FROM {Table}", ct);
+
+            var rebuild = Task.Run(() => StoreIndexRebuild.RunAsync(dataSource, NullLogger.Instance, TestThresholdBytes, ct), ct);
+            await Task.Delay(TimeSpan.FromSeconds(8), ct);
+            Assert.False(rebuild.IsCompleted, "the rebuild should still be waiting for the older transaction");
+            await older.CommitAsync(ct);
+            var result = await rebuild;
+
+            Assert.Equal(1, result.Rebuilt);
+            Assert.Equal(0, result.Failed);
+            Assert.NotEqual(oidBefore, await ScalarAsync(connection, $"SELECT '{Index}'::regclass::oid::bigint", ct));
+            Assert.Equal("0", await ScalarAsync(connection, $"SELECT count(*) FROM pg_index WHERE indrelid = '{Table}'::regclass AND NOT indisvalid", ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task AnInvalidCcnewOrCcoldIndexOnAListedTable_IsDroppedByTheNextPass_AndAnotherInvalidIndexIsNot()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the index rebuild live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+            await ExecAsync(connection,
+                $"INSERT INTO {Table} (server_id, bucket, database_name, query_hash, host_object_name) VALUES (1, '2026-11-01 10:00', 'a', '0x1', NULL), (1, '2026-11-01 11:00', 'a', '0x2', NULL)", ct);
+
+            /* A unique concurrent build over a column that repeats fails, and the failed build leaves its index behind, invalid. */
+            await LeaveAnInvalidIndexAsync(connection, "ux_query_stats_host_hourly_ccnew", ct);
+            /* A rebuild that fails after the swap leaves the original index behind under this name, invalid. */
+            await LeaveAnInvalidIndexAsync(connection, "ux_query_stats_host_hourly_ccold", ct);
+            await LeaveAnInvalidIndexAsync(connection, "ux_query_stats_host_hourly_wide", ct);
+            Assert.Equal("1", await ScalarAsync(connection, "SELECT count(*) FROM pg_index WHERE NOT indisvalid AND indexrelid = 'collect.ux_query_stats_host_hourly_ccnew'::regclass", ct));
+            Assert.Equal("1", await ScalarAsync(connection, "SELECT count(*) FROM pg_index WHERE NOT indisvalid AND indexrelid = 'collect.ux_query_stats_host_hourly_ccold'::regclass", ct));
+
+            var result = await StoreIndexRebuild.RunAsync(dataSource, NullLogger.Instance, StoreIndexRebuild.RebuildThresholdBytes, ct);
+
+            Assert.Equal(2, result.Dropped);
+            Assert.Null(await ScalarOrNullAsync(connection, "SELECT to_regclass('collect.ux_query_stats_host_hourly_ccnew')::text", ct));
+            Assert.Null(await ScalarOrNullAsync(connection, "SELECT to_regclass('collect.ux_query_stats_host_hourly_ccold')::text", ct));
+            Assert.NotNull(await ScalarOrNullAsync(connection, "SELECT to_regclass('collect.ux_query_stats_host_hourly_wide')::text", ct));
+            Assert.Equal("1", await ScalarAsync(connection, $"SELECT count(*) FROM pg_index WHERE indexrelid = '{Index}'::regclass AND indisvalid", ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /* Inserts rows spread over many hours, deletes fifteen sixteenths of them by hash (the hash is random, so every leaf page keeps a few), vacuums so the
+       dead entries are reusable, and analyzes so the estimate sees the new row count. The index file keeps its size: that is the bloat. */
+    private static async Task BloatTheIndexAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await ExecAsync(connection,
+            $"INSERT INTO {Table} (server_id, bucket, database_name, query_hash, host_object_name) "
+            + "SELECT 1, timestamp '2026-01-01' + (g % 500) * interval '1 hour', 'Sales', md5(g::text), 'dbo.Proc' || (g % 7) FROM generate_series(1, 200000) AS g", ct);
+        await ExecAsync(connection, $"DELETE FROM {Table} WHERE substr(query_hash, 1, 1) <> '0'", ct);
+        await ExecAsync(connection, $"VACUUM {Table}", ct);
+        await ExecAsync(connection, $"ANALYZE {Table}", ct);
+    }
+
+    private static async Task LeaveAnInvalidIndexAsync(NpgsqlConnection connection, string name, CancellationToken ct)
+    {
+        var ex = await Assert.ThrowsAsync<PostgresException>(() =>
+            ExecAsync(connection, $"CREATE UNIQUE INDEX CONCURRENTLY {name} ON {Table} (server_id)", ct));
+        Assert.Equal(PostgresErrorCodes.UniqueViolation, ex.SqlState);
+    }
+
+    private static async Task<long> SizeAsync(NpgsqlConnection connection, CancellationToken ct) =>
+        Convert.ToInt64(await ScalarAsync(connection, $"SELECT pg_relation_size('{Index}'::regclass)", ct), CultureInfo.InvariantCulture);
+
+    private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 300 };
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task<string?> ScalarOrNullAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 300 };
+        var value = await command.ExecuteScalarAsync(ct);
+        return value is null or DBNull ? null : Convert.ToString(value, CultureInfo.InvariantCulture);
+    }
+
+    private static async Task<string> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken ct) =>
+        await ScalarOrNullAsync(connection, sql, ct) ?? string.Empty;
+}

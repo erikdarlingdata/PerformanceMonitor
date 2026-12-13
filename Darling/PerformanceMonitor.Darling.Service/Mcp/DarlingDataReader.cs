@@ -6391,7 +6391,8 @@ FROM config.config_collector_schedules";
     /// bucket) M is the rows' own count, so a mean is never taken over fewer collections than it was seen in. The largest single collection
     /// is the peak and <c>collection_count</c> is M. Grouped on <c>rtrim(wait_type)</c>, so a wait stored with and without the
     /// trailing space the collector trimmed from #4884 on is one series under the clean name.
-    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket width minutes. The first bucket is clamped to $2.
+    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket width minutes, $5 the ignored wait types as one <c>text[]</c>
+    /// (<see cref="AddIgnoredWaitTypes"/>). The first bucket is clamped to $2.
     /// </summary>
     public const string WaitingTaskTrendSql = $$"""
         WITH per_collection AS
@@ -6405,6 +6406,8 @@ FROM config.config_collector_schedules";
             AND   collection_time > $2
             AND   collection_time <= $3
             AND   wait_type IS NOT NULL
+            AND   upper(rtrim(wait_type)) <> ALL($5)
+            AND   wait_type NOT LIKE '%SP_SERVER_DIAGNOSTICS%'
             GROUP BY
                 collection_time,
                 rtrim(wait_type)
@@ -6449,7 +6452,7 @@ FROM config.config_collector_schedules";
         """;
 
     /// <summary>How many wait types the window holds: the series count the bucket width is sized for (#7904). Same filters as <see cref="WaitingTaskTrendSql"/>.
-    /// $1 server_id, $2 start, $3 end (naive UTC).</summary>
+    /// $1 server_id, $2 start, $3 end (naive UTC), $4 the ignored wait types as one <c>text[]</c> (<see cref="AddIgnoredWaitTypes"/>).</summary>
     public const string WaitingTaskSeriesCountSql = """
         SELECT COUNT(DISTINCT rtrim(wait_type))
         FROM waiting_tasks
@@ -6457,7 +6460,17 @@ FROM config.config_collector_schedules";
         AND   collection_time > $2
         AND   collection_time <= $3
         AND   wait_type IS NOT NULL
+        AND   upper(rtrim(wait_type)) <> ALL($4)
+        AND   wait_type NOT LIKE '%SP_SERVER_DIAGNOSTICS%'
         """;
+
+    /// <summary>#11474: the idle waits the trend leaves out, bound as one <c>text[]</c> (upper case, as the clean wait names are stored). It is
+    /// <see cref="IgnoredWaitDefaults.All"/>, the list wait statistics ignores at collection, so a row stored before an entry was added is
+    /// still hidden, and the two reads cannot drift. The sp_server_diagnostics match is in the SQL text.</summary>
+    private static readonly string[] TrendIgnoredWaitTypes = IgnoredWaitDefaults.All.Select(w => w.ToUpperInvariant()).ToArray();
+
+    private static void AddIgnoredWaitTypes(NpgsqlCommand command) =>
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = TrendIgnoredWaitTypes });
 
     /// <summary>
     /// Whether the waiting-task collector has EVER sampled this server, ignoring any window.
@@ -6491,6 +6504,7 @@ FROM config.config_collector_schedules";
         AddInt(command, serverId);
         AddTimestamp(command, startUtc);
         AddTimestamp(command, endUtc);
+        AddIgnoredWaitTypes(command);
         return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken) ?? 0);
     }
 
@@ -6506,6 +6520,7 @@ FROM config.config_collector_schedules";
         AddTimestamp(command, startUtc);
         AddTimestamp(command, endUtc);
         AddInt(command, bucketMinutes);
+        AddIgnoredWaitTypes(command);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

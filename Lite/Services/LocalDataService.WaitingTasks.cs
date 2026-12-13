@@ -132,6 +132,7 @@ WHERE server_id = $1
 AND   collection_time > $2
 AND   collection_time <= $3
 AND   wait_type IS NOT NULL
+AND   wait_type NOT LIKE '%SP_SERVER_DIAGNOSTICS%'
 {exclude}";
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = startTime });
@@ -192,6 +193,7 @@ WITH per_collection AS
     AND   collection_time > $2
     AND   collection_time <= $3
     AND   wait_type IS NOT NULL
+    AND   wait_type NOT LIKE '%SP_SERVER_DIAGNOSTICS%'
 {exclude}
     GROUP BY
         collection_time,

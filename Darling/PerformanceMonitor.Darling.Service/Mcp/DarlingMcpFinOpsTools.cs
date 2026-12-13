@@ -140,7 +140,7 @@ public sealed partial class DarlingMcpFinOpsTools
         [Description("Which view to read. Valid: " + SetAValid + SetBValid + ".")] string view,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours back, default 24 (storage_growth: max 2160).")] int hours_back = 24,
-        [Description("Most rows per list (default 10); each view has its own max.")] int limit = DefaultLimit,
+        [Description("Most rows per list (default 10); each view has its own max. high_impact keeps this many on each of its six measures, so its reply can hold up to six times the limit.")] int limit = DefaultLimit,
         [Description("Database to limit the view to (index_analysis, storage_growth).")] string? database_name = null,
         [Description("Return full script and definition text (index_analysis only; default false).")] bool full_text = false,
         [Description("schema.table of one object (storage_growth only, with database_name).")] string? object_name = null,
