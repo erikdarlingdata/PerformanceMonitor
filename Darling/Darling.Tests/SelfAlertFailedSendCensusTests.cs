@@ -438,6 +438,9 @@ public sealed class SelfAlertFailedSendCensusTests
        listeners. The interval is still the shared daily WebTlsCertRefire. */
     [InlineData("ApplyListenerTlsCertificateAsync", 0, "tls.ExpiryMetric", "WebTlsCertRefire")]
     [InlineData("ApplyToastSlackAsync", 0, "ToastSlackMetric", "ToastSlackRefire")]
+    [InlineData("ApplyPlanContentDefaultRowsAsync", 0, "PlanContentDefaultRowsMetric", "PlanContentRefire")]
+    [InlineData("ApplyPlanContentExpiryHeldAsync", 0, "PlanContentExpiryHeldMetric", "PlanContentRefire")]
+    [InlineData("ApplyPlanContentDanglingStampsAsync", 0, "PlanContentDanglingStampsMetric", "PlanContentRefire")]
     [InlineData("ApplyCheckpointerPressureAsync", 0, "CheckpointerPressureMetric", "SharedCooldown")]
     public void ArmHandsItsSendsAnswerToAfterSelfFire_WithItsOwnMetricAndInterval(
         string method, int send, string metric, string interval)

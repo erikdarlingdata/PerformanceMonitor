@@ -778,6 +778,17 @@ public sealed partial class DarlingWorker
                     _logger.LogDebug(ex, "store TOAST slack / checkpointer pressure self-alert evaluation failed");
                 }
 
+                /* #11516: the plan content partitions' conditions (DEFAULT holds rows, the expiry held a partition, the sweep deleted
+                   dangling stamps). The create-ahead step and the retention pass leave their readings; this tick hands them on. */
+                try
+                {
+                    await _selfAlerts.EvaluatePlanContentLifecycleAsync(stoppingToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogDebug(ex, "plan content lifecycle self-alert evaluation failed");
+                }
+
                 /* #3466 (lane 4): the fleet sweep's DAILY channel rollup — the delivery half the sweep
                    engine deliberately does not have. Attempted on this same hourly tick because the
                    ceiling is enforced inside (one post per trailing day, and only on a day with

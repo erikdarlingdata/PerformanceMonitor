@@ -1972,6 +1972,19 @@ public static class DarlingRetention
                     {
                         var routed = await RunRoutedStampGcAsync(
                             postgres, dimCutoff, logger, cancellationToken, walPacer);
+
+                        /* The gated expiry of the day partitions, then the daily dangling-stamp sweep. */
+                        /* With the dedicated horizon off (0), the stamp GC runs on the fact-coupled cutoff, so the expiry follows that cutoff's age. */
+                        var expiryDays = planContentRetentionDays > 0
+                            ? planContentRetentionDays
+                            : Math.Max(1, (int)Math.Ceiling((utcNow - dimCutoff).TotalDays));
+                        var lifecycle = await RunPlanContentLifecycleAsync(
+                            postgres, utcNow, expiryDays, routed, logger, cancellationToken);
+                        if (lifecycle.Failed)
+                        {
+                            tablesFailed++;
+                        }
+
                         if (routed.Failed)
                         {
                             tablesFailed++;
@@ -4456,6 +4469,60 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
                 "Retention purge failed for {Table} after removing {Rows} row(s): {Failure}",
                 name, deleted, DescribePurgeFailure(ex));
             return new RoutedStampGcResult(deleted, false, true);
+        }
+    }
+
+    /// <summary>What <see cref="RunPlanContentLifecycleAsync"/> did: the expiry's result, the stamps the sweep deleted (null when it did not run), and whether a step failed.</summary>
+    internal readonly record struct PlanContentLifecycleResult(
+        PlanContentPartitions.ExpiryResult Expiry, int? DanglingDeleted, bool Failed);
+
+    /// <summary>
+    /// The plan content lifecycle of the retention pass (#11516), after <see cref="RunRoutedStampGcAsync"/>: the gated partition expiry
+    /// (<see cref="PlanContentPartitions.ExpireAsync"/>, which reads <paramref name="planContentRetentionDays"/> each pass and keeps every
+    /// partition while the routed GC did not finish, except a partition two or more days behind the edge), then, once a day and after the
+    /// DROPs, the dangling-stamp sweep. The held count and the sweep's count are handed to the self-alerts through
+    /// <see cref="PlanContentLifecycleReadings"/>. A failure is logged and reported, never thrown: the rest of the pass runs.
+    /// </summary>
+    internal static async Task<PlanContentLifecycleResult> RunPlanContentLifecycleAsync(
+        NpgsqlDataSource postgres,
+        DateTime utcNow,
+        int planContentRetentionDays,
+        RoutedStampGcResult routed,
+        ILogger? logger,
+        CancellationToken cancellationToken,
+        PlanContentPartitions.DanglingStampSweepGate? sweepGate = null,
+        TimeSpan? dropLockTimeout = null,
+        Func<DateOnly, Task>? beforeDrop = null)
+    {
+        var gate = sweepGate ?? PlanContentPartitions.SweepGate;
+        var expiry = default(PlanContentPartitions.ExpiryResult);
+        int? dangling = null;
+        try
+        {
+            await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RetentionPurge, cancellationToken);
+            expiry = await PlanContentPartitions.ExpireAsync(
+                connection, utcNow, planContentRetentionDays, routed.Finished && !routed.Failed, logger, cancellationToken, dropLockTimeout, beforeDrop);
+            PlanContentLifecycleReadings.NoteExpiryHeld(expiry.Held);
+            if (expiry.Held > 0)
+            {
+                logger?.LogWarning(
+                    "Plan content expiry held {Held} partition(s) past their edge: the routed stamp GC did not finish. Each is expired anyway once it is {Days} days behind the edge.",
+                    expiry.Held, PlanContentPartitions.HeldPassOverrideDays);
+            }
+
+            if (!expiry.RetryLater && gate.IsDue())
+            {
+                dangling = await PlanContentPartitions.SweepDanglingStampsAsync(connection, logger, cancellationToken);
+                gate.MarkRan();
+                PlanContentLifecycleReadings.NoteDanglingDeleted(dangling.Value);
+            }
+
+            return new PlanContentLifecycleResult(expiry, dangling, false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning("Plan content lifecycle failed: {Failure}", DescribePurgeFailure(ex));
+            return new PlanContentLifecycleResult(expiry, dangling, true);
         }
     }
 
