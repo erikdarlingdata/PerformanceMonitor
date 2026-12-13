@@ -129,6 +129,20 @@ public sealed class McpToolSearchTests
         Assert.Equal(plain, typed);
     }
 
+    /// <summary>#11488: the blocked-process read says "blocked" and never "blocking", so a search for blocking left it off the answer. Its head
+    /// now names blocking, so it lists within the first eight of Lite's tools for the bare word and for the word in brackets.</summary>
+    [Theory]
+    [InlineData("blocking")]
+    [InlineData("(blocking)")]
+    public void ASearchForBlocking_ListsTheBlockedProcessReportsReadWithinTheFirstEight(string query)
+    {
+        var tools = McpToolsListBudgetTests.BuildServedTools().Tools;
+
+        var first = NamesOf(McpToolSearch.Render(tools, query, "names", 8));
+
+        Assert.Contains("get_blocked_process_reports", first);
+    }
+
     /// <summary>#11317: an underscore or a digit at a word's edge is part of the word. No Lite tool holds "get_wait_stats_" or
     /// "get_wait_stats2", so each finds nothing, where a word trimmed to "get_wait_stats" would list get_wait_stats.</summary>
     [Theory]
