@@ -37,6 +37,7 @@ public sealed class ExportRunner
         var sinceStartMs = MsSinceProcessStart();
         double stragglerMs = 0, schemaVersionMs = 0, chunkGuardMs = 0;
         var chunkGuardTables = 0;
+        var preflightStep = 0;
         StragglerGuardResult stragglerResult;
         int? darlingSchemaVersion;
         var stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -46,10 +47,12 @@ public sealed class ExportRunner
         {
             stragglerResult = await RunStragglerGuardAsync(connectionStringBuilder, options, output, ct).ConfigureAwait(false);
             stragglerMs = System.Diagnostics.Stopwatch.GetElapsedTime(stepStart).TotalMilliseconds;
+            preflightStep = 1;
 
             stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
             darlingSchemaVersion = await ReadDarlingSchemaVersionAsync(connectionStringBuilder, ct).ConfigureAwait(false);
             schemaVersionMs = System.Diagnostics.Stopwatch.GetElapsedTime(stepStart).TotalMilliseconds;
+            preflightStep = 2;
 
             // the chunk guard now runs as a pre-flight, before ANY store read of a core table's data. This replaces
             // the per-read guard calls inside the window caches / TableExporter / OptionalTableRunner's core-table path;
@@ -61,13 +64,13 @@ public sealed class ExportRunner
         }
         catch
         {
-            // the step that threw is the first one with no time yet
+            // preflightStep is the step that threw: 0 straggler guard, 1 schema version read, 2 chunk guard
             var failedStepMs = System.Diagnostics.Stopwatch.GetElapsedTime(stepStart).TotalMilliseconds;
-            if (stragglerMs == 0)
+            if (preflightStep == 0)
             {
                 stragglerMs = failedStepMs;
             }
-            else if (schemaVersionMs == 0)
+            else if (preflightStep == 1)
             {
                 schemaVersionMs = failedStepMs;
             }

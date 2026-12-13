@@ -76,7 +76,9 @@ public static partial class DuckDbSession
     /// <summary>
     /// The longest export window whose raw window is held in memory. A longer window (a catch-up over several hours) keeps
     /// the on-disk temp file: each in-memory window grows toward its own memory limit (about 0.9 GB per million query_stats
-    /// rows), so three multi-hour windows on a large store could pass the process memory alarm.
+    /// rows), so three multi-hour windows on a large store could pass the process memory alarm. The span is the export
+    /// window (ToUtc - FromUtc); the Query Store window's store read reaches two hours past ToUtc for late snapshots, so a
+    /// one-hour Query Store window can hold more than one hour of rows and is still held in memory.
     /// </summary>
     internal static readonly TimeSpan InMemoryWindowMaxSpan = TimeSpan.FromHours(1);
 
