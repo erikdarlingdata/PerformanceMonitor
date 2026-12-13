@@ -1,5 +1,6 @@
 using System.Globalization;
 using Npgsql;
+using NpgsqlTypes;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Exporter;
 using Xunit;
@@ -10,7 +11,9 @@ namespace PerformanceMonitor.Exporter.Tests;
 /// The plan_shape content read (#11516) against a real store in Docker, the container fixture the other store-read tests use. A store
 /// in the routed layout reads each digest from the one place its stamp names, so a superseded copy in an older day partition and a
 /// legacy copy behind a routed stamp are never read; a store without the routed layout reads <c>collect.query_plan_dim</c> as before.
-/// With no Docker each test returns without asserting, like the other Docker-backed suites.
+/// A digest with no content is absent from the result, as it is in the legacy read, and a login that cannot read the routed tables is
+/// refused with an error rather than served the legacy table. With no Docker each test returns without asserting, like the other
+/// Docker-backed suites.
 /// </summary>
 [Trait("Category", "Slow")]
 public sealed class PlanContentRoutedExportReadTests : IClassFixture<PlanContentRoutedExportReadTests.Stores>
@@ -63,25 +66,39 @@ public sealed class PlanContentRoutedExportReadTests : IClassFixture<PlanContent
         command.ExecuteNonQuery();
     }
 
+    /// <summary>The day that has no partition of its own, so its rows sit in the DEFAULT partition.</summary>
+    private static readonly DateOnly DefaultPartitionDay = new(2090, 6, 1);
+
     /* Digest 1: its stamp routes to 2026-03-10, which holds the current copy; 2026-03-09 holds a superseded copy.
        Digest 2: a NULL-routed stamp, so the legacy row is the content.
        Digest 3: its stamp routes to a day that holds no copy of it, and the legacy table still has a row that must not be read.
-       Digest 4: no stamp and no row anywhere. */
+       Digest 4: no stamp and no row anywhere.
+       Digest 5: a NULL-routed stamp and no legacy row, the state after the legacy table is truncated.
+       Digest 6: a routed stamp whose content is in both the legacy table and its day partition, the state after the drain and before the truncate.
+       Digest 7: a routed stamp whose day has no partition of its own, so the row is in the DEFAULT partition.
+       Digest 8: no stamp and no row anywhere. */
     private static readonly string SeedRoutedSql =
         PlanContentPartitions.CreateDaySql(new DateOnly(2026, 3, 9)) +
         PlanContentPartitions.CreateDaySql(new DateOnly(2026, 3, 10)) +
         PlanContentPartitions.CreateDaySql(new DateOnly(2026, 3, 11)) +
+        PlanContentPartitions.CreateDefaultSql +
         $@"INSERT INTO collect.query_plan_dim (digest, query_plan_xml, last_seen) VALUES
                ({Dg(2)}, 'legacy-2', timestamp '2026-03-10 00:00:00'),
-               ({Dg(3)}, 'legacy-3', timestamp '2026-03-10 00:00:00');
+               ({Dg(3)}, 'legacy-3', timestamp '2026-03-10 00:00:00'),
+               ({Dg(6)}, 'legacy-6', timestamp '2026-03-10 00:00:00');
            INSERT INTO collect.query_plan_dim_seen (digest, last_seen, content_day) VALUES
                ({Dg(1)}, timestamp '2026-03-10 00:00:00', DATE '2026-03-10'),
                ({Dg(2)}, timestamp '2026-03-10 00:00:00', NULL),
-               ({Dg(3)}, timestamp '2026-03-10 00:00:00', DATE '2026-03-11')
+               ({Dg(3)}, timestamp '2026-03-10 00:00:00', DATE '2026-03-11'),
+               ({Dg(5)}, timestamp '2026-03-10 00:00:00', NULL),
+               ({Dg(6)}, timestamp '2026-03-10 00:00:00', DATE '2026-03-10'),
+               ({Dg(7)}, timestamp '2026-03-10 00:00:00', DATE '{DefaultPartitionDay:yyyy-MM-dd}')
            ON CONFLICT (digest) DO UPDATE SET content_day = EXCLUDED.content_day;
            INSERT INTO collect.plan_content (digest, query_plan_gz, day) VALUES
                ({Dg(1)}, decode('0a0a', 'hex'), DATE '2026-03-09'),
-               ({Dg(1)}, decode('0b0b', 'hex'), DATE '2026-03-10');";
+               ({Dg(1)}, decode('0b0b', 'hex'), DATE '2026-03-10'),
+               ({Dg(6)}, decode('0c0c', 'hex'), DATE '2026-03-10'),
+               ({Dg(7)}, decode('0d0d', 'hex'), DATE '{DefaultPartitionDay:yyyy-MM-dd}');";
 
     private const string SeedLegacySql = @"
         CREATE SCHEMA collect;
@@ -91,6 +108,8 @@ public sealed class PlanContentRoutedExportReadTests : IClassFixture<PlanContent
             (decode('00000000000000000000000000000002', 'hex'), 'legacy-2');
         INSERT INTO collect.query_plan_dim (digest, query_plan_gz) VALUES
             (decode('00000000000000000000000000000001', 'hex'), decode('0b0b', 'hex'));";
+
+    private static readonly List<byte[]> AllRoutedDigests = [.. Enumerable.Range(1, 8).Select(Digest)];
 
     private readonly Stores _stores;
 
@@ -106,14 +125,37 @@ public sealed class PlanContentRoutedExportReadTests : IClassFixture<PlanContent
         return (found.Xml ?? "-") + "|" + (found.Gz is null ? "-" : Convert.ToHexString(found.Gz).ToLowerInvariant());
     }
 
+    private async Task<NpgsqlConnection> OpenRoutedAsync(CancellationToken ct)
+    {
+        var connection = new NpgsqlConnection(_stores.Routed!.ConnectionString);
+        await connection.OpenAsync(ct);
+        return connection;
+    }
+
+    /// <summary>The digests (by their last byte) the routed batch statement returns a row for, one entry per row.</summary>
+    private static async Task<List<int>> RawRoutedRowsAsync(NpgsqlConnection connection, List<byte[]> digests, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(SqlBuilder.PlanDimRoutedBatchSql, connection);
+        command.Parameters.Add(new NpgsqlParameter("digests", NpgsqlDbType.Array | NpgsqlDbType.Bytea) { Value = digests });
+
+        var rows = new List<int>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add(((byte[])reader.GetValue(0))[^1]);
+        }
+
+        rows.Sort();
+        return rows;
+    }
+
     [Fact]
     public async Task ARoutedStore_ReadsEachDigestWhereItsStampRoutesIt()
     {
         if (_stores.Routed is null) { return; }
         var ct = TestContext.Current.CancellationToken;
 
-        await using var connection = new NpgsqlConnection(_stores.Routed.ConnectionString);
-        await connection.OpenAsync(ct);
+        await using var connection = await OpenRoutedAsync(ct);
 
         Assert.True(await DimensionTableExporter.HasRoutedPlanContentAsync(connection, ct));
 
@@ -121,8 +163,187 @@ public sealed class PlanContentRoutedExportReadTests : IClassFixture<PlanContent
 
         Assert.Equal("-|0b0b", Show(content, 1)); // the routed day's copy, not the superseded one
         Assert.Equal("legacy-2|-", Show(content, 2)); // a NULL-routed stamp reads the legacy row
-        Assert.Equal("-|-", Show(content, 3)); // a routed day with no copy: no content, not the legacy row
-        Assert.True(Show(content, 4) is "none" or "-|-"); // no stamp, no row: no content
+        Assert.Equal("none", Show(content, 3)); // a routed day with no copy: no content, not the legacy row
+        Assert.Equal("none", Show(content, 4)); // no stamp, no row: no content
+    }
+
+    [Fact]
+    public async Task ARoutedStore_ReturnsOneRowPerDigestThatHasContent_AndNoneForTheRest()
+    {
+        if (_stores.Routed is null) { return; }
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var connection = await OpenRoutedAsync(ct);
+
+        var rows = await RawRoutedRowsAsync(connection, AllRoutedDigests, ct);
+
+        // Digests 1, 2, 6 and 7 have content, once each. 3, 4, 5 and 8 have none and so have no row, which is what the legacy read returns
+        // and what the manifest's content rows fetched counts.
+        Assert.Equal(new List<int> { 1, 2, 6, 7 }, rows);
+    }
+
+    [Fact]
+    public async Task ARoutedStore_ANullRoutedStampWithNoLegacyRow_HasNoContent()
+    {
+        if (_stores.Routed is null) { return; }
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var connection = await OpenRoutedAsync(ct);
+
+        var content = await DimensionTableExporter.FetchPlanContentAsync(connection, [Digest(5)], ct);
+
+        Assert.Equal("none", Show(content, 5));
+        Assert.Empty(content);
+    }
+
+    [Fact]
+    public async Task ARoutedStore_AStampWhoseContentIsInBothTables_ReadsThePartitionCopyOnce()
+    {
+        if (_stores.Routed is null) { return; }
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var connection = await OpenRoutedAsync(ct);
+
+        var content = await DimensionTableExporter.FetchPlanContentAsync(connection, [Digest(6)], ct);
+        var rows = await RawRoutedRowsAsync(connection, [Digest(6)], ct);
+
+        Assert.Equal("-|0c0c", Show(content, 6)); // the partition's copy, not the legacy 'legacy-6'
+        Assert.Equal(new List<int> { 6 }, rows);
+    }
+
+    [Fact]
+    public async Task ARoutedStore_ADayWithoutItsOwnPartition_ReadsTheRowFromTheDefaultPartition()
+    {
+        if (_stores.Routed is null) { return; }
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var connection = await OpenRoutedAsync(ct);
+
+        // The seed puts the row in the DEFAULT partition because no partition covers the day.
+        await using (var inDefault = new NpgsqlCommand($"SELECT count(*) FROM collect.{PlanContentPartitions.DefaultPartitionName} WHERE digest = {Dg(7)}", connection))
+        {
+            Assert.Equal(1L, (long)(await inDefault.ExecuteScalarAsync(ct))!);
+        }
+
+        var content = await DimensionTableExporter.FetchPlanContentAsync(connection, [Digest(7)], ct);
+
+        Assert.Equal("-|0d0d", Show(content, 7));
+    }
+
+    [Fact]
+    public async Task ARoutedStore_TheExportersContentIsTheContentTheStoresRoutedReadReturns()
+    {
+        if (_stores.Routed is null) { return; }
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var connection = await OpenRoutedAsync(ct);
+
+        var exported = await DimensionTableExporter.FetchPlanContentAsync(connection, AllRoutedDigests, ct);
+
+        // The store's own routed read (PayloadDimensions.RoutedPlanContentLateral) over the same digests. It returns a row for every
+        // digest (its content join is a LEFT JOIN), so a digest with no content shows NULL content and is left out of the map.
+        var stored = new Dictionary<string, (string?, byte[]?)>();
+        var sql = "SELECT u.digest, c.query_plan_xml, c.query_plan_gz FROM unnest(@digests) AS u(digest)"
+            + PayloadDimensions.RoutedPlanContentLateral("s", "u.digest");
+        await using (var command = new NpgsqlCommand(sql, connection))
+        {
+            command.Parameters.Add(new NpgsqlParameter("digests", NpgsqlDbType.Array | NpgsqlDbType.Bytea) { Value = AllRoutedDigests });
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                var xml = reader.IsDBNull(1) ? null : reader.GetString(1);
+                var gz = reader.IsDBNull(2) ? null : (byte[])reader.GetValue(2);
+                if (xml is not null || gz is not null)
+                {
+                    stored[DimensionContent.ToHexDigest((byte[])reader.GetValue(0))] = (xml, gz);
+                }
+            }
+        }
+
+        Assert.NotEmpty(stored);
+        Assert.Equal(Describe(stored), Describe(exported));
+    }
+
+    private static List<string> Describe(Dictionary<string, (string? Xml, byte[]? Gz)> content) =>
+        [.. content
+            .Select(pair => pair.Key + "=" + (pair.Value.Xml ?? "-") + "|" + (pair.Value.Gz is null ? "-" : Convert.ToHexString(pair.Value.Gz).ToLowerInvariant()))
+            .OrderBy(line => line, StringComparer.Ordinal)];
+
+    /// <summary>
+    /// Runs <paramref name="body"/> on a connection of a new non-superuser login that holds SELECT on the legacy plan table (and on the
+    /// tables named in <paramref name="grantedTables"/>) and USAGE on the collect schema, then drops the login.
+    /// </summary>
+    private async Task WithLoginAsync(string[] grantedTables, Func<NpgsqlConnection, Task> body, CancellationToken ct)
+    {
+        var role = "export_login_" + Guid.NewGuid().ToString("N")[..10];
+        var tables = string.Join(", ", new[] { "collect.query_plan_dim" }.Concat(grantedTables));
+        await using var admin = await OpenRoutedAsync(ct);
+        await using (var create = new NpgsqlCommand(
+            $"CREATE ROLE {role} LOGIN NOSUPERUSER PASSWORD 'pw'; GRANT USAGE ON SCHEMA collect TO {role}; GRANT SELECT ON {tables} TO {role};", admin))
+        {
+            await create.ExecuteNonQueryAsync(ct);
+        }
+
+        try
+        {
+            var login = new NpgsqlConnectionStringBuilder(_stores.Routed!.ConnectionString) { Username = role, Password = "pw", Pooling = false };
+            await using var connection = new NpgsqlConnection(login.ConnectionString);
+            await connection.OpenAsync(ct);
+            await body(connection);
+        }
+        finally
+        {
+            await using var drop = new NpgsqlCommand($"DROP OWNED BY {role}; DROP ROLE {role};", admin);
+            await drop.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task ARoutedStore_ALoginWithoutSelectOnTheRoutedTables_FailsTheFetchNamingBoth_AndNeverReadsTheLegacyTable()
+    {
+        if (_stores.Routed is null) { return; }
+        var ct = TestContext.Current.CancellationToken;
+
+        // The login can read collect.query_plan_dim, so a fall back to the legacy read would return 'legacy-2' for digest 2.
+        await WithLoginAsync([], async connection =>
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => DimensionTableExporter.FetchPlanContentAsync(connection, [Digest(2)], ct));
+
+            Assert.Contains("collect.query_plan_dim_seen", error.Message);
+            Assert.Contains("collect.plan_content", error.Message);
+        }, ct);
+    }
+
+    [Fact]
+    public async Task ARoutedStore_ALoginMissingSelectOnOneRoutedTable_FailsTheFetch()
+    {
+        if (_stores.Routed is null) { return; }
+        var ct = TestContext.Current.CancellationToken;
+
+        await WithLoginAsync(["collect.query_plan_dim_seen"], async connection =>
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => DimensionTableExporter.FetchPlanContentAsync(connection, [Digest(1)], ct));
+
+            Assert.Contains("collect.plan_content", error.Message);
+            Assert.DoesNotContain("collect.query_plan_dim_seen", error.Message); // only the table that is missing is named
+        }, ct);
+    }
+
+    [Fact]
+    public async Task ARoutedStore_ALoginWithSelectOnBothRoutedTables_ReadsTheContent()
+    {
+        if (_stores.Routed is null) { return; }
+        var ct = TestContext.Current.CancellationToken;
+
+        await WithLoginAsync(["collect.query_plan_dim_seen", "collect.plan_content"], async connection =>
+        {
+            var content = await DimensionTableExporter.FetchPlanContentAsync(connection, [Digest(1), Digest(2)], ct);
+
+            Assert.Equal("-|0b0b", Show(content, 1));
+            Assert.Equal("legacy-2|-", Show(content, 2));
+        }, ct);
     }
 
     [Fact]

@@ -1066,7 +1066,10 @@ public static class DimensionTableExporter
 
     /// <summary>
     /// Whether the store behind <paramref name="connection"/> keeps plan content in the routed layout (<c>collect.plan_content</c> and the
-    /// stamp column <c>content_day</c>). Asked once per connection: the layout does not change inside a run.
+    /// stamp column <c>content_day</c>). Asked once per connection: the layout does not change inside a run. A routed store reads
+    /// <c>collect.query_plan_dim_seen</c> and <c>collect.plan_content</c>, so a login that cannot SELECT from either fails here with an
+    /// <see cref="InvalidOperationException"/> naming each missing table and the grant. The legacy read is never a fallback for a missing
+    /// grant: it would leave out every routed plan's content without a word. The failure is not cached, so each fetch reports it again.
     /// </summary>
     internal static async Task<bool> HasRoutedPlanContentAsync(NpgsqlConnection connection, CancellationToken ct)
     {
@@ -1075,8 +1078,32 @@ public static class DimensionTableExporter
             return (bool)known;
         }
 
-        await using var probe = new NpgsqlCommand(SqlBuilder.PlanContentRoutedProbeSql, connection);
-        var routed = await probe.ExecuteScalarAsync(ct).ConfigureAwait(false) is true;
+        bool routed;
+        bool canReadSeen;
+        bool canReadContent;
+        await using (var probe = new NpgsqlCommand(SqlBuilder.PlanContentRoutedProbeSql, connection))
+        await using (var reader = await probe.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        {
+            await reader.ReadAsync(ct).ConfigureAwait(false);
+            routed = reader.GetBoolean(0);
+            canReadSeen = reader.GetBoolean(1);
+            canReadContent = reader.GetBoolean(2);
+        }
+
+        if (routed)
+        {
+            var missing = new List<string>();
+            if (!canReadSeen) { missing.Add("collect.query_plan_dim_seen"); }
+            if (!canReadContent) { missing.Add("collect.plan_content"); }
+            if (missing.Count > 0)
+            {
+                var tables = string.Join(", ", missing);
+                throw new InvalidOperationException(
+                    $"The store keeps plan content in the routed layout, and the export login cannot SELECT from {tables}. " +
+                    $"Grant it with: GRANT SELECT ON {tables} TO <export_login>;");
+            }
+        }
+
         RoutedPlanContentByConnection.AddOrUpdate(connection, routed);
         return routed;
     }
