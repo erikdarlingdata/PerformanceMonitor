@@ -77,7 +77,7 @@ public sealed class BadActorBatchReadsTests : IDisposable
 
         /* Hot: A's newer rows in both databases (DbY spends more CPU), B's window row carries no handle, D and E, and A's row after the window end. */
         await SeedAsync("0xA", "DbX", "AX1", 11, 21, WindowEnd.AddHours(-1), 500_000);
-        await SeedAsync("0xA", "DbY", "AY1", 12, 22, WindowEnd.AddMinutes(-50), 900_000);
+        await SeedAsync("0xA", "DbY", "AY1", 12, 22, WindowEnd.AddMinutes(-50), 1_500_000);
         await SeedAsync("0xA", "DbX", "AX2", 13, 23, WindowEnd.AddMinutes(30), 500_000);
         await SeedAsync("0xB", "Db", null, null, null, WindowEnd.AddMinutes(-30), 500_000);
         await SeedAsync("0xD", "Db", "D1", 70, 80, WindowEnd.AddMinutes(-20), 500_000);

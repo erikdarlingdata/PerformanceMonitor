@@ -94,29 +94,26 @@ public sealed class DrillDownPlanReadStartsFirstTests : IDisposable
     }
 
     [Fact]
-    public async Task EveryBadActorsPlanIsFetched_BeforeAnyOfTheirOwnReadsHaveFinished()
+    public async Task EveryBadActorsPlanIsFetched_BesideTheOthers_NotOneAfterAnother()
     {
         await SeedAsync("0xA", "0xB", "0xC");
 
-        var fetched = new ManualResetEventSlim(false);
-        var fetcher = new RecordingFetcher(onFetch: () => fetched.Set());
-        var readsThatSawAFetch = new ConcurrentBag<bool>();
-        var collector = new DrillDownCollector(_duckDb, fetcher)
+        /* #11246: the pass reads every bad actor's detail and plan handle in one read, and the plans then start together: each fetch holds until all
+           three have started. A pass that fetched one plan after another never releases the first, so the wait runs out and the test fails. */
+        using var allStarted = new CountdownEvent(3);
+        var sawTheOthers = new ConcurrentBag<bool>();
+        var fetcher = new RecordingFetcher(onFetch: () =>
         {
-            /* The observer runs as each bad actor's own read is about to open. Held there until a plan fetch has started, it can only be released
-               by a pass that fetches before that read ends. A pass that fetches after it never releases it, so the wait runs out and the test fails. */
-            StatementObserver = (key, _) =>
-            {
-                if (key == "bad_actor_query")
-                    readsThatSawAFetch.Add(fetched.Wait(Stuck));
-            }
-        };
+            allStarted.Signal();
+            sawTheOthers.Add(allStarted.Wait(Stuck));
+        });
+        var collector = new DrillDownCollector(_duckDb, fetcher);
         var findings = new[] { "0xA", "0xB", "0xC" }.Select(h => BadActor(h)).ToList();
 
         await collector.EnrichFindingsAsync(findings, Context(DuckDbFactCollector.MaxFamilyParallelism));
 
-        Assert.Equal(3, readsThatSawAFetch.Count);
-        Assert.All(readsThatSawAFetch, saw => Assert.True(saw, "a bad actor's own read ended before any plan was fetched"));
+        Assert.Equal(3, sawTheOthers.Count);
+        Assert.All(sawTheOthers, saw => Assert.True(saw, "a bad actor's plan was fetched alone, before the others had started"));
     }
 
     [Fact]
