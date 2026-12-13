@@ -6,10 +6,16 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using NpgsqlTypes;
+
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #11583 (CHECKPOINT, not yet wired: no migration entry, no caller): the procedure name catalog. A fleet Custom Views panel on
+/// #11583: the procedure name catalog (rung V362, filled by the collector's procedure_stats batch). A fleet Custom Views panel on
 /// <c>procedure_stats</c> filtered on <c>object_name</c> reads every row of its window because no index serves a bare
 /// <c>object_name</c>. The catalog lists each (server, database, schema, object) the collector has written, so the panel can read
 /// the matching keys first and then read <c>collect.procedure_stats</c> through <see cref="ProcedureStatsNameIndex"/>.
@@ -29,7 +35,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class ProcedureNameCatalog
 {
-    /// <summary>The schema version of the rung that creates the two tables (to be taken when the rung is wired: the next free number on dev).</summary>
+    /// <summary>The schema version of the rung that creates the two tables.</summary>
     public const int Version = 362;
 
     /// <summary>The rung's script. An older build never reads either table and never writes them, which the coverage row detects on roll forward.</summary>
@@ -87,4 +93,34 @@ ON CONFLICT (server_id, database_name, schema_name, object_name) DO UPDATE SET
     first_seen = LEAST(k.first_seen, excluded.first_seen),
     last_seen = GREATEST(k.last_seen, excluded.last_seen)
 WHERE k.last_seen < excluded.last_seen - interval '1 hour' OR k.first_seen > excluded.first_seen";
+
+    /// <summary>
+    /// The collector's write, on the COPY's own transaction right after the totals upsert: the coverage step, then the catalog step, for the
+    /// batch stored at <paramref name="collectionTime"/> (every row of a batch carries that one stored time). No savepoint and no catch: a fault
+    /// throws out of the batch and the transaction rolls the rows back with it, so a row can never be stored without its catalog row inside the
+    /// coverage. A batch of 0 rows writes nothing.
+    /// </summary>
+    public static async Task UpsertBatchAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime collectionTime, int rowsWritten,
+        int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(transaction);
+
+        if (rowsWritten <= 0)
+        {
+            return;
+        }
+
+        /* Naive-UTC storage: Npgsql 6+ rejects Kind=Utc against `timestamp` - see PgCollectorRowWriter. */
+        var stamp = DateTime.SpecifyKind(collectionTime, DateTimeKind.Unspecified);
+
+        foreach (var sql in new[] { CoverageUpsertSql, CatalogUpsertSql })
+        {
+            await using var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = stamp });
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+    }
 }
