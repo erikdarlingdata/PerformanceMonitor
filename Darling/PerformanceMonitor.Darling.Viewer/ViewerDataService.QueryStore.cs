@@ -1817,9 +1817,7 @@ public sealed partial class ViewerDataService
     /// of it is only in raw. The second arm re-dedupes from raw exactly those intervals: raw snapshots of the window whose interval has a
     /// table row collected after the end. An interval starts at most <paramref name="currentEdgeMargin"/> / <paramref name="baselineEdgeMargin"/>
     /// (<see cref="QueryStoreIntervalWide.EdgeMarginFor"/>) before the collection time of any of its rows, so both arms stay on the intervals that
-    /// began inside that margin of the end. Without the second arm the open interval is dropped or counted at its later snapshot.
-    /// Where raw has aged past the window's end the second arm has nothing to read, and a third arm keeps the table row of each such interval
-    /// (the as-of reads' rule, <c>QueryStoreAsOfSplit.LateCte</c>, #11347), so the window does not lose its last interval.</para>
+    /// began inside that margin of the end. Without the second arm the open interval is dropped or counted at its later snapshot.</para>
     /// <para>The first_execution_time bounds are the table's own (#4605, #5523). A raw snapshot sits at most
     /// <see cref="QueryStoreIntervalWide.AsOfProbeClockSlack"/> before its interval's first_execution_time (#11340). The rest of the statement
     /// is <see cref="QueryStoreComparisonSql"/>'s, byte for byte, so the rows are the same. The self-statement slot sits in each arm.</para>
@@ -1855,16 +1853,8 @@ public sealed partial class ViewerDataService
         const string key = "query_id, plan_id, runtime_stats_interval_id, first_execution_time, database_name, execution_type_desc, replica_role";
 
         /* The table is aliased query_store_stats so the self-statement key test (QueryStoreSelfStatement.WithComparisonKeyTest), which names
-           that relation, applies to this arm unchanged.
-           #11493: the window's raw reach is asked once (QueryStoreAsOfSplit.ReachesTheEnd, the as-of reads' own test, #11347). Raw holds a
-           snapshot of the server in the margin before the end: the second arm rebuilds the open interval from it, and the third arm stays
-           out. Raw holds none (raw has aged past the end, as a baseline of a week ago is on a store whose raw keeps four days): the second
-           arm has nothing to read, so the third keeps the table row of each interval open at the end, as QueryStoreAsOfSplit.LateCte does.
-           Without it the window loses its last interval while the current window, whose raw still reaches its end, keeps its own, and
-           every row's delta leans one way. The reach test gates both arms, so they never both answer for one interval. */
-        var reach = PerformanceMonitor.Darling.Analysis.QueryStoreAsOfSplit.ReachesTheEnd("query_store_stats", "$1", hi);
+           that relation, applies to this arm unchanged. */
         return $$"""
-            {{name}}_reach AS MATERIALIZED (SELECT {{reach}} AS ok),
             {{name}} AS (
                 SELECT {{select}}
                 FROM query_store_interval_wide AS query_store_stats
@@ -1876,24 +1866,11 @@ public sealed partial class ViewerDataService
                 /*SELFKEY:stats*/
                 UNION ALL
                 (
-                    SELECT {{select}}
-                    FROM query_store_interval_wide AS query_store_stats
-                    WHERE server_id = $1
-                    AND   collection_time > {{hi}}
-                    AND   first_execution_time > {{hi}} - {{margin}}
-                    AND   first_execution_time <= {{hi}}
-                    AND   NOT (SELECT ok FROM {{name}}_reach)
-                    AND   ($6::text[] IS NULL OR database_name = ANY($6))
-                    /*SELFKEY:stats*/
-                )
-                UNION ALL
-                (
                     SELECT DISTINCT ON ({{key}}) {{select}}
                     FROM query_store_stats
                     WHERE server_id = $1
                     AND   collection_time > {{lo}} AND collection_time <= {{hi}}
                     AND   collection_time > {{hi}} - {{margin}} - {{probeSlack}}
-                    AND   (SELECT ok FROM {{name}}_reach)
                     AND   ($6::text[] IS NULL OR database_name = ANY($6))
                     /*SELFKEY:stats*/
                     AND   EXISTS
