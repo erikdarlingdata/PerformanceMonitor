@@ -216,9 +216,13 @@ public static partial class SystemHealthSignificance
     /// The notification value of a <see cref="PlainBrokerEventPattern"/> event, as <see cref="TryReadPlainNotification"/> reads it: the first
     /// value after the first notification node, past an optional type element. The one capture group is the value. It is for a store that
     /// counts events itself (#11244): Lite's DuckDB runs it, with <see cref="PlainBrokerEventPattern"/>, as an RE2 pattern.
+    /// <para>The empty self-closing <c>&lt;value/&gt;</c> is an arm of the pattern, as it is of <see cref="PlainBrokerEventPattern"/> (#11452), so the
+    /// leftmost match is always the first notification node: a first node that holds <c>&lt;value/&gt;</c> matches with the group not taking part, and a
+    /// later notification node is never read in its place. DuckDB's <c>regexp_extract</c> returns an empty string for that group, the .NET read gets an
+    /// empty value and PostgreSQL's <c>substring</c> returns NULL; each reads as no notification value, the answer a full shred gives.</para>
     /// </summary>
     public const string PlainBrokerNotificationPattern =
-        "<data name=\"notification\">(?:<type name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\"/>)?<value>([^<]*)</value>";
+        "<data name=\"notification\">(?:<type name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\"/>)?(?:<value>([^<]*)</value>|<value/>)";
 
     [GeneratedRegex(PlainBrokerEventPattern, RegexOptions.CultureInvariant)]
     private static partial Regex PlainBrokerEvent();
@@ -235,8 +239,9 @@ public static partial class SystemHealthSignificance
         if (node < 0 || !PlainBrokerEvent().IsMatch(xml))
             return false;
 
-        /* The value must open the notification node itself. An empty self-closing <value/> there has no <value> to read, and IndexOf from
-           the node would take the next data element's value for it (#11244). That event is shredded instead. */
+        /* The read is anchored at the first notification node, and the pattern matches that node whatever its value holds: an empty
+           self-closing <value/> there matches on its empty arm and reads as an empty notification, which counts as no notification value
+           and never takes the next data element's value (#11244, #11452). */
         var read = PlainBrokerNotificationAtNode().Match(xml, node);
         if (!read.Success)
             return false;
@@ -244,6 +249,22 @@ public static partial class SystemHealthSignificance
         notification = read.Groups[1].Value;
         return true;
     }
+
+    /// <summary>
+    /// The value a store keeps for an event beside its XML (Lite's <c>system_health_events.plain_notification</c>): the notification value of an
+    /// event in the plain shape, which counts the event without a read of its XML, or <see cref="NoStoredPlainNotification"/> for any other event
+    /// (one in another shape, one with no notification node, one with no XML at all), which a read shreds. A store never keeps NULL for an event it
+    /// wrote: NULL means a row written by a build that did not keep the value.
+    /// </summary>
+    public static string StoredPlainNotification(string? xml) =>
+        xml is not null && TryReadPlainNotification(xml, out var notification) ? notification : NoStoredPlainNotification;
+
+    /// <summary>
+    /// What a store keeps for an event that has no plain notification value (see <see cref="StoredPlainNotification"/>). A plain notification value
+    /// is the pattern's <c>[^&lt;]*</c>, which never holds a <c>&lt;</c>, so a value that opens with one is no notification value and no
+    /// event's plain value can equal it. It is also not NULL, which marks a row written before the value was kept.
+    /// </summary>
+    public const string NoStoredPlainNotification = "<shred>";
 
     /// <summary>The start of the notification followed by markup, for each place XML can split the word: <c>S&lt;</c>, <c>SH&lt;</c> and so on.</summary>
     private static readonly string[] ShrinkSplitByMarkup =
