@@ -1610,6 +1610,77 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         Assert.False(_collector.PlanRegressionBucketsKept(c.First), "a pass that was cancelled starts no build");
     }
 
+    /// <summary>
+    /// #11561: one query with one plan at a flat cost, a run every day and one inside each window, with no failed or aborted run: the
+    /// pass over it finds no regressed plan and no failure, so it raises no fact. The store is turned on for builds afterwards.
+    /// </summary>
+    private async Task<Compare> SeedAQuietStoreAsync()
+    {
+        const string hash = "0xFLAT11";
+        void Run(DateTime first) => _statements.AddRange(Interval("Db1", 1, 11, hash, first, 20_000));
+        Run(At(2, 28, 8));
+        for (var day = 1; day <= 15; day++) Run(At(3, day, 10));
+        Run(At(3, 14, 6));
+        Run(At(3, 15, 6));
+        Flush();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        DuckDbFactCollector.SetBucketBuildsStartForTests(_duckDb, true);
+        return c;
+    }
+
+    [Fact]
+    public async Task AScheduledPassThatRaisedNoFact_StartsABuild()
+    {
+        var c = await SeedAQuietStoreAsync();
+        var facts = new List<Fact>();
+        var scheduled = Window(Anchor);
+        scheduled.ScheduledPass = true;
+
+        await _collector.CollectPlanRegressionFactsAsync(scheduled, facts);
+        await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
+
+        Assert.Empty(facts);
+        Assert.True(_collector.PlanRegressionBucketsKept(c.First), "a clean scheduled pass starts the build whether or not it raised a fact");
+    }
+
+    [Fact]
+    public async Task APassThatRaisedNoFact_StartsNoBuild_OnAnUnmarkedContext_AnAsOfContext_OrAnInteractiveRead()
+    {
+        var c = await SeedAQuietStoreAsync();
+        var unmarked = Window(Anchor);
+        var asOf = Window(Anchor);
+        asOf.ScheduledPass = true;
+        asOf.AsOfUtc = Anchor;
+        var interactive = Window(Anchor);
+        interactive.ScheduledPass = true;
+        interactive.InteractiveRead = true;
+
+        foreach (var context in new[] { unmarked, asOf, interactive })
+        {
+            var facts = new List<Fact>();
+            await _collector.CollectPlanRegressionFactsAsync(context, facts);
+            await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
+            Assert.Empty(facts);
+            Assert.False(_collector.PlanRegressionBucketsKept(c.First), "an unmarked, an as-of and an interactive context start no build");
+        }
+    }
+
+    [Fact]
+    public async Task AScheduledPassThatRaisedNoFactAndWasCancelled_StartsNoBuild()
+    {
+        var c = await SeedAQuietStoreAsync();
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        var cancelled = Window(Anchor);
+        cancelled.ScheduledPass = true;
+        cancelled.CancellationToken = cancel.Token;
+
+        await Record.ExceptionAsync(() => _collector.CollectPlanRegressionFactsAsync(cancelled, new List<Fact>()));
+        await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
+
+        Assert.False(_collector.PlanRegressionBucketsKept(c.First), "a pass that was cancelled starts no build");
+    }
+
     [Fact]
     public async Task ABuildHold_KeepsItsEntriesBeforeItGivesUpTheGate()
     {
