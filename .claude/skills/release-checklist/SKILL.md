@@ -56,17 +56,19 @@ python3 tools/changelog/changelog_archive.py roundtrip # byte identity against t
 
 Pre-3.0 versions are deliberately **not** archived: those entries carry no prose to move, and an empty file beside them would be one more thing to maintain that says nothing.
 
-### 2b. README Sync
+### 2b. Docs sync
 
-Cross-reference `README.md` against the changelog and ensure all user-facing changes are reflected:
-- **Lite collector table**: New collectors added, count updated
-- **Lite/Darling tab lists**: New tabs listed
-- **Edition comparison table**: Collector counts, feature rows updated
-- **Managed platform support table**: New platform behaviors documented
-- **Permissions section**: Updated if new grants are needed
-- **Deprecation callout**: still accurate about what ships and what doesn't
+`README.md` is an index of the pages in `docs/`, so it holds none of the tables below. Cross-reference the changelog against the page that holds each item, and make sure every user-facing change of the release is reflected there:
+- **Lite collectors**: the "Lite Collectors" table in `docs/lite-guide.md`. New collectors added, count updated.
+- **Tabs**: `docs/tabs.md`. New tabs and columns listed.
+- **Edition comparison**: `docs/editions.md`. Collector counts and feature rows updated.
+- **Managed platform behavior**: `docs/platform-notes.md`. New platform behaviors documented.
+- **Permissions and grants**: `docs/permissions.md`. Updated if new grants are needed.
+- **MCP tools**: `docs/mcp-server.md`. The tool list and every tool count match the code.
+- **A new docs page**: a row in the "Documentation" table in `README.md` and a link in `docs/README.md`.
+- **Deprecation callout**: still accurate about what ships and what doesn't, in `README.md` ("Editions") and `docs/editions.md`.
 
-Do NOT add internal/implementation changes — only user-facing features and behavior.
+Do NOT add internal/implementation changes, only user-facing features and behavior.
 
 ### 2c. Refresh the code map
 

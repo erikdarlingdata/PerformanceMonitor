@@ -120,7 +120,7 @@ GitHub Copilot in VS Code can use Lite or Darling as an MCP server. The steps ar
 
 ##### Why Darling uses /core
 
-VS Code allows at most 128 tools in one chat request. Over 128 tools, VS Code groups the tools for on-demand discovery while the experimental `github.copilot.chat.virtualTools.threshold` setting is at its default of `128`. If you set it to `0`, grouping is off. Then a Local request over 128 tools fails. VS Code shows the error "Cannot have more than 128 tools per request." Darling's root URL (`http://localhost:5152/`) serves 219 tools even with the write tools off, which is over 128.
+VS Code allows at most 128 tools in one chat request. Over 128 tools, VS Code groups the tools for on-demand discovery while the experimental `github.copilot.chat.virtualTools.threshold` setting is at its default of `128`. If you set it to `0`, grouping is off. Then a Local request over 128 tools fails. VS Code shows the error "Cannot have more than 128 tools per request." Darling's root URL (`http://localhost:5152/`) serves 220 tools even with the write tools off, which is over 128.
 
 The `http://localhost:5152/core` URL serves a subset of 88 tools, which leaves room for 40 more. They are the diagnostic reads an assistant needs to investigate a server. A tool outside that set fails on `/core` as an unknown tool, the same as a tool that is switched off.
 
@@ -297,6 +297,8 @@ The search covers only tools that this connection can call. A tool that a token'
 A client reads its own tool list when it connects, and the service serves MCP over stateless HTTP, so it cannot tell a connected client that its list changed. After an upgrade, `find_tools` can name a tool that the client's list does not have, and a direct call of it fails as an unknown tool. Every `find_tools` answer that names tools, or finds none, carries a note that says so: a tool named here that the client cannot call needs the client to reconnect. On the `/lean` path, the one that serves `call_tool`, Darling's note adds that `call_tool` runs a read tool by its name without a reconnect. A tool that writes is not run there, so it still needs the client to reconnect.
 
 Most tools accept optional `server_name` and `hours_back` parameters. If only one server is configured, `server_name` is auto-resolved. Every tool that takes `hours_back` also takes an optional `as_of` — an ISO-8601 UTC instant that moves the END of the window off "now", so a past incident is one call (`as_of` its end, `hours_back` its length) rather than a very wide window filtered by hand. The MCP server binds to `localhost` only and does not accept remote connections. (Darling adds windowed-trend and fleet-overview tools plus agent-driven write tools — Custom Views authoring, alert-settings and mute-rule tuning, and bulk add/remove servers — and supports an opt-in LAN endpoint — see [Darling/README.md](../Darling/README.md).)
+
+A collection time in a Lite or Darling reply is a UTC instant that ends in `Z`. Some times come from the monitored server's own clock, and a tool does not shift them to UTC. Those carry no `Z`. Lite's `get_cpu_utilization` is one of them. Its `sample_time` is server local, and the reply sets `time_basis` to `server_local` and adds a `time_basis_note`. Darling's `get_cpu_utilization` `sample_time` is UTC and ends in `Z`.
 
 ### MCP network access (Darling)
 
