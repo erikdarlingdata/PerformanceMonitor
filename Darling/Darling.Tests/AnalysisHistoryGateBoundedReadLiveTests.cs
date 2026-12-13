@@ -87,7 +87,7 @@ public sealed class AnalysisHistoryGateBoundedReadLiveTests
             var windowEnd = now.AddHours(-shape.WindowEndHoursBeforeNow);
 
             var before = await GateStore.UnboundedHoursAsync(connection, engine.DataSpanSql, shape.ServerId, windowEnd, ct);
-            var (hours, exact) = await service.ReadHistoryGateAsync(engine, shape.ServerId, windowEnd.AddHours(-4), windowEnd, ct);
+            var (hours, exact) = await service.ReadHistoryGateAsync(engine, shape.ServerId, windowEnd, ct);
 
             var passedBefore = AnalysisHistoryGate.HasEnoughHistory(before, service.MinimumDataHours);
             var passesNow = AnalysisHistoryGate.HasEnoughHistory(hours, service.MinimumDataHours);
@@ -164,7 +164,7 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
 
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         var service = new DarlingAnalysisService(postgres);
-        var lower = now - DarlingAnalysisService.HistoryGateRange(service.MinimumDataHours, TimeSpan.FromHours(4));
+        var lower = now - DarlingAnalysisService.HistoryGateRange(service.MinimumDataHours);
 
         foreach (var (table, serverId, engine) in new[]
         {
@@ -216,7 +216,7 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
            holds the rule and not the helper. The window is a week. */
         var window = TimeSpan.FromHours(168);
         var fixedLower = now - TimeSpan.FromHours(service.MinimumDataHours) - TimeSpan.FromDays(TimescaleSupport.ChunkIntervalDays);
-        var lower = now - DarlingAnalysisService.HistoryGateRange(service.MinimumDataHours, window);
+        var lower = now - DarlingAnalysisService.HistoryGateRange(service.MinimumDataHours);
 
         foreach (var (table, serverId, engine) in new[]
         {

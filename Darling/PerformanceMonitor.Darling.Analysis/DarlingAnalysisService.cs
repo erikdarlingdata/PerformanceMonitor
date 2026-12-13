@@ -657,7 +657,7 @@ public sealed class DarlingAnalysisService
                     /* #11356: a pass reads the recent range first, and the full history only when that range does not reach the minimum.
                        On a pass dataSpanHours is then the span inside the range, not the total: the one place a passing pass shows the
                        figure is the window-empty answer below, which reads the exact total itself. */
-                    (dataSpanHours, dataSpanIsExact) = await ReadHistoryGateAsync(engine, context.ServerId, context.TimeRangeStart, context.TimeRangeEnd, context.CancellationToken);
+                    (dataSpanHours, dataSpanIsExact) = await ReadHistoryGateAsync(engine, context.ServerId, context.TimeRangeEnd, context.CancellationToken);
                     if (!AnalysisHistoryGate.HasEnoughHistory(dataSpanHours, MinimumDataHours)
                         && await WindowEndsBeforeTheOldestRowAsync(engineKind, context))
                     {
@@ -2547,14 +2547,13 @@ WHERE server_id = $1";
            && context.TimeRangeEnd < boundary.OldestRowUtc;
 
     /// <summary>
-    /// #11356: how far back from the window's end the gate's first read looks: as long as the window, or the minimum plus one chunk
-    /// interval when that is longer (a range of just the minimum could never reach it).
+    /// #11356: how far back from the window's end the gate's first read looks: the minimum plus one chunk interval, whatever the
+    /// window's length (a range of just the minimum could never reach it). The range is fixed because the unbounded fallback keeps
+    /// every answer exact when it falls short, and because a cold backend loads each chunk's catalog the plan names: a range that
+    /// grew with the window made a long call's gate, which runs alone before the families start, plan every chunk of the window.
     /// </summary>
-    internal static TimeSpan HistoryGateRange(double minimumDataHours, TimeSpan window)
-    {
-        var range = TimeSpan.FromHours(minimumDataHours) + TimeSpan.FromDays(TimescaleSupport.ChunkIntervalDays);
-        return window > range ? window : range;
-    }
+    internal static TimeSpan HistoryGateRange(double minimumDataHours) =>
+        TimeSpan.FromHours(minimumDataHours) + TimeSpan.FromDays(TimescaleSupport.ChunkIntervalDays);
 
     /// <summary>
     /// #11356: the history gate's read. The gate only asks whether the history reaches <see cref="MinimumDataHours"/>, so the span is
@@ -2563,9 +2562,9 @@ WHERE server_id = $1";
     /// unbounded read measures the exact total, so the insufficient-data answer and every other consumer see today's value.
     /// <c>Exact</c> is false only for a pass the range decided: the hours are then the span inside the range, not the total.
     /// </summary>
-    internal async Task<(double Hours, bool Exact)> ReadHistoryGateAsync(AnalysisEngineSet engine, int serverId, DateTime windowStartUtc, DateTime windowEndUtc, CancellationToken cancellationToken)
+    internal async Task<(double Hours, bool Exact)> ReadHistoryGateAsync(AnalysisEngineSet engine, int serverId, DateTime windowEndUtc, CancellationToken cancellationToken)
     {
-        var range = HistoryGateRange(MinimumDataHours, windowEndUtc - windowStartUtc);
+        var range = HistoryGateRange(MinimumDataHours);
         var recent = await GetRecentDataSpanHoursAsync(engine, serverId, windowEndUtc - range, windowEndUtc, cancellationToken);
         if (AnalysisHistoryGate.HasEnoughHistory(recent, MinimumDataHours))
             return (recent, false);

@@ -26,8 +26,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #11356: the cold cost of the analysis history gate. It seeds a store with many chunks (the old ones compressed), then times the
-/// gate's statement on a brand new backend each run, interleaved: the unbounded statement the gate ran before, the bounded probe as
-/// the gate runs it, and the bounded probe without its plan-mode setting. Each run is an EXPLAIN ANALYZE, so planning and execution
+/// gate's statement on a brand new backend each run, interleaved: the unbounded statement, the bounded probe over the 168 hour range a one week call's gate read before the range was fixed, and the
+/// bounded probe over the fixed range the gate reads now. Each run is an EXPLAIN ANALYZE, so planning and execution
 /// come out apart. It seeds a large store, so it does nothing unless PM_TIMING_HARNESS=1. The reading goes to the test output and,
 /// when PM_TIMING_OUT names a file, to it.
 /// </summary>
@@ -69,7 +69,9 @@ public sealed class AnalysisHistoryGateColdTimingHarness
 
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         var service = new DarlingAnalysisService(postgres);
-        var lower = now - DarlingAnalysisService.HistoryGateRange(service.MinimumDataHours, TimeSpan.FromHours(4));
+        /* A 168 hour call: the range the gate read before it was fixed was the window's, the shipped one is the minimum plus a chunk. */
+        var lowerBefore = now - TimeSpan.FromHours(168);
+        var lower = now - DarlingAnalysisService.HistoryGateRange(service.MinimumDataHours);
         var freshCs = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = false }.ConnectionString;
 
         foreach (var (table, serverId, kind) in tables)
@@ -78,15 +80,16 @@ public sealed class AnalysisHistoryGateColdTimingHarness
             var chunks = await GateStore.ChunksAsync(connection, table, ct);
             Say($"{table}: {chunks.Count} chunks, {chunks.Count(c => c.Compressed)} compressed");
 
-            var variants = new (string Name, string Sql, bool Bounded, bool SetMode)[]
+            var variants = new (string Name, string Sql, DateTime? Lower, bool SetMode)[]
             {
-                ("unbounded (before)", engine.DataSpanSql, false, false),
-                ("bounded + plan mode (shipped)", engine.BoundedDataSpanSql, true, true),
-                ("bounded, no plan mode", engine.BoundedDataSpanSql, true, false),
+                ("unbounded", engine.DataSpanSql, null, false),
+                ("bounded, 168 h range (before)", engine.BoundedDataSpanSql, lowerBefore, true),
+                ("bounded, fixed range (shipped)", engine.BoundedDataSpanSql, lower, true),
             };
             var planning = variants.ToDictionary(v => v.Name, _ => new List<double>());
             var execution = variants.ToDictionary(v => v.Name, _ => new List<double>());
             var wall = variants.ToDictionary(v => v.Name, _ => new List<double>());
+            var buffers = variants.ToDictionary(v => v.Name, _ => new List<double>());
 
             for (var run = 0; run < Runs; run++)
             {
@@ -95,17 +98,18 @@ public sealed class AnalysisHistoryGateColdTimingHarness
                     await using var fresh = new NpgsqlConnection(freshCs);
                     await fresh.OpenAsync(ct);
                     var watch = Stopwatch.StartNew();
-                    var (planMs, execMs) = await ExplainAnalyzeAsync(fresh, variant.Sql, serverId, now, variant.Bounded ? lower : null, variant.SetMode, ct);
+                    var (planMs, execMs, planBuffers) = await ExplainAnalyzeAsync(fresh, variant.Sql, serverId, now, variant.Lower, variant.SetMode, ct);
                     watch.Stop();
                     planning[variant.Name].Add(planMs);
                     execution[variant.Name].Add(execMs);
                     wall[variant.Name].Add(watch.Elapsed.TotalMilliseconds);
+                    buffers[variant.Name].Add(planBuffers);
                 }
             }
 
             foreach (var variant in variants)
             {
-                Say($"  {variant.Name}: planning {Describe(planning[variant.Name])} ms, execution {Describe(execution[variant.Name])} ms, round trip {Describe(wall[variant.Name])} ms");
+                Say($"  {variant.Name}: planning {Describe(planning[variant.Name])} ms, planning buffers {Describe(buffers[variant.Name])}, execution {Describe(execution[variant.Name])} ms, round trip {Describe(wall[variant.Name])} ms");
             }
         }
 
@@ -119,7 +123,7 @@ public sealed class AnalysisHistoryGateColdTimingHarness
         return string.Create(CultureInfo.InvariantCulture, $"median {sorted[sorted.Count / 2]:F1} (range {sorted[0]:F1} to {sorted[^1]:F1})");
     }
 
-    private static async Task<(double Planning, double Execution)> ExplainAnalyzeAsync(
+    private static async Task<(double Planning, double Execution, double PlanningBuffers)> ExplainAnalyzeAsync(
         NpgsqlConnection connection, string sql, int serverId, DateTime windowEnd, DateTime? lower, bool setMode, CancellationToken ct)
     {
         await using var batch = new NpgsqlBatch(connection) { Timeout = 300 };
@@ -128,7 +132,7 @@ public sealed class AnalysisHistoryGateColdTimingHarness
             batch.BatchCommands.Add(new NpgsqlBatchCommand(DarlingAnalysisService.BoundedProbePlanModeSql));
         }
 
-        var explain = new NpgsqlBatchCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + sql);
+        var explain = new NpgsqlBatchCommand("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql);
         explain.Parameters.AddWithValue(serverId);
         explain.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified));
         if (lower is { } bound)
@@ -146,6 +150,7 @@ public sealed class AnalysisHistoryGateColdTimingHarness
         await reader.ReadAsync(ct);
         using var plan = JsonDocument.Parse(reader.GetString(0));
         var root = plan.RootElement[0];
-        return (root.GetProperty("Planning Time").GetDouble(), root.GetProperty("Execution Time").GetDouble());
+        double Blocks(string name) => root.TryGetProperty("Planning", out var planning) && planning.TryGetProperty(name, out var value) ? value.GetDouble() : 0;
+        return (root.GetProperty("Planning Time").GetDouble(), root.GetProperty("Execution Time").GetDouble(), Blocks("Shared Hit Blocks") + Blocks("Shared Read Blocks"));
     }
 }
