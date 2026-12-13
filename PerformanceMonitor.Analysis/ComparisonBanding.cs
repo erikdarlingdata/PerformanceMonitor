@@ -547,6 +547,9 @@ public static class ComparisonBanding
             churnSuppressed);
     }
 
+    /// <summary>#11475: the key's graded severity, the larger of its two sides (a side that is absent counts as 0).</summary>
+    internal static double GradedSeverityOf(ComparisonRow r) => Math.Max(r.BaselineSeverity ?? 0, r.ComparisonSeverity ?? 0);
+
     /// <summary>#11221: neither side's severity registers (a side that is absent counts as 0).</summary>
     internal static bool IsZeroSeverity(ComparisonRow r) =>
         r.Status == StatusStable && (r.BaselineSeverity ?? 0) == 0 && (r.ComparisonSeverity ?? 0) == 0;
@@ -962,25 +965,60 @@ public sealed record ComparisonResult(
             status = ComparisonBanding.StatusStable,
             count = folded.Count,
             keys = folded.SelectMany(f => f.Members).ToList(),
-            note = "Stable families whose every key has severity 0 in every window it appears in (a key absent from one window counts as 0). summary.families_stable counts them.",
+            note = "Stable families whose every key has severity 0 in every window it appears in (a key absent from one window counts as 0). summary.families_stable counts them. Their fact rows are not in facts (they carry nothing to act on): read one window's rows for a key with get_analysis_facts.",
             coverage_caveat = CoverageCaveat
         });
         return listed;
     }
 
     /// <summary>
-    /// <see cref="LeftOffNote"/> for a cut answer that kept <paramref name="returned"/> rows (#11221). The zero-severity
-    /// presence-only rows are the tail, so the left-off rows are folded into a count of them rather than named one by one.
+    /// The rows the tools page into <c>facts</c> (#11475). <see cref="Rows"/> stays whole, because the summary counts every row. The page
+    /// leaves out the keys of the folded <c>stable_negligible</c> family, which <see cref="FamiliesPayload"/> already names and which carry
+    /// severity 0 and a large relative move between two near-zero values, so they used to fill the budget ahead of the graded rows. Worse and
+    /// better rows keep their order. The stable rows rank by graded severity (the larger of the two sides), then the rows a listed
+    /// stable family names as its worst key, then the rest, with a key present in one window only at severity 0 last (#11221). A reply that
+    /// compared nothing (<see cref="NotCompared"/>) has no verdict to order by and no folded family, so it stays in key order.
     /// </summary>
-    public string LeftOffNoteFor(int returned)
+    public IReadOnlyList<ComparisonRow> FactPageRows
+    {
+        get
+        {
+            if (NotCompared)
+                return Rows;
+
+            var folded = Families.Where(f => f.ZeroSeverity).SelectMany(f => f.Members).ToHashSet(StringComparer.Ordinal);
+            var worstKeys = Families.Where(f => !f.ZeroSeverity && f.Status == ComparisonBanding.StatusStable)
+                .Select(f => f.WorstKey).ToHashSet(StringComparer.Ordinal);
+            var kept = Rows.Where(r => !folded.Contains(r.Key)).ToList();
+            var head = kept.Where(r => r.Status != ComparisonBanding.StatusStable);
+            var tail = kept.Where(r => r.Status == ComparisonBanding.StatusStable)
+                .OrderByDescending(ComparisonBanding.GradedSeverityOf)
+                .ThenBy(r => ComparisonBanding.GradedSeverityOf(r) > 0 ? 0 : worstKeys.Contains(r.Key) ? 0 : ComparisonBanding.IsNegligiblePresenceRow(r) ? 2 : 1)
+                .ThenByDescending(r => r.RelativeMove ?? 0)
+                .ThenBy(r => r.Key, StringComparer.Ordinal);
+            return head.Concat(tail).ToList();
+        }
+    }
+
+    /// <summary>How many rows <see cref="FactPageRows"/> leaves out because their key is in the folded <c>stable_negligible</c> entry.</summary>
+    public int FoldedFactRows => Rows.Count - FactPageRows.Count;
+
+    /// <summary>
+    /// <see cref="LeftOffNote"/> for a cut answer that kept <paramref name="returned"/> rows of <see cref="FactPageRows"/> (#11221, #11475).
+    /// It counts what the cut took: how many left-off rows have a graded severity above 0 (0 when every graded row fits) and how many have
+    /// severity 0, so a reader knows whether anything of weight was dropped.
+    /// </summary>
+    public string FactPageLeftOffNote(int returned)
     {
         if (NotCompared)
             return LeftOffNote;
 
-        var negligibleLeftOff = Rows.Skip(returned).Count(ComparisonBanding.IsNegligiblePresenceRow);
-        return negligibleLeftOff == 0
-            ? LeftOffNote
-            : $"{LeftOffNote}, and a key present in one window only with severity 0 ranks after the other stable rows: {negligibleLeftOff} of the rows left off are such keys";
+        var leftOff = FactPageRows.Skip(returned).ToList();
+        if (leftOff.Count == 0)
+            return LeftOffNote;
+
+        var graded = leftOff.Count(r => ComparisonBanding.GradedSeverityOf(r) > 0);
+        return $"{LeftOffNote}. Of the {leftOff.Count} rows left off, {graded} have a severity above 0 on at least one side and {leftOff.Count - graded} have severity 0";
     }
 
     /// <summary>True when the union of both windows' keys (churn included) was empty — nothing to compare.

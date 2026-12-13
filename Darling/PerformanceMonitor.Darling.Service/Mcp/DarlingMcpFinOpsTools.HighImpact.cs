@@ -70,11 +70,19 @@ public sealed partial class DarlingMcpFinOpsTools
             effective_start = notice.EffectiveStart,
             window_truncated = notice.WindowTruncated,
             truncation_note = notice.TruncationNote,
+            limit_note = HighImpactLimitNote(limit, rows.Count, hourly: route is not null),
             rows = rows.Select(HighImpactRow).ToList(),
         }, McpHelpers.JsonOptions)!.AsObject();
         DroppedDatabaseRows.MarkByName(payload, dropped, "rows");
         return DarlingMcpWindowNotice.Finish(payload.ToJsonString(McpHelpers.JsonOptions), notice);
     }
+
+    /// <summary>#11473: says what <c>limit</c> counts and which table answered. The limit caps each of the six measures, the rows are
+    /// the union of those lists with a hash that leads more than one measure merged into one row, so a limit of 1 returns up to six
+    /// rows and fewer when hashes repeat. Without the sentence a reader takes the extra rows for a limit that was ignored.</summary>
+    internal static string HighImpactLimitNote(int limit, int rowCount, bool hourly) =>
+        $"limit {limit} applies to each of the six measures (CPU, duration, reads, writes, memory, executions), and the rows are the union of those six lists with a hash that leads more than one measure merged into one row, so the reply holds at most {limit * 6} rows (here {rowCount}). " +
+        (hourly ? "Read from the hourly query rollup." : "Read from the raw query-stats rows.");
 
     /// <summary>One high-impact row in the wire shape: snake_case keys, the band decided here, no query text beyond
     /// the short sample and no plan XML.</summary>

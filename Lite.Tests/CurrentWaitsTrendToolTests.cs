@@ -328,6 +328,24 @@ public sealed class CurrentWaitsTrendToolTests : IClassFixture<SharedDuckDbFixtu
             points.Where(p => p.DatabaseName == "AppDb").Select(p => p.BucketStart.Hour).ToArray());
     }
 
+    /// <summary>#11474: the engine's health-diagnostics task waits all the time by design, so a sample of it spans days and dwarfs every workload
+    /// wait. No wait type with SP_SERVER_DIAGNOSTICS in its name is listed, and a real wait seeded beside them is.</summary>
+    [Fact]
+    public async Task TheHealthDiagnosticsBackgroundWait_IsNotListed()
+    {
+        var service = new LocalDataService(_duckDb);
+        var sampled = DateTime.UtcNow.AddMinutes(-10);
+        await SeedWaitAsync(sampled, "PAGEIOLATCH_SH", 250, blockingSessionId: 0, database: "AppDb");
+        await SeedWaitAsync(sampled, "PREEMPTIVE_SP_SERVER_DIAGNOSTICS", 900_000_000, blockingSessionId: 0, database: "AppDb");
+        await SeedWaitAsync(sampled, "SP_SERVER_DIAGNOSTICS_SLEEP", 900_000_000, blockingSessionId: 0, database: "AppDb");
+
+        var root = JsonDocument.Parse(await McpHealthTools.GetCurrentWaitsTrend(service, _serverManager, ServerName, 4, null)).RootElement;
+
+        var types = root.GetProperty("waiting_tasks").EnumerateArray().Select(p => p.GetProperty("wait_type").GetString()).ToArray();
+        Assert.Equal(new[] { "PAGEIOLATCH_SH" }, types);
+        Assert.Contains("SP_SERVER_DIAGNOSTICS", root.GetProperty("note").GetString()!, StringComparison.Ordinal);
+    }
+
     /// <summary>#5244 L3: a blank database_name is "no filter" and is echoed as null, the way Darling's twin echoes it; a name is echoed as sent.</summary>
     [Theory]
     [InlineData("   ", null)]
