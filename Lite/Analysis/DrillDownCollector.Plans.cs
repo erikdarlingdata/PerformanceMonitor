@@ -52,6 +52,37 @@ public partial class DrillDownCollector
         var queryHash = finding.RootFactKey.Replace("BAD_ACTOR_", "");
         if (string.IsNullOrEmpty(queryHash)) return null;
 
+        /* #11246: where a slow plan read spent its time, named in one line when it ran past a second. A field log could only say the whole
+           enricher call was slow, so the store read, the live fetch and the parse and analysis were indistinguishable. */
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var lookedUp = started;
+        var fetched = started;
+        var planBytes = 0;
+        try
+        {
+            return await ReadPlanAnalysisCoreAsync(finding, context, queryHash, t => lookedUp = t, t => fetched = t, bytes => planBytes = bytes);
+        }
+        finally
+        {
+            var ended = System.Diagnostics.Stopwatch.GetTimestamp();
+            /* A read that ended before its fetch (no handle, no plan) never stamped the later steps: they take no time. */
+            fetched = Math.Max(fetched, lookedUp);
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(started, ended) > SlowPlanReadThreshold && !context.CancellationToken.IsCancellationRequested)
+            {
+                static long Ms(long from, long to) => (long)System.Diagnostics.Stopwatch.GetElapsedTime(from, to).TotalMilliseconds;
+                AppLogger.Info("DrillDownCollector",
+                    $"Plan analysis for {queryHash} on {context.ServerName} (server {context.ServerId}) took {Ms(started, ended)} ms: " +
+                    $"handle lookup {Ms(started, lookedUp)} ms, live fetch {Ms(lookedUp, fetched)} ms ({planBytes / 1024} KB), filter, parse and analysis {Ms(fetched, ended)} ms");
+            }
+        }
+    }
+
+    /// <summary>A plan read longer than this logs where its time went (#11246). A test sets it to zero to see the line.</summary>
+    internal TimeSpan SlowPlanReadThreshold { get; init; } = TimeSpan.FromSeconds(1);
+
+    private async Task<object?> ReadPlanAnalysisCoreAsync(
+        AnalysisFinding finding, AnalysisContext context, string queryHash, Action<long> lookedUp, Action<long> fetched, Action<int> planBytes)
+    {
         // Look up plan_handle and the statement's offsets from DuckDB for this query_hash in the finding's database
         // (#8317). The offsets come from the same newest row as the handle, so the pair names one statement of one
         // plan (#9195). Byte-identical to Darling's PlanHandleLookupSql.
@@ -84,6 +115,7 @@ public partial class DrillDownCollector
             return null;
         }
 
+        lookedUp(System.Diagnostics.Stopwatch.GetTimestamp());
         if (string.IsNullOrEmpty(planHandle)) return null;
 
         // Fetch plan XML live from SQL Server: the bad actor's own statement when its offsets are known, because a batch
@@ -91,6 +123,8 @@ public partial class DrillDownCollector
         var planXml = statementStartOffset is { } start && statementEndOffset is { } end
             ? await _planFetcher.FetchStatementPlanXmlAsync(context.ServerId, planHandle, start, end, context.CancellationToken)
             : await _planFetcher.FetchPlanXmlAsync(context.ServerId, planHandle, context.CancellationToken);
+        fetched(System.Diagnostics.Stopwatch.GetTimestamp());
+        planBytes(planXml?.Length ?? 0);
         if (string.IsNullOrEmpty(planXml)) return null;
         // #4348: the plan is judged BEFORE it is analyzed. A warning quotes up to 300 characters of a predicate or
         // a statement from the plan, so a statement the filter withholds must reach the analyzer already withheld,

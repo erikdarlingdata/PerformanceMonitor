@@ -19,6 +19,7 @@ using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Services;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
@@ -28,6 +29,7 @@ namespace PerformanceMonitorLite.Tests;
 /// began once one of the four slots was free. An on-demand pass now starts every bad actor's plan read before any enricher runs and the
 /// finding attaches the block at the end of its own enrichers. The reply must stay what the serial pass builds, key order included.
 /// </summary>
+[Collection("timing")]
 public sealed class DrillDownPlanReadStartsFirstTests : IDisposable
 {
     private const int ServerId = -112_462;
@@ -146,6 +148,32 @@ public sealed class DrillDownPlanReadStartsFirstTests : IDisposable
         await new DrillDownCollector(_duckDb, fetcher).EnrichFindingsAsync(findings, Context(DuckDbFactCollector.MaxFamilyParallelism));
 
         Assert.Equal(["statement H0xB 10 20"], fetcher.Calls);
+    }
+
+    /// <summary>A plan read over the slow threshold says where its time went: the handle lookup, the live fetch with the plan's size, the parse and analysis.</summary>
+    [Fact]
+    public async Task ASlowPlanRead_LogsWhereItsTimeWent()
+    {
+        await SeedAsync("0xA");
+        var levelBefore = AppLogger.MinimumLevel;
+        try
+        {
+            AppLogger.SetMinimumLevel(LogLevel.Info);
+            AppLogger.DrainBufferedLines();
+
+            var collector = new DrillDownCollector(_duckDb, new RecordingFetcher()) { SlowPlanReadThreshold = TimeSpan.Zero };
+            await collector.EnrichFindingsAsync([BadActor("0xA")], Context(1));
+
+            var line = Assert.Single(AppLogger.DrainBufferedLines(), l => l.Contains("Plan analysis for 0xA", StringComparison.Ordinal));
+            Assert.Contains(ServerName, line, StringComparison.Ordinal);
+            Assert.Contains("handle lookup", line, StringComparison.Ordinal);
+            Assert.Contains("live fetch", line, StringComparison.Ordinal);
+            Assert.Contains("filter, parse and analysis", line, StringComparison.Ordinal);
+        }
+        finally
+        {
+            AppLogger.SetMinimumLevel(levelBefore);
+        }
     }
 
     private async Task SeedQueryStatsAsync(string hash, string planHandle, int statementStart, int statementEnd, DateTime collectionTime)
