@@ -114,7 +114,7 @@ public sealed class ProcedureStatsGuardBoundLiveTests
 
             var (mark, pendingHours) = await ReadGateAsync(c, from, to, ct);
             Assert.True(mark > from && mark < to);
-            var plan = await ExplainAsync(c, IntervalRollupCountGuard.SqlForBound(Source, false, View, byResolvedIds: true), from, to, mark, pendingHours, ct);
+            var plan = await ExplainAsync(c, IntervalRollupCountGuard.SqlFor(Source, false, true, View, byResolvedIds: true), from, to, null, null, ct);
             var reached = PlanRelations(plan);
 
             /* An unexpanded hypertable in the plan means the planner could not narrow the relation to chunks. The unbound text plans that way. */
