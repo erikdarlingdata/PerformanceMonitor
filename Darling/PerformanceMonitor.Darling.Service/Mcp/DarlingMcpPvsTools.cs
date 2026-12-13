@@ -232,7 +232,7 @@ public sealed class DarlingMcpPvsTools
             {
                 server = resolved.DisplayName,
                 database_name = databaseFilter.Describe(),
-                as_of = rows[0].McpHelpers.FormatUtcInstant(CollectionTime),
+                as_of = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 /* #7706: null when every secondary copy here has a row (or there is none); the empty replies carry the same key. Fails open like every AG note. */
                 secondary_replica_note = await SecondaryNoteAsync(rows[0].CollectionTime),
                 databases,
