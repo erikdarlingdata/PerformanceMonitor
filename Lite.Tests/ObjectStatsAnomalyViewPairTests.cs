@@ -73,7 +73,7 @@ public sealed class ObjectStatsAnomalyViewPairTests : IDisposable
     }
 
     /// <summary>Two databases (ids 1 and 2), four tables, three indexes each. <paramref name="step"/> scales every table's growth and
-    /// lock wait, so two snapshots with different steps differ in every table. Table 3 has no schema, table 4's first index no name,
+    /// lock wait, so two snapshots with different steps differ in every table. Table 3 has an empty schema, table 4's first index no name,
     /// and one index of table 3 has no lock wait. <paramref name="databases"/> seeds a subset (a snapshot split between the stores).</summary>
     private Task SeedSnapshotAsync(DateTime at, int step, int firstDb = 1, int lastDb = 2)
     {
@@ -83,7 +83,7 @@ public sealed class ObjectStatsAnomalyViewPairTests : IDisposable
     database_id, schema_name, object_id, table_name, index_id, index_name, index_type_desc, reserved_mb, used_mb, total_rows, user_seeks, user_scans,
     user_lookups, user_updates, row_lock_wait_in_ms, index_lock_promotion_count)
 SELECT {baseId} - (dd * 100 + oo * 10 + ii), TIMESTAMP '{Stamp(at)}', {ServerId}, '{ServerName}', TIMESTAMP '{Stamp(at.AddDays(-40))}',
-       'Db' || dd, dd + 6, CASE WHEN oo = 3 THEN NULL ELSE 'dbo' END, 100 * oo, 'Table' || oo, ii,
+       'Db' || dd, dd + 6, CASE WHEN oo = 3 THEN '' ELSE 'dbo' END, 100 * oo, 'Table' || oo, ii,
        CASE WHEN oo = 4 AND ii = 0 THEN NULL ELSE 'IX' || ii END, 'NONCLUSTERED',
        100 + 10 * oo + 5 * ii + 20 * dd * oo * {step}, 100, 1000, 1, 1, 1, 1,
        CASE WHEN oo = 3 AND ii = 1 THEN NULL ELSE 30000 * {step} * dd * oo * (ii + 1) END, {step} * dd + ii
