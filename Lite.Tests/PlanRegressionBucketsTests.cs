@@ -1127,8 +1127,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
 
         var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
 
-        /* The count of the missing buckets stops at the floor's limit (the final read's edge count, made after it, has a cap of its own). */
-        var count = Assert.Single(counts, x => x.Limit == DuckDbFactCollector.BucketPreFitHoldBudgetRows + 1);
+        /* The count of the missing buckets is the first, and stops at the floor's limit (the final read's edge counts, made after it, share that limit). */
+        var count = counts[0];
+        Assert.Equal(DuckDbFactCollector.BucketPreFitHoldBudgetRows + 1, count.Limit);
         Assert.True(count.Read > budget && count.Read < count.Limit, $"the missing buckets hold {count.Read} raw rows, past the measured budget of {budget} and under the floor");
         Assert.False(time.BuildTooLarge, $"the compare builds what is missing under the floor, not through the keyed read: {time.BucketLeftReason}");
         Assert.InRange(planned.Count, 2, DuckDbFactCollector.BucketCompareMaxHolds);
@@ -1241,6 +1242,8 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
 
         var counts = new List<(long Read, long Limit)>();
         _collector.BucketCappedCountForTests = (read, limit) => counts.Add((read, limit));
+        /* The count's limit is the larger of the final read's limit in intervals and the compare's budget floor; no floor leaves it to the 500-row floor and the measured price. */
+        _collector.BucketCompareBudgetFloorRowsForTests = 0;
         _holds = 0;
         PinBuildPrice(0.001);
         var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
@@ -1262,6 +1265,69 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         Assert.True(_collector.KeyPassReadsForTests > 0, "the keyed read answered the compare");
         await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
         Assert.True(Volatile.Read(ref _buildHolds) > 0, "the compare started a build");
+        _collector.BucketCompareBudgetFloorRowsForTests = null;
+    }
+
+    /// <summary>
+    /// The second window's hours 0 to 7 of Mar 15 each hold 130 intervals of query 1's costly plan, and a row of each hour collected after
+    /// the window's end keeps the hour from closing: the window's edge is 1,040 intervals (2,080 raw rows and the late ones), four times
+    /// the 500-row floor of the edge count's cap when the final read is priced at 1/500 of its limit an interval (#11449).
+    /// </summary>
+    private async Task<Compare> SeedAnEdgeOfFourTimesTheFloorAsync(double microsPerInterval)
+    {
+        SeedAll();
+        for (var hour = 0; hour < 8; hour++)
+        {
+            for (var i = 0; i < 130; i++) _statements.AddRange(Interval("Db1", 1, 12, "0xCOSTLY12", At(3, 15, hour), 410_000));
+            _statements.Add(LateRowInHour(At(3, 15, hour), At(3, 15, 12)));
+        }
+
+        Flush();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        await BuildAsync(c);
+        var server = Server();
+        lock (server)
+        {
+            server.FitFixedMicros = 1.0;
+            server.FitMicrosPerInterval = microsPerInterval;
+        }
+
+        PinBuildPrice(0.001);
+        return c;
+    }
+
+    [Fact]
+    public async Task AnEdgeOfSeveralTimesTheOldCap_IsReadInHoldsEachPricedUnderTheLimit_AndAnswersFromTheBucketsWithTheKeyedReadsRows()
+    {
+        var limit = FinalReadLimitMicros;
+        var c = await SeedAnEdgeOfFourTimesTheFloorAsync(limit / 500);
+        var priced = new List<double>();
+        _collector.BucketPackedHoldPricedForTests = (price, _) => priced.Add(price);
+        _holds = 0;
+        var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
+        _collector.BucketPackedHoldPricedForTests = null;
+
+        Assert.False(time.BuildTooLarge, $"the compare answers from the buckets, not through the keyed read: {time.BucketLeftReason}");
+        var oldCap = Math.Max(500L, (long)(limit / (limit / 500)));
+        Assert.True(LastExactEdge()[1] * 2 > 4 * oldCap, "the edge is past four times the old cap in raw rows");
+        Assert.True(priced.Count > 1, "an edge priced past one hold is read in more than one hold");
+        Assert.All(priced, p => Assert.True(p <= limit, $"a hold priced at {p} past the one-hold limit of {limit}"));
+        Assert.Equal(1 + priced.Count, _holds);
+        var keyed = await KeyedAsync(c);
+        AssertAnswerIsNotVacuous(keyed);
+        Assert.Equal(keyed, InOrder(rows));
+    }
+
+    [Fact]
+    public async Task AnEdgeThatPacksIntoMoreHoldsThanACompareTakes_AnswersThroughTheKeyedRead_AndNamesTheHoldCount()
+    {
+        /* Priced at 1/100 of the limit an interval, the edge's 1,040 intervals take more than ten holds of the limit's room. */
+        var c = await SeedAnEdgeOfFourTimesTheFloorAsync(FinalReadLimitMicros / 100);
+        var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
+
+        Assert.True(time.BuildTooLarge);
+        Assert.Empty(rows);
+        Assert.StartsWith("hold count: the final read packs into", time.BucketLeftReason, StringComparison.Ordinal);
     }
 
     [Fact]
