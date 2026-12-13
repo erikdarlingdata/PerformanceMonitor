@@ -76,7 +76,8 @@ LIMIT 200";
             items.Add(new
             {
                 time = reader.IsDBNull(0) ? "" : McpHelpers.FormatUtcInstant(reader.GetDateTime(0)),
-                deadlock_time = reader.IsDBNull(1) ? "" : reader.GetDateTime(1).ToString("o"),
+                /* #11469: the XE timestamp is naive UTC, so it prints with the Z like time beside it. */
+                deadlock_time = reader.IsDBNull(1) ? "" : McpHelpers.FormatUtcInstant(reader.GetDateTime(1)),
                 victim = reader.IsDBNull(2) ? "" : reader.GetString(2),
                 victim_sql = reader.IsDBNull(3) ? "" : StatementPreview(reader.GetString(3)),
                 objects = string.Join(", ", objects)
