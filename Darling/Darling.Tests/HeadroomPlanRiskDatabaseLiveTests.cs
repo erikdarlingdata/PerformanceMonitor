@@ -323,9 +323,10 @@ FROM generate_series(0, 2) AS i",
     }
 
     /// <summary>
-    /// 0xD12: eight samples at one collection_time (11-28 14:30), written from the largest grant to the smallest so a walk that kept an
-    /// arbitrary few of them would keep small grants: App 50, 40, 30, 20 and 10 and Sales 45, 35 and 25. Four older samples, 11-26 in App
-    /// and Sales with grants of 9000 and 8000, which no walk of the newest four rows reads.
+    /// 0xD12: nine samples at one collection_time (11-28 14:30), more than a walk of three rows keeps. The three largest grants, App 90
+    /// and 70 and Sales 80, sit at the 2nd, 8th and 5th place of the insertion order among six Batch samples of grants 4 to 9, so no run of
+    /// three neighbouring rows, read from either end or from the middle, holds all three. Four older samples, 11-26 in App and Sales with
+    /// grants of 9000 and 8000, which no walk of the newest three rows reads.
     /// </summary>
     private static async Task SeedTiesAtTheNewestTimeAsync(NpgsqlConnection c, CancellationToken ct)
     {
@@ -333,9 +334,10 @@ FROM generate_series(0, 2) AS i",
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, plan_handle, statement_start_offset, statement_end_offset, delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds, query_plan_xml, max_grant_kb)
 SELECT 100 + r.id, r.t, $1, $2, r.db, '0xD12', '0xD12_SQL', '0xD12_' || r.id::text, 0, 400, 1000, 1000, 1, 0, 60, '<plan g=""' || r.g::text || '""/>', r.g
-FROM (VALUES (1, $3::timestamp, 'App', 50), (2, $3::timestamp, 'Sales', 45), (3, $3::timestamp, 'App', 40), (4, $3::timestamp, 'Sales', 35),
-             (5, $3::timestamp, 'App', 30), (6, $3::timestamp, 'Sales', 25), (7, $3::timestamp, 'App', 20), (8, $3::timestamp, 'App', 10),
-             (9, $4::timestamp, 'App', 9000), (10, $4::timestamp, 'Sales', 8000), (11, $4::timestamp, 'App', 9000), (12, $4::timestamp, 'Sales', 8000)) AS r(id, t, db, g)",
+FROM (VALUES (1, $3::timestamp, 'Batch', 5), (2, $3::timestamp, 'App', 90), (3, $3::timestamp, 'Batch', 6), (4, $3::timestamp, 'Batch', 7),
+             (5, $3::timestamp, 'Sales', 80), (6, $3::timestamp, 'Batch', 8), (7, $3::timestamp, 'Batch', 9), (8, $3::timestamp, 'App', 70),
+             (9, $3::timestamp, 'Batch', 4), (10, $4::timestamp, 'App', 9000), (11, $4::timestamp, 'Sales', 8000), (12, $4::timestamp, 'App', 9000),
+             (13, $4::timestamp, 'Sales', 8000)) AS r(id, t, db, g)",
             BoxId, BoxServer, DarlingMcpTestData.Naive(new DateTime(2026, 11, 28, 14, 30, 0, DateTimeKind.Utc)),
             DarlingMcpTestData.Naive(new DateTime(2026, 11, 26, 14, 30, 0, DateTimeKind.Utc)));
     }
@@ -366,19 +368,22 @@ FROM (VALUES (1, $3::timestamp, 'App', 50), (2, $3::timestamp, 'Sales', 45), (3,
     [Fact]
     public async Task ThePlanRead_KeepsTheLargestGrants_AmongRowsTiedAtTheWalksBoundaryTime_AndReadsNoOlderRow()
     {
-        /* #11404: the walk of the hash's newest four rows ends inside the eight rows tied at 11-28 14:30, so the rows it keeps are the four
-           that sort first on the tie keys: grants 50 (App), 45 (Sales), 40 (App) and 35 (Sales). The older rows (grants of 9000 and 8000)
-           and the smaller tied grants are not read, so each database's largest grant and picked plan are its own largest tied grant. */
+        /* #11404: the walk of the hash's newest three rows ends inside the nine rows tied at 11-28 14:30. The rows it keeps are the three
+           that sort first on the tie keys: grants 90 and 70 (App) and 80 (Sales), the 2nd, 8th and 5th rows written. A walk that cut the
+           tied rows by their order in the store, from the front, the back or the middle, would keep at most one of them. Each database's
+           largest grant and picked plan come from those three alone: Batch holds none of them, and the older rows (grants of 9000 and
+           8000) are not read. */
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedTiesAtTheNewestTimeAsync, async (postgres, ct) =>
         {
-            var app = await PlanReadAsync(postgres, "0xD12", "App", walkRows: 4, recentRows: 3, ct);
-            Assert.Equal((true, "<plan g=\"50\"/>", "App", (long?)50), app);
-            var sales = await PlanReadAsync(postgres, "0xD12", "Sales", walkRows: 4, recentRows: 3, ct);
-            Assert.Equal((true, "<plan g=\"45\"/>", "Sales", (long?)45), sales);
-            /* A walk of one row ends on the first of the tied rows alone, and still keeps its largest grant. */
+            var app = await PlanReadAsync(postgres, "0xD12", "App", walkRows: 3, recentRows: 3, ct);
+            Assert.Equal((true, "<plan g=\"90\"/>", "App", (long?)90), app);
+            var sales = await PlanReadAsync(postgres, "0xD12", "Sales", walkRows: 3, recentRows: 3, ct);
+            Assert.Equal((true, "<plan g=\"80\"/>", "Sales", (long?)80), sales);
+            var batch = await PlanReadAsync(postgres, "0xD12", "Batch", walkRows: 3, recentRows: 3, ct);
+            Assert.Equal((false, null, null, (long?)null), batch);
+            /* A walk of one row keeps the largest tied grant alone, so Sales has no row among the newest one and its walk reads no plan. */
             var one = await PlanReadAsync(postgres, "0xD12", "App", walkRows: 1, recentRows: 3, ct);
-            Assert.Equal((true, "<plan g=\"50\"/>", "App", (long?)50), one);
-            /* Sales has no row among the newest one, so its walk reads no plan. */
+            Assert.Equal((true, "<plan g=\"90\"/>", "App", (long?)90), one);
             var none = await PlanReadAsync(postgres, "0xD12", "Sales", walkRows: 1, recentRows: 3, ct);
             Assert.Equal((false, null, null, (long?)null), none);
         });
