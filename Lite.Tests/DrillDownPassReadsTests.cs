@@ -26,6 +26,7 @@ namespace PerformanceMonitorLite.Tests;
 /// analysis read the server's edition and MAXDOP again, and looked its plan handle up over every archived file of the query statistics.
 /// The store here is the shape of the field case: the older rows archived to Parquet by a reset, the window's rows hot after it.
 /// </summary>
+[Collection("CollectionResetGate")]
 public sealed class DrillDownPassReadsTests : IDisposable
 {
     private const int ServerId = -112_461;

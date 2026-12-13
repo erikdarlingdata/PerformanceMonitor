@@ -19,6 +19,7 @@ namespace PerformanceMonitorLite.Tests;
 /// own reads told it: the same detail, the same newest plan handle with the offsets of the same row. The store is the field shape: older rows
 /// archived to Parquet, the window's rows partly archived and partly hot, a hash that runs in two databases, and hashes with no handle in the window.
 /// </summary>
+[Collection("CollectionResetGate")]
 public sealed class BadActorBatchReadsTests : IDisposable
 {
     private const int ServerId = -112_464;
