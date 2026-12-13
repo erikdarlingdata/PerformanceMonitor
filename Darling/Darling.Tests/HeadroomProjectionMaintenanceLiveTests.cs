@@ -314,11 +314,11 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
     }
 
     [Fact]
-    public async Task TheSlowReadSource_IsTheSlowestSections_WhicheverSectionNotesLast()
+    public async Task TheSlowReadSource_IsTheLastEndingSections_WhicheverSectionNotesLast()
     {
         /* #11137: resize and maintenance each note a source from a hook inside the section, once the test releases that section's gate.
            The test releases them in one order, then the other, waiting for each note before the next release, and takes maintenance as
-           the slower section (900 ms to 100 ms, the test's own times). Both calls keep maintenance's source and reason. */
+           the section that ended last (900 ms to 100 ms on the test's own clock). Both calls keep maintenance's source and reason. */
         await WithStoreAsync(tagged: true, null, async (postgres, ct) =>
         {
             var first = await SourceWhenNotedInOrderAsync(postgres, resizeFirst: true, ct);
@@ -350,7 +350,7 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
             ReadScope.NoteSource(ReadScope.SourceIntervalTable, "maintenance_hook");
             maintenanceNoted.TrySetResult();
         };
-        DarlingMcpHeadroomTools.TestOnlySectionElapsedMs.Value = name => name switch { "maintenance" => 900, "resize" => 100, _ => 10 };
+        DarlingMcpHeadroomTools.TestOnlySectionClockMs.Value = name => name switch { "maintenance" => 900, "resize" => 100, _ => 10 };
         try
         {
             using var opened = ReadScope.Open(null);
@@ -373,8 +373,147 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
         {
             DarlingMcpHeadroomResizeSection.TestOnlyBeforeQueryHoursRead.Value = null;
             DarlingEngineCapability.ReasonsReadSeam.Value = null;
-            DarlingMcpHeadroomTools.TestOnlySectionElapsedMs.Value = null;
+            DarlingMcpHeadroomTools.TestOnlySectionClockMs.Value = null;
         }
+    }
+
+    [Fact]
+    public async Task TheSlowReadSource_IsTheSectionThatEndedLast_NotTheOneThatRanLongest()
+    {
+        /* #11404: resize starts with the CPU hours, before the fan-out starts maintenance, so it runs longer than maintenance when it
+           ends first. On the test's clock resize starts at 0 ms and ends at 1,500 ms and maintenance starts at 1,000 ms and ends at
+           1,600 ms: resize ran 1,500 ms to maintenance's 600 ms, and maintenance ended last. The call keeps maintenance's source and
+           reason. The clock gives every other section 10 ms, so they end first. */
+        await WithStoreAsync(tagged: true, PeakAndQueryCpuAsync, async (postgres, ct) =>
+        {
+            double now = 0;
+            var resizeReleased = 0;
+            var resizeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var maintenanceEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resizeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var maintenanceGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resizeEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            DarlingMcpHeadroomResizeSection.TestOnlyBeforeQueryHoursRead.Value = async t =>
+            {
+                resizeEntered.TrySetResult();
+                await resizeGate.Task.WaitAsync(t);
+                ReadScope.NoteSource(ReadScope.SourceRaw, "resize_hook");
+            };
+            DarlingEngineCapability.ReasonsReadSeam.Value = async (collector, t) =>
+            {
+                if (collector != "job_history") return;
+                maintenanceEntered.TrySetResult();
+                await maintenanceGate.Task.WaitAsync(t);
+                ReadScope.NoteSource(ReadScope.SourceIntervalTable, "maintenance_hook");
+            };
+            DarlingHeadroomReader.TestOnlyBeforeLoadHoursRead.Value = async t =>
+            {
+                await resizeEntered.Task.WaitAsync(TimeSpan.FromSeconds(30), t);
+                Volatile.Write(ref now, 1000);
+            };
+            DarlingMcpHeadroomTools.TestOnlySectionClockMs.Value = name =>
+            {
+                var at = Volatile.Read(ref now);
+                if (name == "resize" && Volatile.Read(ref resizeReleased) == 1) resizeEnded.TrySetResult();
+                return name is "resize" or "maintenance" ? at : 10;
+            };
+            try
+            {
+                using var opened = ReadScope.Open(null);
+                var call = DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: ct);
+                await maintenanceEntered.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+                Volatile.Write(ref now, 1500);
+                Volatile.Write(ref resizeReleased, 1);
+                resizeGate.TrySetResult();
+                await resizeEnded.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+                Volatile.Write(ref now, 1600);
+                maintenanceGate.TrySetResult();
+                var root = Parse(await call);
+
+                Assert.False(root.TryGetProperty("status", out _), root.ToString());
+                Assert.Equal((ReadScope.SourceIntervalTable, "maintenance_hook"), (opened.Scope.Source, opened.Scope.SourceReason));
+            }
+            finally
+            {
+                DarlingMcpHeadroomResizeSection.TestOnlyBeforeQueryHoursRead.Value = null;
+                DarlingEngineCapability.ReasonsReadSeam.Value = null;
+                DarlingHeadroomReader.TestOnlyBeforeLoadHoursRead.Value = null;
+                DarlingMcpHeadroomTools.TestOnlySectionClockMs.Value = null;
+            }
+        });
+    }
+
+    [Fact]
+    public async Task TheSlowReadSource_TakesResizesEndAtItsStoreRead_NotAfterItsWaitForTheProjection()
+    {
+        /* #11404: resize's store read ends while the load hours read is held, and the resize section then waits for the projection. On
+           the test's clock its read ends at 500 ms, plan_risk ends at 800 ms and the hold ends at 1,000 ms, so resize ends at 1,000 ms
+           when the wait counts and plan_risk ends last when it does not. The call keeps plan_risk's source and reason. The clock gives
+           every other section 10 ms, so they end first. */
+        await WithStoreAsync(tagged: true, PeakAndQueryCpuAsync, async (postgres, ct) =>
+        {
+            double now = 0;
+            var resizeReleased = 0;
+            var planRiskReleased = 0;
+            var resizeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var planRiskEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resizeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var planRiskGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var loadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resizeEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var planRiskEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            DarlingMcpHeadroomResizeSection.TestOnlyBeforeQueryHoursRead.Value = async t =>
+            {
+                resizeEntered.TrySetResult();
+                await resizeGate.Task.WaitAsync(t);
+                ReadScope.NoteSource(ReadScope.SourceRaw, "resize_hook");
+            };
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = async t =>
+            {
+                planRiskEntered.TrySetResult();
+                await planRiskGate.Task.WaitAsync(t);
+                ReadScope.NoteSource(ReadScope.SourceIntervalTable, "plan_risk_hook");
+            };
+            DarlingHeadroomReader.TestOnlyBeforeLoadHoursRead.Value = async t =>
+            {
+                await Task.WhenAll(resizeEntered.Task, planRiskEntered.Task).WaitAsync(TimeSpan.FromSeconds(30), t);
+                await loadGate.Task.WaitAsync(TimeSpan.FromSeconds(60), t);
+            };
+            DarlingMcpHeadroomTools.TestOnlySectionClockMs.Value = name =>
+            {
+                var at = Volatile.Read(ref now);
+                if (name == "resize" && Volatile.Read(ref resizeReleased) == 1) resizeEnded.TrySetResult();
+                if (name == "plan_risk" && Volatile.Read(ref planRiskReleased) == 1) planRiskEnded.TrySetResult();
+                return name is "resize" or "plan_risk" ? at : 10;
+            };
+            try
+            {
+                using var opened = ReadScope.Open(null);
+                var call = DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: ct);
+                await Task.WhenAll(resizeEntered.Task, planRiskEntered.Task).WaitAsync(TimeSpan.FromSeconds(30), ct);
+                Volatile.Write(ref now, 500);
+                Volatile.Write(ref resizeReleased, 1);
+                resizeGate.TrySetResult();
+                await resizeEnded.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+                Volatile.Write(ref now, 800);
+                Volatile.Write(ref planRiskReleased, 1);
+                planRiskGate.TrySetResult();
+                await planRiskEnded.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+                Volatile.Write(ref now, 1000);
+                loadGate.TrySetResult();
+                var root = Parse(await call);
+
+                Assert.False(root.TryGetProperty("status", out _), root.ToString());
+                Assert.Equal((ReadScope.SourceIntervalTable, "plan_risk_hook"), (opened.Scope.Source, opened.Scope.SourceReason));
+            }
+            finally
+            {
+                DarlingMcpHeadroomResizeSection.TestOnlyBeforeQueryHoursRead.Value = null;
+                DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = null;
+                DarlingHeadroomReader.TestOnlyBeforeLoadHoursRead.Value = null;
+                DarlingMcpHeadroomTools.TestOnlySectionClockMs.Value = null;
+            }
+        });
     }
 
     [Fact]
@@ -875,6 +1014,165 @@ FROM (VALUES (7, '0x0A', $3::timestamp), (8, '0x0B', $4::timestamp), (9, '0x0C',
             Assert.Contains(MaintenanceWindowProjection.JobHistoryNotCollectedYetAssumption, assumptions);
             Assert.DoesNotContain(MaintenanceWindowProjection.BackupsOutsideAgentAssumption, assumptions);
             Assert.Equal(0, Assert.Single(maintenance.GetProperty("jobs").EnumerateArray()).GetProperty("fitted_runs").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task ThePlanRiskAndResizeReads_StartWhileTheLoadHoursReadIsHeld()
+    {
+        /* #11404: the load hours read is the last read of the CPU read and starts after the CPU hours came in. Its hook waits until
+           plan_risk's plans read hook has run (its ranking, the first store command of the section, has answered) and resize's query
+           hours read hook has run. Started when the CPU hours came in, both run while the load hours read is held. Started at the
+           fan-out, neither runs until the hold ends, so the hold gives up at the bound and the test reports it. */
+        await WithStoreAsync(tagged: true, PeakAndQueryCpuAsync, async (postgres, ct) =>
+        {
+            var rankAnswered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resizeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var gaveUp = false;
+            DarlingHeadroomReader.TestOnlyBeforeLoadHoursRead.Value = async t =>
+            {
+                var both = Task.WhenAll(rankAnswered.Task, resizeStarted.Task);
+                await Task.WhenAny(both, Task.Delay(TimeSpan.FromSeconds(20), t));
+                gaveUp = !both.IsCompleted;
+            };
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = _ =>
+            {
+                rankAnswered.TrySetResult();
+                return Task.CompletedTask;
+            };
+            DarlingMcpHeadroomResizeSection.TestOnlyBeforeQueryHoursRead.Value = _ =>
+            {
+                resizeStarted.TrySetResult();
+                return Task.CompletedTask;
+            };
+            string json;
+            try
+            {
+                json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: ct);
+            }
+            finally
+            {
+                DarlingHeadroomReader.TestOnlyBeforeLoadHoursRead.Value = null;
+                DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = null;
+                DarlingMcpHeadroomResizeSection.TestOnlyBeforeQueryHoursRead.Value = null;
+            }
+
+            Assert.False(gaveUp, "plan_risk's ranking and resize's read did not start while the load hours read was held");
+            var root = Parse(json);
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var planRisk = root.GetProperty("plan_risk");
+            Assert.NotEqual("failed", planRisk.GetProperty("state").GetString());
+            Assert.True(planRisk.GetProperty("queries_checked").GetInt32() > 0, planRisk.ToString());
+            Assert.NotEqual("failed", root.GetProperty("resize").GetProperty("state").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task AThrowAfterThePlanRiskAndResizeReadsStart_EndsBoth_BeforeTheCallAnswers()
+    {
+        /* #11404: plan_risk and resize each wait at a seam on the token their section reads on, and the load hours read throws once both
+           are there. The call answers the throw's own error, and answers only after both ended on the cancel it made: resize's seam is
+           awaited by its section, so it has ended when the call answers, and plan_risk's ended on the cancel. */
+        const string Fault = "the load hours read's own fault";
+        await WithStoreAsync(tagged: true, PeakAndQueryCpuAsync, async (postgres, ct) =>
+        {
+            Hold resize = new(), planRisk = new();
+            DarlingMcpHeadroomResizeSection.TestOnlyBeforeQueryHoursRead.Value = resize.WaitAsync;
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = planRisk.WaitAsync;
+            DarlingHeadroomReader.TestOnlyBeforeLoadHoursRead.Value = async t =>
+            {
+                /* The bound only turns a section that never reaches its seam into a failure instead of a hang. */
+                await Task.WhenAll(resize.Entered.Task, planRisk.Entered.Task).WaitAsync(TimeSpan.FromSeconds(30), t);
+                throw new InvalidOperationException(Fault);
+            };
+            var log = new CapturingTestLogger();
+            string json;
+            try
+            {
+                json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, logger: log, cancellationToken: ct);
+            }
+            finally
+            {
+                DarlingHeadroomReader.TestOnlyBeforeLoadHoursRead.Value = null;
+                DarlingMcpHeadroomResizeSection.TestOnlyBeforeQueryHoursRead.Value = null;
+                DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = null;
+            }
+
+            var root = Parse(json);
+            Assert.Equal("error", root.GetProperty("status").GetString());
+            Assert.Equal("Error during get_headroom_projection: " + Fault, root.GetProperty("message").GetString());
+            Assert.True(resize.Ended.Task.IsCompleted);
+            Assert.True(await resize.Ended.Task);
+            Assert.True(await planRisk.Ended.Task.WaitAsync(ct));
+            Assert.DoesNotContain(log.Lines, l => l.Contains("read for server", StringComparison.Ordinal) && l.Contains("failed", StringComparison.Ordinal));
+        });
+    }
+
+    [Fact]
+    public async Task ATenantsRefusalAfterThePlanRiskAndResizeReadsStart_EndsBoth_BeforeTheCallAnswers()
+    {
+        /* #11404: the same two seams, held, and the load hours read lets go once both are there. The tenants include list names no
+           database, so the call refuses after the CPU read, with plan_risk and resize already started. It answers the refusal, and
+           answers only after both ended on the cancel it made. */
+        await WithStoreAsync(tagged: true, PeakAndQueryCpuAsync, async (postgres, ct) =>
+        {
+            Hold resize = new(), planRisk = new();
+            DarlingMcpHeadroomResizeSection.TestOnlyBeforeQueryHoursRead.Value = resize.WaitAsync;
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = planRisk.WaitAsync;
+            DarlingHeadroomReader.TestOnlyBeforeLoadHoursRead.Value = t =>
+                Task.WhenAll(resize.Entered.Task, planRisk.Entered.Task).WaitAsync(TimeSpan.FromSeconds(30), t);
+            string json;
+            try
+            {
+                json = await DarlingMcpHeadroomTools.ProjectAsync(postgres, ServerName, null, 14, 28, 1.0, null, false, AsOfText, 0,
+                    1, null, null, "NoSuchDatabase", null, TimeSpan.FromSeconds(DarlingMcpHeadroomTenants.ReadSeconds), null, null, ct);
+            }
+            finally
+            {
+                DarlingHeadroomReader.TestOnlyBeforeLoadHoursRead.Value = null;
+                DarlingMcpHeadroomResizeSection.TestOnlyBeforeQueryHoursRead.Value = null;
+                DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = null;
+            }
+
+            Assert.Contains("Invalid tenant_include value", json, StringComparison.Ordinal);
+            Assert.True(resize.Ended.Task.IsCompleted);
+            Assert.True(await resize.Ended.Task);
+            Assert.True(await planRisk.Ended.Task.WaitAsync(ct));
+        });
+    }
+
+    [Fact]
+    public async Task TheAnswersPlanRiskAndResizeNodes_HoldTheValuesOfTheSeededStore()
+    {
+        /* #11404: plan_risk and resize start when the CPU hours come in and are built at the fan-out, and their nodes are what the call
+           answered when they started at the fan-out. The store is the class's: two queries of hourly CPU over 14 days with no stored plan,
+           on a server whose Wednesday 14:00 CPU is 95% over 336 counted hours on 8 CPUs, so resize states the 2-core gap and plan_risk
+           checks both queries and reads no plan. */
+        await WithStoreAsync(tagged: true, PeakAndQueryCpuAsync, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+
+            var planRisk = root.GetProperty("plan_risk");
+            Assert.Equal("unavailable", planRisk.GetProperty("state").GetString());
+            Assert.Equal(2, planRisk.GetProperty("queries_checked").GetInt32());
+            Assert.Equal(0, planRisk.GetProperty("plans_parsed").GetInt32());
+            Assert.Equal(2, planRisk.GetProperty("plans_missing").GetInt32());
+            Assert.Equal(0, planRisk.GetProperty("plans_too_large").GetInt32());
+            Assert.Empty(planRisk.GetProperty("queries").EnumerateArray());
+            Assert.True(planRisk.GetProperty("spills_read").GetBoolean());
+
+            var resize = root.GetProperty("resize");
+            Assert.Equal(ResizeEngine.StateCoresGap, resize.GetProperty("state").GetString());
+            Assert.False(resize.GetProperty("low_confidence").GetBoolean());
+            Assert.Equal(336, resize.GetProperty("counted_hours").GetInt32());
+            var gap = resize.GetProperty("gap");
+            Assert.Equal(8, gap.GetProperty("today_cpu_count").GetInt32());
+            Assert.Equal(10, gap.GetProperty("cores_needed").GetInt32());
+            Assert.Equal(2, gap.GetProperty("gap_cores").GetInt32());
+            Assert.Equal(95, gap.GetProperty("projected_peak_percent").GetDouble());
+            Assert.True(gap.GetProperty("best_case").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, resize.GetProperty("resize").ValueKind);
         });
     }
 }
