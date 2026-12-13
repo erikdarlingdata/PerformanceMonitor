@@ -47,7 +47,7 @@ public sealed class QueryStoreRegressionsRepeatOnlyWindowTests : IDisposable
     }
 
     /// <summary>The <c>latest</c> CTE of the statement as it ranked every row, before #11245's repeat-only window ($1 server, $3 end, $4 baseline start).</summary>
-    private const string OldLatestCte = @"latest AS (
+    internal const string OldLatestCte = @"latest AS (
     SELECT
         collection_id, collection_time, database_name, query_id, plan_id, execution_type_desc, execution_count,
         avg_duration_us, avg_cpu_time_us, last_execution_time,
@@ -63,10 +63,10 @@ public sealed class QueryStoreRegressionsRepeatOnlyWindowTests : IDisposable
 ),
 ";
 
-    private static string NewSql() => LocalDataService.RegressionsSql("", 4, "", "168", "24", "FALSE", "CAST($5 AS INTEGER)");
+    internal static string NewSql() => LocalDataService.RegressionsSql("", 4, "", "168", "24", "FALSE", "CAST($5 AS INTEGER)");
 
     /// <summary>The new statement with its <c>source_rows</c>, <c>repeated_keys</c> and <c>latest</c> CTEs replaced by the old <c>latest</c>.</summary>
-    private static string OldSql()
+    internal static string OldSql()
     {
         var sql = NewSql();
         var rest = sql.IndexOf("deduped_baseline AS (", StringComparison.Ordinal);
