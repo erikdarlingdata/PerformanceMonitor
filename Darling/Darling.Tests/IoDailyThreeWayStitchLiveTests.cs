@@ -95,10 +95,9 @@ public sealed class IoDailyThreeWayStitchLiveTests
     }
 
     /// <summary>
-    /// #11247: the daily tier's count over a stitched window counts DISTINCT hashes one day at a time, each relation on its own side of the io cut. The
-    /// seed (see <see cref="OpenSeededStoreAsync"/>) gives each day a known count, and each window below returns exactly the days it holds: one that opens
-    /// and closes at midday, one that straddles the cut, and one that sits one second either side of it. The read's rows are the same as the pair form's
-    /// by design, so these guard the per-day shape and do not fail on the old text.
+    /// #11247: the daily tier's count over a stitched window counts the DISTINCT hashes of each day from the relation that holds the day, each relation on
+    /// its own side of the io cut. The seed (see <see cref="OpenSeededStoreAsync"/>) gives each day a known count, and each window below returns exactly
+    /// the days it holds: one that opens and closes at midday, one that straddles the cut, and one that sits one second either side of it.
     /// </summary>
     [Fact]
     public async Task ADailyWindowThatOpensMidday_StraddlesTheIoCut_OrSitsASecondEitherSideOfIt_CountsEachDayFromItsOwnRelation()
@@ -146,8 +145,8 @@ public sealed class IoDailyThreeWayStitchLiveTests
     }
 
     /// <summary>
-    /// #11247: a day whose rows hold only NULL hashes keeps its row with a count of 0, as the pair form's COUNT does, in the interval daily and in the io
-    /// daily. A NULL hash beside a real one adds nothing to the count.
+    /// #11247: a day whose rows hold only NULL hashes keeps its row with a count of 0, in the interval daily and in the io daily. A NULL hash beside a real
+    /// one adds nothing to the count.
     /// </summary>
     [Fact]
     public async Task ADayOfOnlyNullQueryHashes_KeepsItsRowWithACountOfZero_OnBothSidesOfTheCut()
@@ -229,8 +228,9 @@ public sealed class IoDailyThreeWayStitchLiveTests
     /// <summary>
     /// The three-way store the #11247 tests read. Server <see cref="ServerId"/> holds the legacy daily (days 200 to 121 ago), the interval daily (120 to 4)
     /// and the io daily (3 to 1), one hash (0x01) a day, except: day -4 (interval daily) holds three hashes, day -3 (io daily) two, days -30 (interval
-    /// daily) and -2 (io daily) hold only NULL hashes, and day -1 (io daily) holds one real hash and a NULL. The cut is day -3. Returns the Daily tier's
-    /// range SQL for a window that starts below the interval daily's floor.
+    /// daily) and -2 (io daily) hold only NULL hashes, and day -1 (io daily) holds one real hash and a NULL. Days -4 and -3 hold their first hash in two
+    /// rows (a daily rollup holds a row per database and handle, so a hash repeats within a day) and count it once. The cut is day -3. Returns the Daily
+    /// tier's range SQL for a window that starts below the interval daily's floor.
     /// </summary>
     private static async Task<(DateTime Today, string Sql, DateTime Cut)> OpenSeededStoreAsync(NpgsqlConnection connection, ScratchPostgres scratch, CancellationToken ct)
     {
@@ -251,7 +251,9 @@ public sealed class IoDailyThreeWayStitchLiveTests
         await SeedAsync(connection, intervalDaily, today, firstDaysAgo: 31, lastDaysAgo: 120, hourOffset: 0, ct);
         await SeedAsync(connection, intervalDaily, today, firstDaysAgo: 4, lastDaysAgo: 4, hourOffset: 0, ct, hash: HashTwo);
         await SeedAsync(connection, intervalDaily, today, firstDaysAgo: 4, lastDaysAgo: 4, hourOffset: 0, ct, hash: HashThree);
+        await SeedAsync(connection, intervalDaily, today, firstDaysAgo: 4, lastDaysAgo: 4, hourOffset: 0, ct);
         await SeedAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, today, firstDaysAgo: 4, lastDaysAgo: 120, hourOffset: 1, ct);
+        await SeedAsync(connection, ioDaily, today, firstDaysAgo: 3, lastDaysAgo: 3, hourOffset: 0, ct);
         await SeedAsync(connection, ioDaily, today, firstDaysAgo: 3, lastDaysAgo: 3, hourOffset: 0, ct);
         await SeedAsync(connection, ioDaily, today, firstDaysAgo: 3, lastDaysAgo: 3, hourOffset: 0, ct, hash: HashTwo);
         await SeedAsync(connection, ioDaily, today, firstDaysAgo: 2, lastDaysAgo: 2, hourOffset: 0, ct, hash: "NULL");
