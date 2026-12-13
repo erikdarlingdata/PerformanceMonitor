@@ -1291,7 +1291,7 @@ OPTION(RECOMPILE);',
     /// </summary>
     internal static async Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> ReadQueryStorePlansAsync(
         IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget, QueryStorePlanWorkerStart start,
-        CancellationToken cancellationToken, int concurrency)
+        CancellationToken cancellationToken, int concurrency = 1)
     {
         var started = System.Diagnostics.Stopwatch.StartNew();
         var plans = new Dictionary<(string DatabaseName, long PlanId), string>();
