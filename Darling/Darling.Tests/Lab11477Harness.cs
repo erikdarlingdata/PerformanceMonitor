@@ -139,7 +139,13 @@ WHERE (q + k) % 2 = 0", ct);
             var (compiled, cerr) = ComposeCompiler.Compile(plan!, ctx);
             Assert.Null(cerr);
             Out($"explain {name} verdict={verdict is not null} tier={compiled!.Route.Tier}");
-            for (var pass = 0; pass < 4; pass++)
+            if (name == "dbobj")
+            {
+                var flat = System.Text.RegularExpressions.Regex.Replace(compiled.Sql, @"\s+", " ");
+                for (var i = 0; i < flat.Length; i += 170) { Out("SQL| " + flat.Substring(i, Math.Min(170, flat.Length - i))); }
+            }
+
+            for (var pass = 0; pass < 3; pass++)
             {
                 await using var c2 = new NpgsqlConnection(scratch.ConnectionString);
                 await c2.OpenAsync(ct);
@@ -176,7 +182,7 @@ WHERE (q + k) % 2 = 0", ct);
                 var total = double.Parse(rest.Substring(dots + 2, sp - dots - 2), System.Globalization.CultureInfo.InvariantCulture);
                 var li = rest.IndexOf("loops=", StringComparison.Ordinal);
                 var loops = li < 0 ? 1.0 : double.Parse(new string(rest.Substring(li + 6).TakeWhile(char.IsDigit).ToArray()));
-                if (total * loops >= 120)
+                if (total * loops >= 250)
                 {
                     var t = l.Replace("  ", " ").TrimStart();
                     Out("    " + name + ": " + (l.Length - l.TrimStart().Length) + "| " + t.Substring(0, Math.Min(190, t.Length)));
