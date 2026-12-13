@@ -205,6 +205,11 @@ ANALYZE collect.procedure_name_catalog;";
             /* the planner is held to indexes so a store this small plans like a large one: the seeks must come from the name index, once per key */
             await using var transaction = await connection.BeginTransactionAsync(ct);
             await ExecAsync(connection, "SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off; SET LOCAL enable_hashjoin = off; SET LOCAL enable_mergejoin = off", ct);
+            /* A table this small plans on whichever index is smallest. Inside this transaction (rolled back below) the other plain indexes are dropped,
+               so the question the test asks is the one a large table answers by cost: can the arm's quals be served as one probe of the name index. */
+            await ExecAsync(connection,
+                "DO $$ DECLARE i text; BEGIN FOR i IN SELECT indexname FROM pg_indexes WHERE schemaname = 'collect' AND tablename = 'procedure_stats' "
+                + "AND indexname <> '" + ProcedureStatsNameIndex.IndexName + "' AND indexdef NOT LIKE 'CREATE UNIQUE%' LOOP EXECUTE format('DROP INDEX collect.%I', i); END LOOP; END $$", ct);
             await using var command = Command(connection, "EXPLAIN (ANALYZE, FORMAT JSON) " + catalog.Sql, catalog);
             var plan = Convert.ToString(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture)!;
             using var document = JsonDocument.Parse(plan);
