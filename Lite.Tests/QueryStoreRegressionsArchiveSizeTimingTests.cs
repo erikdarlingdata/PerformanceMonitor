@@ -93,7 +93,11 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
         await _duckDb.InitializeFromTemplateAsync();
         var now = DateTime.UtcNow;
         var firstDay = now.Date.AddDays(-(days - 1));
-        var nowText = now.AddMinutes(-10).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        /* PM_QS_HOT_HOURS: the archive ends where the hot table begins, as a store's does after an archive pass moves its rows out (the hot
+           rows are the ones the pass has not moved yet), so no row of the hot table is also in an archive file. */
+        var hotHoursSeed = EnvInt("PM_QS_HOT_HOURS", 0);
+        var nowText = (hotHoursSeed > 0 ? now.AddHours(-hotHoursSeed).AddMinutes(-1) : now.AddMinutes(-10)).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        var hotEndText = now.AddMinutes(-10).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
         for (var d = 0; d < days; d++)
         {
             var day = firstDay.AddDays(d);
@@ -103,7 +107,7 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(TestContext.Current.CancellationToken);
             await ExecuteAsync(connection, InsertSql(d, days, serverId,
-                $"SELECT c, r, TIMESTAMP '{dayText}' + to_minutes(c * 15) AS ts, (r * 5 + c * 37) % {PlanPool} AS p FROM range(0, 96) AS cc(c) CROSS JOIN range(0, {rowsPerCollection}) AS rr(r) WHERE TIMESTAMP '{dayText}' + to_minutes(c * 15) <= TIMESTAMP '{nowText}'"));
+                $"SELECT c, r, TIMESTAMP '{dayText}' + to_minutes(c * 15) AS ts, (r * 5 + {Shift}) % {PlanPool} AS p FROM range(0, 96) AS cc(c) CROSS JOIN range(0, {rowsPerCollection}) AS rr(r) WHERE TIMESTAMP '{dayText}' + to_minutes(c * 15) <= TIMESTAMP '{nowText}'"));
             await ExecuteAsync(connection, $"COPY (SELECT * FROM {LiteTextDimensions.HotSource("query_store_stats")}) TO '{file}' ({ParquetCompaction.ArchiveCopyOptions})");
             await ExecuteAsync(connection, "DELETE FROM query_store_stats");
         }
@@ -123,7 +127,7 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
             {
                 var hotFrom = now.AddHours(-hotHours).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
                 await ExecuteAsync(connection, InsertSql(days + 1, days, serverId,
-                    $"SELECT c, r, TIMESTAMP '{hotFrom}' + to_minutes(c * 15) AS ts, (r * 5 + c * 37) % {PlanPool} AS p FROM range(0, {hotHours * 4}) AS cc(c) CROSS JOIN range(0, {rowsPerCollection}) AS rr(r) WHERE TIMESTAMP '{hotFrom}' + to_minutes(c * 15) <= TIMESTAMP '{nowText}'"));
+                    $"SELECT c, r, TIMESTAMP '{hotFrom}' + to_minutes(c * 15) AS ts, (r * 5 + {Shift}) % {PlanPool} AS p FROM range(0, {hotHours * 4}) AS cc(c) CROSS JOIN range(0, {rowsPerCollection}) AS rr(r) WHERE TIMESTAMP '{hotFrom}' + to_minutes(c * 15) <= TIMESTAMP '{hotEndText}'"));
             }
         }
 
@@ -165,6 +169,10 @@ FROM (SELECT q, v, c, CASE WHEN v = 0 THEN TIMESTAMP '{now}' - INTERVAL 5 DAY + 
     }
 
     private const int PlanPool = 15_000;
+
+    /* PM_QS_REPEAT=1: the collections of one hour hold the same plans, as the collector's re-fetch of an open interval stores them (four
+       snapshots of each key, the counts growing), where the default shape gives each key one snapshot. */
+    private static string Shift => Environment.GetEnvironmentVariable("PM_QS_REPEAT") == "1" ? "(c // 4) * 37" : "c * 37";
 
     private static async Task ExecuteAsync(DuckDBConnection connection, string sql)
     {
