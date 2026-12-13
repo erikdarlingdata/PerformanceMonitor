@@ -129,9 +129,9 @@ FROM generate_series(0, 29999) AS k WHERE k % 50 <> 0");
     {
         var order = new List<string>();
         var counts = new Dictionary<string, (int Count, double Slowest)>();
-        foreach (var line in plan.Where(l => Regex.IsMatch(l, @"->|Planning Time|Execution Time")))
+        foreach (var line in plan.Where(l => Regex.IsMatch(l, @"->|Planning Time|Execution Time|Sort Method: external|Disk Usage")))
         {
-            var keep = Regex.IsMatch(line, @"Aggregate|Gather|Merge Append|Sort|Scan|WindowAgg|Planning Time|Execution Time");
+            var keep = Regex.IsMatch(line, @"Aggregate|Gather|Merge Append|Sort|Scan|WindowAgg|Planning Time|Execution Time|Disk Usage");
             if (!keep)
             {
                 continue;
