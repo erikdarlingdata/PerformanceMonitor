@@ -261,7 +261,8 @@ public sealed class PlanContentRoutingLiveTests
                 },
                 viewRows);
 
-            /* The existence probe answers from the same place the read does. */
+            /* The existence probe reads a stamp with a content_day as present without probing its partition (a stamp whose day has no
+               partition reads present until the dangling-stamp sweep runs), and probes query_plan_dim for the rest. */
             var exists = new List<string>();
             await using (var command = new NpgsqlCommand(
                 "SELECT f.query_hash, c.present IS NOT NULL FROM collect.query_stats AS f"
@@ -280,7 +281,7 @@ public sealed class PlanContentRoutingLiveTests
                 {
                     "1-legacy-null|True",
                     "2-routed-superseded|True",
-                    "3-no-partition|False",
+                    "3-no-partition|True",
                     "4-no-stamp|True",
                     "5-routed-plain|True",
                     "6-in-default|True",

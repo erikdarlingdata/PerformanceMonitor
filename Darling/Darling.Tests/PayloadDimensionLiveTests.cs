@@ -225,7 +225,7 @@ public sealed class PayloadDimensionLiveTests
                 new[] { NewRow("0x2171A", queryText, planXml) }, ct, compressPlanContent: false);
 
             await using (var check = new NpgsqlCommand(
-                "SELECT query_plan_xml, query_plan_gz FROM query_plan_dim WHERE digest = $1", connection))
+                "SELECT query_plan_xml, query_plan_gz FROM collect.plan_content WHERE digest = $1", connection))
             {
                 check.Parameters.AddWithValue(planDigest);
                 await using var reader = await check.ExecuteReaderAsync(ct);
@@ -242,7 +242,7 @@ public sealed class PayloadDimensionLiveTests
                 new[] { NewRow("0x2171B", queryText, planXml) }, ct, compressPlanContent: true);
 
             await using (var still = new NpgsqlCommand(
-                "SELECT query_plan_xml IS NOT NULL, query_plan_gz IS NULL FROM query_plan_dim WHERE digest = $1", connection))
+                "SELECT query_plan_xml IS NOT NULL, query_plan_gz IS NULL FROM collect.plan_content WHERE digest = $1", connection))
             {
                 still.Parameters.AddWithValue(planDigest);
                 await using var reader = await still.ExecuteReaderAsync(ct);
@@ -363,8 +363,11 @@ public sealed class PayloadDimensionLiveTests
     private static async Task DeleteDimRowAsync(
         NpgsqlConnection connection, string dimTable, byte[] digest, CancellationToken cancellationToken)
     {
+        var routedContent = string.Equals(dimTable, PayloadDimensions.QueryPlanDimTable, StringComparison.Ordinal)
+            ? $"routed AS (DELETE FROM {PlanContentPartitions.ParentTable} WHERE digest = $1), "
+            : string.Empty;
         using var cleanup = new NpgsqlCommand(
-            $"WITH stamps AS (DELETE FROM {PayloadDimensionSeen.SeenName(dimTable)} WHERE digest = $1) DELETE FROM {dimTable} WHERE digest = $1", connection);
+            $"WITH {routedContent}stamps AS (DELETE FROM {PayloadDimensionSeen.SeenName(dimTable)} WHERE digest = $1) DELETE FROM {dimTable} WHERE digest = $1", connection);
         cleanup.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = digest });
         await cleanup.ExecuteNonQueryAsync(cancellationToken);
     }
@@ -535,12 +538,12 @@ public sealed class PayloadDimensionLiveTests
             Assert.Equal(queryText, await ScalarAsync(
                 connection, "SELECT query_text FROM query_text_dim WHERE digest = $1", ct, textDigest));
             using (var read = new NpgsqlCommand(
-                "SELECT query_plan_xml, query_plan_gz FROM query_plan_dim WHERE digest = $1", connection))
+                "SELECT query_plan_xml, query_plan_gz FROM collect.plan_content WHERE digest = $1", connection))
             {
                 read.Parameters.AddWithValue(planDigest);
                 await using var reader = await read.ExecuteReaderAsync(ct);
                 Assert.True(await reader.ReadAsync(ct));
-                Assert.True(reader.IsDBNull(0), "query_plan_dim.query_plan_xml must be NULL on a row written since #2069");
+                Assert.True(reader.IsDBNull(0), "plan_content.query_plan_xml must be NULL on a row written since #2069");
                 Assert.Equal(planXml, PayloadDimensions.DecompressContent(reader.GetFieldValue<byte[]>(1)));
             }
 
@@ -605,7 +608,7 @@ public sealed class PayloadDimensionLiveTests
             Assert.Equal(5L, await ScalarAsync(
                 connection, "SELECT COUNT(*) FROM query_stats WHERE server_id = $1", ct, serverId));
             Assert.Equal(1L, await ScalarAsync(
-                connection, "SELECT COUNT(*) FROM query_plan_dim WHERE digest = $1", ct, planDigest));
+                connection, "SELECT COUNT(*) FROM collect.plan_content WHERE digest = $1", ct, planDigest));
 
             /* A SECOND collection of the same cached plan — the every-cycle repetition that made the inline
                payload 94% of the store — adds nothing. This is the ON CONFLICT path, across batches. */
@@ -614,7 +617,7 @@ public sealed class PayloadDimensionLiveTests
             Assert.Equal(10L, await ScalarAsync(
                 connection, "SELECT COUNT(*) FROM query_stats WHERE server_id = $1", ct, serverId));
             Assert.Equal(1L, await ScalarAsync(
-                connection, "SELECT COUNT(*) FROM query_plan_dim WHERE digest = $1", ct, planDigest));
+                connection, "SELECT COUNT(*) FROM collect.plan_content WHERE digest = $1", ct, planDigest));
 
             bodySucceeded = true;
         }
@@ -841,7 +844,7 @@ public sealed class PayloadDimensionLiveTests
             async Task<string> XmaxesAsync(byte[][] digests)
             {
                 await using var command = new NpgsqlCommand(
-                    "SELECT coalesce(string_agg(xmax::text, ',' ORDER BY digest), '') FROM query_plan_dim WHERE digest = ANY($1)", connection);
+                    "SELECT coalesce(string_agg(xmin::text || '/' || xmax::text, ',' ORDER BY digest), '') FROM collect.query_plan_dim_seen WHERE digest = ANY($1)", connection);
                 command.Parameters.Add(new NpgsqlParameter
                 { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = digests });
                 return (string)(await command.ExecuteScalarAsync(ct))!;
@@ -1441,9 +1444,15 @@ public sealed class PayloadDimensionLiveTests
             => (long)(await ScalarAsync(
                 observer, "SELECT COUNT(*) FROM query_stats WHERE server_id = $1", ct, serverId))!;
 
+        /* The plan dimension's content is in the day-partitioned collect.plan_content. */
+        static string ContentTable(string dimTable)
+            => string.Equals(dimTable, PayloadDimensions.QueryPlanDimTable, StringComparison.Ordinal)
+                ? PlanContentPartitions.ParentTable
+                : dimTable;
+
         async Task<long> ObservedDimRowsAsync(string dimTable, byte[] digest)
             => (long)(await ScalarAsync(
-                observer, $"SELECT COUNT(*) FROM {dimTable} WHERE digest = $1", ct, digest))!;
+                observer, $"SELECT COUNT(*) FROM {ContentTable(dimTable)} WHERE digest = $1", ct, digest))!;
 
         /* The property as a reader would state it: fact rows carrying a digest that resolves to nothing.
            Zero is the only acceptable answer at EVERY instant, which is why it is asked from the
@@ -1457,7 +1466,7 @@ public sealed class PayloadDimensionLiveTests
                  FROM query_stats AS f
                  WHERE f.server_id = $1
                  AND   f.{digestColumn} IS NOT NULL
-                 AND   NOT EXISTS (SELECT 1 FROM {dimTable} AS d WHERE d.digest = f.{digestColumn})
+                 AND   NOT EXISTS (SELECT 1 FROM {ContentTable(dimTable)} AS d WHERE d.digest = f.{digestColumn})
                  """,
                 ct, serverId))!;
 

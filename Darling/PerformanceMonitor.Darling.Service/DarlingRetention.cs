@@ -1965,6 +1965,23 @@ public static class DarlingRetention
                     {
                         tablesFailed++;
                     }
+
+                    /* #11516: the plan dimension's stamps that name a content day are retired by the routed stamp GC, after the
+                       legacy GC above (which reads only the stamps with a NULL content_day). Its content leaves with its day's partition. */
+                    if (string.Equals(dimTable, PayloadDimensions.QueryPlanDimTable, StringComparison.Ordinal))
+                    {
+                        var routed = await RunRoutedStampGcAsync(
+                            postgres, dimCutoff, logger, cancellationToken, walPacer);
+                        if (routed.Failed)
+                        {
+                            tablesFailed++;
+                        }
+                        else
+                        {
+                            tablesPurged++;
+                            totalRowsDeleted += routed.Deleted;
+                        }
+                    }
                 }
             }
 
@@ -4348,6 +4365,94 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
                 "Retention purge failed for {Table} after removing {Rows} row(s): {Failure}",
                 tableName, deleted, DescribePurgeFailure(ex));
             return null;
+        }
+    }
+
+    /// <summary>What <see cref="RunRoutedStampGcAsync"/> did: the stamps it deleted, whether the pass emptied what was due, and whether it failed.</summary>
+    /// <param name="Deleted">The stamps deleted.</param>
+    /// <param name="Finished">True when the last batch returned fewer stamps than its cap, so no stamp behind the cutoff is left. False when
+    /// the pass stopped on a full batch (its wall budget, or a batch limit) or failed. The partition expiry step waits for it (#11516).</param>
+    /// <param name="Failed">True when a batch failed; the stamps of earlier batches stay deleted.</param>
+    internal readonly record struct RoutedStampGcResult(int Deleted, bool Finished, bool Failed);
+
+    /// <summary>
+    /// The routed stamp GC of the plan dimension (#11516): runs <see cref="PayloadDimensions.RoutedStampDeleteSql"/> in keyset batches of
+    /// <paramref name="cap"/> stamps behind <paramref name="cutoff"/>, the way the legacy dimension GC drains, and reports whether the last
+    /// batch returned fewer than its cap. A batch that passes the command timeout is retried at half its cap from the same cursor.
+    /// <paramref name="maxBatches"/> stops the drain after that many batches (a test seam; the pass is otherwise bounded by the wall budget
+    /// of <paramref name="pacer"/>), leaving <c>Finished</c> false when the last batch was full.
+    /// </summary>
+    internal static async Task<RoutedStampGcResult> RunRoutedStampGcAsync(
+        NpgsqlDataSource postgres,
+        DateTime cutoff,
+        ILogger? logger,
+        CancellationToken cancellationToken,
+        RetentionWalPacer? pacer = null,
+        int cap = PlanDimDeleteRowCap,
+        int maxBatches = int.MaxValue)
+    {
+        const string name = "collect.query_plan_dim_seen (routed)";
+        if (pacer?.Yield is { } yieldGate && yieldGate.SkipTableOnBudget(name))
+        {
+            return new RoutedStampGcResult(0, false, false);
+        }
+
+        var deleted = 0;
+        try
+        {
+            await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RetentionPurge, cancellationToken);
+            DateTime? cursor = null;
+            var batches = 0;
+            var lastRows = 0;
+            var lastCap = 0;
+            var drained = await DrainBatchesAsync(
+                async ct =>
+                {
+                    if (batches >= maxBatches)
+                    {
+                        return (0, cap, 0L);
+                    }
+
+                    var walBefore = pacer is null ? null : await pacer.ReadWalPositionAsync(connection, ct);
+                    var (rows, usedCap, _) = await RunPlanDimBatchAsync(
+                        async (attemptCap, attemptCt) =>
+                        {
+                            batches++;
+                            var (affected, maxDeleted) = await ExecuteCursoredBatchAsync(
+                                connection, PayloadDimensionSeen.TableName(PayloadDimensions.QueryPlanDimTable), PayloadDimensions.LastSeenColumn,
+                                attemptCap, cutoff, cursor, attemptCt,
+                                (batchCap, hasCursor) => PayloadDimensions.RoutedStampDeleteSql(batchCap, hasCursor));
+                            deleted += affected;
+                            if (maxDeleted is not null)
+                            {
+                                cursor = maxDeleted;
+                            }
+
+                            return affected;
+                        },
+                        cap,
+                        Math.Min(PlanDimDeleteRowFloor, cap),
+                        name,
+                        ct,
+                        logger);
+                    lastRows = rows;
+                    lastCap = usedCap;
+                    var walBytes = pacer is null ? 0 : await pacer.WalWrittenSinceAsync(connection, walBefore, ct);
+                    return (rows, usedCap, walBytes);
+                },
+                pacer,
+                cancellationToken);
+
+            pacer?.Yield?.FinishTable(name, drained);
+            var finished = lastCap > 0 && lastRows < lastCap;
+            return new RoutedStampGcResult(drained, finished, false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(
+                "Retention purge failed for {Table} after removing {Rows} row(s): {Failure}",
+                name, deleted, DescribePurgeFailure(ex));
+            return new RoutedStampGcResult(deleted, false, true);
         }
     }
 
