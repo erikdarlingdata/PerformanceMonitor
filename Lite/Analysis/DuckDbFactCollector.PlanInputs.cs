@@ -287,8 +287,8 @@ public partial class DuckDbFactCollector
     /// <summary>
     /// #11485: marks the fault of a plan fetch observed from the moment the fetch starts. The wait on a fetch (<c>WaitAsync</c>) stops
     /// listening to it when its token fires, so a fetch that the time limit, the sibling plan's failure or the pass's cancel called off
-    /// can still end in an exception after nothing waits for it, and that exception reached the unobserved task handler and was logged
-    /// as an Error at the next collection. A fetch that is waited for to its end still throws its exception to the waiter.
+    /// can still end in an exception after nothing waits for it, and an exception nobody observes is raised by the finalizer to the
+    /// unobserved task handler, which logs it as an Error. A fetch that is waited for to its end still throws its exception to the waiter.
     /// </summary>
     private static void ObserveFetchFault(Task fetch) =>
         _ = fetch.ContinueWith(
