@@ -903,6 +903,20 @@ HAVING bool_or(two_plans)";
     internal const double PlanRegressionRemainderRateMargin = 1.5;
 
     /// <summary>
+    /// How far past the slowest time per row an earlier hold of a compare's keyed read measured a later hold's must be for the read to
+    /// price every hold after it at the slowest rate inside the target, with no lift past it (#11484): 1.2, so a hold whose rows cost the
+    /// same, with a few hundred milliseconds of setup the hold does not report in its time per row, is not a rise, and a hold whose rows
+    /// cost 2 to 3 times the first hold's is.
+    /// </summary>
+    internal const double PlanRegressionRateRiseMargin = 1.2;
+
+    /// <summary>
+    /// How many times its target a single hold of a compare's read must run for the line that names its price and its rate
+    /// (<see cref="DescribeHoldFarPastTarget"/>, #11484): 3.
+    /// </summary>
+    internal const double PlanRegressionFarPastTargetFactor = 3.0;
+
+    /// <summary>
     /// How many times the key pass's time per row a keyed statement spends on a row (#9994): 2.5, the statement's two reads of a row
     /// (its window pair) and its join. It sizes the first statement hold of a keyed read from the key pass that ran before it.
     /// </summary>
@@ -1299,6 +1313,22 @@ HAVING bool_or(two_plans)";
             $"Plan regression cost read hold {hold} for {serverName} (server {serverId}) ran past its target of {Ms(target)} ms: {rows} source rows, estimated {Ms(estimated)} ms, actual {Ms(actual)} ms{scaled}");
     }
 
+    /// <summary>
+    /// The log line for a single hold of the two-window read that ran past <see cref="PlanRegressionFarPastTargetFactor"/> times its
+    /// target (#11484): its number, the time it was priced at (the fixed cost and the rows at the rate it was sized with, and that
+    /// rate), the time it took and the time per row it measured, so the field can see that the slicing is off. A hold that was sized
+    /// from no rate (the first) names the price of its rows alone.
+    /// </summary>
+    internal static string DescribeHoldFarPastTarget(
+        string serverName, int serverId, int hold, long rows, TimeSpan priced, double pricedMicrosPerRow, TimeSpan actual, double actualMicrosPerRow, TimeSpan target)
+    {
+        static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"Plan regression cost read hold {hold} for {serverName} (server {serverId}) ran past {PlanRegressionFarPastTargetFactor:0}" +
+            $" times its target of {Ms(target)} ms: priced {Ms(priced)} ms at {pricedMicrosPerRow:0.000} us a row, actual {Ms(actual)} ms" +
+            $" at {actualMicrosPerRow:0.000} us a row over {rows} source rows");
+    }
+
     private static readonly AsyncLocal<List<string>?> s_holdLines = new();
     private static readonly AsyncLocal<List<bool>?> s_holdLinesUnderReadLock = new();
 
@@ -1513,7 +1543,8 @@ HAVING bool_or(two_plans)";
         DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan,
         Func<DuckDBConnection, IReadOnlyList<string>?, QueryStoreReducedSource?, Task<List<T>>> readOne, Action? betweenReads, ISet<string>? onlyDatabases,
         TimeSpan? holdTarget, PlanRegressionCostWindow? window, IReadOnlyList<QueryStoreReducedSource.Window>? reducedWindows,
-        bool firstBatchInListHold = false, PlanRegressionKeyPass? keyPass = null, double? listPriceableCpu = null)
+        bool firstBatchInListHold = false, PlanRegressionKeyPass? keyPass = null, double? listPriceableCpu = null,
+        bool listFailures = false, Action? inFirstHold = null)
     {
         var time = default(PlanRegressionStatementTime);
         var rows = new List<T>();
@@ -1535,6 +1566,14 @@ HAVING bool_or(two_plans)";
         var lowestHoldFixedCost = TimeSpan.Zero;
         var foldBudget = 0L;
         long? previousCeilingRows = null;
+        /* #11484: the slowest time per row any hold of this read has measured, the statement's own (StatementMicrosPerRow) at the lower
+           end of the path's fixed cost, and whether a hold's rate ever rose past the slowest before it by PlanRegressionRateRiseMargin. */
+        var slowestMicrosPerRow = 0.0;
+        var rateRose = false;
+        /* #11484: what the hold now being sized is priced at: its fixed cost and time per row, for the line a hold that runs far past
+           its target writes (DescribeHoldFarPastTarget). Zero until a hold after the first is sized. */
+        var pricedFixedMicros = 0.0;
+        var pricedMicrosPerRow = 0.0;
         var fitHolds = new List<(long Rows, TimeSpan Held)>();
         var firstListTime = TimeSpan.Zero;
         double? firstFitEstimateMicros = null;
@@ -1653,11 +1692,35 @@ HAVING bool_or(two_plans)";
                 var liftRows = previousCeilingRows is long previous
                     ? Math.Min(ceilingRows, previous)
                     : Math.Min(CeilingHoldRows(rowsRead, held, fixedCost, oneSample, setup), CeilingHoldRows(rowsRead, held, lowest, oneSample, setup));
-                budget = Math.Max(budget, Math.Min(PricedHoldRows(target, fixedCost, firstPriceFactor, listedRows), liftRows));
-                if (previousCeilingRows is not null)
+                /* #11484: a hold whose rows cost more than the slowest hold before it ran slow, and a read that has seen that cannot
+                   trust the rate of the hold before it to hold for the next: the rows of a later hold cost 2 to 3 times the first
+                   hold's on a busy server, and a hold lifted to the ceiling at the last rate ran 3.6 and 4.7 times its price. From the
+                   hold after a slow one every hold is priced at the larger of the last hold's rate and the slowest so far inside the
+                   target, with no lift past it, and a hold still takes at least the next database. */
+                var measuredRate = rowsRead > 0
+                    ? Math.Max(StatementMicrosPerRow(rowsRead, held, fixedCost, setup), StatementMicrosPerRow(rowsRead, held, lowest, setup))
+                    : 0.0;
+                if (slowestMicrosPerRow > 0 && measuredRate > slowestMicrosPerRow * PlanRegressionRateRiseMargin) rateRose = true;
+                slowestMicrosPerRow = Math.Max(slowestMicrosPerRow, measuredRate);
+                if (rateRose && slowestMicrosPerRow > 0)
                 {
-                    capRows = liftRows;
-                    budget = Math.Max(Math.Min(budget, liftRows), pending.Count > 0 ? pending[0].Rows : 0);
+                    var targetRows = Math.Max(0, (target - fixedCost).TotalMicroseconds) / slowestMicrosPerRow;
+                    var rowsAtSlowest = targetRows >= long.MaxValue ? long.MaxValue : (long)targetRows;
+                    budget = Math.Max(Math.Min(budget, rowsAtSlowest), pending.Count > 0 ? pending[0].Rows : 0);
+                    capRows = rowsAtSlowest;
+                    pricedFixedMicros = fixedCost.TotalMicroseconds;
+                    pricedMicrosPerRow = slowestMicrosPerRow;
+                }
+                else
+                {
+                    budget = Math.Max(budget, Math.Min(PricedHoldRows(target, fixedCost, firstPriceFactor, listedRows), liftRows));
+                    if (previousCeilingRows is not null)
+                    {
+                        capRows = liftRows;
+                        budget = Math.Max(Math.Min(budget, liftRows), pending.Count > 0 ? pending[0].Rows : 0);
+                    }
+                    pricedFixedMicros = fixedCost.TotalMicroseconds;
+                    pricedMicrosPerRow = measuredRate;
                 }
                 previousCeilingRows = ceilingRows;
             }
@@ -1736,6 +1799,19 @@ HAVING bool_or(two_plans)";
             if (!pastTarget) return;
             overrunLines.Add(DescribeHoldPastTarget(
                 context.ServerName, context.ServerId, holds, rows, heldBefore + EstimatedStatement(rows, priceFactor), actual, target, priceFactor));
+            /* #11484: a hold that ran past three times its target says what it was priced at and what its rows cost. A target of zero (a
+               test's way to put every hold past it) has no multiple to run past. */
+            if (target > TimeSpan.Zero && actual > target * PlanRegressionFarPastTargetFactor)
+            {
+                var sized = pricedMicrosPerRow > 0;
+                var priced = sized
+                    ? TimeSpan.FromMicroseconds(pricedFixedMicros + rows * pricedMicrosPerRow)
+                    : heldBefore + EstimatedStatement(rows, priceFactor);
+                var pricedRate = sized ? pricedMicrosPerRow : PlanRegressionStatementRowMicroseconds * Math.Max(1.0, priceFactor);
+                var actualRate = rows > 0 ? Math.Max(0, (actual - heldBefore).TotalMicroseconds) / rows : 0.0;
+                overrunLines.Add(DescribeHoldFarPastTarget(
+                    context.ServerName, context.ServerId, holds, rows, priced, pricedRate, actual, actualRate, target));
+            }
         }
 
         void WriteHoldLines()
@@ -1766,7 +1842,8 @@ HAVING bool_or(two_plans)";
             var openAndSourceTime = TimeSpan.Zero;
             if (reducedWindows is null)
             {
-                Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, priceableCpu: listPriceableCpu));
+                inFirstHold?.Invoke();
+                Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, priceableCpu: listPriceableCpu, failures: listFailures));
             }
             else if (!firstBatchInListHold)
             {
@@ -1919,6 +1996,10 @@ HAVING bool_or(two_plans)";
 
         /* #11174: a list of only the databases that can return a row, with none in it, leaves no statement to run. */
         if (first && listPriceableCpu is not null && pending.Count == 0) first = false;
+
+        /* #11484: the failure read lists the databases that hold a row that is not Regular, the only rows its statement reads, so a
+           window with none has nothing to read and runs no statement. */
+        if (first && listFailures && listedRows == 0) first = false;
 
         while (first || pending.Count > 0)
         {
@@ -2123,8 +2204,9 @@ HAVING bool_or(two_plans)";
     }
 
     /// <summary>
-    /// #9994: the failures of both windows of a compare, read in one scan on a connection and a hold of the read lock of their own, at
-    /// the same time as the cost read (as each window's own read would run beside it, but one read and one lock instead of two). The
+    /// #9994: the failures of both windows of a compare, read in one scan in slices of databases (#11484), each on a connection and a
+    /// hold of the read lock of its own, at the same time as the cost read (as each window's own read would run beside it, but one
+    /// read instead of two). The
     /// rows go to <paramref name="overlap"/> as soon as they are read, and it hands each window its own. A read that fails is reported
     /// and leaves each window to read its own, which it does once the cost read has let go of its last hold (the call that ran the cost
     /// read tells <paramref name="overlap"/> then): the failed read's own hold has ended, so the cost read's holds and the two windows'
@@ -2136,11 +2218,10 @@ HAVING bool_or(two_plans)";
         try
         {
             BeforePlanRegressionFailuresPairHoldForTests?.Invoke();
-            using var readLock = _duckDb.AcquireReadLock(first.CancellationToken);
-            using var connection = _duckDb.CreateConnection();
-            await connection.OpenAsync(first.CancellationToken);
-            InPlanRegressionFailuresPairHoldForTests?.Invoke();
-            var (firstRows, secondRows) = await ReadPlanRegressionFailuresForBothAsync(connection, first, second, plan);
+            /* #11484: read in slices of databases, each under a hold of the read lock of its own, so no one hold lasts as long as the scan. */
+            var (firstRows, secondRows, _) = await ReadPlanRegressionFailuresForBothInSlicesAsync(
+                _duckDb, first, second, plan, PlanRegressionHoldTargetForTests ?? PlanRegressionComparePairHoldTarget,
+                BetweenPlanRegressionFailureSlicesForTests, InPlanRegressionFailuresPairHoldForTests);
             Interlocked.Increment(ref _planRegressionFailurePairReads);
             overlap.FailuresRead(firstRows, secondRows);
         }
@@ -2184,10 +2265,16 @@ HAVING bool_or(two_plans)";
     internal Action? AfterComparePairCostKeptForTests { get; set; }
 
     /// <summary>
-    /// A test seam: runs inside the hold of the read lock of a window's own failures read (#9994), before its statement, so a test can
-    /// keep that hold open and see which other holds are open at the same time. Null in production.
+    /// A test seam: runs inside the first hold of the read lock of a window's own failures read (#9994), before its first statement, so
+    /// a test can keep that hold open and see which other holds are open at the same time. Null in production.
     /// </summary>
     internal Action? InPlanRegressionFailuresOwnHoldForTests { get; set; }
+
+    /// <summary>
+    /// A test seam: runs before each hold of a failures read (a window's own or a compare's one read of both) after its first, holding
+    /// no store lock (#11484), so a test can let a writer in between two slices without waiting on a clock. Null in production.
+    /// </summary>
+    internal Action? BetweenPlanRegressionFailureSlicesForTests { get; set; }
 
     /// <summary>
     /// A test seam: whether the gate of this store's compare cost reads is free now (#9994): no compare holds it, and none has left it
@@ -2472,17 +2559,19 @@ HAVING bool_or(two_plans)";
     /// </summary>
     internal static async Task<List<PlanRegressionDatabase>> ReadPlanRegressionDatabasesAsync(
         DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow? window = null,
-        QueryStoreReducedSource? source = null, double? priceableCpu = null)
+        QueryStoreReducedSource? source = null, double? priceableCpu = null, bool failures = false)
     {
         var scan = window ?? PlanRegressionCostWindow.Exact(context);
         var databases = new List<PlanRegressionDatabase>();
         using var cmd = connection.CreateCommand();
+        /* #11484: with failures the list counts the rows that are not Regular, the rows the failure read's statement reads. */
+        var executionType = failures ? "<>" : "=";
         cmd.CommandText = priceableCpu is null
-            ? @"
+            ? $@"
 SELECT database_name, count(*)
 FROM /*QSS*/v_query_store_stats
 WHERE server_id = $1
-AND   execution_type_desc = 'Regular'
+AND   execution_type_desc {executionType} 'Regular'
 AND   last_execution_time >= $2
 AND   collection_time <= $3
 AND   database_name IS NOT NULL

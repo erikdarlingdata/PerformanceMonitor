@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
@@ -30,7 +31,8 @@ LIMIT {PlanRegressionFailureRule.ReadLimit}";
     AND   execution_type_desc <> 'Regular'
     AND   last_execution_time >= $2
     AND   collection_time <= $6
-    /*SEC*/";
+    /*SEC*/
+    /*DB*/";
 
     /// <summary>
     /// The failure read for two windows in one scan (#9994): the non-Regular rows of both windows are read once, and each window's
@@ -70,6 +72,7 @@ WITH nr AS MATERIALIZED
     AND   last_execution_time >= $2
     AND   collection_time <= $3
     /*SEC*/
+    /*DB*/
 ),
 {Window(0, 4)},
 {Window(1, 9)},
@@ -156,9 +159,13 @@ WHERE timeouts_rise OR errors_rise";
         }
     }
 
-    /// <summary>Reads the queries whose timeouts or errors rose (#6267) on the caller's open connection.</summary>
+    /// <summary>
+    /// Reads the queries whose timeouts or errors rose (#6267) on the caller's open connection. With <paramref name="databases"/> (#11484)
+    /// the statement reads those databases' rows alone: every step of it stays inside one database (a query's rows and their dedup are
+    /// its database's), so a database's rows are the same whichever databases are read beside it. Null reads every database.
+    /// </summary>
     internal static async Task<List<PlanRegressionFailureRule.Failure>> ReadPlanRegressionFailuresAsync(
-        DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan)
+        DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, IReadOnlyList<string>? databases = null)
     {
         var window = FailureWindowBounds.For(context);
 
@@ -170,7 +177,9 @@ WHERE timeouts_rise OR errors_rise";
         cmd.Parameters.Add(new DuckDBParameter { Value = window.BaselineHours });
         cmd.Parameters.Add(new DuckDBParameter { Value = window.End });
         /* #7256: the plan is the cost read's (query_store_stats from the window start less 14 days, the same lower bound). */
-        cmd.CommandText = plan.Apply(SecondaryReplicaScope.Apply(PlanRegressionFailureSql, cmd, context, "PLAN_REGRESSION", "database_name", 7));
+        /* The names are collected text, so the predicate is written after every other rewrite (DatabaseFilter). */
+        cmd.CommandText = plan.Apply(SecondaryReplicaScope.Apply(PlanRegressionFailureSql, cmd, context, "PLAN_REGRESSION", "database_name", 7))
+            .Replace("/*DB*/", DatabaseFilter(databases), StringComparison.Ordinal);
 
         var rows = new List<PlanRegressionFailureRule.Failure>();
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-failures", context.CancellationToken);
@@ -194,7 +203,7 @@ WHERE timeouts_rise OR errors_rise";
     /// secondary-replica scope, and <paramref name="plan"/> is planned for the earlier of their starts.
     /// </summary>
     internal static async Task<(List<PlanRegressionFailureRule.Failure> First, List<PlanRegressionFailureRule.Failure> Second)> ReadPlanRegressionFailuresForBothAsync(
-        DuckDBConnection connection, AnalysisContext first, AnalysisContext second, ArchiveReadPlan plan)
+        DuckDBConnection connection, AnalysisContext first, AnalysisContext second, ArchiveReadPlan plan, IReadOnlyList<string>? databases = null)
     {
         var a = FailureWindowBounds.For(first);
         var b = FailureWindowBounds.For(second);
@@ -205,7 +214,8 @@ WHERE timeouts_rise OR errors_rise";
         cmd.Parameters.Add(new DuckDBParameter { Value = a.End > b.End ? a.End : b.End });
         a.AddTo(cmd);
         b.AddTo(cmd);
-        cmd.CommandText = plan.Apply(SecondaryReplicaScope.Apply(PlanRegressionFailurePairSql, cmd, first, "PLAN_REGRESSION", "database_name", 14));
+        cmd.CommandText = plan.Apply(SecondaryReplicaScope.Apply(PlanRegressionFailurePairSql, cmd, first, "PLAN_REGRESSION", "database_name", 14))
+            .Replace("/*DB*/", DatabaseFilter(databases), StringComparison.Ordinal);
 
         var firstRows = new List<PlanRegressionFailureRule.Failure>();
         var secondRows = new List<PlanRegressionFailureRule.Failure>();
@@ -216,5 +226,71 @@ WHERE timeouts_rise OR errors_rise";
         }
 
         return (firstRows, secondRows);
+    }
+
+    /// <summary>
+    /// The failures the statement returns, in its order and up to its limit (#11484): the queries with the most recent failed runs
+    /// first, the database's name (ordinal) and the query's id after. A database and a query id name one row, so the order is total.
+    /// The rows of several slices of databases put through it are the rows one statement over all of them returns, because each
+    /// slice keeps its own best <see cref="PlanRegressionFailureRule.ReadLimit"/> and a row of the best of the whole is among the best
+    /// of the slice it is in.
+    /// </summary>
+    internal static List<PlanRegressionFailureRule.Failure> InFailureOrder(IEnumerable<PlanRegressionFailureRule.Failure> rows) =>
+        rows.OrderByDescending(f => f.RecentTimeouts + f.RecentErrors)
+            .ThenBy(f => f.DatabaseName, StringComparer.Ordinal)
+            .ThenBy(f => f.QueryId)
+            .Take(PlanRegressionFailureRule.ReadLimit)
+            .ToList();
+
+    /// <summary>
+    /// Reads one window's failures (#6267) as <see cref="ReadPlanRegressionByDatabaseAsync{T}"/> reads the cost: the databases that hold
+    /// a row that is not Regular are listed first, each with its rows, and the statement then runs over slices of them, each under a
+    /// hold of the store's read lock of its own sized from the hold before it (<paramref name="holdTarget"/>, the one-window cost
+    /// read's target when null), so a writer waiting for the lock gets in between two slices and no hold runs as long as the whole
+    /// scan (#11484). The rows are the one statement's: every step of it stays inside one database. <paramref name="inFirstHold"/>
+    /// runs inside the first hold (the one that lists the databases) before its first statement, <paramref name="inSlice"/> inside each
+    /// slice's hold before its statement, and <paramref name="betweenSlices"/> before each hold after the first slice, holding no lock.
+    /// A window with no such row runs no statement.
+    /// </summary>
+    internal static async Task<(List<PlanRegressionFailureRule.Failure> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionFailuresInSlicesAsync(
+        DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan, TimeSpan? holdTarget, Action? betweenSlices, Action? inFirstHold,
+        Action? inSlice = null)
+    {
+        var window = FailureWindowBounds.For(context);
+        var (rows, time) = await ReadPlanRegressionByDatabaseAsync(
+            duckDb, context, plan,
+            (connection, databases, _) =>
+            {
+                inSlice?.Invoke();
+                return ReadPlanRegressionFailuresAsync(connection, context, plan, databases);
+            },
+            betweenSlices, onlyDatabases: null, holdTarget, new PlanRegressionCostWindow(window.Start, window.End), reducedWindows: null,
+            listFailures: true, inFirstHold: inFirstHold);
+        return (InFailureOrder(rows), time);
+    }
+
+    /// <summary>
+    /// The same read for both windows of a compare in one scan (#9994, #11484): the databases are listed over the two windows' union,
+    /// and each slice's statement reads both windows' failures of its databases. Each window's rows are the rows its own statement
+    /// returns (<see cref="InFailureOrder"/>).
+    /// </summary>
+    internal static async Task<(List<PlanRegressionFailureRule.Failure> First, List<PlanRegressionFailureRule.Failure> Second, PlanRegressionStatementTime Time)>
+        ReadPlanRegressionFailuresForBothInSlicesAsync(
+            DuckDbInitializer duckDb, AnalysisContext first, AnalysisContext second, ArchiveReadPlan plan, TimeSpan? holdTarget,
+            Action? betweenSlices, Action? inFirstHold, Action? inSlice = null)
+    {
+        var a = FailureWindowBounds.For(first);
+        var b = FailureWindowBounds.For(second);
+        var union = new PlanRegressionCostWindow(a.Start < b.Start ? a.Start : b.Start, a.End > b.End ? a.End : b.End);
+        var (rows, time) = await ReadPlanRegressionByDatabaseAsync<(int Win, PlanRegressionFailureRule.Failure Row)>(
+            duckDb, first, plan,
+            async (connection, databases, _) =>
+            {
+                inSlice?.Invoke();
+                var (firstRows, secondRows) = await ReadPlanRegressionFailuresForBothAsync(connection, first, second, plan, databases);
+                return firstRows.Select(r => (0, r)).Concat(secondRows.Select(r => (1, r))).ToList();
+            },
+            betweenSlices, onlyDatabases: null, holdTarget, union, reducedWindows: null, listFailures: true, inFirstHold: inFirstHold);
+        return (InFailureOrder(rows.Where(r => r.Win == 0).Select(r => r.Row)), InFailureOrder(rows.Where(r => r.Win == 1).Select(r => r.Row)), time);
     }
 }

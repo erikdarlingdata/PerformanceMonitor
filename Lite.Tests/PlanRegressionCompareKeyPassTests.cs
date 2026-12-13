@@ -646,6 +646,84 @@ VALUES ({_nextId++}, {Ts(collected)}, {_seedServerId}, '{ServerName}', {Constant
     }
 
     /// <summary>
+    /// #11484: a read whose rows cost more at each hold than at the hold before it prices each hold after a slow one at the slowest
+    /// rate so far, inside the target, so no hold after the first runs past twice its target. Twelve databases, the derived path's
+    /// fixed cost, and a host whose rows cost 20 ms at hold 1 and a quarter more at each hold after it. Priced at the rate of the
+    /// hold before it and lifted toward the ceiling, hold 3 takes every database left and runs about two and a half times its target.
+    /// Counted in rows: no hold from the third reads more rows than the slowest rate so far fits inside the target (or the next
+    /// database alone), the holds read every database once, and the rows are each window's own statement's.
+    /// </summary>
+    [Fact]
+    public async Task EveryHoldAfterTheFirst_RunsInsideTwiceItsTarget_WhenTheCostOfARowRisesFromHoldToHold()
+    {
+        const double FirstMicrosPerRow = 20_000;
+        const double Rise = 1.25;
+        double RateAt(int hold) => FirstMicrosPerRow * Math.Pow(Rise, hold - 1);
+        SeedTwelve();
+        var holdFixedCost = DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost;
+        var keyPass = TimeSpan.FromMilliseconds(1_640);
+        var firstSpent = keyPass + holdFixedCost;
+        var firstHold = firstSpent + TimeSpan.FromMicroseconds(TwelveSmallestRows * FirstMicrosPerRow);
+        var rowsAHold = new Dictionary<int, long>();
+
+        var (holds, later, lines) = await ReadTwelveAsync(
+            firstHold, keyPass, firstSpent, holdFixedCost, holdFixedCost, FirstMicrosPerRow, microsPerRowAtHold: RateAt, rowsAHold: rowsAHold);
+
+        var target = DuckDbFactCollector.PlanRegressionComparePairHoldTarget;
+        /* Not vacuous: the read runs past hold 3, the second hold ran slower than the first priced it (so the rate rose), and every
+           database after the first is read once. */
+        Assert.True(holds >= 4, $"the read took {holds} holds");
+        Assert.Equal(holds - 1, rowsAHold.Count);
+        Assert.Equal((long)(11 * TwelveRowsADatabase), rowsAHold.Values.Sum());
+        Assert.Contains(later, held => held > target);
+        /* Counted in rows against the priced slice: the rows the slowest rate so far fits inside the target, and at least a database. */
+        foreach (var (hold, rows) in rowsAHold.Where(h => h.Key >= 3))
+        {
+            var slice = (long)((target - holdFixedCost).TotalMicroseconds / RateAt(hold - 1));
+            Assert.True(rows <= Math.Max(TwelveRowsADatabase, slice), $"hold {hold} read {rows} rows, past the {slice} its priced slice fits");
+        }
+        Assert.All(later, held => Assert.True(held <= target * 2, $"a hold took {held}, past twice its target of {target}"));
+        /* A hold of 2.25 s is inside three targets: no hold of this read writes the far-past line. */
+        Assert.DoesNotContain(lines, l => l.Contains(" times its target of ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// #11484: a single hold that runs past three times its target writes one line that names its number, the time it was priced at,
+    /// the time it took and the time per row it measured, and a hold inside three targets writes none. Hold 2 of the twelve databases
+    /// is sized from hold 1's rate of 20 ms a row and reads rows that cost four times that.
+    /// </summary>
+    [Fact]
+    public async Task AHoldPastThreeTimesItsTarget_LogsItsNumberItsPriceItsTimeAndItsRate()
+    {
+        const double FirstMicrosPerRow = 20_000;
+        const double SlowMicrosPerRow = 80_000;
+        SeedTwelve();
+        var holdFixedCost = DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost;
+        var keyPass = TimeSpan.FromMilliseconds(1_640);
+        var firstSpent = keyPass + holdFixedCost;
+        var firstHold = firstSpent + TimeSpan.FromMicroseconds(TwelveSmallestRows * FirstMicrosPerRow);
+        var rowsAHold = new Dictionary<int, long>();
+
+        var (_, later, lines) = await ReadTwelveAsync(
+            firstHold, keyPass, firstSpent, holdFixedCost, holdFixedCost, FirstMicrosPerRow,
+            microsPerRowAtHold: hold => hold == 2 ? SlowMicrosPerRow : FirstMicrosPerRow, rowsAHold: rowsAHold);
+
+        var target = DuckDbFactCollector.PlanRegressionComparePairHoldTarget;
+        var rows = rowsAHold[2];
+        var actual = holdFixedCost + TimeSpan.FromMicroseconds(rows * SlowMicrosPerRow);
+        var priced = holdFixedCost + TimeSpan.FromMicroseconds(rows * FirstMicrosPerRow);
+        /* Not vacuous: hold 2 ran past three targets, and no other hold of the read did. */
+        Assert.True(actual > target * 3, $"hold 2 took {actual}");
+        Assert.Single(later.Where(held => held > target * 3).Distinct());
+        var line = Assert.Single(lines, l => l.Contains(" times its target of ", StringComparison.Ordinal));
+        Assert.Contains(" cost read hold 2 for ", line, StringComparison.Ordinal);
+        Assert.Contains($" ran past 3 times its target of {(long)target.TotalMilliseconds} ms: ", line, StringComparison.Ordinal);
+        Assert.Contains(FormattableString.Invariant($"priced {(long)priced.TotalMilliseconds} ms at {FirstMicrosPerRow:0.000} us a row"), line, StringComparison.Ordinal);
+        Assert.Contains($"actual {(long)actual.TotalMilliseconds} ms at ", line, StringComparison.Ordinal);
+        Assert.EndsWith($" us a row over {rows} source rows", line, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// #9994: a first hold that spends more than the path's fixed cost before its statement, past its key pass, sizes the holds after
     /// it with that as their fixed cost and its statement's rate. Twelve databases, the derived path's fixed cost, a host whose holds
     /// spend 450 ms before their statement and 20 ms a row, and a first hold that reads 8 rows after a key pass of 1.64 s. With the
@@ -820,9 +898,10 @@ VALUES ({_nextId++}, {Ts(collected)}, {_seedServerId}, '{ServerName}', {Constant
         Assert.True(holdFixedCost + TimeSpan.FromMicroseconds(liftedAtTheFirstRate * TwelveRowsADatabase * LaterMicrosPerRow) > PerformanceMonitorLite.Services.LocalDataService.DefaultWriteLockBudget);
         Assert.NotEmpty(later);
         Assert.All(later, held => Assert.True(held <= ceiling, $"a hold took {held} at the later rate"));
-        /* The second hold takes the two databases the first rate fits inside the one-sample limit, and the nine left go two a hold,
-           the most the later rate fits inside the ceiling. */
-        Assert.Equal(7, holds);
+        /* The second hold takes the two databases the first rate fits inside the one-sample limit, and its rate of 90 ms a row is
+           more than 1.2 times the first hold's, so every hold after it is priced at that rate inside the 1.3 s target (#11484), which
+           fits less than one database: the nine left go a database a hold. */
+        Assert.Equal(11, holds);
     }
 
     /// <summary>
