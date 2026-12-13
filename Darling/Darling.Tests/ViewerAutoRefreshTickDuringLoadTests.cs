@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -87,13 +88,15 @@ public sealed class ViewerAutoRefreshTickDuringLoadTests
             using var store = new HeldStore(parkAt);
             var tab = NewTab(store);
             var window = Show(tab);
+            Task? load = null;
+            Task? second = null;
             try
             {
-                var load = tab.RefreshActiveInnerTabAsync();
+                load = tab.RefreshActiveInnerTabAsync();
                 Assert.True(await Task.Run(() => store.WaitForParked(TimeSpan.FromSeconds(60))), "the load never reached its last read");
                 Assert.False(load.IsCompleted, "the load finished before the test could touch it");
 
-                var second = during == ScenarioStep.Tick ? tab.AutoRefreshTickAsync() : tab.RefreshActiveInnerTabAsync();
+                second = during == ScenarioStep.Tick ? tab.AutoRefreshTickAsync() : tab.RefreshActiveInnerTabAsync();
                 Assert.True(second.IsCompleted, "the second trigger did not return at once while the load ran");
 
                 store.Release();
@@ -103,6 +106,11 @@ public sealed class ViewerAutoRefreshTickDuringLoadTests
             }
             finally
             {
+                /* #11390: a body that fails before it awaits the load leaves it running. It would end after the body, on the shared thread, and
+                   write ViewerTimeHelper.ActiveServerClock while another test reads it. */
+                store.Release();
+                var started = new[] { load, second }.OfType<Task>().ToArray();
+                await Task.WhenAny(Task.WhenAll(started), Task.Delay(TimeSpan.FromSeconds(10)));
                 window.Close();
             }
         });
