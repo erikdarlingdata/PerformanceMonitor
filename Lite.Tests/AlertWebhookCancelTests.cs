@@ -9,8 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Net;
-using System.Net.Sockets;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Threading;
@@ -22,23 +21,31 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #4752, Lite's half: a caller's cancel ends a webhook post in flight. Before, <c>LiteAlertDeliverer</c> held
-/// the token its caller gave it but never handed it to <c>EmailAlertService.TrySendAlertEmailAsync</c>, so one
-/// endpoint that accepted the connection and never answered held a delivery for the whole post timeout no matter
-/// what the caller did, and the engine's stop waited it out. Driven through the real deliverer, email service
-/// and webhook sender against a loopback endpoint that accepts and never answers.
+/// #4752, Lite's half: a caller's cancel ends a webhook post in flight. <c>LiteAlertDeliverer</c> hands the token
+/// its caller gave it to <c>EmailAlertService.TrySendAlertEmailAsync</c>, which hands it to the webhook sender,
+/// which hands it to the HTTP send, so one endpoint that accepts the connection and never answers cannot hold a
+/// delivery for the whole post timeout against a caller that has stopped. Driven through the real deliverer, email
+/// service and webhook sender, with the endpoint's side of the post held by a handler the test controls.
 /// </summary>
 public sealed class AlertWebhookCancelTests
 {
-    /* Well above anything the cancelled path needs (an immediate cancel) and well below the ten seconds the
-       post would otherwise hang, so a pass cannot be the post's own timeout ending the call. */
-    private static readonly TimeSpan PromptBound = TimeSpan.FromSeconds(5);
+    /* A hang guard, never an assertion. The sender's own post timeout is switched off (PostTimeout), so the only
+       clock left on the post is the override client's 30 second outer bound, and this guard is twice that: a
+       post whose token was dropped ends at the outer bound as a failed delivery, well inside the guard, and fails
+       the assertion on the missing cancellation, not on the guard. Every wait below is on an event the test has
+       already caused or is about to cause, so a passing run, however slow, never reaches either clock. */
+    private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(60);
 
     /// <summary>
     /// The deliverer's shutdown path, reached through a real post. A caller's cancel is a stop request, not a
     /// failed delivery: it comes out of <see cref="LiteAlertDeliverer"/> as the
     /// <see cref="OperationCanceledException"/> it is, no history row is written for a delivery the engine
     /// abandoned, and the channel's failure count does not move, because the endpoint was never at fault.
+    /// The post is held inside the handler until the request's token ends it, and the sender's post timeout is
+    /// off, so the cancel is issued with the send in flight however long the runner took to get there, and the
+    /// post can end only through the caller's token: a deliverer that drops it leaves the post to the HTTP
+    /// client's 30 second outer bound, which comes back as a failed delivery and a history row, not as a
+    /// cancellation.
     /// </summary>
     [Fact]
     public async Task ACancelInTheMiddleOfAPost_LeavesTheDelivererWithTheCancellation_AndWritesNoHistoryRow()
@@ -48,11 +55,15 @@ public sealed class AlertWebhookCancelTests
 
         try
         {
-            using var endpoint = new HungWebhookEndpoint();
-            var settings = new GenericWebhookSettings(endpoint.Url);
+            using var endpoint = new HoldingHandler();
+            var settings = new GenericWebhookSettings(EndpointUrl);
             var history = new CapturingHistoryStore();
             var webhooks = new WebhookAlertService(
-                settings, EmailAlertService.Branding, new AppLoggerAdapter<WebhookAlertService>());
+                settings, EmailAlertService.Branding, new AppLoggerAdapter<WebhookAlertService>())
+            {
+                HttpHandlerOverride = endpoint,
+                PostTimeout = Timeout.InfiniteTimeSpan,
+            };
             var emailAlerts = new EmailAlertService(
                 settings, history, webhooks, new AppLoggerAdapter<EmailAlertService>());
             var deliverer = new LiteAlertDeliverer(
@@ -65,11 +76,10 @@ public sealed class AlertWebhookCancelTests
 
             var delivery = deliverer.DeliverAndReportAsync(Outcome("High CPU"), cts.Token);
 
-            await endpoint.Connected.WaitAsync(PromptBound);
-            Assert.False(delivery.IsCompleted);
+            await endpoint.Started.WaitAsync(HangGuard);
             cts.Cancel();
 
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => delivery.WaitAsync(PromptBound));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => delivery.WaitAsync(HangGuard));
 
             Assert.Empty(history.Records);
             Assert.Equal((0, (string?)null), webhooks.GetGenericHealth());
@@ -120,70 +130,27 @@ public sealed class AlertWebhookCancelTests
         new("1", "SQL01", metric, "97%", "90%", context, "detail", 97, 90, false, null,
             "Total CPU at 97% (threshold: 90%)");
 
-    /* A loopback listener that accepts every connection and never reads or answers, which is what a
-       firewalled or wedged endpoint looks like from the client's side. TcpListener rather than HttpListener
-       because the latter wants a URL ACL on Windows. Connected completes on the first accept, so the test can
-       cancel while the post is genuinely in flight and not before it has connected. */
-    private sealed class HungWebhookEndpoint : IDisposable
+    /* The URL is only a name: the handler answers every post, so nothing connects to it. */
+    private const string EndpointUrl = "https://hooks.example.invalid/hook";
+
+    /* The endpoint's side of the post, for an endpoint that accepts the request and never answers, which is what a
+       firewalled or wedged endpoint looks like from the client's side. The sender's HTTP send reaches it through
+       WebhookAlertService.HttpHandlerOverride, so the real sender still builds the request and still hands its own
+       token to the send. Started completes when the send arrives, and the send then ends only when the token it was
+       given is cancelled. The registration is made before Started completes, so a cancel issued once Started has
+       completed always reaches it. */
+    private sealed class HoldingHandler : HttpMessageHandler
     {
-        private readonly TcpListener _listener;
-        private readonly CancellationTokenSource _stop = new();
-        private readonly List<TcpClient> _held = new();
-        private readonly TaskCompletionSource _connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly Task _accepting;
+        private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public HungWebhookEndpoint()
+        public Task Started => _started.Task;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            _listener = new TcpListener(IPAddress.Loopback, 0);
-            _listener.Start();
-            Url = $"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}/hook";
-            _accepting = Task.Run(AcceptLoopAsync);
-        }
-
-        public string Url { get; }
-
-        public Task Connected => _connected.Task;
-
-        private async Task AcceptLoopAsync()
-        {
-            try
-            {
-                while (!_stop.IsCancellationRequested)
-                {
-                    var client = await _listener.AcceptTcpClientAsync(_stop.Token);
-                    lock (_held)
-                    {
-                        _held.Add(client);
-                    }
-
-                    _connected.TrySetResult();
-                }
-            }
-            catch (OperationCanceledException) { /* Dispose */ }
-            catch (SocketException) { /* listener stopped */ }
-            catch (ObjectDisposedException) { /* listener stopped */ }
-        }
-
-        public void Dispose()
-        {
-            _stop.Cancel();
-            _listener.Stop();
-
-            try
-            {
-                _accepting.Wait(TimeSpan.FromSeconds(5));
-            }
-            catch (AggregateException) { /* the loop's own stop */ }
-
-            lock (_held)
-            {
-                foreach (var client in _held)
-                {
-                    client.Dispose();
-                }
-            }
-
-            _stop.Dispose();
+            var answer = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = cancellationToken.Register(() => answer.TrySetCanceled(cancellationToken));
+            _started.TrySetResult();
+            return await answer.Task;
         }
     }
 
