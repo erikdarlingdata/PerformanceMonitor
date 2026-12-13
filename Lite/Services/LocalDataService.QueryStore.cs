@@ -1218,13 +1218,59 @@ OPTION(RECOMPILE);',
         string connectionString, IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget,
         CancellationToken cancellationToken)
     {
-        using var connection = new SqlConnection(connectionString);
-        await connection.OpenAsync(cancellationToken);
+        /* #11245: the databases were read one after another on one connection, two round trips each (the name check and the plan query), so
+           the fetch took as long as the databases the page's rows span, one by one. Up to LivePlanFetchConnections connections each read their
+           own database at once. The first connection decides whether the server can be reached, as the single connection did. An extra one
+           the server refuses only narrows the fetch, so the fetch never fails for the sake of speed. */
+        var width = Math.Max(1, Math.Min(LivePlanFetchConnections, planIdsByDatabase.Count));
+        var connections = new List<SqlConnection> { new SqlConnection(connectionString) };
+        try
+        {
+            await connections[0].OpenAsync(cancellationToken);
+            var extras = Enumerable.Range(1, width - 1).Select(_ => new SqlConnection(connectionString)).ToList();
+            connections.AddRange(extras);
+            var opened = await Task.WhenAll(extras.Select(async extra =>
+            {
+                try
+                {
+                    await extra.OpenAsync(cancellationToken);
+                    return true;
+                }
+                catch (SqlException)
+                {
+                    return false;
+                }
+            }));
+            var idle = new System.Collections.Concurrent.ConcurrentQueue<SqlConnection>(
+                new[] { connections[0] }.Concat(extras.Where((_, i) => opened[i])));
 
-        return await ReadQueryStorePlansAsync(
-            planIdsByDatabase, budget, (databaseName, planIds, seconds, token) => ReadDatabasePlansAsync(connection, databaseName, planIds, seconds, token),
-            cancellationToken);
+            return await ReadQueryStorePlansAsync(
+                planIdsByDatabase, budget,
+                async (databaseName, planIds, seconds, token) =>
+                {
+                    /* At most as many databases are in flight as there are connections, so one is always idle. */
+                    if (!idle.TryDequeue(out var connection))
+                        throw new InvalidOperationException("no idle connection for the live plan fetch");
+                    try
+                    {
+                        return await ReadDatabasePlansAsync(connection, databaseName, planIds, seconds, token);
+                    }
+                    finally
+                    {
+                        idle.Enqueue(connection);
+                    }
+                },
+                cancellationToken, idle.Count);
+        }
+        finally
+        {
+            foreach (var connection in connections)
+                connection.Dispose();
+        }
     }
+
+    /// <summary>#11245: the most connections one live plan fetch opens, one database in flight on each.</summary>
+    internal const int LivePlanFetchConnections = 4;
 
     /// <summary>
     /// #10842: reads one database's plans for <see cref="ReadQueryStorePlansAsync"/> (the seam a test replaces: the loop otherwise needs a
@@ -1242,49 +1288,68 @@ OPTION(RECOMPILE);',
     /// </summary>
     internal static async Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> ReadQueryStorePlansAsync(
         IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget, QueryStoreDatabasePlanRead read,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, int concurrency = 1)
     {
         var started = System.Diagnostics.Stopwatch.StartNew();
         var plans = new Dictionary<(string DatabaseName, long PlanId), string>();
         var problems = new Dictionary<string, string>(StringComparer.Ordinal);
+        var gate = new object();
 
         int SecondsLeft() => Math.Max(1, (int)Math.Ceiling((budget - started.Elapsed).TotalSeconds));
 
+        /* #11245: up to <concurrency> databases are read at once, each worker taking the next one not yet taken. */
         var databases = planIdsByDatabase.ToList();
-        for (var i = 0; i < databases.Count; i++)
-        {
-            var (databaseName, planIds) = (databases[i].Key, databases[i].Value);
-            if (started.Elapsed >= budget)
-            {
-                problems[databaseName] = "the budget ran out before this database was read";
-                continue;
-            }
+        var taken = -1;
 
-            try
+        async Task WorkAsync()
+        {
+            while (true)
             {
-                var found = await read(databaseName, planIds, SecondsLeft(), cancellationToken);
-                if (found == null)
+                var i = Interlocked.Increment(ref taken);
+                if (i >= databases.Count)
+                    return;
+
+                var (databaseName, planIds) = (databases[i].Key, databases[i].Value);
+                if (started.Elapsed >= budget || cancellationToken.IsCancellationRequested)
                 {
-                    problems[databaseName] = "the database was not found on the monitored instance";
+                    lock (gate) problems[databaseName] = "the budget ran out before this database was read";
                     continue;
                 }
 
-                foreach (var (planId, planXml) in found)
-                    plans[(databaseName, planId)] = planXml;
-            }
-            catch (Exception ex) when ((ex is OperationCanceledException || ex is SqlException) && cancellationToken.IsCancellationRequested)
-            {
-                /* A cancel or timeout SqlClient raises as a SqlException while the deadline is spent is the budget too. */
-                problems[databaseName] = "the budget ran out while this database was being read";
-                for (var j = i + 1; j < databases.Count; j++)
-                    problems[databases[j].Key] = "the budget ran out before this database was read";
-                break;
-            }
-            catch (SqlException ex)
-            {
-                problems[databaseName] = "the database could not be read (" + PerformanceMonitorLite.Mcp.McpQueryStoreLivePlans.Short(ex.Message) + ")";
+                try
+                {
+                    var found = await read(databaseName, planIds, SecondsLeft(), cancellationToken);
+                    lock (gate)
+                    {
+                        if (found == null)
+                        {
+                            problems[databaseName] = "the database was not found on the monitored instance";
+                            continue;
+                        }
+
+                        foreach (var (planId, planXml) in found)
+                            plans[(databaseName, planId)] = planXml;
+                    }
+                }
+                catch (Exception ex) when ((ex is OperationCanceledException || ex is SqlException) && cancellationToken.IsCancellationRequested)
+                {
+                    /* A cancel or timeout SqlClient raises as a SqlException while the deadline is spent is the budget too. The databases
+                       not yet taken are named by the caller below. */
+                    lock (gate) problems[databaseName] = "the budget ran out while this database was being read";
+                    return;
+                }
+                catch (SqlException ex)
+                {
+                    lock (gate) problems[databaseName] = "the database could not be read (" + PerformanceMonitorLite.Mcp.McpQueryStoreLivePlans.Short(ex.Message) + ")";
+                }
             }
         }
+
+        await Task.WhenAll(Enumerable.Range(0, Math.Max(1, Math.Min(concurrency, databases.Count))).Select(_ => WorkAsync()));
+
+        /* A worker that met the deadline stopped, and the databases it would have taken were never read. */
+        for (var j = taken + 1; j < databases.Count; j++)
+            problems[databases[j].Key] = "the budget ran out before this database was read";
 
         return new PerformanceMonitorLite.Mcp.LiveQueryStorePlans(plans, problems);
     }
