@@ -1567,6 +1567,18 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
     /// </summary>
     private async Task CollectRegressedQueries(AnalysisFinding finding, AnalysisContext context)
     {
+        /* #11431: the fact pass hands over the rows it kept, so the reply shows the rows the fact scored and the Query Store is not read a
+           second time (Lite's twin, #11246). The drill-down already starts at the fact's window edge (PlanRegressionWindowStart, else the
+           same 14 days). A pass with none to hand over (the family was left out at its deadline, the read faulted, or the fact kept nothing),
+           or one whose top rows carry no statement text, reads below as it always did. */
+        if (PlanRegressionHandover.For(context)?.Kept is { Count: > 0 } kept
+            && kept.Take(RegressedQueriesLimit).All(c => c.StatementText is not null))
+        {
+            var handed = await RegressedQueriesFromFactAsync(kept, context);
+            if (handed.Count > 0) finding.DrillDown!["regressed_queries"] = handed;
+            return;
+        }
+
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisDrillDown, context.CancellationToken);
 
         /* #3953: the source the fact read this pass, so the drill-down can reproduce it; when the fact did not
@@ -1716,6 +1728,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
 
         ServerClock? clock = null;
         var items = new List<object>();
+        StatementObserver?.Invoke("regressed_queries", cmd.CommandText);
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
         while (await reader.ReadAsync(context.CancellationToken))
         {
@@ -1761,6 +1774,91 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
 
         if (items.Count > 0)
             finding.DrillDown!["regressed_queries"] = items;
+    }
+
+    /// <summary>The most rows the regressed-queries reply holds: the statement's <c>LIMIT 5</c>.</summary>
+    private const int RegressedQueriesLimit = 5;
+
+    /// <summary>A test seam (#11431): receives the name and text of each regressed-queries statement before it runs, so a test counts the reads
+    /// of the Query Store the drill-down makes. The narrow parameter-sensitivity read is not one. Null in production.</summary>
+    internal Action<string, string>? StatementObserver { get; set; }
+
+    /// <summary>
+    /// #11431: the top <see cref="RegressedQueriesLimit"/> rows of the fact pass's kept candidates, as the regressed-queries reply. The kept
+    /// candidates are in the cost statement's order, the order the statement above ranks by. The parameter-sensitivity flag is one narrow
+    /// read for the five (database, query_hash) pairs: the kept rows carry no plan cache context.
+    /// </summary>
+    private async Task<List<object>> RegressedQueriesFromFactAsync(
+        IReadOnlyList<PgFactCollector.PlanRegressionCandidate> kept, AnalysisContext context)
+    {
+        var top = kept.Take(RegressedQueriesLimit).ToList();
+        var (psp, clock) = await ReadParameterSensitivityAsync(top, context);
+        var pspWindowStart = AsNaive(context.TimeRangeStart);
+        return top.ConvertAll(c =>
+        {
+            var forceable = c.BestForcePlanId is not null;
+            return (object)new
+            {
+                database = c.DatabaseName,
+                query_id = c.QueryId,
+                latest_plan_hash = c.LatestHash ?? "",
+                latest_cpu_per_exec_us = c.LatestCpu,
+                latest_duration_per_exec_us = c.LatestDuration ?? 0.0,
+                best_plan_hash = c.BestHash ?? "",
+                best_plan_id = c.BestForcePlanId ?? 0L,
+                best_cpu_per_exec_us = c.BestCpu,
+                best_duration_per_exec_us = c.BestDuration ?? 0.0,
+                regression_factor = c.Factor,
+                query_text = StatementPreview(c.StatementText),
+                replica_role = c.ReplicaRole ?? "",
+                parameter_sensitivity_cofired = c.QueryHash is not null
+                    && psp.TryGetValue((c.DatabaseName, c.QueryHash), out var created)
+                    && ServerLocalTimes.CreatedByWindowStart(clock, created, pspWindowStart),
+                best_plan_last_seen = c.BestLastExec,
+                best_plan_forceable = forceable,
+                best_plan_withheld_reason = forceable ? "" : c.BestHashGroups == 0 ? "plan_id_unconfirmed" : c.BestPlanShared ? "plan_id_reused" : "plan_hash_moved",
+                best_plan_id_shared = c.BestPlanShared
+            };
+        });
+    }
+
+    /// <summary>
+    /// #11431: the earliest plan cache creation time (the server's local wall clock) of the PARAMETER_SENSITIVITY detector's firing signature,
+    /// by <see cref="RegressedQueriesHead"/>'s own CTEs over the standard window, read for the (database, query_hash) pairs of
+    /// <paramref name="top"/> alone, and the server's clock from the same read. A pair absent from the map carries no signature.
+    /// </summary>
+    private async Task<(Dictionary<(string Database, string QueryHash), DateTime> Signatures, ServerClock Clock)> ReadParameterSensitivityAsync(
+        List<PgFactCollector.PlanRegressionCandidate> top, AnalysisContext context)
+    {
+        var signatures = new Dictionary<(string, string), DateTime>();
+        var hashed = top.Where(c => c.QueryHash is not null).ToList();
+        if (hashed.Count == 0) return (signatures, ServerLocalTimes.ClockFrom(null, null));
+
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisDrillDown, context.CancellationToken);
+        var head = RegressedQueriesHead.TrimEnd().TrimEnd(',')
+            .Replace("AND   delta_execution_count > 0", "AND   delta_execution_count > 0\n        AND   database_name = ANY($5::text[])\n        AND   query_hash = ANY($6::text[])", StringComparison.Ordinal);
+        using var cmd = new NpgsqlCommand(head + @"
+SELECT p.database_name, p.query_hash, p.creation_time_local, svr.offset_minutes, svr.time_zone_id
+FROM svr
+LEFT JOIN psp_signature AS p ON TRUE", connection) { CommandTimeout = DrillDownCommandTimeoutSeconds };
+        cmd.Parameters.AddWithValue(context.ServerId);
+        /* $2 is the old statement's window start, which this read does not use: typed, so the server need not infer it. */
+        cmd.Parameters.AddWithValue(NpgsqlDbType.Timestamp, AsNaive(context.TimeRangeStart));
+        cmd.Parameters.AddWithValue(NpgsqlDbType.Timestamp, AsNaive(context.TimeRangeStart));
+        cmd.Parameters.AddWithValue(NpgsqlDbType.Timestamp, AsNaive(context.TimeRangeEnd));
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = hashed.Select(c => c.DatabaseName).Distinct().ToArray() });
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = hashed.Select(c => c.QueryHash!).Distinct().ToArray() });
+
+        ServerClock? clock = null;
+        using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+        while (await reader.ReadAsync(context.CancellationToken))
+        {
+            clock ??= ServerLocalTimes.ClockFrom(reader.IsDBNull(4) ? null : reader.GetString(4), reader.IsDBNull(3) ? null : reader.GetInt32(3));
+            if (reader.IsDBNull(0) || reader.IsDBNull(1) || reader.IsDBNull(2)) continue;
+            signatures[(reader.GetString(0), reader.GetString(1))] = reader.GetDateTime(2);
+        }
+
+        return (signatures, clock ?? ServerLocalTimes.ClockFrom(null, null));
     }
 
     /// <summary>

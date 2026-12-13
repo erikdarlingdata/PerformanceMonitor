@@ -1414,6 +1414,32 @@ best_plan AS MATERIALIZED
       AND a.replica_role IS NOT DISTINCT FROM c.replica_role
       AND a.query_plan_hash = c.best_hash
     ORDER BY c.database_name, c.query_id, c.query_hash, c.replica_role, (a.plan_hashes > 1), a.execs DESC, a.plan_id DESC
+),
+force_pick AS
+(
+    -- #11431: the best plan's force target, the one the regressed-queries drill-down names (PgDrillDownCollector's plan_pick, which
+    -- says why), picked here from the same cand_plans rows so the drill-down does not read the Query Store again. A plan_id of the best
+    -- hash that no other hash group holds (plan_hashes = 1) and whose plan map hash, when known, is the best hash. The newest-seen
+    -- group first, ties on plan_id. hash_groups is 0 when the best hash has no pair (no confirmed id), reused says some id of the best
+    -- hash is also the id of another hash group, which is the reason when no plan_id is left.
+    SELECT
+        c.database_name, c.query_id, c.query_hash, c.replica_role,
+        COUNT(*) AS hash_groups,
+        (array_agg(a.plan_id ORDER BY a.last_exec DESC NULLS LAST, a.plan_id DESC)
+            FILTER (WHERE a.plan_hashes = 1 AND NOT (m.plan_hash IS NOT NULL AND upper(m.plan_hash) <> upper(a.query_plan_hash))))[1] AS plan_id,
+        COALESCE(bool_or(a.plan_hashes > 1), FALSE) AS reused
+    FROM candidates AS c
+    JOIN cand_plans AS a
+      ON  a.database_name = c.database_name
+      AND a.query_id = c.query_id
+      AND a.query_hash IS NOT DISTINCT FROM c.query_hash
+      AND a.replica_role IS NOT DISTINCT FROM c.replica_role
+      AND a.query_plan_hash = c.best_hash
+    LEFT JOIN query_store_plan_map AS m
+      ON  m.server_id = $1
+      AND m.database_name = a.database_name
+      AND m.plan_id = a.plan_id
+    GROUP BY c.database_name, c.query_id, c.query_hash, c.replica_role
 )
 SELECT
     c.query_id,
@@ -1441,8 +1467,19 @@ SELECT
     c.latest_hash,
     c.best_hash,
     -- #10262: appended for the same reason. The row's statement, which keys the input check's exclusion and the offender.
-    c.query_hash
+    c.query_hash,
+    -- #11431: appended for the same reason. The replica the row was measured on, and the best plan's force target (force_pick says how it
+    -- is picked): its plan_id (NULL when there is none), how many hash groups of the best hash it was picked from, and whether one is shared.
+    c.replica_role,
+    fp.plan_id AS force_plan_id,
+    COALESCE(fp.hash_groups, 0) AS force_hash_groups,
+    COALESCE(fp.reused, FALSE) AS force_plan_reused
 FROM candidates AS c
+LEFT JOIN force_pick AS fp
+  ON  fp.database_name = c.database_name
+  AND fp.query_id = c.query_id
+  AND fp.query_hash IS NOT DISTINCT FROM c.query_hash
+  AND fp.replica_role IS NOT DISTINCT FROM c.replica_role
 LEFT JOIN latest_plan AS lp
   ON  lp.database_name = c.database_name
   AND lp.query_id = c.query_id
@@ -1528,6 +1565,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
            than a list some earlier pass stamped on a reused context. */
         context.PlanRegressionOffenders = null;
         context.PlanRegressionFailures = null;
+        /* #11431: and what the drill-down takes from this pass, for the same reason. */
+        PlanRegressionHandover.Clear(context);
         context.PlanRegressionReadsIntervalTable = null;
         context.PlanRegressionWindowStart = null;
 
@@ -1800,7 +1839,15 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                             BestRows: reader.IsDBNull(14) ? null : Convert.ToDouble(reader.GetValue(14)),
                             LatestHash: reader.IsDBNull(15) ? null : reader.GetString(15),
                             BestHash: reader.IsDBNull(16) ? null : reader.GetString(16),
-                            QueryHash: reader.IsDBNull(17) ? null : reader.GetString(17)));
+                            QueryHash: reader.IsDBNull(17) ? null : reader.GetString(17),
+                            /* #11431: what the regressed-queries drill-down's reply needs beyond the fact: the two plans' duration per
+                               execution (columns 2 and 6), the replica and the best plan's force target (columns 18 to 21). */
+                            LatestDuration: reader.IsDBNull(2) ? null : Convert.ToDouble(reader.GetValue(2)),
+                            BestDuration: reader.IsDBNull(6) ? null : Convert.ToDouble(reader.GetValue(6)),
+                            ReplicaRole: reader.IsDBNull(18) ? null : reader.GetString(18),
+                            BestForcePlanId: reader.IsDBNull(19) ? null : ToInt64(reader.GetValue(19)),
+                            BestHashGroups: reader.IsDBNull(20) ? 0L : ToInt64(reader.GetValue(20)),
+                            BestPlanShared: !reader.IsDBNull(21) && Convert.ToBoolean(reader.GetValue(21))));
                     }
                 }
 
@@ -1937,6 +1984,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
 
             context.PlanRegressionOffenders = offenders;
             context.PlanRegressionFailures = failures;
+            /* #11431: the kept rows, the drill-down's reply. A pass that kept none hands over none: its drill-down reads, as it always did. */
+            if (kept.Count > 0) PlanRegressionHandover.SetKept(context, kept);
 
             /* #5448: M is recorded only now, after the read has succeeded. A read that threw leaves "not known" (null), as the
                AnalysisContext doc says, so the drill-down does not start at an edge no fact read from. */
@@ -2052,7 +2101,13 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         int InputBasis = 0,
         string? LatestHash = null,
         string? BestHash = null,
-        string? QueryHash = null);
+        string? QueryHash = null,
+        double? LatestDuration = null,
+        double? BestDuration = null,
+        string? ReplicaRole = null,
+        long? BestForcePlanId = null,
+        long BestHashGroups = 0,
+        bool BestPlanShared = false);
 
     /// <summary>The plan reads of one PLAN_REGRESSION pass that failed: how many, and the first exception (#5630).</summary>
     private sealed class PlanReadFailures
