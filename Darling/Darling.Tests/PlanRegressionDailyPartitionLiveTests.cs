@@ -83,6 +83,34 @@ public sealed class PlanRegressionDailyPartitionLiveTests
     private static Task<string> PartitionOfAsync(NpgsqlConnection connection, long query, CancellationToken ct) =>
         TextAsync(connection, $"SELECT c.relname FROM collect.plan_regression_daily AS t JOIN pg_class AS c ON c.oid = t.tableoid WHERE t.query_id = {query}", ct);
 
+    /// <summary>
+    /// #11522: the partition steps' log lines name the table they ran on and its own key column. The daily table is keyed by
+    /// <c>day</c>, so a warning about it must not say "Query Store interval table" or <c>first_execution_time</c>.
+    /// </summary>
+    [Fact]
+    public async Task AStepWarningAboutTheDailyTable_NamesTheDailyTableAndItsDayColumn()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11522 live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        await MakePlainAndSeedAsync(connection, ct);
+
+        /* Before the rung there is no legacy table and no legacy index, so the newest day is not read, and the step says so. */
+        var logger = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+        await using (var transaction = await connection.BeginTransactionAsync(ct))
+        {
+            Assert.Null(await QueryStoreIntervalPartitions.ReadLegacyMaxAsync(connection, Daily, transaction, logger, ct));
+            await transaction.RollbackAsync(ct);
+        }
+
+        Assert.True(logger.Has(Microsoft.Extensions.Logging.LogLevel.Warning, "Plan regression daily table collect.plan_regression_daily: "));
+        Assert.True(logger.Has(Microsoft.Extensions.Logging.LogLevel.Warning, "so the newest day of collect.plan_regression_daily_legacy was not read."));
+        Assert.False(logger.Has(Microsoft.Extensions.Logging.LogLevel.Warning, "Query Store interval table"));
+        Assert.False(logger.Has(Microsoft.Extensions.Logging.LogLevel.Warning, "first_execution_time"));
+    }
+
     [Fact]
     public async Task TheRungAndTheBackgroundSteps_GiveAPartitionedTableWithTheSameRows_AndResumeAfterAnInterruption()
     {

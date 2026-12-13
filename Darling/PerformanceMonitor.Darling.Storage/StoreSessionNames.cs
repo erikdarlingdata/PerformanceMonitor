@@ -181,20 +181,47 @@ public static class StoreSessionNames
         var connection = await source.OpenConnectionAsync(cancellationToken);
         try
         {
-            if (connection.PostgresParameters.TryGetValue("application_name", out var current)
-                && current.StartsWith(ServicePrefix, StringComparison.Ordinal))
-            {
-                await using var command = new NpgsqlCommand("SELECT pg_catalog.set_config('application_name', $1, false)", connection) { CommandTimeout = SetNameTimeoutSeconds };
-                command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = applicationName });
-                await command.ExecuteNonQueryAsync(cancellationToken);
-            }
-
+            await NameAsync(connection, applicationName, cancellationToken);
             return connection;
         }
         catch
         {
             await connection.DisposeAsync();
             throw;
+        }
+    }
+
+    /// <summary>The name each connection was last given through <see cref="NameAsync"/> (and so through
+    /// <see cref="OpenConnectionAsync"/>), held weakly so a disposed connection takes its entry with it.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NpgsqlConnection, string> s_named = new();
+
+    /// <summary>
+    /// The name <paramref name="connection"/> was last given through <see cref="NameAsync"/>, or null when it was never named. The
+    /// shared reopen (<c>TimescaleSupport.ReopenBrokenConnectionAsync</c>) reads it to name the connection again after a reopen, so its
+    /// callers (the convergence steps, the retention pass, the overview baselines, the daily copy) need not each pass the name (#11529).
+    /// </summary>
+    public static string? NameOf(NpgsqlConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        return s_named.TryGetValue(connection, out var name) ? name : null;
+    }
+
+    /// <summary>
+    /// Names an open connection <paramref name="applicationName"/>, under the rules of <see cref="OpenConnectionAsync"/>. A caller that
+    /// reopens a connection it leased through that method names it again here, because the reopen starts from the pool's name (#11529).
+    /// </summary>
+    public static async Task NameAsync(NpgsqlConnection connection, string applicationName, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentException.ThrowIfNullOrEmpty(applicationName);
+
+        s_named.AddOrUpdate(connection, applicationName);
+        if (connection.PostgresParameters.TryGetValue("application_name", out var current)
+            && current.StartsWith(ServicePrefix, StringComparison.Ordinal))
+        {
+            await using var command = new NpgsqlCommand("SELECT pg_catalog.set_config('application_name', $1, false)", connection) { CommandTimeout = SetNameTimeoutSeconds };
+            command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = applicationName });
+            await command.ExecuteNonQueryAsync(cancellationToken);
         }
     }
 }

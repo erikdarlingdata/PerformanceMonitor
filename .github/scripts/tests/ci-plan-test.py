@@ -1070,6 +1070,22 @@ r = quiet_run([".editorconfig", "Directory.Packages.props"], readers=NO_READERS,
 check("editorconfig beside Directory.Packages.props stays the whole suite", r["areas"], "all")
 r = quiet_run([".editorconfig"], readers=NO_READERS, selection=sel(), event="push")
 check("editorconfig on a dev push: the same plan as a pull request (a push runs no test leg)", r["areas"], "classes")
+# #11437: TestMapShadowGuardTests and CiSelectReplayGuardTests carry no Guard trait, so a pull request runs one only when the map holds
+# a text pattern for a file it changes. Here L3 stands for the class that reads ci-select.py and D4 for the one that reads build.yml.
+SELECT_PY = ".github/scripts/ci-select.py"
+BUILD_YML = ".github/workflows/build.yml"
+input_map = make_map()
+input_map["text_patterns"] = {"L3": [SELECT_PY], "D4": [BUILD_YML]}
+
+
+def input_classes(files):
+    r = quiet_run(files, readers=NO_READERS, selection=sel(map=input_map))
+    return ("L3" in r["lite_classes"].split(","), "D4" in r["darling_classes"].split(","))
+
+
+check("a product-only diff selects neither input-guard class", input_classes([SERVICE, LITE_SRC]), (False, False))
+check("a diff that touches ci-select.py selects the class that reads it", input_classes([SERVICE, SELECT_PY]), (True, False))
+check("a diff that touches build.yml selects the class that reads it", input_classes([SERVICE, BUILD_YML]), (False, True))
 # A composite action every job runs before its build (#10384): a change of only the action file plans the full suite, draft or ready,
 # else a later PR that edits it plans docs-only, builds nothing and breaks every build on dev.
 ACTION = ".github/actions/setup-pinned-dotnet/action.yml"

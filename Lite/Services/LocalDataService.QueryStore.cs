@@ -554,7 +554,7 @@ ORDER BY p.page_ord";
         {
             var viewLatest = await ReadQueryStoreLatestRowsAsync(connection, serverId, remainingKeys, relation, latestFloor);
             foreach (var kv in viewLatest) latestRows[kv.Key] = kv.Value;
-            foreach (var kv in await ReadQueryStoreTextByRowAsync(connection, serverId, viewLatest.Values, relation)) texts[kv.Key] = kv.Value;
+            foreach (var kv in await ReadQueryStoreTextByRowAsync(connection, serverId, viewLatest.Values, relation, _duckDb)) texts[kv.Key] = kv.Value;
         }
 
         var items = new List<QueryStoreRow>();
@@ -860,12 +860,12 @@ FROM baseline_winner;";
         /* #5381: the text, read by key after the ranking. COALESCE(current text, baseline text), each a MAX in UTF-8 order. */
         var texts = await ReadQueryStoreTextByRowAsync(
             connection, serverId,
-            currentKeys.Values.Concat(baselineKeys.Values).SelectMany(v => v).Select(v => (v.Item1, v.Item2)), relation);
+            currentKeys.Values.Concat(baselineKeys.Values).SelectMany(v => v).Select(v => (v.Item1, v.Item2)), relation, _duckDb);
         /* A query_id whose latest kept row in the period carries no text: the old MAX skipped NULLs, so it still showed
            an older kept row's text from the same period (the review of #5396). Read only those queries' other kept rows,
            newest UTC day first, until each has a text. */
-        await ReadQueryStoreFallbackTextsAsync(connection, serverId, currentWinners, currentStart, currentEnd, currentKeys, texts);
-        await ReadQueryStoreFallbackTextsAsync(connection, serverId, baselineWinners, baselineStart, baselineEnd, baselineKeys, texts);
+        await ReadQueryStoreFallbackTextsAsync(connection, serverId, currentWinners, currentStart, currentEnd, currentKeys, texts, _duckDb);
+        await ReadQueryStoreFallbackTextsAsync(connection, serverId, baselineWinners, baselineStart, baselineEnd, baselineKeys, texts, _duckDb);
         for (var i = 0; i < items.Count; i++)
         {
             var text = MaxUtf8Text(currentKeys, itemKeys[i], texts) ?? MaxUtf8Text(baselineKeys, itemKeys[i], texts);

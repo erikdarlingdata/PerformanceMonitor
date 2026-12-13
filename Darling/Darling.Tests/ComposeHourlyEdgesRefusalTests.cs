@@ -125,9 +125,22 @@ public sealed class ComposeHourlyEdgesRefusalTests
     }
 
     [Fact]
-    public void AWindowThatDoesNotEndNow_IsRefusedForItsEnd()
+    public void AWindowThatEndedInThePast_HasACandidate_AndNoRefusal()
     {
-        var (candidate, refusal) = Decide(Plan(), start: Now.AddHours(-30), end: Now.AddHours(-6));
+        var end = Now.AddHours(-6).AddMinutes(10);
+
+        var (candidate, refusal) = Decide(Plan(), start: end.AddHours(-24), end: end);
+
+        Assert.NotNull(candidate);
+        Assert.Null(refusal);
+        Assert.Equal(Now.AddHours(-29), candidate!.HourStartUtc);
+        Assert.Equal(Now.AddHours(-6), candidate.HourEndUtc);
+    }
+
+    [Fact]
+    public void AWindowEndingAfterNowPlusTheSlack_IsRefusedForItsEnd()
+    {
+        var (candidate, refusal) = Decide(Plan(), start: Now.AddHours(-24), end: Now.AddMinutes(5));
 
         Assert.Null(candidate);
         Assert.Equal("hourly_edges_window_end", refusal);

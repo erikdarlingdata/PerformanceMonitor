@@ -392,8 +392,8 @@ public sealed class DarlingMcpPgSessionStatesTools
                 horizon_holder_samples = r.HorizonHolderSamples,
                 idle_in_transaction_samples = r.IdleInTransactionSamples,
                 sample_count = r.SampleCount,
-                first_seen_at = r.FirstSeenAt.ToString("o"),
-                last_seen_at = r.LastSeenAt.ToString("o"),
+                first_seen_at = McpHelpers.FormatUtcInstant(r.FirstSeenAt),
+                last_seen_at = McpHelpers.FormatUtcInstant(r.LastSeenAt),
                 state_was_redacted = r.StateWasRedacted,
                 /* Capture context from this backend's most recent sample: two idle-in-transaction sessions
                    out of six connections is a different instance from two out of four thousand. */

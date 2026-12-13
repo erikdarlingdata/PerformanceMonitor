@@ -485,7 +485,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
                 "newest_sample",
             },
             alert.EnumerateObject().Select(p => p.Name).ToArray());
-        Assert.Equal(StoredStamp(now), alert.GetProperty("alert_time").GetString());
+        Assert.Equal(McpHelpers.FormatUtcInstant(now), alert.GetProperty("alert_time").GetString());
     }
 
     /// <summary>
@@ -1315,9 +1315,6 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
     /// tools emit it with <c>ToString("o")</c> on a <c>Kind = Unspecified</c> value through <c>McpHelpers.FormatUtcInstant</c> (#11216), so it ends in <c>Z</c>.
     /// The truncation reach fields (<c>oldest_returned_*</c>, <c>newest_returned_*</c>) have always ended in Z too.</summary>
     private static string Stamp(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToString("o");
-
-    /// <summary><c>alert_time</c> is the key <c>dismiss_alert_history</c> takes back, so it keeps its stored form with no Z (#11216 leaves it alone).</summary>
-    private static string StoredStamp(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified).ToString("o");
 
     /// <summary>Now, truncated to the second. DuckDB's TIMESTAMP is microsecond-precision and a .NET tick is
     /// 100 ns, so an untruncated anchor round-trips with its last digit gone and every stamp equality below

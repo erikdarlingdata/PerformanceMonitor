@@ -649,6 +649,9 @@ WHERE tqp.query_plan IS NOT NULL;";
         {
             await connection.CloseAsync().ConfigureAwait(false);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+            /* #11529: the reopen starts from the pool's name, so the session is named again. */
+            await StoreSessionNames.NameAsync(connection, StoreSessionNames.OversizedPlanIntake, cancellationToken).ConfigureAwait(false);
         }
 
         await using var command = new NpgsqlCommand(

@@ -3292,7 +3292,7 @@ public sealed class FleetServerCard
     /// <summary>The newest deadlock in the window — the graph's own timestamp on SQL Server; on PostgreSQL
     /// the sample that first showed the counter step, so "within the preceding minute". For an Azure master with
     /// separately monitored databases, the newest of the deadlocks its count includes.</summary>
-    [JsonPropertyName("deadlock_last_seen")] public DateTime? DeadlockLastSeen { get; init; }
+    [JsonPropertyName("deadlock_last_seen")] [JsonConverter(typeof(NullableUtcInstantJsonConverter))] public DateTime? DeadlockLastSeen { get; init; }
 
     /// <summary>Whether <see cref="DeadlockCount"/> is a measurement this card banded on (#3539) — always
     /// on SQL Server (a graph count is an observation even at zero), and on PostgreSQL only when at least

@@ -481,8 +481,8 @@ public sealed class McpHealthTools
                    So all three ride together: the instant of the newest failure of either class, the
                    instant of the newest DENIAL specifically, and the derived answer to the only question a
                    reader actually has — is this current, or a fossil. */
-                last_error_at = r.LastErrorTime?.ToString("o"),
-                last_denied_at = r.LastDeniedTime?.ToString("o"),
+                last_error_at = McpHelpers.FormatUtcInstant(r.LastErrorTime),
+                last_denied_at = McpHelpers.FormatUtcInstant(r.LastDeniedTime),
                 denied_since_last_success = r.DeniedSinceLastSuccess,
                 /* #3017's third term, and the whole reason this waited for #3010. rows_stored = 0 spans
                    two collectors that want opposite actions: one that read and found nothing, and one
@@ -519,7 +519,7 @@ public sealed class McpHealthTools
                    unconditionally: on a HEALTHY row below the N=3 boundary it is what says how close this
                    collector is to it. */
                 regressed_from_productive = r.AnyRegression,
-                last_productive_at = r.LastProductiveTime?.ToString("o"),
+                last_productive_at = McpHelpers.FormatUtcInstant(r.LastProductiveTime),
                 rows_in_prior_7d = r.AnyRegression ? r.RowsStored : (long?)null,
                 regression_finding = r.AnyRegressionFinding,
                 zero_row_success_runs = r.TrailingZeroRowSuccessRuns,
@@ -910,7 +910,7 @@ public sealed class McpHealthTools
         status = s is null ? SkippedCyclesUnavailable : SkippedCyclesRead,
         count_24h = s?.Count,
         slots_skipped_24h = s?.SlotsSkipped,
-        last_at = s?.LastAtUtc?.ToString("o"),
+        last_at = McpHelpers.FormatUtcInstant(s?.LastAtUtc),
         last_slowest_step = s?.LastSlowestStep,
         last_slowest_step_ms = s?.LastSlowestStepMs,
         last_message = s?.LastMessage
@@ -1059,9 +1059,12 @@ public sealed class McpHealthTools
         return row;
     }
 
-    /// <summary>#7643: a partial row's time, the round-trip form to the whole second (its kind suffix kept). Field-for-field Darling's twin.</summary>
+    /// <summary>#7643: a partial row's time to the whole second. #11487: always UTC with the Z, like the full row's (a stored time is
+    /// Kind=Unspecified, and the "K" suffix printed nothing for it). Field-for-field Darling's twin.</summary>
     private static string? WholeSecond(DateTime? value) =>
-        value?.ToString("yyyy-MM-dd'T'HH:mm:ssK", System.Globalization.CultureInfo.InvariantCulture);
+        value is { } instant
+            ? DateTime.SpecifyKind(instant, DateTimeKind.Utc).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture)
+            : null;
 
     /// <summary>#5748: adds a partial row's key unless the value is null, false or 0. Three overloads rather than one
     /// object check, so a number is compared as a number and a bool as a bool. Field-for-field Darling's twin.</summary>
@@ -1726,7 +1729,7 @@ public sealed class McpHealthTools
                 source = blocking.Count == 0 ? null : blocking[0].Source,
                 blocking_duration = blocking.Select(b => new
                 {
-                    time = b.Time.ToString("o"),
+                    time = McpHelpers.FormatUtcInstant(b.Time),
                     event_count = b.EventCount,
                     total_duration_ms = b.TotalDurationMs,
                     max_duration_ms = b.MaxDurationMs,
@@ -1734,7 +1737,7 @@ public sealed class McpHealthTools
                 }),
                 deadlock_severity = deadlocks.Select(d => new
                 {
-                    time = d.Time.ToString("o"),
+                    time = McpHelpers.FormatUtcInstant(d.Time),
                     victim_count = d.VictimCount,
                     /* Every process's wait, not just the victims' -- the Dashboard analyzer's semantics. */
                     total_wait_ms = d.TotalWaitMs,

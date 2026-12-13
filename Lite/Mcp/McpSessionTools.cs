@@ -109,7 +109,7 @@ public sealed class McpSessionTools
             /* #10350: query_snapshots.tran_start_time is MIN(transaction_begin_time) in the monitored server's own wall clock,
                so convert it to naive UTC through the server's ServerClock, matching DarlingSessionReader (#4793). */
             var serverClock = await McpServerLocalWindow.ClockForAsync(dataService, resolved.ServerId);
-            string? UtcOrNull(DateTime? serverLocal) => serverLocal is { } stamp ? serverClock.ToUtc(stamp).ToString("o") : null;
+            string? UtcOrNull(DateTime? serverLocal) => serverLocal is { } stamp ? McpHelpers.FormatUtcInstant(serverClock.ToUtc(stamp)) : null;
 
             var result = shown.Select(r => new
             {
