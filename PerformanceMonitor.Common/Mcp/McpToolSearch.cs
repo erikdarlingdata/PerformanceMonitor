@@ -72,6 +72,8 @@ public static class McpToolSearch
     /// over the feature's own tool, and a whole name hit on another word of the query does (#11237). So the feature's own name alone lists its main tool first, and a
     /// tool with more of the query's words in its name still comes before it. A query with no feature word ranks exactly as without the map.
     /// A query word is trimmed of leading and trailing punctuation first, so <c>perfcast?</c> searches as <c>perfcast</c> (#11237).
+    /// A query that is one word equal to a tool's whole name, ignoring case, lists that tool before every other match, so <c>get_blocking</c>
+    /// lists <c>get_blocking</c> ahead of <c>get_blocking_plan_xml</c> and the rest keep the order above (#11467).
     /// Letters outside the Basic Multilingual Plane count as punctuation at a word's edge (#11317).
     /// </summary>
     public static string Render(
@@ -129,10 +131,12 @@ public static class McpToolSearch
            feature's own name alone still lists its main tool first, because no other tool's whole name hit on that word counts, and a
            name hit on another query word, such as maintenance in "perfcast maintenance", outranks the feature hit. */
         var featureWords = FeatureWordsOf(featureNames);
+        var exact = words.Count == 1 ? words[0] : null;
         var ranked = tools
             .Select(t => Candidate.Of(t, words, featureNames, featureWords))
             .Where(c => c.FeatureHits + c.NameHits + c.HeadHits > 0)
-            .OrderByDescending(c => c.FeatureHits + c.NameHits)
+            .OrderByDescending(c => IsExactName(c.Name, exact))
+            .ThenByDescending(c => c.FeatureHits + c.NameHits)
             .ThenByDescending(c => c.WholeNameHits)
             .ThenByDescending(c => c.FeatureHits)
             .ThenByDescending(c => c.HeadHits)
@@ -247,6 +251,11 @@ public static class McpToolSearch
     }
 
     private static bool IsWordCharacter(char c) => char.IsLetterOrDigit(c) || c == '_';
+
+    /// <summary>True when the query is one word and it is the tool's whole name, ignoring case (#11467). A query of several words has
+    /// no whole name to match.</summary>
+    private static bool IsExactName(string toolName, string? soleWord) =>
+        soleWord is not null && string.Equals(toolName, soleWord, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Every feature name any tool in <paramref name="featureNames"/> answers to, lower-cased (#11237).</summary>
     private static HashSet<string> FeatureWordsOf(IReadOnlyDictionary<string, IReadOnlyList<string>>? featureNames) =>

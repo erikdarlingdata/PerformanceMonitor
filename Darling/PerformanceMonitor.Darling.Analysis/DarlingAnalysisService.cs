@@ -508,11 +508,29 @@ public sealed class DarlingAnalysisService
         using var passEndDeadline = new CancellationTokenSource();
         passClock.Arm(passEndDeadline, passEndBudget);
 
+        /* #11356: an on-demand pass records when each step before the first family read started and how long it took, from the start of
+           the call, so a first call whose families start late shows which step held it. */
+        var readTimeline = persistCollectionCaveats ? null : new ReadTimeline(passClock.StartTimestamp);
+
+        /* #11356: the two scope reads (the separately monitored databases, the secondary replica copies) read different tables and neither
+           uses the other's answer, so they run side by side. A failure still comes out of the first of them in this order, as it did when
+           they ran one after the other. */
+        IReadOnlyList<string>? separatelyMonitored = null;
+        IReadOnlySet<string> secondaryReplicas = null!;
+        await RecordStepAsync(readTimeline, "scope reads", async () =>
+        {
+            var scope = ScopeForAsync(serverId, cancellationToken);
+            var secondary = SecondaryScopeForAsync(serverId, timeRangeEnd, cancellationToken);
+            await Task.WhenAll(scope, secondary);
+            separatelyMonitored = scope.Result;
+            secondaryReplicas = secondary.Result;
+        });
+
         var context = new AnalysisContext
         {
             ServerId = serverId,
-            SeparatelyMonitoredDatabases = await ScopeForAsync(serverId, cancellationToken),
-            SecondaryReplicaDatabases = await SecondaryScopeForAsync(serverId, timeRangeEnd, cancellationToken), /* #5558 */
+            SeparatelyMonitoredDatabases = separatelyMonitored,
+            SecondaryReplicaDatabases = secondaryReplicas, /* #5558 */
             ServerName = serverName,
             TimeRangeStart = timeRangeStart,
             TimeRangeEnd = timeRangeEnd,
@@ -528,7 +546,7 @@ public sealed class DarlingAnalysisService
             PassEndDeadline = passEndBudget is null ? CancellationToken.None : passEndDeadline.Token,
             PassEndBudget = passEndBudget,
             /* #11356: an on-demand pass records when each family and detector started, from the start of the call. */
-            ReadTimeline = persistCollectionCaveats ? null : new ReadTimeline(passClock.StartTimestamp),
+            ReadTimeline = readTimeline,
             /* #5812: an on-demand current pass may reuse PLAN_REGRESSION candidates younger than the reuse window; the
                scheduled pass (the one caller that persists caveats, #5633) always reads and refills them; a past as_of reads
                live. */
@@ -553,6 +571,13 @@ public sealed class DarlingAnalysisService
 
         return await AnalyzeAsync(context, persistCollectionCaveats, phases);
     }
+
+    /// <summary>The prefix step that resolves the engine and measures the history the pass gates on (#11356).</summary>
+    private const string EngineAndGateStep = "engine and history gate";
+
+    /// <summary>#11356: runs a step before the first family read, recording it on the call's timeline when there is one.</summary>
+    private static Task RecordStepAsync(ReadTimeline? timeline, string name, Func<Task> step) =>
+        timeline is null ? step() : timeline.RecordAsync(ReadTimeline.PrefixStage, name, step);
 
     /// <summary>
     /// Starts a stage's budget (#9879). A budget of zero or less has ended before the pass starts, so it is fired here
@@ -618,7 +643,8 @@ public sealed class DarlingAnalysisService
             string? engineKind = null;
             var dataSpanHours = 0.0;
             RetentionBoundary? replayBoundary = null;
-            if (!await StageDeadline.RunUnownedAsync(context, StageTimeBudget.OpeningReads, async () =>
+            context.ReadTimeline?.Started(ReadTimeline.PrefixStage, EngineAndGateStep);
+            var openingReadsFinished = await StageDeadline.RunUnownedAsync(context, StageTimeBudget.OpeningReads, async () =>
                 {
                     (engine, engineKind) = await ResolveEngineAsync(context.ServerId, context.CancellationToken);
 
@@ -635,7 +661,9 @@ public sealed class DarlingAnalysisService
                     /* #9218: the oldest row the store keeps, for a replay with enough history (read below). */
                     if (context.AsOfUtc is not null && AnalysisHistoryGate.HasEnoughHistory(dataSpanHours, MinimumDataHours))
                         replayBoundary = await ReadRetentionBoundaryAsync(CoverageTableFor(engineKind), context.ServerId, context.CancellationToken);
-                }))
+                });
+            context.ReadTimeline?.Finished(ReadTimeline.PrefixStage, EngineAndGateStep, stoppedAtDeadline: !openingReadsFinished);
+            if (!openingReadsFinished)
             {
                 LastAnalysisTime = DateTime.UtcNow;
                 return [];

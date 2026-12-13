@@ -308,6 +308,123 @@ public sealed class McpToolSearchTests
         Assert.True(largest > 4_000, "the largest full answer is small, so the registered tools did not carry their schemas");
     }
 
+    /* ----------------- a query equal to a tool's whole name lists that tool first (#11467) ----------------- */
+
+    /// <summary>The shape of the real get_blocking family: three siblings start with the exact name and two of them name get_blocking in
+    /// their descriptions, so on head hits alone the exact tool sorts third.</summary>
+    private static McpServerTool[] BlockingFamily() => new[]
+    {
+        Tool("get_blocking_plan_xml", "Plan XML for a blocking event. Pass the event id that get_blocking lists."),
+        Tool("get_blocking_stats", "Blocking totals. Start from get_blocking to see the events."),
+        Tool("get_blocking", "Blocked process reports."),
+        Tool("get_blocking_trend", "Blocking over time."),
+        Tool("list_servers", "Lists servers."),
+    };
+
+    [Fact]
+    public void AQueryEqualToAWholeToolName_ListsThatToolFirst_AheadOfTheToolsWhoseNamesStartWithIt()
+    {
+        using var answer = Answer(BlockingFamily(), "get_blocking", "names");
+
+        /* The exact tool first, then the siblings in the order they had before: more head hits first, then name order. */
+        Assert.Equal(new[] { "get_blocking", "get_blocking_plan_xml", "get_blocking_stats", "get_blocking_trend" }, NamesOf(answer));
+    }
+
+    [Fact]
+    public void AQueryEqualToAWholeToolName_AtLimitOne_ReturnsThatTool()
+    {
+        using var answer = Answer(BlockingFamily(), "get_blocking", "names", 1);
+
+        Assert.Equal(new[] { "get_blocking" }, NamesOf(answer));
+        Assert.Equal(4, answer.RootElement.GetProperty("matched").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("GET_Blocking")]
+    [InlineData("(get_blocking)")]
+    [InlineData("get_blocking?")]
+    public void TheWholeNameMatch_IgnoresCaseAndPunctuationAtTheWordsEdge(string query)
+    {
+        using var answer = Answer(BlockingFamily(), query, "names", 1);
+
+        Assert.Equal(new[] { "get_blocking" }, NamesOf(answer));
+    }
+
+    /// <summary>A prefix that is no tool's whole name has no exact tool, so the order is the one the rank rules gave: the siblings that
+    /// name get_blocking in their descriptions hold the query as a head hit and come first.</summary>
+    [Fact]
+    public void AQueryThatIsAPrefixAndNoWholeName_KeepsTheRankRulesOrder()
+    {
+        using var answer = Answer(BlockingFamily(), "get_block", "names");
+
+        Assert.Equal(new[] { "get_blocking_plan_xml", "get_blocking_stats", "get_blocking", "get_blocking_trend" }, NamesOf(answer));
+    }
+
+    /// <summary>A query of several words has no whole name to match, so the exact name does not move a tool there.</summary>
+    [Fact]
+    public void AQueryOfSeveralWords_IsRankedAsBefore_EvenWhenOneWordIsAWholeName()
+    {
+        using var answer = Answer(BlockingFamily(), "get_blocking trend", "names");
+
+        Assert.Equal("get_blocking_trend", NamesOf(answer)[0]);
+    }
+
+    /// <summary>On the real tools: get_blocking at limit 1 is get_blocking, and at the default limit it heads the list with its siblings
+    /// after it in the order they had.</summary>
+    [Fact]
+    public void OverTheRealTools_GetBlocking_ListsGetBlockingFirst_ThenItsSiblingsInTheirOrder()
+    {
+        var (tools, _, _) = McpToolsListBudgetTests.BuildServedTools();
+
+        using var one = JsonDocument.Parse(McpToolSearch.Render(tools, "get_blocking", "names", 1, null, DarlingMcpToolSearchTools.FeatureNames));
+        Assert.Equal(new[] { "get_blocking" }, NamesOf(one));
+
+        using var all = JsonDocument.Parse(McpToolSearch.Render(tools, "get_blocking", "names", null, null, DarlingMcpToolSearchTools.FeatureNames));
+        var family = NamesOf(all).Where(n => n.StartsWith("get_blocking", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(new[] { "get_blocking", "get_blocking_plan_xml", "get_blocking_stats", "get_blocking_trend" }, family);
+        Assert.Equal("get_blocking", NamesOf(all)[0]);
+    }
+
+    /// <summary>For every served tool, the query equal to its name lists it first, at every detail level.</summary>
+    [Fact]
+    public void OverTheRealTools_EveryToolNameAsTheQuery_ListsThatToolFirst()
+    {
+        var (tools, _, _) = McpToolsListBudgetTests.BuildServedTools();
+        var names = tools.Select(t => t.ProtocolTool.Name).Where(n => n != McpToolSearch.ToolName).ToArray();
+        Assert.True(names.Length > 200, "the registered tool set should be the full Darling surface");
+
+        foreach (var name in names)
+        {
+            foreach (var detail in new[] { "names", "summaries" })
+            {
+                using var answer = JsonDocument.Parse(McpToolSearch.Render(tools, name, detail, 1, null, DarlingMcpToolSearchTools.FeatureNames));
+                Assert.True(NamesOf(answer).SequenceEqual(new[] { name }), $"query {name} at {detail} limit 1 answered {string.Join(", ", NamesOf(answer))}");
+            }
+        }
+    }
+
+    /// <summary>The queries that answered well before keep their answers over the real tools: perfcast and its punctuated form list the
+    /// projection read first and the same tools, (blocking) answers as blocking, perfcast maintenance lists the maintenance read first,
+    /// and a query of only punctuation is the empty-query answer.</summary>
+    [Fact]
+    public void TheQueriesThatAlreadyAnsweredWell_KeepTheirAnswers()
+    {
+        var (tools, _, _) = McpToolsListBudgetTests.BuildServedTools();
+
+        string[] Names(string query) =>
+            NamesOf(JsonDocument.Parse(McpToolSearch.Render(tools, query, "names", McpToolSearch.MaxLimit, null, DarlingMcpToolSearchTools.FeatureNames)));
+
+        var perfcast = Names("perfcast");
+        Assert.Equal("get_headroom_projection", perfcast[0]);
+        Assert.Equal(perfcast, Names("PerfCast?"));
+        Assert.Equal(Names("blocking"), Names("(blocking)"));
+        Assert.Contains("get_blocking", Names("(blocking)"));
+        Assert.Equal("get_maintenance_jobs", Names("perfcast maintenance")[0]);
+
+        var empty = McpToolSearch.Render(tools, string.Empty, "names", null, null, DarlingMcpToolSearchTools.FeatureNames);
+        Assert.Equal(empty, McpToolSearch.Render(tools, "?!", "names", null, null, DarlingMcpToolSearchTools.FeatureNames));
+    }
+
     /// <summary>D6 lockstep, on the registered tool object (no source text): the name, description and parameters come from the shared
     /// constants, and the request's <c>McpServer</c> is not a parameter a client sees. Lite's twin test asserts the same values.</summary>
     [Fact]

@@ -25,7 +25,8 @@ namespace PerformanceMonitorLite.Tests;
 /// #9994: a compare that finds per-day partial sums kept answers from them and a filtered read of the edge, and the answer is the keyed
 /// read's answer for the same two windows. Each test seeds one store, reads the two windows through the buckets and through the keyed
 /// read (the oracle, which keeps no bucket), and compares the rows. The windows are a day apart and both start mid-day, so the days
-/// between them are closed for both, the days the starts cut are kept per hour, and the day the windows end in is an edge read.
+/// between them are closed for both, and the days the starts cut and the days the windows end in are kept per hour, so each cut leaves
+/// at most one hour to read as the edge.
 /// Which buckets a read kept, rebuilt or dropped is read from the kept entries (a rebuilt bucket is a new entry), how many intervals the
 /// edge was left is read from the exact count the final read priced itself from, and the holds are counted through the read's hold seam.
 /// Nothing is timed: the price of the final read is injected through the server's fitted row cost.
@@ -162,6 +163,16 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         Costly(At(3, 14, 10));
         Costly(At(3, 15, 2));
         Costly(At(3, 15, 10));
+    }
+
+    /// <summary>
+    /// One row of query 1's costly plan in hour <paramref name="hour"/>, collected at <paramref name="collected"/>, after a window that ends
+    /// between the two: the hour's bucket is then never closed for that window, so the window's intervals of that hour are its edge.
+    /// </summary>
+    private string LateRowInHour(DateTime hour, DateTime collected)
+    {
+        var first = hour.AddMinutes(30);
+        return Row("Db1", 1, 12, "0xCOSTLY12", _nextInterval++, first, first.AddMinutes(20), collected, 30, 410_000);
     }
 
     private void SeedAll()
@@ -330,10 +341,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         Assert.DoesNotContain(-1L, LastExactEdge());
         Assert.Equal(1, _holds);
         /* The days between the windows' starts and ends are kept as day buckets, except Mar 2, the day after the second window's start
-           day, which is kept as its hours. */
+           day, which is kept as its hours, and Mar 14 and Mar 15, the windows' end days, which are kept as their hours. */
         var days = Days();
-        for (var day = 3; day <= 14; day++) Assert.True(days.ContainsKey(DayOf(At(3, day, 0))), $"Mar {day} is kept as a day");
+        for (var day = 3; day <= 13; day++) Assert.True(days.ContainsKey(DayOf(At(3, day, 0))), $"Mar {day} is kept as a day");
         Assert.False(days.ContainsKey(DayOf(At(3, 2, 0))), "Mar 2 is kept as its hours, not as a day");
+        foreach (var day in new[] { 14, 15 }) Assert.False(days.ContainsKey(DayOf(At(3, day, 0))), $"Mar {day} is kept as its hours, not as a day");
     }
 
     [Fact]
@@ -358,9 +370,10 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         var secondWindowCheapCosts = keyed.Where(r => r.Window == 1).Select(r => r.Row.Candidate.BestCpu).ToList();
         Assert.All(secondWindowCheapCosts, cpu => Assert.Equal(20_000d, cpu, 3));
         Assert.All(firstWindowCheapCosts, cpu => Assert.True(cpu > 20_000d, "the first window holds the two dearer intervals before the second window's start"));
-        /* The cut leaves the edge only each window's end day: the three queries' one interval before the window's end on that day. With the
-           cut day kept as one day bucket, the second window's edge would hold the three intervals after the start on Mar 1 for each query too. */
-        Assert.Equal(new long[] { 3, 3 }, LastExactEdge());
+        /* Each window's end day is kept per hour too, so the hour of its one interval before the window's end is closed and no interval is
+           left to read: the edge is empty. With the cut day kept as one day bucket, the second window's edge would hold the three
+           intervals after the start on Mar 1 for each query. */
+        Assert.Equal(new long[] { 0, 0 }, LastExactEdge());
     }
 
     [Fact]
@@ -592,7 +605,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
     }
 
     [Fact]
-    public async Task TheCompareOfTheNextDay_FindsItsCutDayKept_AndRebuildsNothing()
+    public async Task TheCompareOfTheNextDay_FindsItsCutDayKept_BuildsOnlyItsNewEndDaysHours_AndRebuildsNoKeptBucket()
     {
         SeedAll();
         var c = await CompareOfAsync(TimeSpan.Zero);
@@ -614,14 +627,17 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
 
         AssertAnswerIsNotVacuous(keyed);
         Assert.Equal(keyed, viaBuckets);
-        /* One hold: nothing was missing, so no bucket was built, and the cut day's hours and every day were read from what was kept. */
-        Assert.Equal(1, _holds);
+        /* The next compare's second window ends in Mar 16, which the build kept as a day. That end day is kept per hour, so the compare
+           builds its hours inline (more holds than the one a read of kept buckets takes), and every other kept bucket, the cut day's hours
+           and each day, is read as kept and not rebuilt. */
+        Assert.True(_holds > 1, "the new end day's hours are built inline");
         var hoursAfter = Hours();
         var daysAfter = Days();
-        Assert.Equal(hoursBefore.Count, hoursAfter.Count);
-        Assert.Equal(daysBefore.Count, daysAfter.Count);
+        var newEndDay = DayOf(At(3, 16, 0));
+        /* The hours the window passes (it ends at 09:00) are built; the hours after its end are not read by it. */
+        for (var hour = 0; hour < 9; hour++) Assert.True(hoursAfter.ContainsKey(newEndDay * 24 + hour), $"hour {hour} of Mar 16 is kept per hour");
         foreach (var (hour, entry) in hoursBefore) Assert.Same(entry, hoursAfter[hour]);
-        foreach (var (day, entry) in daysBefore) Assert.Same(entry, daysAfter[day]);
+        foreach (var (day, entry) in daysBefore.Where(d => d.Key != newEndDay)) Assert.Same(entry, daysAfter[day]);
     }
 
     /// <summary>
@@ -632,6 +648,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
     private async Task<int> HoldsOfAReadPricedAtAsync(double microsPerInterval)
     {
         SeedAll();
+        /* A row of each window's end day's hour 2 collected after the first window's end: that hour is never closed for the window, so the
+           three queries' intervals of the hour (collected before the end) are the window's edge. */
+        _statements.Add(LateRowInHour(At(3, 14, 2), At(3, 14, 12)));
+        _statements.Add(LateRowInHour(At(3, 15, 2), At(3, 15, 12)));
+        Flush();
         var c = await CompareOfAsync(TimeSpan.Zero);
         await BuildAsync(c);
         var server = Server();
@@ -1186,6 +1207,8 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         SeedAll();
         /* The second window's edge gains 300 intervals of query 1's costly plan: 600 raw rows, past the 500-row floor of the count's cap. */
         for (var i = 0; i < 300; i++) _statements.AddRange(Interval("Db1", 1, 12, "0xCOSTLY12", At(3, 15, 6), 410_000));
+        /* A row of hour 6 collected after the window's end keeps the hour from closing, so its 300 intervals are the edge. */
+        _statements.Add(LateRowInHour(At(3, 15, 6), At(3, 15, 12)));
         Flush();
         var c = await CompareOfAsync(TimeSpan.Zero);
         await BuildAsync(c);
@@ -1219,6 +1242,72 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         Assert.True(_collector.KeyPassReadsForTests > 0, "the keyed read answered the compare");
         await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
         Assert.True(Volatile.Read(ref _buildHolds) > 0, "the compare started a build");
+    }
+
+    [Fact]
+    public async Task AFirstWindowThatEndsLateInADay_AnswersFromTheBuckets_ReadsAnEdgeOfOneHour_AndReturnsTheKeyedReadsRows()
+    {
+        SeedAll();
+        /* Mar 14 holds 600 raw rows of query 1's costly plan in hour 20, which the first window (it ends Mar 14 23:00) holds whole, and five
+           intervals in hour 21 beside one row collected after the window's end. Kept as one day bucket, Mar 14 is never closed for the
+           first window (its newest collection is past the end), so the day up to the end is the edge: more raw rows than the 500-row floor
+           of the edge count's cap. Kept per hour, hour 20 is closed and the edge is hour 21's five intervals. */
+        for (var i = 0; i < 300; i++) _statements.AddRange(Interval("Db1", 1, 12, "0xCOSTLY12", At(3, 14, 20), 410_000));
+        for (var i = 0; i < 5; i++) _statements.AddRange(Interval("Db1", 1, 12, "0xCOSTLY12", At(3, 14, 21), 410_000));
+        var late = At(3, 14, 21).AddMinutes(30);
+        _statements.Add(Row("Db1", 1, 12, "0xCOSTLY12", _nextInterval++, late, late.AddMinutes(20), At(3, 15, 0).AddMinutes(10), 30, 410_000));
+        Flush();
+        var c = await CompareOfAsync(TimeSpan.FromHours(14));
+        Assert.Equal(At(3, 14, 23), c.FirstScan.ScanEnd);
+        await BuildAsync(c);
+        var server = Server();
+        lock (server)
+        {
+            server.FitFixedMicros = 1.0;
+            server.FitMicrosPerInterval = FinalReadLimitMicros / 400;
+        }
+
+        var counts = new List<(long Read, long Limit)>();
+        _collector.BucketCappedCountForTests = (read, limit) => counts.Add((read, limit));
+        _holds = 0;
+        PinBuildPrice(0.001);
+        var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
+        _collector.BucketCappedCountForTests = null;
+
+        Assert.False(time.BuildTooLarge, $"the compare answers from the buckets, not through the keyed read: {time.BucketLeftReason}");
+        Assert.DoesNotContain(counts, x => x.Read >= x.Limit);
+        Assert.Equal(1, _holds);
+        var keyed = await KeyedAsync(c);
+        AssertAnswerIsNotVacuous(keyed);
+        Assert.Equal(keyed, InOrder(rows));
+        Assert.Equal(5, LastExactEdge()[0]);
+        Assert.False(Days().ContainsKey(DayOf(At(3, 14, 0))), "the first window's end day is kept per hour, not as a day");
+        var hours = Hours();
+        for (var hour = 0; hour < 24; hour++) Assert.True(hours.ContainsKey(DayOf(At(3, 14, 0)) * 24 + hour), $"hour {hour} of the end day is kept");
+    }
+
+    [Fact]
+    public async Task AWindowThatEndsAtTheStartOfADay_KeepsNoHoursOfThatDay_AndReturnsTheKeyedReadsRows()
+    {
+        SeedAll();
+        /* The first window ends at Mar 14 00:00 and the second at Mar 15 00:00. A day that starts at a window's end holds no row the
+           window passes (a row is the window's when it is collected by the end), so its cut leaves nothing to read and the day stays a day bucket. */
+        var c = await CompareOfAsync(TimeSpan.FromHours(-9));
+        Assert.Equal(At(3, 14, 0), c.FirstScan.ScanEnd);
+        Assert.Equal(At(3, 15, 0), c.SecondScan.ScanEnd);
+
+        var viaBuckets = await ThroughBucketsAsync(c);
+        var keyed = await KeyedAsync(c);
+
+        AssertAnswerIsNotVacuous(keyed);
+        Assert.Equal(keyed, viaBuckets);
+        var days = Days();
+        var hours = Hours();
+        foreach (var day in new[] { DayOf(At(3, 14, 0)), DayOf(At(3, 15, 0)) })
+        {
+            Assert.True(days.ContainsKey(day), $"day {day}, which starts at a window's end, is kept as a day");
+            Assert.DoesNotContain(hours.Keys, h => h / 24 == day);
+        }
     }
 
     [Fact]

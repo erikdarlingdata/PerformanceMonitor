@@ -75,12 +75,13 @@ public partial class DuckDbFactCollector
     /// padding), stored inline in its list's array, and a list that grew by doubling holds more slots than rows; a kept scan of
     /// 1.3 million rows measures about 200 bytes a row of managed memory (the strings are pooled and shared). A server's scan of 16 days
     /// keeps one row a query plan and day for each day built as a day, and one row a query plan and hour for each day kept per hour (the
-    /// start days and the lookahead day), about 1.29 million rows for a busy server. The cap of 2,621,440 rows (2.5 Mi) holds two busy
-    /// servers' scans of 16 days at about 480 to 510 MB at that row width, so each keeps its scan, and a third busy server evicts days
-    /// by least recent use across the store's servers. A day whose rows alone pass the cap is not kept. Lite's process memory line prices
-    /// the kept rows at <see cref="BucketBytesPerKeptRowEstimate"/> a row.
+    /// start days, the end days and the lookahead day). Keeping each window's end day per hour adds about a day's key-hours per window
+    /// to a busy server's scan (#9994). The cap of 3,932,160 rows (3.75 Mi) holds two busy servers' scans of 16 days at about 720 to
+    /// 760 MB at that row width, so each keeps its scan, and a third busy server evicts days by least recent use across the store's
+    /// servers. A day whose rows alone pass the cap is not kept. Lite's process memory line prices the kept rows at
+    /// <see cref="BucketBytesPerKeptRowEstimate"/> a row.
     /// </summary>
-    internal const int BucketMaxRows = 2_621_440;
+    internal const int BucketMaxRows = 3_932_160;
 
     /// <summary>
     /// The managed bytes one kept partial row costs, as measured at field scale (about 194 to 200, the strings pooled and shared). It prices
@@ -770,13 +771,22 @@ GROUP BY b";
     }
 
     /// <summary>
-    /// The days of the scan whose buckets are kept per hour: the day each window's start cuts, so the cut leaves one hour to read. The
-    /// day a window's end falls in stays an edge read. A kept day is never also a day bucket.
+    /// The days of the scan whose buckets are kept per hour: the day each window's start cuts and the day each window's end falls in,
+    /// so each cut leaves at most one hour to read. A day bucket of the end day is never closed for a window that ends inside it (its
+    /// latest collection runs past the window's end), so kept as a day the whole day up to the end is edge: about a full day's raw rows
+    /// for a compare late in the UTC day, past the edge count's cap (#9994). A window that ends exactly at the start of a day has no end
+    /// day to keep: the day holds only rows collected at the end instant itself, so the cut leaves nothing to read per hour. A kept day
+    /// is never also a day bucket.
     /// </summary>
     private static HashSet<long> HourKeptDays(PlanRegressionCostWindow[] windows)
     {
         var set = new HashSet<long>();
-        foreach (var w in windows) set.Add(BucketOf(w.ScanStart, BucketHours));
+        foreach (var w in windows)
+        {
+            set.Add(BucketOf(w.ScanStart, BucketHours));
+            var endDay = BucketOf(w.ScanEnd, BucketHours);
+            if (BucketStart(endDay, BucketHours) < w.ScanEnd) set.Add(endDay);
+        }
         return set;
     }
 

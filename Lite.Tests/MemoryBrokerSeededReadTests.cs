@@ -13,6 +13,8 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using Lite.Tests.Helpers;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
@@ -174,30 +176,38 @@ FROM range(1, $4 + 1) AS t(i)",
             oneLine.Replace("<value>STABLE</value>", "<value>GROW</value><text/>", StringComparison.Ordinal),
             RealShape("GROW"),
             RealShape("SHRINK"),
+            /* #11452: the first notification node holds the empty self-closing value and a second notification node follows it. The event's
+               notification is the first node's, which has no value, so it counts under no notification, and the second node's GROW or SHRINK is
+               not read in its place. */
+            oneLine.Replace("<data name=\"notification\"><value>STABLE</value></data>", "<data name=\"notification\"><value/></data><data name=\"notification\"><value>GROW</value></data>", StringComparison.Ordinal),
+            oneLine.Replace("<data name=\"notification\"><value>STABLE</value></data>", "<data name=\"notification\"><value/></data><data name=\"notification\"><value>SHRINK</value></data>", StringComparison.Ordinal),
         };
 
-        using (var readLock = _duckDb.AcquireReadLock())
-        using (var connection = _duckDb.CreateConnection())
-        {
-            await connection.OpenAsync();
-            for (var i = 0; i < odd.Count; i++)
-            {
-                using var cmd = connection.CreateCommand();
-                cmd.CommandText = @"
-INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
-VALUES ($1, now()::TIMESTAMP, $2, 'TestSrv', $6::TIMESTAMP - to_minutes($3), $4, $5)";
-                cmd.Parameters.Add(new DuckDBParameter { Value = (long)i + 1 });
-                cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
-                cmd.Parameters.Add(new DuckDBParameter { Value = (long)i + 1 });
-                cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
-                cmd.Parameters.Add(new DuckDBParameter { Value = odd[i] });
-                cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow });
-                await cmd.ExecuteNonQueryAsync();
-            }
-        }
+        var now = DateTime.UtcNow;
+        await StoreThroughTheCollectorAsync(odd.Select((xml, i) => (xml, now.AddMinutes(-(i + 1)))).ToList(), now);
 
         var reference = await ShredEveryEventAsync();
         var service = new LocalDataService(_duckDb);
+
+        /* #11244: the answer is the one shredding every event gives with the store's column as the collector wrote it, with the column NULL on
+           every row (a store written by a build that did not keep it, or an archive file from before the column), and with the column NULL on
+           every other row (a store the upgrade left half-filled). A collector value that disagrees with the fallback for any shape fails the first. */
+        Assert.Equal(0, await CountRowsAsync("plain_notification IS NULL"));
+        await AssertTheReadAnswersTheShredAsync(service, reference);
+
+        await ExecuteAsync("UPDATE system_health_events SET plain_notification = NULL WHERE (epoch(event_time)::BIGINT // 60) % 2 = 0");
+        Assert.True(await CountRowsAsync("plain_notification IS NULL") > 0);
+        Assert.True(await CountRowsAsync("plain_notification IS NOT NULL") > 0);
+        await AssertTheReadAnswersTheShredAsync(service, reference);
+
+        await ExecuteAsync("UPDATE system_health_events SET plain_notification = NULL");
+        Assert.Equal(odd.Count, await CountRowsAsync("plain_notification IS NULL"));
+        await AssertTheReadAnswersTheShredAsync(service, reference);
+    }
+
+    private static async Task AssertTheReadAnswersTheShredAsync(
+        LocalDataService service, (List<MemoryBrokerRecord> Significant, SortedDictionary<string, int> Counts, int Raw) reference)
+    {
         var (rows, significant, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 24);
 
         Assert.Equal(reference.Raw, raw);
@@ -212,6 +222,176 @@ VALUES ($1, now()::TIMESTAMP, $2, 'TestSrv', $6::TIMESTAMP - to_minutes($3), $4,
         Assert.Equal(reference.Counts.ToDictionary(kv => kv.Key, kv => kv.Value), cappedCounts.ToDictionary(kv => kv.Key, kv => kv.Value));
         Assert.Equal(reference.Significant.Take(3).Select(r => (r.EventTime, r.Notification)), capped.Select(r => (r.EventTime, r.Notification)));
         Assert.Equal(reference.Significant.Count, cappedSignificant);
+    }
+
+    /// <summary>Stores broker events as the collector's own write does (<c>RemoteCollectorService.AppendRows</c>), the stored notification column included.</summary>
+    private async Task StoreThroughTheCollectorAsync(IReadOnlyList<(string Xml, DateTime EventTime)> events, DateTime collectionTime)
+    {
+        var context = CollectorTestContext.Make(new RecordingCollectorDeltaCalculator());
+        var rows = events.Select(e => new SystemHealthEventsCollector.Row { EventTime = e.EventTime, EventType = SystemHealthParser.MemoryBrokerEvent, EventXml = e.Xml }).ToList();
+
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync();
+        var written = 0;
+        using (var appender = connection.CreateAppender("system_health_events"))
+        {
+            RemoteCollectorService.AppendRows(appender, SystemHealthEventsCollector.Instance, rows, ServerId, "TestSrv", collectionTime, context, true, ref written);
+        }
+
+        Assert.Equal(rows.Count, written);
+    }
+
+    private async Task ExecuteAsync(string sql, params object[] values)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        foreach (var v in values)
+            cmd.Parameters.Add(new DuckDBParameter { Value = v });
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    private async Task<long> CountRowsAsync(string predicate)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM system_health_events WHERE " + predicate;
+        return Convert.ToInt64(await cmd.ExecuteScalarAsync());
+    }
+
+    /// <summary>
+    /// #11244: an event the store holds twice counts once when the collector wrote its stored notification, as it does with no column. The first copy
+    /// of an event, or a later one, or both may be the row that has the column, and the read answers three events each time.
+    /// </summary>
+    [Fact]
+    public async Task EventsStoredMoreThanOnce_WithTheColumnFilled_CountOnce_11244()
+    {
+        var oneLine = OneLine(LoadFixture("memory_broker.xml"));
+        var xmls = new[]
+        {
+            oneLine,
+            oneLine.Replace(">STABLE<", ">GROW<", StringComparison.Ordinal),
+            oneLine.Replace(">STABLE<", ">SHRINK<", StringComparison.Ordinal),
+        };
+        var copies = new[] { 2, 1, 1 };
+        var now = DateTime.UtcNow;
+
+        /* The first copy of every event, then each later copy a minute after the one before it, as a re-read stores it. */
+        for (var copy = 0; copy <= 2; copy++)
+        {
+            var batch = new List<(string Xml, DateTime EventTime)>();
+            for (var i = 0; i < xmls.Length; i++)
+            {
+                if (copy <= copies[i])
+                    batch.Add((xmls[i], now.AddHours(-(i + 1))));
+            }
+
+            await StoreThroughTheCollectorAsync(batch, now.AddMinutes(copy));
+        }
+
+        Assert.Equal(7, await CountRowsAsync("plain_notification IS NOT NULL"));
+        var service = new LocalDataService(_duckDb);
+
+        async Task AssertOnceAsync()
+        {
+            var (rows, significant, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 24);
+            Assert.Equal(3, raw);
+            Assert.Equal(new Dictionary<string, int> { ["GROW"] = 1, ["SHRINK"] = 1, ["STABLE"] = 1 }, counts.ToDictionary(kv => kv.Key, kv => kv.Value));
+            Assert.Equal(new[] { "SHRINK" }, rows.Select(r => r.Notification));
+            Assert.Equal(1, significant);
+
+            var (cappedRows, _, cappedCounts, cappedRaw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 24, limit: 1);
+            Assert.Equal(3, cappedRaw);
+            Assert.Equal(new Dictionary<string, int> { ["GROW"] = 1, ["SHRINK"] = 1, ["STABLE"] = 1 }, cappedCounts.ToDictionary(kv => kv.Key, kv => kv.Value));
+            Assert.Equal(new[] { "SHRINK" }, cappedRows.Select(r => r.Notification));
+        }
+
+        await AssertOnceAsync();
+
+        /* The first-collected copy is the row the copies rule keeps: with its column NULL and the later copies filled, and then with every column NULL. */
+        await ExecuteAsync("UPDATE system_health_events SET plain_notification = NULL WHERE collection_time <= $1", now);
+        Assert.Equal(3, await CountRowsAsync("plain_notification IS NULL"));
+        await AssertOnceAsync();
+
+        await ExecuteAsync("UPDATE system_health_events SET plain_notification = NULL");
+        await AssertOnceAsync();
+    }
+
+    /// <summary>
+    /// #11244: a row with the column filled is counted by the column and its XML is not read, and the XML of only the newest plain SHRINK rows comes back.
+    /// The XML of every row here says STABLE and the columns say otherwise, so a count that read the XML would answer STABLE for all of them.
+    /// </summary>
+    [Fact]
+    public async Task RowsWithTheColumnFilled_AreCountedByTheColumn_AndOnlyTheNewestShrinksComeBackAsXml_11244()
+    {
+        var oneLine = OneLine(LoadFixture("memory_broker.xml"));
+        var now = DateTime.UtcNow;
+        await StoreThroughTheCollectorAsync(Enumerable.Range(1, 8).Select(i => (oneLine, now.AddMinutes(-i))).ToList(), now);
+
+        /* Newest first: two GROW, four SHRINK, two STABLE. */
+        await ExecuteAsync("UPDATE system_health_events SET plain_notification = 'GROW' WHERE event_time > $1", now.AddMinutes(-2.5));
+        await ExecuteAsync("UPDATE system_health_events SET plain_notification = 'SHRINK' WHERE event_time <= $1 AND event_time > $2", now.AddMinutes(-2.5), now.AddMinutes(-6.5));
+
+        var service = new LocalDataService(_duckDb);
+        var (counted, xmls) = await service.ReadBrokerEventsForCountingAsync(ServerId, now.AddHours(-1), now.AddMinutes(1), limit: 2);
+
+        Assert.Equal(new Dictionary<string, int> { ["GROW"] = 2, ["SHRINK"] = 4, ["STABLE"] = 2 }, counted.ToDictionary(c => c.Notification, c => c.Events));
+        Assert.Equal(2, xmls.Count);
+        Assert.All(xmls, x => Assert.True(x.IsPlainShrink));
+    }
+
+    /// <summary>
+    /// #11244: the read runs the copies probe and the statements that follow it in one snapshot. A collector run that stores a copy of an event
+    /// between them (appends take the store's read lock, as the read does, so nothing stops it) must not make the event count twice: the probe found
+    /// no copy, so the statements read the view without the copies rule, and a copy they could see would be counted again. The copy is stored by
+    /// the real collector write from the test seam that runs between the probe and the statements, with no wait.
+    /// </summary>
+    [Fact]
+    public async Task ACopyStoredBetweenTheProbeAndTheStatements_IsNotCounted_11244()
+    {
+        var oneLine = OneLine(LoadFixture("memory_broker.xml"));
+        var xmls = new[]
+        {
+            oneLine,
+            oneLine.Replace(">STABLE<", ">GROW<", StringComparison.Ordinal),
+            oneLine.Replace(">STABLE<", ">SHRINK<", StringComparison.Ordinal),
+        };
+        var now = DateTime.UtcNow;
+        await StoreThroughTheCollectorAsync(xmls.Select((xml, i) => (xml, now.AddHours(-(i + 1)))).ToList(), now);
+
+        var service = new LocalDataService(_duckDb);
+        var storedTheCopy = false;
+        service.AfterBrokerCopiesProbeForTests = () =>
+        {
+            /* Synchronous on the reading thread: the store's read lock belongs to it, and the append takes none of its own here, as the collector's does not. */
+            var context = CollectorTestContext.Make(new RecordingCollectorDeltaCalculator());
+            var copy = new List<SystemHealthEventsCollector.Row>
+            {
+                new() { EventTime = now.AddHours(-1), EventType = SystemHealthParser.MemoryBrokerEvent, EventXml = xmls[0] },
+            };
+            using var connection = _duckDb.CreateConnection();
+            connection.Open();
+            var written = 0;
+            using (var appender = connection.CreateAppender("system_health_events"))
+            {
+                RemoteCollectorService.AppendRows(appender, SystemHealthEventsCollector.Instance, copy, ServerId, "TestSrv", now.AddMinutes(1), context, true, ref written);
+            }
+
+            storedTheCopy = written == 1;
+        };
+
+        var (rows, _, counts, raw) = await service.GetMemoryBrokerWithCountsAsync(ServerId, 24);
+
+        Assert.True(storedTheCopy);
+        Assert.Equal(4, await CountRowsAsync("event_type = '" + SystemHealthParser.MemoryBrokerEvent + "'"));
+        Assert.Equal(3, raw);
+        Assert.Equal(new Dictionary<string, int> { ["GROW"] = 1, ["SHRINK"] = 1, ["STABLE"] = 1 }, counts.ToDictionary(kv => kv.Key, kv => kv.Value));
+        Assert.Equal(new[] { "SHRINK" }, rows.Select(r => r.Notification));
     }
 
     /// <summary>

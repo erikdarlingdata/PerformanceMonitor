@@ -109,7 +109,7 @@ LIMIT 5";
 
             /* #11356: whole hours the host hourly rollup holds are read from it, under the coverage check on this snapshot. The rollup's
                per-hour maximum DOP is the same maximum the statement takes per group, so no setting keeps this read on raw. */
-            var mid = await UsableHostHourlyMidAsync(connection, transaction, context);
+            var mid = await UsableHostHourlyMidAsync(connection, transaction, context, CollectionFailure.FamilyOf(nameof(CollectBadActorFactsAsync)), null);
 
             /* #11406: this family chooses its own route, so it stamps its own first covered instant, after the route is chosen. */
             await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.BadActorFamily, QueryStatsFirstRowSql, mid?.MidStart);

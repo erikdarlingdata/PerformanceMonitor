@@ -25,14 +25,65 @@ public partial class DrillDownCollector
     /// </summary>
     private async Task CollectPlanAnalysis(AnalysisFinding finding, AnalysisContext context)
     {
-        if (finding.DrillDown == null || _planFetcher == null) return;
+        if (finding.DrillDown == null) return;
+
+        var analysis = await ReadPlanAnalysisAsync(finding, context);
+        if (analysis is not null)
+            finding.DrillDown["plan_analysis"] = analysis;
+    }
+
+    /// <summary>True for a finding whose drill-down reads a live plan: a bad actor, when a plan fetcher is configured (#11246).</summary>
+    private bool ReadsAPlan(AnalysisFinding finding) =>
+        _planFetcher != null && finding.RootFactKey.StartsWith("BAD_ACTOR_", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The <c>plan_analysis</c> block of a bad actor finding, or null when the finding has none (no plan handle, no plan, a plan with nothing to report).
+    /// It touches nothing of the finding but its key and database, so an on-demand pass starts it before the finding's other enrichers have run and
+    /// attaches the block where <see cref="CollectPlanAnalysis"/> always put it, after them (#11246).
+    /// </summary>
+    private async Task<object?> ReadPlanAnalysisAsync(AnalysisFinding finding, AnalysisContext context)
+    {
+        if (_planFetcher == null) return null;
 
         // Only analyze plans for bad actor findings (1 plan each).
         // Skip top_cpu_queries (5 plans would be too heavy).
-        if (!finding.RootFactKey.StartsWith("BAD_ACTOR_", StringComparison.OrdinalIgnoreCase)) return;
+        if (!finding.RootFactKey.StartsWith("BAD_ACTOR_", StringComparison.OrdinalIgnoreCase)) return null;
 
         var queryHash = finding.RootFactKey.Replace("BAD_ACTOR_", "");
-        if (string.IsNullOrEmpty(queryHash)) return;
+        if (string.IsNullOrEmpty(queryHash)) return null;
+
+        /* #11246: where a slow plan read spent its time, named in one line when it ran past a second. A field log could only say the whole
+           enricher call was slow, so the store read, the live fetch and the parse and analysis were indistinguishable. */
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var lookedUp = started;
+        var fetched = started;
+        var planBytes = 0;
+        try
+        {
+            return await ReadPlanAnalysisCoreAsync(finding, context, queryHash, t => lookedUp = t, t => fetched = t, bytes => planBytes = bytes);
+        }
+        finally
+        {
+            var ended = System.Diagnostics.Stopwatch.GetTimestamp();
+            /* A read that ended before its fetch (no handle, no plan) never stamped the later steps: they take no time. */
+            fetched = Math.Max(fetched, lookedUp);
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(started, ended) > SlowPlanReadThreshold && !context.CancellationToken.IsCancellationRequested)
+            {
+                static long Ms(long from, long to) => (long)System.Diagnostics.Stopwatch.GetElapsedTime(from, to).TotalMilliseconds;
+                AppLogger.Info("DrillDownCollector",
+                    $"Plan analysis for {queryHash} on {context.ServerName} (server {context.ServerId}) took {Ms(started, ended)} ms: " +
+                    $"handle lookup {Ms(started, lookedUp)} ms, live fetch {Ms(lookedUp, fetched)} ms ({planBytes / 1024} KB), filter, parse and analysis {Ms(fetched, ended)} ms");
+            }
+        }
+    }
+
+    /// <summary>A plan read longer than this logs where its time went (#11246). A test sets it to zero to see the line.</summary>
+    internal TimeSpan SlowPlanReadThreshold { get; init; } = TimeSpan.FromSeconds(1);
+
+    private async Task<object?> ReadPlanAnalysisCoreAsync(
+        AnalysisFinding finding, AnalysisContext context, string queryHash, Action<long> lookedUp, Action<long> fetched, Action<int> planBytes)
+    {
+        if (_planFetcher is not { } planFetcher) return null;
 
         // Look up plan_handle and the statement's offsets from DuckDB for this query_hash in the finding's database
         // (#8317). The offsets come from the same newest row as the handle, so the pair names one statement of one
@@ -63,17 +114,20 @@ public partial class DrillDownCollector
         {
             /* No plan_handle for this hash — the fetch below has nothing to ask for. An abandonment
                is NOT swallowed here (#2443). */
-            return;
+            return null;
         }
 
-        if (string.IsNullOrEmpty(planHandle)) return;
+        lookedUp(System.Diagnostics.Stopwatch.GetTimestamp());
+        if (string.IsNullOrEmpty(planHandle)) return null;
 
         // Fetch plan XML live from SQL Server: the bad actor's own statement when its offsets are known, because a batch
         // plan can carry many statements and megabytes of XML (#9195).
         var planXml = statementStartOffset is { } start && statementEndOffset is { } end
-            ? await _planFetcher.FetchStatementPlanXmlAsync(context.ServerId, planHandle, start, end, context.CancellationToken)
-            : await _planFetcher.FetchPlanXmlAsync(context.ServerId, planHandle, context.CancellationToken);
-        if (string.IsNullOrEmpty(planXml)) return;
+            ? await planFetcher.FetchStatementPlanXmlAsync(context.ServerId, planHandle, start, end, context.CancellationToken)
+            : await planFetcher.FetchPlanXmlAsync(context.ServerId, planHandle, context.CancellationToken);
+        fetched(System.Diagnostics.Stopwatch.GetTimestamp());
+        planBytes(planXml?.Length ?? 0);
+        if (string.IsNullOrEmpty(planXml)) return null;
         // #4348: the plan is judged BEFORE it is analyzed. A warning quotes up to 300 characters of a predicate or
         // a statement from the plan, so a statement the filter withholds must reach the analyzer already withheld,
         // with its predicates and parameter values: each quote is then judged with its statement.
@@ -86,7 +140,7 @@ public partial class DrillDownCollector
             // plan warnings and missing-index suggestions), so it can't be treated as empty; return
             // before that content is read. PlanAnalysisPipeline.Run separately skips analysis on it.
             if (!string.IsNullOrWhiteSpace(plan.ParseError))
-                return;
+                return null;
 
             // #4530: one store read per pass (#11246) so rule 38 can see the server's edition/MAXDOP.
             var metadata = await ServerMetadataOncePerPassAsync(context);
@@ -107,9 +161,9 @@ public partial class DrillDownCollector
 
             var missingIndexes = plan.AllMissingIndexes;
 
-            if (allWarnings.Count == 0 && missingIndexes.Count == 0) return;
+            if (allWarnings.Count == 0 && missingIndexes.Count == 0) return null;
 
-            finding.DrillDown["plan_analysis"] = new
+            return new
             {
                 query_hash = queryHash,
                 warning_count = allWarnings.Count,
@@ -135,6 +189,7 @@ public partial class DrillDownCollector
         {
             // Plan parsing can fail on malformed XML — skip silently. An abandonment is NOT
             // swallowed here (#2443).
+            return null;
         }
     }
 

@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Diagnostics;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -85,7 +86,8 @@ SELECT COALESCE((SELECT MAX(version) FROM darling_schema_version), 0),
     /// #11356: the middle whole hours of the window that <c>procedure_stats_io_hourly</c> may answer, or null to read raw alone.
     /// The mid runs from the first whole hour at or after the window's start to the last whole hour at or before its end, and stops at
     /// the rollup's materialization watermark, so an hour the rollup has not built reads raw with the edge after it. It is trusted only
-    /// when the count guard dashboards run (<see cref="IntervalRollupCountGuard.SqlFor(string, bool, bool, string, bool)"/> over the io hourly
+    /// when the count guard dashboards run (<see cref="IntervalRollupCountGuard.SqlForBound"/>, the bound form of
+    /// <see cref="IntervalRollupCountGuard.SqlFor(string, bool, bool, string, bool)"/>, over the io hourly
     /// and its sample-count child, one row per hour, <see cref="IoHourlySampleCounts"/>) proves that the rollup holds every raw row the hour
     /// ledger counted, hour by hour, in the same snapshot as the read. The plain form of the guard sums every rollup row of the window, which
     /// costs more than the raw read it would protect, so a store without the child (below its rung, or not yet created) reads raw. A guard
@@ -94,6 +96,27 @@ SELECT COALESCE((SELECT MAX(version) FROM darling_schema_version), 0),
     /// </summary>
     private async Task<(DateTime Start, DateTime End)?> PlanProcedureStatsMidAsync(
         NpgsqlConnection connection, NpgsqlTransaction snapshot, int serverId, DateTime start, DateTime end, AnalysisContext context)
+    {
+        /* #11356: the route this read takes, with why and how long the choice took, goes on the call's timeline. One note per read, at
+           whichever way out it leaves by. A choice that throws leaves no note: the fact's own catch reports it. */
+        var checkStart = Stopwatch.GetTimestamp();
+        var trace = new GuardTrace();
+        var (mid, rawReason) = await ChooseProcedureStatsMidAsync(connection, snapshot, serverId, start, end, context, trace);
+        NoteRoute(
+            context, CollectionFailure.FamilyOf(nameof(CollectProcedureStatsFactsAsync)), null,
+            mid is null ? ReadRoute.Raw : ReadRoute.Rollup, rawReason, checkStart, trace.Ms);
+        return mid;
+    }
+
+    /// <summary>The count guard's own time, for the route note, which the choice cannot return from its catch.</summary>
+    private sealed class GuardTrace
+    {
+        public long? Ms { get; set; }
+        public long StartedAt { get; set; }
+    }
+
+    private async Task<((DateTime Start, DateTime End)? Mid, string? RawReason)> ChooseProcedureStatsMidAsync(
+        NpgsqlConnection connection, NpgsqlTransaction snapshot, int serverId, DateTime start, DateTime end, AnalysisContext context, GuardTrace trace)
     {
         var midStart = start.Date.AddHours(start.Hour);
         if (midStart < start)
@@ -104,7 +127,7 @@ SELECT COALESCE((SELECT MAX(version) FROM darling_schema_version), 0),
         var midEnd = end.Date.AddHours(end.Hour);
         if (midEnd - midStart < ProcedureStatsMinMid)
         {
-            return null;
+            return (null, ReadRoute.NoWholeHourSpan);
         }
 
         const string savepoint = "SAVEPOINT procedure_stats_mid";
@@ -126,11 +149,20 @@ SELECT COALESCE((SELECT MAX(version) FROM darling_schema_version), 0),
             }
 
             /* The ledger exists from its rung and the child from the io hourly's. Without either the proof cannot be made cheaply. */
-            if (!hasIo || !hasChild
-                || version < IntervalRollupCountGuard.RungVersionFor("procedure_stats")
+            if (version < IntervalRollupCountGuard.RungVersionFor("procedure_stats")
                 || version < IntervalRollupCountGuard.SampleCountRungVersionFor("procedure_stats", TimescaleSupport.ProcedureStatsIoHourlyView))
             {
-                return null;
+                return (null, ReadRoute.RungTooOld);
+            }
+
+            if (!hasIo)
+            {
+                return (null, ReadRoute.RollupMissing);
+            }
+
+            if (!hasChild)
+            {
+                return (null, ReadRoute.ChildMissing);
             }
 
             DateTime? watermark;
@@ -142,7 +174,7 @@ SELECT COALESCE((SELECT MAX(version) FROM darling_schema_version), 0),
 
             if (watermark is not DateTime built)
             {
-                return null;
+                return (null, ReadRoute.Unbuilt);
             }
 
             var builtHour = built.Date.AddHours(built.Hour);
@@ -153,32 +185,69 @@ SELECT COALESCE((SELECT MAX(version) FROM darling_schema_version), 0),
 
             if (midEnd - midStart < ProcedureStatsMinMid)
             {
-                return null;
+                return (null, ReadRoute.Unbuilt);
             }
 
+            /* #11356: the guard's time counts from here, so a guard that hits its own timeout also reports a real time from the catch. */
+            trace.StartedAt = Stopwatch.GetTimestamp();
             await ExecuteInSnapshotAsync(connection, snapshot, FormattableString.Invariant($"SET LOCAL statement_timeout = '{ProcedureStatsGuardSeconds}s'"), context);
+            await ExecuteInSnapshotAsync(connection, snapshot, "SET LOCAL plan_cache_mode = force_custom_plan", context);
+            /* #11356: the guard reads the child's mark and the pending hours through subqueries, which TimescaleDB cannot exclude chunks
+               by at plan time, so the planner opened every compressed chunk of the rollup before the read ran. One small gate statement
+               reads both in this snapshot and the guard takes them as parameters ($4, $5), so its plan names only the window's chunks.
+               A custom plan keeps the planner on the bound values. The guard's time covers the gate and the guard together. */
+            DateTime boundMark;
+            DateTime[] pendingHours;
+            var gateSql = IntervalRollupCountGuard.BoundGateSql("procedure_stats", TimescaleSupport.ProcedureStatsIoHourlyView);
+            await using (var gate = new NpgsqlCommand(gateSql, connection, snapshot) { CommandTimeout = ProcedureStatsGuardSeconds + 5 })
+            {
+                gate.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = midStart });
+                gate.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = midEnd });
+                await using var gateReader = await gate.ExecuteReaderAsync(context.CancellationToken);
+                await gateReader.ReadAsync(context.CancellationToken);
+                boundMark = gateReader.GetFieldValue<DateTime>(0);
+                pendingHours = gateReader.GetFieldValue<DateTime[]>(1);
+            }
+
             long mismatches;
-            var guardSql = IntervalRollupCountGuard.SqlFor("procedure_stats", false, true, TimescaleSupport.ProcedureStatsIoHourlyView, byResolvedIds: true);
+            var guardSql = IntervalRollupCountGuard.SqlForBound("procedure_stats", false, TimescaleSupport.ProcedureStatsIoHourlyView, byResolvedIds: true);
             await using (var guard = new NpgsqlCommand(guardSql, connection, snapshot) { CommandTimeout = ProcedureStatsGuardSeconds + 5 })
             {
                 guard.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = midStart });
                 guard.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = midEnd });
                 guard.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = new[] { serverId } });
+                guard.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = boundMark });
+                guard.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = pendingHours });
                 mismatches = Convert.ToInt64(await guard.ExecuteScalarAsync(context.CancellationToken), System.Globalization.CultureInfo.InvariantCulture);
             }
 
+            trace.Ms = (long)Stopwatch.GetElapsedTime(trace.StartedAt).TotalMilliseconds;
             await ExecuteInSnapshotAsync(connection, snapshot, "SET LOCAL statement_timeout = DEFAULT", context);
-            return mismatches == 0 ? (midStart, midEnd) : null;
+            await ExecuteInSnapshotAsync(connection, snapshot, "SET LOCAL plan_cache_mode = DEFAULT", context);
+            return mismatches == 0 ? ((midStart, midEnd), null) : (null, ReadRoute.GuardFailed);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
+            /* #11356: a guard that ran into its own deadline (the server's statement timeout, or the command's) is told from one that
+               threw something else, because the first says the rollup is slow and the second says it is broken. */
+            trace.Ms ??= trace.StartedAt is 0 ? null : (long)Stopwatch.GetElapsedTime(trace.StartedAt).TotalMilliseconds;
+            var reason = GuardFailureReason(ex);
             /* The proof could not be made, so the read takes raw, which answers the same figures. The undo keeps the snapshot usable; if
                it fails too the transaction cannot be trusted and the failure propagates to the fact's own catch. */
             ReportCollectionFailure(ex, context, record: false); /* #2826: logged with its classified reason, and not recorded, because the fact still reads raw and is whole */
             await ExecuteInSnapshotAsync(connection, snapshot, "ROLLBACK TO SAVEPOINT procedure_stats_mid", context);
-            return null;
+            return (null, reason);
         }
     }
+
+    /// <summary>
+    /// #11356: the route reason for a count guard that threw. The server's statement timeout (query_canceled) and the command's own timeout
+    /// say the rollup was slow. Anything else says it was broken.
+    /// </summary>
+    internal static string GuardFailureReason(Exception ex) =>
+        ex is PostgresException { SqlState: PostgresErrorCodes.QueryCanceled } || ex is NpgsqlException { InnerException: TimeoutException }
+            ? ReadRoute.GuardTimedOut
+            : ReadRoute.GuardFaulted;
 
     private static async Task ExecuteInSnapshotAsync(NpgsqlConnection connection, NpgsqlTransaction snapshot, string sql, AnalysisContext context)
     {

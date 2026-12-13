@@ -33,9 +33,20 @@ AND   started_at <  $2
 ORDER BY started_at DESC, id DESC
 LIMIT $3 OFFSET $4";
 
-    /// <summary>Per hour of the window (by start time), newest first. $1 window start, $2 window end (naive UTC).</summary>
+    /// <summary>The rollup's bucket width up to this many hours of window: one entry per hour. A longer window rolls up by day, so the rollup
+    /// stays a small share of the response budget and the checkpoint rows keep their room (#11466).</summary>
+    internal const int HourlyRollupMaxHours = 72;
+
+    internal const string HourlyRollup = "hour";
+
+    internal const string DailyRollup = "day";
+
+    /// <summary>The rollup bucket a window of <paramref name="windowHours"/> hours uses.</summary>
+    internal static string RollupBucket(int windowHours) => windowHours <= HourlyRollupMaxHours ? HourlyRollup : DailyRollup;
+
+    /// <summary>Per bucket of the window (by start time), newest first. $1 window start, $2 window end (naive UTC), $3 bucket width (hour or day).</summary>
     internal const string HoursSql = @"
-SELECT date_trunc('hour', started_at) AS hour_start,
+SELECT date_trunc($3::text, started_at) AS hour_start,
        count(*) AS checkpoints,
        count(*) FILTER (WHERE reason = 'wal') AS started_by_wal,
        count(*) FILTER (WHERE reason = 'time') AS started_by_time,
@@ -141,6 +152,9 @@ SELECT pg_catalog.to_regclass('collect.store_checkpoints') IS NOT NULL,
 
         [JsonPropertyName("as_of")] public string AsOf { get; init; } = string.Empty;
 
+        /// <summary>The width of each entry in <see cref="Hours"/>: <c>hour</c> up to 72 hours of window, <c>day</c> (UTC days) past it.</summary>
+        [JsonPropertyName("rollup_bucket")] public string RollupBucket { get; init; } = HourlyRollup;
+
         [JsonPropertyName("checkpoints_in_window")] public long CheckpointsInWindow { get; init; }
 
         [JsonPropertyName("checkpoints_unparsed")] public long CheckpointsUnparsed { get; init; }
@@ -198,10 +212,11 @@ SELECT pg_catalog.to_regclass('collect.store_checkpoints') IS NOT NULL,
     }
 
     internal static async Task<List<Hour>> GetHoursAsync(
-        NpgsqlDataSource postgres, DateTime start, DateTime end, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, DateTime start, DateTime end, string bucket, CancellationToken cancellationToken)
     {
         var hours = new List<Hour>();
         await using var command = WindowCommand(postgres, HoursSql, start, end);
+        command.Parameters.AddWithValue(NpgsqlDbType.Text, bucket);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
