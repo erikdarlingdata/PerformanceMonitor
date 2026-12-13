@@ -1801,7 +1801,7 @@ SELECT
     /* V363 (#1119) adds config.config_alert_settings.report_failure_enabled, a column never dropped, in the same rung as collect.ssrs_execution_log. The column,
        not the table: V1 creates every catalog table on a fresh store, so the table alone would not say the rung ran. Found by catalog so the answer does not
        depend on the connecting role's privileges. */
-    EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('config.config_alert_settings') AND attname = 'report_failure_enabled' AND NOT attisdropped)),
+    EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('config.config_alert_settings') AND attname = 'report_failure_enabled' AND NOT attisdropped),
     /* V364 (#11583) adds collect.procedure_name_catalog and collect.procedure_name_catalog_coverage, plain tables never dropped. Found by catalog (the coverage table, the rung's last statement), so the answer does not depend on the connecting role's privileges, on every store, with or without TimescaleDB. */
     to_regclass('collect.procedure_name_catalog_coverage') IS NOT NULL";
 
