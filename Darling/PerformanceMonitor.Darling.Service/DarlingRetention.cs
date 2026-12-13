@@ -4547,12 +4547,17 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
             await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RetentionPurge, cancellationToken);
             expiry = await PlanContentPartitions.ExpireAsync(
                 connection, utcNow, planContentRetentionDays, routed.Finished && !routed.Failed, logger, cancellationToken, dropLockTimeout, beforeDrop);
-            PlanContentLifecycleReadings.NoteExpiryHeld(expiry.Held);
-            if (expiry.Held > 0)
+            /* A walk that stopped on a lock timeout counted only the days before the one that timed out, so its held count is partial and
+               is not published: the last complete reading, and the alert that reads it, stand until a full walk replaces it. */
+            if (!expiry.RetryLater)
             {
-                logger?.LogWarning(
-                    "Plan content expiry held {Held} partition(s) past their edge: the routed stamp GC did not finish. Each is expired anyway once it is {Days} days behind the edge.",
-                    expiry.Held, PlanContentPartitions.HeldPassOverrideDays);
+                PlanContentLifecycleReadings.NoteExpiryHeld(expiry.Held);
+                if (expiry.Held > 0)
+                {
+                    logger?.LogWarning(
+                        "Plan content expiry held {Held} partition(s) past their edge: the routed stamp GC did not finish. Each is expired anyway once it is {Days} days behind the edge.",
+                        expiry.Held, PlanContentPartitions.HeldPassOverrideDays);
+                }
             }
 
             if (!expiry.RetryLater && gate.IsDue())
