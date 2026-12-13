@@ -33,7 +33,7 @@ WHERE server_id = $1
 AND   query_hash = $2
 AND   ($3 = '' OR database_name = $3)
 AND   plan_handle IS NOT NULL AND plan_handle != ''
-ORDER BY collection_time DESC, database_name COLLATE "C" NULLS FIRST, plan_handle COLLATE "C", statement_start_offset NULLS LAST
+ORDER BY collection_time DESC, database_name COLLATE ""C"" NULLS FIRST, plan_handle COLLATE ""C"", statement_start_offset NULLS LAST
 LIMIT 1";
 
     /// <summary>
