@@ -565,8 +565,8 @@ public sealed class PlanContentWriterLiveTests
 
     /// <summary>
     /// The legacy GC's batch has locked a stale legacy stamp and not committed (#11570). A touch of the same digest skips the locked stamp,
-    /// and the legacy row is still visible to its snapshot, so it used to report the plan present while the GC went on to delete it. The
-    /// touch now reports the digest absent, so the collector fetches the plan again. When the batch rolls back instead (the stamp was only
+    /// and the legacy row is still visible to its snapshot, so the plan would read as present while the GC went on to delete it. The test
+    /// asserts the touch reports the digest absent, so the collector fetches the plan again. When the batch rolls back instead (the stamp was only
     /// locked, not deleted), the next touch refreshes the stamp and reports nothing absent: the skipped stamp costs one extra fetch.
     /// </summary>
     [Fact]
@@ -608,8 +608,8 @@ public sealed class PlanContentWriterLiveTests
 
     /// <summary>
     /// The routed stamp GC's batch has locked a stale routed stamp and not committed (#11570). A touch of the same digest skips the locked
-    /// stamp, and a stamp that names a day used to read as present while the GC went on to delete it. The touch now reports the digest absent.
-    /// When the batch rolls back instead, the next touch refreshes the stamp and reports nothing absent.
+    /// stamp, and a stamp that names a day would read as present while the GC went on to delete it. The test asserts the touch reports the
+    /// digest absent. When the batch rolls back instead, the next touch refreshes the stamp and reports nothing absent.
     /// </summary>
     [Fact]
     public async Task ATouch_OfARoutedStampTheGcHasLocked_ReportsTheDigestAbsent_UntilTheBatchLetsGo()
@@ -645,6 +645,32 @@ public sealed class PlanContentWriterLiveTests
 
         Assert.Empty(await TouchAsync(toucher, [locked], T, ct));
         Assert.Equal(T, await StampLastSeenAsync(toucher, locked, ct));
+    }
+
+    /// <summary>
+    /// A fresh stamp is inside the refresh guard, so the touch leaves it alone and reports nothing absent (#11570). The skipped-stale-stamp
+    /// arm of the touch applies only to a stamp older than the guard: without that condition every fresh stamp, a legacy NULL-routed
+    /// one with its legacy row and a routed one, would read absent on every touch and send the collector to fetch its plan again each cycle.
+    /// No lock is held, and the stamps keep the <c>last_seen</c> they were seeded with.
+    /// </summary>
+    [Fact]
+    public async Task ATouch_OfAFreshStamp_ReportsNothingAbsent_AndLeavesItsLastSeenAlone()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+
+        var fresh = T.AddHours(-1);
+        var legacy = Dg(1);
+        var routed = Dg(2);
+        await SeedLegacyAsync(connection, legacy, "legacy-content", fresh, ct);
+        await SeedNullStampAsync(connection, legacy, fresh, ct);
+        await SeedRoutedStampAsync(connection, routed, fresh, DateOnly.FromDateTime(fresh), ct);
+
+        Assert.Empty(await TouchAsync(connection, [legacy, routed], T, ct));
+        Assert.Equal(fresh, await StampLastSeenAsync(connection, legacy, ct));
+        Assert.Equal(fresh, await StampLastSeenAsync(connection, routed, ct));
     }
 
     [Fact]

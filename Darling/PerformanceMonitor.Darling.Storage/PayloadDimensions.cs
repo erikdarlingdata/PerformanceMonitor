@@ -564,8 +564,10 @@ public static class PayloadDimensions
     /// the digest as present (a stamp that names a day, or a legacy row its snapshot still sees) and the GC would then delete the stamp, leaving
     /// the fact with no plan once that day's partition drops. Any stale stamp that <c>stamped</c> did not update is therefore returned as
     /// absent, and the collector fetches the plan again: its stamp insert waits for the GC's delete, and once that commits it inserts the
-    /// stamp and the content. The only other holder of a stale stamp is a concurrent touch refreshing it. That, or a GC batch that rolls back,
-    /// costs one extra plan fetch at most: the re-fetch writes no content for a digest that has a stamp, and the next touch refreshes it.</para>
+    /// stamp and the content. Other statements row-lock a stale stamp without deleting it: a concurrent touch refreshing it, the Query Store
+    /// map's <c>dim_touch</c> (<c>QueryStorePlanMap.TouchAndProbeSql</c>), and a legacy GC batch that locks a stamp and then keeps it (its legacy row
+    /// is fresher) or rolls back. Each of those costs one extra plan fetch at most: the re-fetch writes no content for a digest that has a
+    /// stamp, and the next touch refreshes it.</para>
     /// </summary>
     internal static string RoutedPlanTouchSql()
     {
