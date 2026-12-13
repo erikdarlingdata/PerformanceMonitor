@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
@@ -318,7 +319,7 @@ ORDER BY ms_delta DESC LIMIT 1".Replace("/*SRC*/", relation, StringComparison.Or
 
         /* 202405 ends 06-01 and keeps a day of margin, so it cannot hold 06-03 12:00. The 20240601 cycle file ends 06-03 with the margin: also out. */
         Assert.Equal(
-            ["202407_index_object_stats.parquet", "imported_202301_index_object_stats.parquet"].Order(),
+            new[] { "202407_index_object_stats.parquet", "imported_202301_index_object_stats.parquet" }.Order(),
             kept.Select(f => f.Name).Order());
     }
 }
