@@ -103,7 +103,8 @@ public static class QueryStoreWindow
             // The chunk guard is now a run-level pre-flight in ExportRunner.RunChunkGuardPreflightAsync (checked to
             // `to + 2h`, the same late-snapshot margin the SQL below applies), run before this or any other core
             // table's read.
-            using var duckConnection = DuckDbSession.Open(tempDbPath);
+            // An in-memory window database (see DuckDbSession.CreateWindowDatabase), opened by every consumer with this path.
+            using var duckConnection = DuckDbSession.CreateWindowDatabase(tempDbPath);
             report?.AddPhase(QueryStoreSourcePhases.WindowOpenMs, System.Diagnostics.Stopwatch.GetElapsedTime(buildStart).TotalMilliseconds);
 
             var mode = report?.Mode ?? QueryStoreSourceMode.Raw;

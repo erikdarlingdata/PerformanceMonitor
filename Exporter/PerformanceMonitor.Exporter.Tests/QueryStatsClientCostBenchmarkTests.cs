@@ -258,6 +258,45 @@ public sealed class QueryStatsClientCostBenchmarkTests : IClassFixture<RawWindow
         foreach (var (k, v) in results) { v.Sort(); output.WriteLine($"BENCH | {k} | {v[v.Count / 2]:F0} | min {v[0]:F0} max {v[^1]:F0}"); }
     }
 
+    /// <summary>The pre-change build: the same read and appender, into an on-disk temp DuckDB file (the "before" side).</summary>
+    private static async Task<string> OnDiskBuildAsync(NpgsqlConnectionStringBuilder b)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"darling-export-bench-disk-{Guid.NewGuid():N}.duckdb");
+        await using var c = await StoreConnectionFactory.OpenAsync(b, default);
+        await using var command = Command(c);
+        await using var reader = await command.ExecuteReaderAsync(RawWindowAppender.Behavior);
+        using var duck = DuckDbSession.Open(path);
+        using (var create = duck.CreateCommand())
+        {
+            create.CommandText = $"CREATE TABLE query_stats_raw ({string.Join(", ", QueryStatsWindow.RawColumns.Select(col => $"\"{col}\" {QueryStatsWindow.DuckDbTypeFor(col)}"))})";
+            create.ExecuteNonQuery();
+        }
+        await RawWindowAppender.AppendAllAsync(reader, duck, "query_stats_raw", QueryStatsWindow.RawColumns.Select(QueryStatsWindow.DuckDbTypeFor).ToArray(), default);
+        return path;
+    }
+
+    /// <summary>What the window's consumers run first: the hourly rollup and the plan_shape key read, each on a fresh connection.</summary>
+    private static double ConsumerReads(string path)
+    {
+        var sw = Stopwatch.StartNew();
+        foreach (var sql in new[] { SqlBuilder.QueryStatsHourlyDuckDbSql, SqlBuilder.PlanShapeKeyDuckDbSql })
+        {
+            using var duck = DuckDbSession.Open(path);
+            using var command = duck.CreateCommand();
+            command.CommandText = $"SELECT count(*) FROM ({sql})";
+            Assert.True(Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) > 0);
+        }
+        return sw.Elapsed.TotalMilliseconds;
+    }
+
+    private static double WindowMemoryMb(string path)
+    {
+        using var duck = DuckDbSession.Open(path);
+        using var command = duck.CreateCommand();
+        command.CommandText = "SELECT sum(memory_usage_bytes) FROM duckdb_memory()";
+        return Convert.ToDouble(command.ExecuteScalar(), CultureInfo.InvariantCulture) / 1048576.0;
+    }
+
     [Fact]
     public async Task Benchmark_query_stats_window_client_costs()
     {
@@ -265,40 +304,41 @@ public sealed class QueryStatsClientCostBenchmarkTests : IClassFixture<RawWindow
         var rows = int.Parse(Environment.GetEnvironmentVariable("DARLING_EXPORT_TEST_BENCH_ROWS") ?? "1000000", CultureInfo.InvariantCulture);
         var runs = int.Parse(Environment.GetEnvironmentVariable("DARLING_EXPORT_TEST_BENCH_RUNS") ?? "3", CultureInfo.InvariantCulture);
         Load(rows);
-        var bigBuffer = new NpgsqlConnectionStringBuilder(pg.Builder.ConnectionString) { ReadBufferSize = 1 << 20 };
         var (batches, kinds) = await PrebuildAsync(pg.Builder, 16);
 
         var results = new Dictionary<string, List<double>>();
         void Add(string k, double v) { if (!results.TryGetValue(k, out var l)) { results[k] = l = []; } l.Add(v); }
         for (var run = 0; run <= runs; run++)
         {
-            var warm = run == 0;
             var sw = Stopwatch.StartNew();
-            var path = await QueryStatsWindow.BuildRawWindowFileAsync(pg.Builder, Options(), default);
-            var e2e = sw.Elapsed.TotalMilliseconds;
-            var drain = RawWindowAppender.LastDrainMs;
-            var size = new FileInfo(path).Length;
-            QueryStatsWindow.TryDeleteTempFile(path);
+            var before = await OnDiskBuildAsync(pg.Builder);
+            var beforeMs = sw.Elapsed.TotalMilliseconds;
+            var beforeDrain = RawWindowAppender.LastDrainMs;
+            var beforeMb = new FileInfo(before).Length / 1048576.0;
+            var beforeReads = ConsumerReads(before);
+            DuckDbSession.DeleteTempDatabase(before);
+
             sw.Restart();
-            path = await QueryStatsWindow.BuildRawWindowFileAsync(bigBuffer, Options(), default);
-            var e2eBig = sw.Elapsed.TotalMilliseconds;
-            QueryStatsWindow.TryDeleteTempFile(path);
-            var dText = await DrainAsync(pg.Builder, text: true, sync: false);
-            var dNoText = await DrainAsync(pg.Builder, text: false, sync: false);
-            var dSync = await DrainAsync(pg.Builder, text: true, sync: true);
-            var dBig = await DrainAsync(bigBuffer, text: true, sync: false);
+            var after = await QueryStatsWindow.BuildRawWindowFileAsync(pg.Builder, Options(), default);
+            var afterMs = sw.Elapsed.TotalMilliseconds;
+            var afterDrain = RawWindowAppender.LastDrainMs;
+            var afterReads = ConsumerReads(after);
+            var afterMb = WindowMemoryMb(after);
+            QueryStatsWindow.TryDeleteTempFile(after);
+
+            var drain = await DrainAsync(pg.Builder, text: true, sync: false);
+            var drainNoText = await DrainAsync(pg.Builder, text: false, sync: false);
             var disk = AppendOnly(batches, kinds, rows, inMemory: false);
             var mem = AppendOnly(batches, kinds, rows, inMemory: true);
-            var t1 = AppendOnly(batches, kinds, rows, inMemory: false, "SET threads = 1; ");
-            if (warm) { output.WriteLine($"warm-up done; temp file {size / 1048576} MB"); continue; }
-            Add("e2e BuildRawWindowFileAsync", e2e); Add("  of which socket drain (LastDrainMs)", drain); Add("e2e, ReadBufferSize 1 MB", e2eBig);
-            Add("drain only, typed getters", dText); Add("drain only, text columns skipped", dNoText); Add("drain only, sync Read()", dSync); Add("drain only, ReadBufferSize 1 MB", dBig);
-            Add("append only, on-disk: AppendBatch", disk.AppendMs); Add("append only, on-disk: appender close", disk.CloseMs);
-            Add("append only, in-memory: AppendBatch", mem.AppendMs); Add("append only, in-memory: appender close", mem.CloseMs);
-            Add("append only, on-disk threads=1: AppendBatch", t1.AppendMs); Add("append only, on-disk threads=1: close", t1.CloseMs);
-            Add("on-disk file MB", disk.FileBytes / 1048576.0);
+            if (run == 0) { continue; }
+            Add("BEFORE build (on-disk temp file), e2e", beforeMs); Add("BEFORE   of which socket drain", beforeDrain); Add("BEFORE   temp file MB", beforeMb);
+            Add("BEFORE consumer reads (hourly rollup + plan_shape keys)", beforeReads);
+            Add("AFTER build (in-memory window), e2e", afterMs); Add("AFTER   of which socket drain", afterDrain); Add("AFTER   window memory MB", afterMb);
+            Add("AFTER consumer reads (hourly rollup + plan_shape keys)", afterReads);
+            Add("drain only (Npgsql decode + strings), no DuckDB", drain); Add("drain only, text columns skipped", drainNoText);
+            Add("append only, on-disk (AppendBatch + close)", disk.AppendMs + disk.CloseMs); Add("append only, in-memory (AppendBatch + close)", mem.AppendMs + mem.CloseMs);
         }
-        output.WriteLine($"rows {rows}; runs {runs} after one warm-up; median ms");
+        output.WriteLine($"{Environment.OSVersion}; rows {rows}; runs {runs} after one warm-up; median ms");
         foreach (var (k, v) in results) { v.Sort(); output.WriteLine($"BENCH | {k} | {v[v.Count / 2]:F0} | min {v[0]:F0} max {v[^1]:F0}"); }
     }
 }

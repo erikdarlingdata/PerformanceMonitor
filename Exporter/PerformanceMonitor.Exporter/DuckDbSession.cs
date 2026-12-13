@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using DuckDB.NET.Data;
@@ -53,9 +54,54 @@ public static partial class DuckDbSession
         Threads = threads;
     }
 
-    /// <summary>Opens the DuckDB database at <paramref name="databasePath"/> with the configured limits.</summary>
+    /// <summary>
+    /// The run's raw window databases (query_stats, procedure_stats, Query Store), keyed by the path the window cache hands
+    /// its consumers. Each is an in-memory DuckDB instance, held open by this owner connection until <see
+    /// cref="DeleteTempDatabase"/>. A window used to be an on-disk temp file: the appender then compressed and wrote every
+    /// row group on its own thread, and every consumer opened the file again with a cold buffer pool and read it back from
+    /// a disk the store also writes to. In memory, the append is about half the work (benchmark:
+    /// QueryStatsClientCostBenchmarkTests) and the consumers read the rows where they already are. The instance keeps the
+    /// configured memory limit and spills to <c>&lt;path&gt;.spill</c> past it, as the file did.
+    /// </summary>
+    private static readonly ConcurrentDictionary<string, DuckDBConnection> WindowDatabases = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Creates the in-memory window database for <paramref name="databasePath"/> (no file is written at that path) and
+    /// returns a connection to it. Every later <see cref="Open"/> of the same path connects to this same database, until
+    /// <see cref="DeleteTempDatabase"/> closes it.
+    /// </summary>
+    public static DuckDBConnection CreateWindowDatabase(string databasePath)
+    {
+        var owner = OpenInMemory(SpillDirectoryFor(databasePath));
+        if (!WindowDatabases.TryAdd(databasePath, owner))
+        {
+            owner.Dispose();
+            throw new InvalidOperationException($"A window database already exists for '{databasePath}'.");
+        }
+
+        try
+        {
+            return owner.Duplicate();
+        }
+        catch
+        {
+            DeleteTempDatabase(databasePath);
+            throw;
+        }
+    }
+
+    /// <summary>True while <paramref name="databasePath"/> names a live in-memory window database.</summary>
+    internal static bool IsWindowDatabase(string databasePath) => WindowDatabases.ContainsKey(databasePath);
+
+    /// <summary>
+    /// Opens the DuckDB database at <paramref name="databasePath"/> with the configured limits. When the path names a live
+    /// window database (<see cref="CreateWindowDatabase"/>), this is a new connection to that in-memory database; its
+    /// limits are the instance's, set when it was created.
+    /// </summary>
     public static DuckDBConnection Open(string databasePath) =>
-        OpenWithSpillDirectory($"Data Source={databasePath}", SpillDirectoryFor(databasePath));
+        WindowDatabases.TryGetValue(databasePath, out var window)
+            ? window.Duplicate()
+            : OpenWithSpillDirectory($"Data Source={databasePath}", SpillDirectoryFor(databasePath));
 
     /// <summary>Opens a new in-memory DuckDB instance with the configured limits, spilling to <paramref name="spillDirectory"/>.</summary>
     public static DuckDBConnection OpenInMemory(string spillDirectory) =>
@@ -97,9 +143,14 @@ public static partial class DuckDbSession
         }
     }
 
-    /// <summary>Deletes a temp database, its WAL and its spill directory. Never throws.</summary>
+    /// <summary>Deletes a temp database (closing it first when it is an in-memory window database), its WAL and its spill directory. Never throws.</summary>
     public static void DeleteTempDatabase(string databasePath)
     {
+        if (WindowDatabases.TryRemove(databasePath, out var window))
+        {
+            window.Dispose();
+        }
+
         TryDeleteFile(databasePath);
         TryDeleteFile(databasePath + ".wal");
         DeleteSpillDirectory(SpillDirectoryFor(databasePath));
