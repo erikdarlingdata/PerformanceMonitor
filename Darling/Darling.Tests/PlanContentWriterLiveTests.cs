@@ -606,6 +606,47 @@ public sealed class PlanContentWriterLiveTests
         Assert.Equal("locked-content", (await RoutedReadAsync(toucher, [locked], ct))[Convert.ToHexString(locked)]);
     }
 
+    /// <summary>
+    /// The routed stamp GC's batch has locked a stale routed stamp and not committed (#11570). A touch of the same digest skips the locked
+    /// stamp, and a stamp that names a day used to read as present while the GC went on to delete it. The touch now reports the digest absent.
+    /// When the batch rolls back instead, the next touch refreshes the stamp and reports nothing absent.
+    /// </summary>
+    [Fact]
+    public async Task ATouch_OfARoutedStampTheGcHasLocked_ReportsTheDigestAbsent_UntilTheBatchLetsGo()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var gc = await OpenAsync(scratch, ct);
+        await using var toucher = await OpenAsync(scratch, ct);
+
+        var old = T.AddDays(-30);
+        var locked = Dg(1);
+        await SeedRoutedStampAsync(toucher, locked, old, DateOnly.FromDateTime(old), ct);
+
+        await using (var gcTransaction = await gc.BeginTransactionAsync(ct))
+        {
+            await using (var batch = new NpgsqlCommand(PayloadDimensions.RoutedStampDeleteSql(1000, hasCursor: false), gc, gcTransaction))
+            {
+                batch.Parameters.Add(Ts(T.AddDays(-10)));
+                var deleted = 0;
+                await using var reader = await batch.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    deleted++;
+                }
+
+                Assert.Equal(1, deleted);
+            }
+
+            Assert.Equal([Convert.ToHexString(locked)], await TouchAsync(toucher, [locked], T, ct));
+            await gcTransaction.RollbackAsync(ct);
+        }
+
+        Assert.Empty(await TouchAsync(toucher, [locked], T, ct));
+        Assert.Equal(T, await StampLastSeenAsync(toucher, locked, ct));
+    }
+
     [Fact]
     public async Task TheInsert_IsAtomic_AFailureInTheContentInsertLeavesNoStamp()
     {
