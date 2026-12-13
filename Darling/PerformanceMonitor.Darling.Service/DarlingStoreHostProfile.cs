@@ -96,7 +96,12 @@ internal enum ConfSettingOrigin
 /// — see <see cref="Mcp.DarlingStoreMetricsReader.JobExecutionLoggingSql"/>'s remarks for why: that column needs
 /// superuser/<c>pg_read_all_settings</c>, and source attribution must never escalate a role's privileges to get
 /// it. The managed data directory is read directly instead, which needs no PostgreSQL privilege at all.</summary>
-internal readonly record struct ConfSettingAttribution(ConfSettingOrigin Origin, string? File, int Line, string? RawValue);
+/// <remarks><paramref name="InOperatorInclude"/> is set when the winning line sits in an included file other than
+/// postgresql.conf and <see cref="ManagedConfFile.FileName"/>, judged by full path against the data directory's own
+/// postgresql.conf (#11628). A bare file name cannot tell that file from an operator's include that is also called
+/// postgresql.conf, such as <c>conf.d/postgresql.conf</c>.</remarks>
+internal readonly record struct ConfSettingAttribution(
+    ConfSettingOrigin Origin, string? File, int Line, string? RawValue, bool InOperatorInclude = false);
 
 /// <summary>Total RAM, the cgroup ceiling (if any), and which of the two governs — the model
 /// <see cref="DarlingStoreHostProfile.GatherHostFacts"/> fills from the platform-appropriate read.</summary>
@@ -897,8 +902,9 @@ WHERE NOT is_compressed";
         {
             /* The winning line lives in an operator's INCLUDED file, not postgresql.conf itself and not
                darling-managed.conf. Every versioned managed block is appended directly to postgresql.conf, so
-               no other include can carry one. */
-            return new ConfSettingAttribution(ConfSettingOrigin.OperatorOverride, lastConf.File, lastConf.Line, lastConf.Value);
+               no other include can carry one. #11628: the flag records that this file is not the data directory's
+               postgresql.conf by full path, even when its name is postgresql.conf. */
+            return new ConfSettingAttribution(ConfSettingOrigin.OperatorOverride, lastConf.File, lastConf.Line, lastConf.Value, InOperatorInclude: true);
         }
 
         string confText;
@@ -958,11 +964,14 @@ WHERE NOT is_compressed";
     /// pg_settings reading and an <c>MB</c> line compare as the same number. Only a line in postgresql.conf itself
     /// qualifies, the file the product's own blocks live in: an ALTER SYSTEM value or a line in an operator's include
     /// is a deliberate pin and stays an override, and an unset key (PostgreSQL's own default) is not a line anyone
-    /// wrote.</summary>
+    /// wrote. An include that is also named postgresql.conf, in another folder, is told apart by
+    /// <see cref="ConfSettingAttribution.InOperatorInclude"/>, which <see cref="AttributeManagedSetting"/> sets from
+    /// the full path (#11628).</summary>
     internal static bool IsManagedValueFromOutsideBlocks(
         ConfSettingAttribution attribution, long currentValueNormalized, long derivedValueNormalized)
         => attribution.Origin == ConfSettingOrigin.OperatorOverride
             && attribution.File is not null
+            && !attribution.InOperatorInclude
             && string.Equals(Path.GetFileName(attribution.File), "postgresql.conf", StringComparison.OrdinalIgnoreCase)
             && currentValueNormalized == derivedValueNormalized;
 

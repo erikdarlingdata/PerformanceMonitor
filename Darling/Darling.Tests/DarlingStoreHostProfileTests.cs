@@ -385,6 +385,39 @@ public sealed class DarlingStoreHostProfileTests
         Assert.Equal(HostSettingVerdict.OperatorOverride, verdict);
     }
 
+    [Fact]
+    public void ClassifyVerdict_AnIncludeAlsoNamedPostgresqlConfWithTheManagedValue_StaysAnOverride()
+    {
+        /* #11628: an operator's include that is also called postgresql.conf, in another folder, is not the data
+           directory's own postgresql.conf. A bare file name cannot tell them apart, so the leftover-line rule read
+           this include's pin as the managed value and called it Matches. The full path tells them apart. */
+        var renderedText = ManagedConfFileRenderedSharedBuffers();
+        var dataDirectory = WriteFreshInstallOnSmallHost("\ninclude 'conf.d/postgresql.conf'\n");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(dataDirectory, "conf.d"));
+            File.WriteAllText(Path.Combine(dataDirectory, "conf.d", "postgresql.conf"), "shared_buffers = " + renderedText + "\n");
+
+            var attribution = DarlingStoreHostProfile.AttributeManagedSetting(dataDirectory, "shared_buffers");
+            Assert.Equal(ConfSettingOrigin.OperatorOverride, attribution.Origin);
+            Assert.Equal(renderedText, attribution.RawValue);
+            Assert.Equal(
+                Path.GetFullPath(Path.Combine(dataDirectory, "conf.d", "postgresql.conf")),
+                Path.GetFullPath(attribution.File!),
+                ignoreCase: true);
+
+            var renderedMb = long.Parse(renderedText.Replace("MB", "", StringComparison.Ordinal), CultureInfo.InvariantCulture);
+            var (source, verdict) = DarlingStoreHostProfile.ClassifyVerdict(attribution, renderedMb, renderedMb);
+
+            Assert.Equal(HostSettingVerdict.OperatorOverride, verdict);
+            Assert.StartsWith("operator override", source, StringComparison.Ordinal);
+        }
+        finally
+        {
+            DarlingManagedPostgresTests.TryDeleteRecursive(dataDirectory);
+        }
+    }
+
     /* -------------------------------------------- verdict classification -------------------------------------------- */
 
     [Fact]
