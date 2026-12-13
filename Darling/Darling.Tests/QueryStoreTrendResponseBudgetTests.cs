@@ -110,7 +110,7 @@ public sealed class QueryStoreTrendResponseBudgetLiveTests
     }
 
     /* The points' time is the store's naive UTC, so it prints without a trailing Z. */
-    private static string Stamp(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified).ToString("o");
+    private static string Stamp(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToString("o");
 
     private static string TimeOf(JsonElement point) =>
         DateTime.Parse(point.GetProperty("time").GetString()!, null, System.Globalization.DateTimeStyles.RoundtripKind)

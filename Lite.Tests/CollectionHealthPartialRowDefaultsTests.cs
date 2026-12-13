@@ -72,7 +72,7 @@ public class CollectionHealthPartialRowDefaultsTests
         var row = Partial(new CollectorHealthRow { CollectorName = "wait_stats", LastSuccessTime = at, LastErrorTime = local, LastDeniedTime = at });
 
         Assert.Equal("2026-10-13T08:00:05Z", row["last_success"]);
-        Assert.Equal("2026-10-13T08:00:05", row["last_error_at"]);
+        Assert.Equal("2026-10-13T08:00:05Z", row["last_error_at"]); /* #11487: a stored (Unspecified) time prints with the Z too */
         Assert.Equal("2026-10-13T08:00:05Z", row["last_denied_at"]);
     }
 

@@ -323,7 +323,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         };
         AddGroup(row, "aborted", r.Aborted, r.RegressionReason.Contains("timeouts", StringComparison.Ordinal));
         AddGroup(row, "exception", r.Exception, r.RegressionReason.Contains("errors", StringComparison.Ordinal));
-        row["last_execution_time"] = r.LastExecutionTime?.ToString("o");
+        row["last_execution_time"] = McpHelpers.FormatUtcInstant(r.LastExecutionTime);
         row["query_text"] = full_text ? r.QueryTextSample : McpHelpers.TruncateStatement(r.QueryTextSample, QueryTextPreviewLength);
         row["query_text_truncated"] = !full_text && r.QueryTextSample.Length > QueryTextPreviewLength;
         /* #10861 item A: a group that HAS a recent plan names it whether or not values came out of it, so a null plan id means only "no

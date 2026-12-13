@@ -12,6 +12,7 @@ using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 using NpgsqlTypes;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
@@ -127,7 +128,7 @@ SELECT pg_catalog.to_regclass('collect.store_checkpoints') IS NOT NULL,
 
     internal sealed class Hour
     {
-        [JsonPropertyName("hour_start")] public DateTime HourStart { get; init; }
+        [JsonPropertyName("hour_start")] [JsonConverter(typeof(UtcInstantJsonConverter))] public DateTime HourStart { get; init; }
 
         [JsonPropertyName("checkpoints")] public long Checkpoints { get; init; }
 

@@ -144,7 +144,7 @@ LIMIT 5";
             Assert.Equal((string?)o[6] ?? "", s.GetProperty("query_text").GetString());
             Assert.Equal(Convert.ToInt64(o[7], CultureInfo.InvariantCulture), s.GetProperty("plan_count").GetInt64());
             Assert.Equal(Convert.ToInt32(o[8], CultureInfo.InvariantCulture), s.GetProperty("max_dop_any_plan").GetInt32());
-            Assert.Equal(((DateTime)o[9]!).ToString("o"), s.GetProperty("max_dop_any_plan_last_seen").GetString());
+            Assert.Equal(DateTime.SpecifyKind((DateTime)o[9]!, DateTimeKind.Utc).ToString("o"), s.GetProperty("max_dop_any_plan_last_seen").GetString());
         }
 
         /* The text cases, pinned by value as well as by agreement with the oracle. */

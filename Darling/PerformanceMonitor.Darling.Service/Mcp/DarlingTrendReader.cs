@@ -1455,7 +1455,7 @@ internal static class DarlingTrendReader
     /// <summary>
     /// #6303: the average CPU per execution (ms) of ONE procedure per bucket, in the buckets of the one-procedure
     /// <see cref="GetProcedureDurationTrendAsync(NpgsqlDataSource, int, DateTime, DateTime, DurationTrendRoute, int, DatabaseFilter, string, CancellationToken)"/>,
-    /// keyed by the bucket start's round-trip text (the key the trend's <c>time</c> field carries). A bucket in which nothing executed is
+    /// keyed by the bucket start's UTC text with the Z (the key the trend's <c>time</c> field carries, #11469). A bucket in which nothing executed is
     /// absent, never 0.
     /// </summary>
     public static async Task<Dictionary<string, double>> GetProcedureAvgCpuAsync(
@@ -1476,7 +1476,7 @@ internal static class DarlingTrendReader
         {
             if (!reader.IsDBNull(1))
             {
-                byBucket[reader.GetDateTime(0).ToString("o")] = Convert.ToDouble(reader.GetValue(1));
+                byBucket[McpHelpers.FormatUtcInstant(reader.GetDateTime(0))!] = Convert.ToDouble(reader.GetValue(1));
             }
         }
 

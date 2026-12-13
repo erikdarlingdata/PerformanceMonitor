@@ -623,7 +623,7 @@ public sealed class DarlingMcpTrendTools
                 /* #2353: what was actually served, alongside what was asked for. hours_back on its own was a
                    request echoed back as if it were a description of the data. */
                 source = history.Source,
-                effective_start = history.EffectiveStartUtc.ToString("o"),
+                effective_start = McpHelpers.FormatUtcInstant(history.EffectiveStartUtc),
                 effective_hours_back = Math.Round((now - history.EffectiveStartUtc).TotalHours, 1),
                 /* #3653 item 17: the WINDOW floor, under its own key. `truncated` on this surface is the page
                    cut (limit bit); this is the tier's reach falling short of the requested start, and the two
@@ -1162,7 +1162,7 @@ public sealed class DarlingMcpTrendTools
             /* Written in the store's own frame (naive UTC, Kind=Unspecified) so it prints exactly like the
                points' `time` beside it. The requested start arrives Kind=Utc from ValidateWindow and would
                otherwise carry a trailing Z the points do not, which reads as two frames in one payload. */
-            envelope["effective_start"] = DateTime.SpecifyKind(EffectiveStartUtc, DateTimeKind.Unspecified).ToString("o");
+            envelope["effective_start"] = McpHelpers.FormatEffectiveStart(EffectiveStartUtc);
             envelope["effective_hours_back"] = Math.Round((WindowEndUtc - EffectiveStartUtc).TotalHours, 1);
             /* The window floor under its own key (#3653 item 17). This was `truncated` until #3653, the same
                spelling every paged tool uses for its limit biting, and a client that had learned that meaning
@@ -1376,7 +1376,7 @@ public sealed class DarlingMcpTrendTools
             return node;
         }
 
-        node["interval_end"] = intervalEnd?.ToString("o");
+        node["interval_end"] = McpHelpers.FormatUtcInstant(intervalEnd);
         return node;
     }
 
@@ -1426,7 +1426,7 @@ public sealed class DarlingMcpTrendTools
         {
             var point = new
             {
-                time = p.CollectionTime.ToString("o"),
+                time = McpHelpers.FormatUtcInstant(p.CollectionTime),
                 /* #8572: the rates go through the one rate rounding rule the perfmon trends use (13 decimals of float noise otherwise). */
                 value = TrendPayloads.RoundRate(p.Value, 6),
                 elapsed_ms_per_second = TrendPayloads.RoundRate(p.Value, 6),
@@ -1500,12 +1500,12 @@ public sealed class DarlingMcpTrendTools
         var routing = new Dictionary<string, object>
         {
             ["rollup"] = TimescaleSupport.QueryStoreStatsCorrectedHourlyView,
-            ["raw_from"] = route.RawStartUtc.ToString("o"),
+            ["raw_from"] = McpHelpers.FormatUtcInstant(route.RawStartUtc),
         };
 
         if (QueryStoreTrendRouting.UnservedBefore(route, windowStartUtc) is DateTime floor)
         {
-            routing["unserved_before"] = floor.ToString("o");
+            routing["unserved_before"] = McpHelpers.FormatUtcInstant(floor);
             routing["unserved_note"] = rebuilding
                 ? TimescaleSupport.RebuiltRollupRefillNote(floor)
                 : "The rollup has not materialized history before unserved_before, and this read no longer " +

@@ -1069,7 +1069,7 @@ public sealed class DarlingMcpPgServerStateTools
                         ? PlatformResizedChange(r)
                         : (object)new
                         {
-                            changed_at = r.ChangedAtUtc,
+                            changed_at = McpHelpers.FormatUtcInstant(r.ChangedAtUtc),
                             name = r.Name,
                             old_value = r.OldValue,
                             new_value = r.NewValue,
@@ -1135,7 +1135,7 @@ public sealed class DarlingMcpPgServerStateTools
     /// </summary>
     private static JsonObject PlatformResizedChange(DarlingPgServerConfigReader.PgConfigChangeRow r) => new()
     {
-        ["changed_at"] = JsonSerializer.SerializeToNode(r.ChangedAtUtc, McpHelpers.JsonOptions),
+        ["changed_at"] = McpHelpers.FormatUtcInstant(r.ChangedAtUtc),
         ["name"] = r.Name,
         ["old_value"] = r.OldValue,
         ["new_value"] = r.NewValue,
@@ -1154,7 +1154,7 @@ public sealed class DarlingMcpPgServerStateTools
     {
         var o = new JsonObject
         {
-            ["changed_at"] = JsonSerializer.SerializeToNode(r.ChangedAtUtc, McpHelpers.JsonOptions),
+            ["changed_at"] = McpHelpers.FormatUtcInstant(r.ChangedAtUtc),
             ["name"] = r.Name,
         };
         if (r.DatabaseName is not null)

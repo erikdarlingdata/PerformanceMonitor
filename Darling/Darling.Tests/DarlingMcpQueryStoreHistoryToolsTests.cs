@@ -217,7 +217,7 @@ public sealed class DarlingMcpQueryStoreHistoryToolsTests
         /* A cap of 4 holds the newest two instants of the two listed plans; with plans 3 and 4 in the list it held one instant of all four. */
         Assert.Equal(new long[] { 1, 2, 1, 2 }, cut.Select(p => p.PlanId));
         Assert.Equal(
-            new[] { t.AddMinutes(30), t.AddMinutes(30), t.AddMinutes(45), t.AddMinutes(45) }.Select(x => x.ToString("o", CultureInfo.InvariantCulture)),
+            new[] { t.AddMinutes(30), t.AddMinutes(30), t.AddMinutes(45), t.AddMinutes(45) }.Select(x => DateTime.SpecifyKind(x, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture)),
             cut.Select(p => p.CollectionTime));
     }
 

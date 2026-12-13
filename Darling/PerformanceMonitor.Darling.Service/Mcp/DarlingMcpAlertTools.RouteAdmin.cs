@@ -987,6 +987,6 @@ public sealed partial class DarlingMcpAlertTools
 
     private static string KeysJson(IEnumerable<AlertDismissKey> keys) =>
         JsonSerializer.Serialize(
-            keys.Select(k => new { alert_time = k.AlertTime.ToString("o", System.Globalization.CultureInfo.InvariantCulture), server_id = k.ServerId, metric_name = k.MetricName }),
+            keys.Select(k => new { alert_time = McpHelpers.FormatUtcInstant(k.AlertTime), server_id = k.ServerId, metric_name = k.MetricName }),
             McpHelpers.JsonOptions);
 }
