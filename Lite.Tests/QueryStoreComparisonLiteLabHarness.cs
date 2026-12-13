@@ -78,7 +78,7 @@ public sealed class QueryStoreComparisonLiteLabHarness : IDisposable
 SELECT ROW_NUMBER() OVER (ORDER BY ct, qid), ct, {ServerId}, 'lab', 'db' || d, qid, qid * 10, 'Regular',
        st, ct - to_minutes(3), st + INTERVAL 1 HOUR, 1000 + (h_total - h),
        'SELECT o.a, o.b FROM dbo.T' || qid || ' AS o JOIN dbo.U ON o.id = U.id WHERE o.c = @p /* ' || repeat('x', 150) || ' */',
-       CASE WHEN q >= 145 THEN '0xU' || qid WHEN q >= 140 THEN '0xB' || qid ELSE '0x' || upper(hex(qid % 400)) END,
+       CASE WHEN q >= 145 AND q < 150 THEN '0xU' || qid WHEN q >= 140 AND q < 145 THEN '0xB' || qid ELSE '0x' || upper(hex(qid % 400)) END,
        (snap + 1) * (1 + q % 5) * (1 + (h % 3)), 300 + q * 2 + snap, 100 + q + h % 7 + snap, 50 + q + snap,
        '0xP' || (qid * 10), false, 0, NULL
 FROM (
@@ -87,7 +87,7 @@ FROM (
            TIMESTAMP '{topHour:yyyy-MM-dd HH:mm:ss}' - to_hours(h) + CASE WHEN snap < 4 THEN to_minutes(10 + 15 * snap) ELSE to_minutes(65) END AS ct
     FROM range(4) a(d), range({scale}) b(q), range(1, {hours} + 1) c(h), range(5) e(snap)
     WHERE (((d * 1000 + q + 1) * 7 + h * 13) % 10) < 6
-      AND (q < 140 OR (q >= 145 AND h <= 24) OR (q >= 140 AND q < 145 AND h > 24 AND h <= 48))
+      AND (q < 140 OR q >= 150 OR (q >= 145 AND h <= 24) OR (q >= 140 AND q < 145 AND h > 24 AND h <= 48))
 ) x
 WHERE ct <= TIMESTAMP '{nowText}'");
             using var cnt = c.CreateCommand();
