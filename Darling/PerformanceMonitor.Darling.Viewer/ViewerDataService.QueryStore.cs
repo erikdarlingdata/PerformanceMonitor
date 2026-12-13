@@ -1976,6 +1976,7 @@ public sealed partial class ViewerDataService
         DateTime currentStart, DateTime currentEnd, DateTime baselineStart, DateTime baselineEnd,
         IReadOnlyList<string>? databaseNames, bool keyTestReady, CancellationToken cancellationToken)
     {
+        LastComparisonTableReadFailure = null;
         try
         {
             await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
@@ -2060,10 +2061,21 @@ public sealed partial class ViewerDataService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            ViewerLogger.Debug("QueryStore", $"Query Store comparison: the interval-table read failed ({ex.GetType().Name}: {ex.Message}); reading raw history (#11493)");
+            var failure = ex is Npgsql.PostgresException pg
+                ? $"{ex.GetType().Name}: {ex.Message} (SqlState {pg.SqlState})"
+                : $"{ex.GetType().Name}: {ex.Message}";
+            LastComparisonTableReadFailure = failure;
+            ViewerLogger.Debug("QueryStore", $"Query Store comparison: the interval-table read failed ({failure}); reading raw history (#11493)");
             return null;
         }
     }
+
+    /// <summary>
+    /// #11559: the exception <see cref="TryGetQueryStoreComparisonFromTableAsync"/> swallowed on its last call, or null when that call threw
+    /// nothing (it read the table, or the gate said raw). Cleared at the start of each table read. Read by tests so a fallback they did not
+    /// expect names its cause. Not read by the product.
+    /// </summary>
+    internal string? LastComparisonTableReadFailure { get; private set; }
 
     internal static async Task<List<QueryStatsComparisonItem>> ReadComparisonRowsAsync(Npgsql.NpgsqlCommand command, CancellationToken cancellationToken)
     {

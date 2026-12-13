@@ -122,15 +122,20 @@ internal static class DarlingQueryStoreRegressionReader
     /// </summary>
     internal static string BuildSql(
         bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false, bool splitAtEnd = false,
-        bool runBlocks = false, bool recentBlocks = false)
+        bool runBlocks = false, bool recentBlocks = false, bool firstDayCut = false)
     {
         var recentForm = wide && regularFromLatest && recentFromDaily;
         var (runLoose, runBlockStarts, recentLoose, recentBlockStarts) = QueryStoreRegressionBaseline.BlockParameterReferences(
             recentForm ? 18 : 14, runBlocks && useDailyTotals, recentBlocks && recentForm);
+        /* #11358: the first-day cut's two parameters follow the blocks (QueryStoreRegressionBaseline.AddBlockParameters). */
+        firstDayCut &= recentForm && splitAtEnd;
+        var (firstDay, firstDayLowStart) = QueryStoreRegressionBaseline.FirstDayParameterReferences(
+            recentForm ? 18 : 14, runBlocks && useDailyTotals, recentBlocks && recentForm, firstDayCut);
         return QueryStoreRegressionBaseline.Bind(
-            QueryStoreRegressionBaseline.Statement(wide, useDailyTotals, regularFromLatest, recentFromDaily, splitAtEnd, runBlocks, recentBlocks),
+            QueryStoreRegressionBaseline.Statement(wide, useDailyTotals, regularFromLatest, recentFromDaily, splitAtEnd, runBlocks, recentBlocks, firstDayCut),
             "$6", "$7", "$8", "$9", "$5", "$10", "$11", "$12", "$13", "$14", "$15", "$16", "$17",
-            runLooseDays: runLoose, runBlocks: runBlockStarts, recentLooseDays: recentLoose, recentBlocks: recentBlockStarts);
+            runLooseDays: runLoose, runBlocks: runBlockStarts, recentLooseDays: recentLoose, recentBlocks: recentBlockStarts,
+            firstDay: firstDay, firstDayLowStart: firstDayLowStart);
     }
 
     /// <summary>
@@ -331,11 +336,14 @@ internal static class DarlingQueryStoreRegressionReader
         QueryStoreRegressionBaseline.TakesRunBlocks(plan) || QueryStoreRegressionBaseline.TakesRecentBlocks(plan)
             ? BuildSql(wide: true, useDailyTotals: plan.BuiltDayCount > 0, regularFromLatest: plan.RegularFromLatest,
                 recentFromDaily: QueryStoreRegressionBaseline.ReadsRecentDays(plan), splitAtEnd: splitAtEnd,
-                runBlocks: QueryStoreRegressionBaseline.TakesRunBlocks(plan), recentBlocks: QueryStoreRegressionBaseline.TakesRecentBlocks(plan))
+                runBlocks: QueryStoreRegressionBaseline.TakesRunBlocks(plan), recentBlocks: QueryStoreRegressionBaseline.TakesRecentBlocks(plan),
+                firstDayCut: splitAtEnd && QueryStoreRegressionBaseline.CutsFirstDay(plan))
         : splitAtEnd
-            /* #11358: an as-of read takes the recent days that were whole by its end from the totals (ChooseRecentAsOf), the late part kept. */
+            /* #11358: an as-of read takes the recent days that were whole by its end from the totals (ChooseRecentAsOf), the late part kept,
+               and its window's first partial day from that day's whole build less the baseline's live rows of it (Plan.FirstDayCut). */
             ? BuildSql(wide: true, useDailyTotals: plan.BuiltDayCount > 0, regularFromLatest: plan.RegularFromLatest,
-                recentFromDaily: QueryStoreRegressionBaseline.ReadsRecentDays(plan), splitAtEnd: true)
+                recentFromDaily: QueryStoreRegressionBaseline.ReadsRecentDays(plan), splitAtEnd: true,
+                firstDayCut: QueryStoreRegressionBaseline.CutsFirstDay(plan))
             : QueryStoreRegressionBaseline.ReadsRecentDays(plan)
             ? (plan.BuiltDayCount > 0 ? s_recentDailySql : s_recentLiveSql)
             : plan.RegularFromLatest

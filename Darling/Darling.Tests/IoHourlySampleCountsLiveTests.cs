@@ -408,6 +408,10 @@ SELECT count(*) FROM (
     /// #11477: the count guard reads the io hourly's sample-count child for the hour that has just landed. Both refreshes run as their policies run them, the
     /// parent and then its child, each at its own minute of the next hour; the guard's gate (<see cref="IntervalRollupCountGuard.BoundGateSql"/>) then puts
     /// the mark at the end of the hour with nothing pending, so the child serves the whole window and the statement sums no io hourly rows for it.
+    /// The count statement the runner compiles for that hour then answers from the child's figure: the hour ledger is filled from raw, so it equals the io
+    /// hourly's rows, and the child's own row for the hour is raised by one without a logged write (no invalidation reaches the hour). The child form
+    /// then counts that pair as a mismatch, and the form that sums the io hourly's rows, which still equal the ledger, counts none. The answers differ only
+    /// because the child form read the child.
     /// </summary>
     [Fact]
     public async Task TheCountGuard_ReadsTheChildForTheHourTheIoHourlyHasJustLanded_WithNoFallbackToTheIoRows()
@@ -438,13 +442,28 @@ SELECT count(*) FROM (
 
             Assert.True(await MaterializedRowsAsync(connection, child, closedHour, ct) > 0, "the child holds the hour that landed");
 
-            await using var gate = new NpgsqlCommand(IntervalRollupCountGuard.BoundGateSql("query_stats", parent), connection);
-            gate.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = closedHour });
-            gate.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = nextHour });
-            await using var reader = await gate.ExecuteReaderAsync(ct);
-            Assert.True(await reader.ReadAsync(ct));
-            Assert.Equal(nextHour, reader.GetFieldValue<DateTime>(0));
-            Assert.Empty(reader.GetFieldValue<DateTime[]>(1));
+            await using (var gate = new NpgsqlCommand(IntervalRollupCountGuard.BoundGateSql("query_stats", parent), connection))
+            {
+                gate.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = closedHour });
+                gate.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = nextHour });
+                await using var reader = await gate.ExecuteReaderAsync(ct);
+                Assert.True(await reader.ReadAsync(ct));
+                Assert.Equal(nextHour, reader.GetFieldValue<DateTime>(0));
+                Assert.Empty(reader.GetFieldValue<DateTime[]>(1));
+            }
+
+            /* The hour ledger counts the raw rows the io hourly counts, and covers every hour the seed plants. */
+            await FillLedgerAsync(connection, ct);
+
+            /* The statement the runner compiles over the io hourly, with its child, for the hour that landed: the ledger, the io rows and the child agree. */
+            Assert.Equal(0L, await CountGuardAsync(connection, closedHour, nextHour, withSampleCounts: true, ct));
+            Assert.Equal(0L, await CountGuardAsync(connection, closedHour, nextHour, withSampleCounts: false, ct));
+
+            /* The child's row for the hour holds one more than the io hourly's rows. Writing the child's own materialization logs no invalidation, so the hour is
+               still read from the child. The answer carries the child's figure: the child form counts the pair as a mismatch, the io rows still equal the ledger. */
+            await RaiseChildCountAsync(connection, child, closedHour, ct);
+            Assert.Equal(1L, await CountGuardAsync(connection, closedHour, nextHour, withSampleCounts: true, ct));
+            Assert.Equal(0L, await CountGuardAsync(connection, closedHour, nextHour, withSampleCounts: false, ct));
 
             bodySucceeded = true;
         }
@@ -452,6 +471,58 @@ SELECT count(*) FROM (
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, NoScheduler);
         }
+    }
+
+    /// <summary>Plays the writer's part for the seeded rows: recounts every hour the seed plants into the hour ledger from raw and marks the ledger as covering them.</summary>
+    private static async Task FillLedgerAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using (var recount = new NpgsqlCommand(QueryStatsHourLedger.RecountSql, connection))
+        {
+            recount.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = WindowStart });
+            recount.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = WindowEnd.AddHours(1) });
+            await using var reader = await recount.ExecuteReaderAsync(ct);
+            await reader.ReadAsync(ct);
+        }
+
+        await using var since = new NpgsqlCommand($"UPDATE {QueryStatsHourLedger.StateTable} SET counted_since = $1", connection);
+        since.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Unspecified) });
+        Assert.Equal(1, await since.ExecuteNonQueryAsync(ct));
+    }
+
+    /// <summary>
+    /// The query_stats count statement the compose runner compiles for the io hourly (<see cref="IntervalRollupCountGuard.SqlFor(string, bool, bool, string, bool)"/>,
+    /// scoped by the resolved registry id), over <c>[from, to)</c>: the number of (server, hour) pairs whose ledger count differs from the counted relation's.
+    /// <paramref name="withSampleCounts"/> reads the io hourly's child for the hours it holds current and the io hourly's rows for the rest, as the runner compiles it
+    /// where the child exists. Without it the count sums the io hourly's rows alone.
+    /// </summary>
+    private static async Task<long> CountGuardAsync(NpgsqlConnection connection, DateTime from, DateTime to, bool withSampleCounts, CancellationToken ct)
+    {
+        var sql = IntervalRollupCountGuard.SqlFor("query_stats", withUnregisteredServers: false, withSampleCounts, TimescaleSupport.QueryStatsIoHourlyView, byResolvedIds: true);
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = from });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = to });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = new[] { ServerId } });
+        return Convert.ToInt64(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// Raises the child's materialized count for one bucket by one. The write goes to the child's own materialization table, which logs no invalidation, so
+    /// the hour stays current for the child and a statement that reads the child counts the raised figure.
+    /// </summary>
+    private static async Task RaiseChildCountAsync(NpgsqlConnection connection, string view, DateTime bucket, CancellationToken ct)
+    {
+        string table;
+        await using (var find = new NpgsqlCommand(
+            "SELECT format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name) FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND view_name = $1", connection))
+        {
+            find.Parameters.AddWithValue(view);
+            table = (string)(await find.ExecuteScalarAsync(ct))!;
+        }
+
+        await using var raise = new NpgsqlCommand($"UPDATE {table} SET n = n + 1 WHERE server_id = $1 AND bucket = $2", connection);
+        raise.Parameters.AddWithValue(ServerId);
+        raise.Parameters.AddWithValue(NpgsqlDbType.Timestamp, bucket);
+        Assert.Equal(1, await raise.ExecuteNonQueryAsync(ct));
     }
 
     private sealed record PolicyState(string StartOffset, string EndOffset, long EndOffsetSeconds, int Minute);

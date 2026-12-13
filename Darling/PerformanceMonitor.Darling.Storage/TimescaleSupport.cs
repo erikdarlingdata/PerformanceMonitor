@@ -13321,6 +13321,20 @@ LEFT JOIN LATERAL (
         /// counts the inline measures and holds them. Null in production.</summary>
         public Func<string, CancellationToken, Task>? InlineMeasureHook;
 
+        /// <summary>#11579: the inline measures in flight on the calling threads of this store's probes, keyed by view, with the identity each
+        /// measures against. A probe that needs the same view against the same identity awaits the measure in flight
+        /// (<see cref="MeasureColdRollupFloorsAsync"/>), so a cold view is measured once however many probes (a Viewer's warm-up and its
+        /// first read, three pools of the service) reach it together. Under <see cref="Lock"/>.</summary>
+        public readonly Dictionary<string, InlineFloorMeasure> InlineMeasuring = new(StringComparer.Ordinal);
+
+        /// <summary>#11579 test seam: awaited with a view's name when a probe joins the inline measure in flight for it, so a test holds
+        /// that measure (<see cref="InlineMeasureHook"/>) until the other probe has joined. Null in production.</summary>
+        public Func<string, CancellationToken, Task>? InlineJoinHook;
+
+        /// <summary>#11579 test seam: awaited with a view's name just before the ceiling read cached beside that view's floor (whether the
+        /// floor came from the chunk catalog or from a measure), so a test makes that read throw. Null in production.</summary>
+        public Func<string, CancellationToken, Task>? CeilingReadHook;
+
         /// <summary>#10098 test seam: awaited with a view's name just before the background drain measures that view, so a test
         /// holds the drain. Null in production.</summary>
         public Func<string, CancellationToken, Task>? DrainMeasureHook;
@@ -13352,6 +13366,14 @@ LEFT JOIN LATERAL (
 
     /// <summary>#5808: one view's run of failed floor measures (see <see cref="RollupFloorCache.Failing"/>).</summary>
     internal readonly record struct RollupFloorFailure(RollupChunkIdentity Identity, int Count, DateTime RetryAt, bool Warned);
+
+    /// <summary>#11579: how an inline floor measure ended, for the probes that joined it. <see cref="Stopped"/> is a measure its own caller
+    /// cancelled: no answer, and not a failure of the view.</summary>
+    internal readonly record struct InlineFloorOutcome(RollupFloorCacheEntry? Entry, Exception? Failure, bool Stopped);
+
+    /// <summary>#11579: the inline measure in flight for one view (<see cref="RollupFloorCache.InlineMeasuring"/>): the identity it measures
+    /// against, and its outcome. The task never faults: a failure is a value in the outcome.</summary>
+    internal readonly record struct InlineFloorMeasure(RollupChunkIdentity Identity, Task<InlineFloorOutcome> Outcome);
 
     /// <summary>
     /// #5808 pure: how long a view whose floor measure failed <paramref name="failures"/> times in a row waits before the
@@ -13918,7 +13940,7 @@ LEFT JOIN LATERAL (
         foreach (var view in catalogHits.Keys.Where(v => !movedEarlier.ContainsKey(v)).ToArray())
         {
             var bucketWidth = RollupViews.First(r => r.View == view).BucketWidth;
-            var ceiling = await RollupMaterializationWatermark.GetAsync(dataSource, view, bucketWidth, JobCatalogReadTimeoutSeconds, cancellationToken);
+            var ceiling = await ReadCeilingCachedWithFloorAsync(dataSource, cache, view, bucketWidth, cancellationToken);
             newEntries[view] = newEntries[view] with { Ceiling = ceiling };
         }
 
@@ -13935,7 +13957,10 @@ LEFT JOIN LATERAL (
            kind of nothing a read found must not depend on a clock, so only the caller's token stops it. A view served
            its last floor is left to the drain, and so is one the drain holds or whose retry is not due (pending). A caller that reads
            the floors of a set measures those inline and leaves every other cold view alone. The drain runs on the caller's data source,
-           so a caller that disposes it right after the probe would otherwise never see the floor land. */
+           so a caller that disposes it right after the probe would otherwise never see the floor land. #11579: a view another probe of
+           the store is already measuring inline on the same identity is awaited and shares that outcome, and a view whose entry landed
+           since this probe read its snapshot is not measured again, so two probes that reach a cold store together (a Viewer's warm-up
+           and its first read) measure each view once. */
         if (cold.Any(j => !lastFloor.Contains(j.View) && (inlineViews is null || inlineViews.Contains(j.View))))
         {
             ILogger? inlineLogger;
@@ -13962,14 +13987,11 @@ LEFT JOIN LATERAL (
                finished, so the plain dictionaries below are never written from two threads. */
             foreach (var measure in await MeasureColdRollupFloorsAsync(dataSource, cache, inlineJobs, inlineLogger, inlineHook, cancellationToken))
             {
+                /* A failed measure was recorded where it ran (#11579), and its view stays cold: the answer is pending. */
                 if (measure.Failure is null)
                 {
                     cold.Remove(measure.Job);
                     newEntries[measure.Job.View] = measure.Entry!.Value;
-                }
-                else
-                {
-                    RecordRollupFloorFailure(cache, measure.Job, measure.Failure, inlineLogger);
                 }
             }
         }
@@ -14186,14 +14208,23 @@ LEFT JOIN LATERAL (
     /// the bound is also the connections one coverage probe holds for them.</summary>
     internal const int RollupColdMeasureParallelism = 4;
 
-    /// <summary>One inline floor measure's outcome: the entry it wrote, or the failure it hit (never a cancellation, which propagates).</summary>
+    /// <summary>One inline floor measure's outcome for the probe that asked for it: the entry it holds, or the failure the measure hit
+    /// (never a cancellation, which propagates). A failure is recorded once, by the probe that ran the measure.</summary>
     private readonly record struct ColdFloorMeasure(RollupFloorJob Job, RollupFloorCacheEntry? Entry, Exception? Failure);
 
     /// <summary>
     /// #10098: measures <paramref name="jobs"/> at most <see cref="RollupColdMeasureParallelism"/> at a time and returns every
     /// outcome in the jobs' order. No clock stops a measure (#5818): only <paramref name="cancellationToken"/> does, and it
-    /// propagates once every started measure has ended. A view's failure is returned for the caller to record, and does not stop
-    /// the others. <paramref name="hook"/> is awaited with each view's name just before its measure, inside the bound.
+    /// propagates once every started measure has ended. A view's failure is recorded (<see cref="RecordRollupFloorFailure"/>) as it
+    /// happens and returned, and does not stop the others. <paramref name="hook"/> is awaited with each view's name just before its
+    /// measure, inside the bound.
+    ///
+    /// <para>#11579: a view is measured once at a time per store. A probe that asks for a view another probe is measuring inline
+    /// against the same identity (<see cref="RollupFloorCache.InlineMeasuring"/>) awaits that measure's outcome and holds no slot of the
+    /// bound while it waits, and a view whose entry another probe wrote after this probe read its snapshot is not measured again. The
+    /// Viewer's start-up warm-up and its first routed read, or the service's warm-up and its first MCP read, reach the same cold views
+    /// together, and measured apart they contend on the pool and the statement timeout until a floor measure fails. A measure whose own
+    /// caller cancelled it hands its joiners no answer, and each joiner whose caller is still live measures the view itself.</para>
     /// </summary>
     private static async Task<ColdFloorMeasure[]> MeasureColdRollupFloorsAsync(
         NpgsqlDataSource dataSource,
@@ -14211,24 +14242,90 @@ LEFT JOIN LATERAL (
         using var gate = new SemaphoreSlim(RollupColdMeasureParallelism);
         var measures = jobs.Select(async job =>
         {
-            await gate.WaitAsync(cancellationToken);
-            try
+            while (true)
             {
-                if (hook is not null)
+                Task<InlineFloorOutcome>? running = null;
+                TaskCompletionSource<InlineFloorOutcome>? lead = null;
+                Func<string, CancellationToken, Task>? joinHook = null;
+                RollupFloorCacheEntry? landed = null;
+                lock (cache.Lock)
                 {
-                    await hook(job.View, cancellationToken);
+                    if (cache.InlineMeasuring.TryGetValue(job.View, out var inFlight)
+                        && inFlight.Identity == job.Identity
+                        && !inFlight.Outcome.IsCompleted)
+                    {
+                        running = inFlight.Outcome;
+                        joinHook = cache.InlineJoinHook;
+                    }
+                    else if (cache.ByView.TryGetValue(job.View, out var current) && RollupFloorEntryMatches(current, job.Identity))
+                    {
+                        landed = current;
+                    }
+                    else
+                    {
+                        lead = new TaskCompletionSource<InlineFloorOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        cache.InlineMeasuring[job.View] = new InlineFloorMeasure(job.Identity, lead.Task);
+                    }
                 }
 
-                var entry = await MeasureOneRollupFloorAsync(dataSource, cache, job, logger, cancellationToken);
-                return new ColdFloorMeasure(job, entry, null);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                return new ColdFloorMeasure(job, null, ex);
-            }
-            finally
-            {
-                gate.Release();
+                if (landed is not null)
+                {
+                    return new ColdFloorMeasure(job, landed, null);
+                }
+
+                if (running is not null)
+                {
+                    if (joinHook is not null)
+                    {
+                        await joinHook(job.View, cancellationToken);
+                    }
+
+                    var joined = await running.WaitAsync(cancellationToken);
+                    if (joined.Stopped)
+                    {
+                        continue;
+                    }
+
+                    return new ColdFloorMeasure(job, joined.Entry, joined.Failure);
+                }
+
+                var outcome = new InlineFloorOutcome(null, null, Stopped: true);
+                try
+                {
+                    await gate.WaitAsync(cancellationToken);
+                    try
+                    {
+                        if (hook is not null)
+                        {
+                            await hook(job.View, cancellationToken);
+                        }
+
+                        outcome = new InlineFloorOutcome(await MeasureOneRollupFloorAsync(dataSource, cache, job, logger, cancellationToken), null, Stopped: false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        RecordRollupFloorFailure(cache, job, ex, logger);
+                        outcome = new InlineFloorOutcome(null, ex, Stopped: false);
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }
+                finally
+                {
+                    lock (cache.Lock)
+                    {
+                        if (cache.InlineMeasuring.TryGetValue(job.View, out var mine) && ReferenceEquals(mine.Outcome, lead!.Task))
+                        {
+                            cache.InlineMeasuring.Remove(job.View);
+                        }
+                    }
+
+                    lead!.SetResult(outcome);
+                }
+
+                return new ColdFloorMeasure(job, outcome.Entry, outcome.Failure);
             }
         }).ToArray();
 
@@ -14317,6 +14414,47 @@ LEFT JOIN LATERAL (
             logger?.LogDebug(
                 "Rollup coverage floor measure for {View} failed ({Count} in a row); retrying in {RetryMinutes} min: {ExceptionType}: {Message}",
                 job.View, failure.Count, (long)retryDelay.TotalMinutes, ex.GetType().Name, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// #11579: the ceiling cached beside <paramref name="view"/>'s floor, read after the floor was found. The read is the cached fallback
+    /// of <see cref="ComposeRollupCeilings"/> and nothing more: every probe reads each view's fresh ceiling afterwards. A read that
+    /// throws (a client command timeout, or any other failure <see cref="RollupMaterializationWatermark.GetAsync"/> does not absorb) costs
+    /// only that cached ceiling, which stays null, and not the floor just found or the probe that found it. A caller's own cancellation
+    /// and a disposed data source still propagate. The cache's <see cref="RollupFloorCache.CeilingReadHook"/> is a test seam awaited first
+    /// with the view's name.
+    /// </summary>
+    private static async Task<DateTime?> ReadCeilingCachedWithFloorAsync(
+        NpgsqlDataSource dataSource, RollupFloorCache cache, string view, TimeSpan bucketWidth, CancellationToken cancellationToken)
+    {
+        try
+        {
+            Func<string, CancellationToken, Task>? hook;
+            lock (cache.Lock)
+            {
+                hook = cache.CeilingReadHook;
+            }
+
+            if (hook is not null)
+            {
+                await hook(view, cancellationToken);
+            }
+
+            return await RollupMaterializationWatermark.GetAsync(dataSource, view, bucketWidth, JobCatalogReadTimeoutSeconds, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or ObjectDisposedException))
+        {
+            ILogger? logger;
+            lock (cache.Lock)
+            {
+                logger = cache.Logger;
+            }
+
+            logger?.LogDebug(
+                "Rollup coverage ceiling read for {View} did not complete, so no ceiling is cached with its floor: {ExceptionType}: {Message}",
+                view, ex.GetType().Name, ex.Message);
+            return null;
         }
     }
 
@@ -14742,6 +14880,29 @@ LEFT JOIN LATERAL (
         }
     }
 
+    /// <summary>#11579 test seam: sets the hook a store's probe awaits when it joins the inline measure in flight for a view, or clears it with null.</summary>
+    internal static void UseRollupFloorInlineJoinHook(NpgsqlDataSource dataSource, Func<string, CancellationToken, Task>? hook)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var cache = RollupFloorCaches.GetOrAdd(RollupStoreKey(dataSource), static _ => new RollupFloorCache());
+        lock (cache.Lock)
+        {
+            cache.InlineJoinHook = hook;
+        }
+    }
+
+    /// <summary>#11579 test seam: sets the hook a store's probe awaits just before the ceiling read cached beside a view's floor, or clears it
+    /// with null.</summary>
+    internal static void UseRollupFloorCeilingHook(NpgsqlDataSource dataSource, Func<string, CancellationToken, Task>? hook)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var cache = RollupFloorCaches.GetOrAdd(RollupStoreKey(dataSource), static _ => new RollupFloorCache());
+        lock (cache.Lock)
+        {
+            cache.CeilingReadHook = hook;
+        }
+    }
+
     /// <summary>#5808 test seam: the store's background drain, or a completed task when none has run.</summary>
     internal static Task RollupFloorDrainFor(NpgsqlDataSource dataSource)
     {
@@ -14971,7 +15132,7 @@ LEFT JOIN LATERAL (
 
         var ceiling = floor is null
             ? null
-            : await RollupMaterializationWatermark.GetAsync(dataSource, job.View, bucketWidth, JobCatalogReadTimeoutSeconds, cancellationToken);
+            : await ReadCeilingCachedWithFloorAsync(dataSource, cache, job.View, bucketWidth, cancellationToken);
 
         var entry = new RollupFloorCacheEntry(
             job.Identity.ChunkName, job.Identity.MaterializationHypertable, floor ?? default, job.Now, ceiling, job.Identity.DatabaseOid, NoFloor: floor is null);
