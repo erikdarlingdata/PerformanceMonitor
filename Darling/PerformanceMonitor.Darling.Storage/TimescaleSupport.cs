@@ -13143,7 +13143,7 @@ LEFT JOIN LATERAL (
         public DateTime? CeilingReadWarnedAt;
 
         /// <summary>#5808: views whose floor measure failed, keyed by view: the identity it failed on, how many times in a
-        /// row, when the next try is due (<see cref="RollupFloorRetryDelay"/>), and whether the repeat was logged.</summary>
+        /// row, when the next try is due (<see cref="RollupFloorRetryDelayFor"/>), and whether the repeat was logged.</summary>
         public readonly Dictionary<string, RollupFloorFailure> Failing = new(StringComparer.Ordinal);
 
         /// <summary>#10239: each legacy daily's newest bucket that holds a row, keyed by view (see <see cref="ReadLegacyDailyLastBucketsAsync"/>).</summary>
@@ -14073,8 +14073,22 @@ LEFT JOIN LATERAL (
             && job.Now < failure.RetryAt;
 
     /// <summary>
+    /// #11483 pure: how long a view whose floor measure failed <paramref name="failures"/> times in a row, the last
+    /// one <paramref name="timedOut"/> or not, waits before the next try. A failure of any other kind waits
+    /// <see cref="RollupFloorRetryDelay"/>. A statement timeout is usually contention (a duplicate cold measure from the
+    /// Viewer's warm-up, a refresh job, a busy store) and not a view that cannot be measured, so the first one is retried
+    /// by the very next probe, and a run of them backs off one step behind the other failures: a view that always times
+    /// out is still tried 1, 2, 4 ... and then 60 minutes apart, one try more than before. Until that retry the view is
+    /// held, its floor is pending and a High Impact read answers raw (<see cref="RollupFloorRetryNotDue"/>).
+    /// </summary>
+    internal static TimeSpan RollupFloorRetryDelayFor(int failures, bool timedOut)
+        => !timedOut ? RollupFloorRetryDelay(failures)
+            : failures <= 1 ? TimeSpan.Zero
+            : RollupFloorRetryDelay(failures - 1);
+
+    /// <summary>
     /// #5808: notes a failed floor measure of <paramref name="job"/>'s view and when to try it again
-    /// (<see cref="RollupFloorRetryDelay"/>). The first failure logs at Debug; the second in a row logs once at Warning,
+    /// (<see cref="RollupFloorRetryDelayFor"/>). The first failure logs at Debug; the second in a row logs once at Warning,
     /// and later ones at Debug again. A stopped drain or a disposed data source is not the view's failure and is not
     /// counted.
     /// </summary>
@@ -14090,11 +14104,14 @@ LEFT JOIN LATERAL (
 
         RollupFloorFailure failure;
         bool warn;
+        var timedOut = IsStatementTimeout(ex, CancellationToken.None);
+        TimeSpan retryDelay;
         lock (cache.Lock)
         {
             var count = cache.Failing.TryGetValue(job.View, out var previous) && previous.Identity == job.Identity ? previous.Count + 1 : 1;
             warn = count >= 2 && !(count > 2 && previous.Warned);
-            failure = new RollupFloorFailure(job.Identity, count, job.Now + RollupFloorRetryDelay(count), Warned: count >= 2);
+            retryDelay = RollupFloorRetryDelayFor(count, timedOut);
+            failure = new RollupFloorFailure(job.Identity, count, job.Now + retryDelay, Warned: count >= 2);
             cache.Failing[job.View] = failure;
         }
 
@@ -14102,13 +14119,13 @@ LEFT JOIN LATERAL (
         {
             logger?.LogWarning(
                 "Rollup coverage floor measure for {View} failed {Count} times in a row ({Reason}); retrying in {RetryMinutes} min, at most {MaxMinutes} min apart, logged at Debug from now on: {ExceptionType}: {Message} (#5808).",
-                job.View, failure.Count, job.Reason, (long)RollupFloorRetryDelay(failure.Count).TotalMinutes, (long)RollupFloorMaxReuse.TotalMinutes, ex.GetType().Name, ex.Message);
+                job.View, failure.Count, job.Reason, (long)retryDelay.TotalMinutes, (long)RollupFloorMaxReuse.TotalMinutes, ex.GetType().Name, ex.Message);
         }
         else
         {
             logger?.LogDebug(
                 "Rollup coverage floor measure for {View} failed ({Count} in a row); retrying in {RetryMinutes} min: {ExceptionType}: {Message}",
-                job.View, failure.Count, (long)RollupFloorRetryDelay(failure.Count).TotalMinutes, ex.GetType().Name, ex.Message);
+                job.View, failure.Count, (long)retryDelay.TotalMinutes, ex.GetType().Name, ex.Message);
         }
     }
 
@@ -14599,7 +14616,7 @@ LEFT JOIN LATERAL (
     /// view, which keeps its floor when a bucket still sits at its oldest chunk's range start and is otherwise measured
     /// with <see cref="RollupColdFloorSql"/>. Each cold measure writes one log line naming the view and why it was cold.
     /// Runs on no caller's token, and a failed measure leaves the entry as it was: the view is retried after
-    /// <see cref="RollupFloorRetryDelay"/> by the next probe that finds it cold or aged, and a repeated failure is logged
+    /// <see cref="RollupFloorRetryDelayFor"/> by the next probe that finds it cold or aged, and a repeated failure is logged
     /// once at Warning (<see cref="RecordRollupFloorFailure"/>).
     /// </summary>
     private static async Task DrainRollupFloorWorkAsync(NpgsqlDataSource dataSource, RollupFloorCache cache, long databaseOid)
