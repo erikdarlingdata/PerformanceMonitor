@@ -2459,6 +2459,14 @@ LEFT JOIN LATERAL
 ORDER BY r.delta_worker_time DESC";
 
     /// <summary>
+    /// #11356: the two parallel-plan costs at zero for the rest of the transaction that runs <see cref="PlanAdvisorySql"/>, the
+    /// pair <see cref="ParameterSensitivityParallelCostsSql"/> sets for the read over the same rows. They help the statement only
+    /// since its group no longer carries the plan text: a hash aggregate of the narrow keys takes workers (one per chunk's partial,
+    /// 1.07 s serial against 0.66 s with two workers on 1.2 million rows), where the text-keyed group stayed sorted and serial.
+    /// </summary>
+    public const string PlanAdvisoryParallelCostsSql = ParameterSensitivityParallelCostsSql;
+
+    /// <summary>
     /// WS4: plan-XML advisories. Parses the already-collected query plans of the top queries by
     /// cost with the shared ShowPlanParser/PlanAnalyzer and emits two advise-only facts —
     /// MISSING_INDEX (Value = distinct suggested indexes) and PLAN_WARNING (Value = actionable
@@ -2478,6 +2486,14 @@ ORDER BY r.delta_worker_time DESC";
             {
                 /* #11406: this family reads raw alone, so its first covered instant is the first raw row of the window. The transaction carries the stamp's savepoint. */
                 await using var transaction = await connection.BeginTransactionAsync(context.CancellationToken);
+
+                /* #11356: the statement groups every raw query_stats row of the window on narrow keys (no plan text), which the
+                   planner hashes per chunk. Under its default parallel costs it ran that on one backend; the same two costs at
+                   zero, for this transaction only, let it give the partial aggregates workers (the parameter sensitivity read,
+                   over the same rows, has used them since #8570). The statement is the same, so the rows are too
+                   (PlanAdvisoryParallelPlanLiveTests). */
+                await using (var set = new NpgsqlCommand(PlanAdvisoryParallelCostsSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds })
+                    await set.ExecuteNonQueryAsync(context.CancellationToken);
 
                 await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.PlanAdvisoryFamily, QueryStatsFirstRowSql, null);
 
