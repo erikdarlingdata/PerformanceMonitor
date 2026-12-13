@@ -117,17 +117,27 @@ public static class ProcedureStatsWindow
 
         await using var reader = await command.ExecuteReaderAsync(RawWindowAppender.Behavior, ct).ConfigureAwait(false);
 
-        using var duckConnection = DuckDbSession.Open(tempDbPath);
-
-        var columnDefs = string.Join(", ", RawColumns.Select(c => $"\"{c}\" {DuckDbTypeFor(c)}"));
-        using (var createCommand = duckConnection.CreateCommand())
+        // An in-memory window database (see DuckDbSession.CreateWindowDatabase), opened by every consumer with this path.
+        try
         {
-            createCommand.CommandText = $"CREATE TABLE procedure_stats_raw ({columnDefs})";
-            createCommand.ExecuteNonQuery();
-        }
+            using var duckConnection = DuckDbSession.CreateWindowDatabase(tempDbPath, options.ToUtc - options.FromUtc);
 
-        await RawWindowAppender.AppendAllAsync(reader, duckConnection, "procedure_stats_raw",
-            RawColumns.Select(DuckDbTypeFor).ToArray(), ct).ConfigureAwait(false);
+            var columnDefs = string.Join(", ", RawColumns.Select(c => $"\"{c}\" {DuckDbTypeFor(c)}"));
+            using (var createCommand = duckConnection.CreateCommand())
+            {
+                createCommand.CommandText = $"CREATE TABLE procedure_stats_raw ({columnDefs})";
+                createCommand.ExecuteNonQuery();
+            }
+
+            await RawWindowAppender.AppendAllAsync(reader, duckConnection, "procedure_stats_raw",
+                RawColumns.Select(DuckDbTypeFor).ToArray(), ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            // The window is held in memory until deleted, and the cache only owns it once this returns.
+            TryDeleteTempFile(tempDbPath);
+            throw;
+        }
 
         return tempDbPath;
     }

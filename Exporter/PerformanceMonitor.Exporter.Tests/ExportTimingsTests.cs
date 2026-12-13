@@ -349,4 +349,21 @@ public class ExportTimingsTests
         var kept = CoreTableMetadata.WithMetadata(Entry(snap));
         Assert.Equal(snap, kept.Timings);
     }
+
+    [Fact]
+    public void The_preflight_line_names_every_step_with_its_time()
+    {
+        var line = ExportRunner.PreflightTimingLine(8123.4, 61.2, 12.6, 2400.5, 3);
+        Assert.Equal("Pre-flight: process start to export 8123 ms, straggler guard 61 ms, schema version 13 ms, chunk guard 2400 ms (3 table(s))", line);
+        Assert.Contains("process start to export unknown,", ExportRunner.PreflightTimingLine(null, 1, 2, 3, 0));
+    }
+
+    [Fact]
+    public async Task The_state_open_phase_is_written_on_the_table_entry_when_measured()
+    {
+        var timings = new ExportTimings();
+        using (var _ = timings.Phase(ExportPhases.StateOpenMs, () => new System.IO.MemoryStream())) { }
+        var json = await WriteEntry(Entry(timings.Snapshot(includeParse: false, includeWindowCache: false)));
+        Assert.True(json.TryGetProperty("state_open_ms", out var v) && v.GetDouble() >= 0);
+    }
 }

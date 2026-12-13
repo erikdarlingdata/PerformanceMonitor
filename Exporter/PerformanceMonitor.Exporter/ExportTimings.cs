@@ -30,6 +30,9 @@ public static class ExportPhases
     /// <summary>Reading the key rows out of the DuckDB window file(s) and merging them, after the window cache is built.</summary>
     public const string KeyMergeMs = "key_merge_ms";
 
+    /// <summary>Opening the run's state store (the DuckDB file state/exported_keys.duckdb), before the state filters.</summary>
+    public const string StateOpenMs = "state_open_ms";
+
     /// <summary>The state-store filters for the table's keys and feature digests (one DuckDB anti-join per call).</summary>
     public const string StateFilterMs = "state_filter_ms";
 
