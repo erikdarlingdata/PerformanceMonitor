@@ -36,7 +36,8 @@ public sealed class ObjectStatsAnomalyTimingTests : IDisposable
 {
     private const int ServerId = -112_461;
     private const string ServerName = "object-stats-timing";
-    private const int ArchivedDays = 28;
+    /* PM_OBJ_ARCHIVED_DAYS spreads the archive over more months, so each monthly file holds its own snapshots. */
+    private static readonly int ArchivedDays = Env("PM_OBJ_ARCHIVED_DAYS", 28);
     private const int HotDays = 7;
 
     private readonly string _tempDir;
@@ -75,8 +76,8 @@ public sealed class ObjectStatsAnomalyTimingTests : IDisposable
     user_lookups, user_updates, row_lock_wait_in_ms, index_lock_promotion_count, key_columns, included_columns)
 SELECT -3000000000 - k * 1000000 - (d * {objects} + o) * {indexes} - i, TIMESTAMP '{t0}' - to_days(k), {ServerId}, '{ServerName}', TIMESTAMP '{t0}' - to_days(60),
        'Db' || d, d + 5, 'dbo', 1000 + o, 'Table' || o, i + 1, 'IX' || i, 'NONCLUSTERED',
-       100.0 + o + (35 - k) * 0.5 + CASE WHEN d = 3 AND o = 7 AND k % 7 = 0 THEN 5000 ELSE 0 END, 90.0, 1000000 + o, 100, 10, 5, 200,
-       (35 - k) * 10 + CASE WHEN d = 2 AND o = 3 AND i = 0 AND k % 7 = 0 THEN 90000 ELSE 0 END, (35 - k),
+       100.0 + o + ({ArchivedDays + HotDays} - k) * 0.5 + CASE WHEN d = 3 AND o = 7 AND k % 7 = 0 THEN 5000 ELSE 0 END, 90.0, 1000000 + o, 100, 10, 5, 200,
+       ({ArchivedDays + HotDays} - k) * 10 + CASE WHEN d = 2 AND o = 3 AND i = 0 AND k % 7 = 0 THEN 90000 ELSE 0 END, ({ArchivedDays + HotDays} - k),
        'KeyColumnOne, KeyColumnTwo, KeyColumnThree' || o, 'IncludedColumnOne, IncludedColumnTwo, IncludedColumnThree, IncludedColumnFour' || o
 FROM range({fromK}, {toK}) AS kk(k) CROSS JOIN range(0, {dbs}) AS dd(d) CROSS JOIN range(0, {objects}) AS oo(o) CROSS JOIN range(0, {indexes}) AS ii(i)";
     }
@@ -112,7 +113,8 @@ FROM range({fromK}, {toK}) AS kk(k) CROSS JOIN range(0, {dbs}) AS dd(d) CROSS JO
             Assert.True(await archiver.ArchiveOldDataAsync(hotDataDays: 7), "the archive pass did not run");
         }
 
-        await ExecAsync(SnapshotSql(baseTime, 0, HotDays + 1, dbs, objects, indexes));
+        /* PM_OBJ_HOT_SNAPSHOTS=1 leaves the hot table one snapshot, so the pair always straddles the stores. */
+        await ExecAsync(SnapshotSql(baseTime, 0, Env("PM_OBJ_HOT_SNAPSHOTS", HotDays + 1), dbs, objects, indexes));
         /* The baseline gate reads wait_stats and cpu_utilization_stats; a few rows in every era let the end-to-end pass run. */
         await ExecAsync($@"INSERT INTO cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization,
     other_process_cpu_utilization)
@@ -142,6 +144,47 @@ FROM range(0, {(ArchivedDays + HotDays) * 24}) AS hh(h)");
         var fingerprint = string.Join("|", facts.Where(f => f.Key.StartsWith("ANOMALY_OBJECT", StringComparison.Ordinal))
             .Select(f => string.Create(CultureInfo.InvariantCulture, $"{f.Key}:{f.DatabaseName}:{f.ObjectName}:{f.Value:F3}")));
         return (ms < 0 ? elapsed : ms, fingerprint);
+    }
+
+    /// <summary>One statement under DuckDB's JSON operator profile: a line per operator (name, rows, ms, scan filters).</summary>
+    private async Task<string> ProfileAsync(DuckDBConnection connection, string label, string sql, int serverId, DateTime latest, DateTime prior)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var path = Path.Combine(_tempDir, label.Replace(' ', '_') + ".json").Replace('\\', '/');
+        async Task SetAsync(string text)
+        {
+            using var set = connection.CreateCommand();
+            set.CommandText = text;
+            await set.ExecuteNonQueryAsync(ct);
+        }
+        await SetAsync("SET enable_profiling = 'json'");
+        await SetAsync($"SET profiling_output = '{path}'");
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = sql;
+            cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = latest });
+            cmd.Parameters.Add(new DuckDBParameter { Value = prior });
+            using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct)) { }
+        }
+        await SetAsync("PRAGMA disable_profiling");
+        var text = new StringBuilder($"profile {label}:");
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+        void Walk(System.Text.Json.JsonElement node)
+        {
+            string Str(string name) => node.TryGetProperty(name, out var p) ? p.ToString() : "";
+            var name = Str("operator_type") is { Length: > 0 } t ? t : Str("operator_name");
+            var opMs = double.TryParse(Str("operator_timing"), NumberStyles.Float, CultureInfo.InvariantCulture, out var opSec) ? opSec * 1000 : -1;
+            if (name.Length > 0 && name != "EXPLAIN_ANALYZE" && opMs >= 5)
+            {
+                text.Append(string.Create(CultureInfo.InvariantCulture, $" [{name} rows={Str("operator_cardinality")} ms={opMs:F0}]"));
+            }
+            if (node.TryGetProperty("children", out var kids))
+                foreach (var kid in kids.EnumerateArray()) Walk(kid);
+        }
+        Walk(doc.RootElement);
+        return text.ToString();
     }
 
     /// <summary>The shapes' own steps, on one connection: each returns the step's milliseconds.</summary>
@@ -210,41 +253,99 @@ prv AS (SELECT database_name, object_id, index_id, COALESCE(row_lock_wait_in_ms,
 SELECT cur.database_name, cur.ms - prv.ms AS ms_delta FROM cur JOIN prv ON cur.database_name = prv.database_name AND cur.object_id = prv.object_id AND cur.index_id = prv.index_id
 WHERE cur.ms >= prv.ms ORDER BY ms_delta DESC LIMIT 1";
 
-            /* Shape 1: today's growth and contention over the view. */
+            /* Shape 1: the statements before #11518, over the view. */
             var g1 = await RunAsync(Growth("v_index_object_stats"));
             var c1 = await RunAsync(Contention("v_index_object_stats"));
 
-            /* Shape 2: one read of the pair's rows into a temp table, both checks over it. */
-            watch.Restart();
-            using (var cmd = connection.CreateCommand())
-            {
-                cmd.CommandText = @"CREATE OR REPLACE TEMP TABLE pair_rows AS
-SELECT server_id, collection_time, database_name, object_id, index_id, schema_name, table_name, reserved_mb, row_lock_wait_in_ms
-FROM v_index_object_stats WHERE server_id = $1 AND collection_time IN ($2, $3)";
-                cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
-                cmd.Parameters.Add(new DuckDBParameter { Value = latest });
-                cmd.Parameters.Add(new DuckDBParameter { Value = prior });
-                await cmd.ExecuteNonQueryAsync(ct);
-            }
-            var read2 = watch.ElapsedMilliseconds;
-            var g2 = await RunAsync(Growth("pair_rows"));
-            var c2 = await RunAsync(Contention("pair_rows"));
+            /* The relation the detector picks for this pair. */
+            var src = archiveCannotBeNewer && (span!.Value.Newest is not DateTime archivedNewest || archivedNewest < prior) ? "index_object_stats" : "v_index_object_stats";
+            var srcLabel = src == "index_object_stats" ? "hot" : "view";
 
-            /* Shape 3: the hot table and only the archive files that can hold the pair, by the names of the day files. */
-            watch.Restart();
-            var files = _duckDb.ArchiveFilesFrom("index_object_stats", prior);
-            var listMs = watch.ElapsedMilliseconds;
-            const string cols = "server_id, collection_time, database_name, object_id, index_id, schema_name, table_name, reserved_mb, row_lock_wait_in_ms";
-            var cut = files.Count == 0
-                ? $"(SELECT {cols} FROM index_object_stats)"
-                : $"(SELECT {cols} FROM index_object_stats UNION ALL BY NAME SELECT {cols} FROM read_parquet({DuckDbInitializer.ParquetSourceSql(files.Select(f => f.Path).ToList())}, union_by_name=true))";
-            var g3 = await RunAsync(Growth(cut));
-            var c3 = await RunAsync(Contention(cut));
+            /* Dev's statements on that relation. */
+            var g0 = await RunAsync(Growth(src));
+            var c0 = await RunAsync(Contention(src));
+
+            /* NEW: a view pair is read once into a temp table that both statements read (the hot pair keeps DEV's statements). */
+            long newMs = g0 + c0;
+            var newDetail = "";
+            if (src == "v_index_object_stats")
+            {
+                var watchNew = Stopwatch.StartNew();
+                await RunAsync(@"CREATE OR REPLACE TEMP TABLE object_stats_pair AS
+SELECT server_id, collection_time, database_name, object_id, index_id, schema_name, table_name, index_name, reserved_mb,
+       row_lock_wait_in_ms, index_lock_promotion_count
+FROM v_index_object_stats WHERE server_id = $1 AND collection_time IN ($2, $3)");
+                var createMs = watchNew.ElapsedMilliseconds;
+                var ng = await RunAsync(Growth("object_stats_pair"));
+                var nc = await RunAsync(Contention("object_stats_pair"));
+                newMs = watchNew.ElapsedMilliseconds;
+                newDetail = $"create{createMs}+g{ng}+c{nc}";
+            }
+
+            /* S6: one statement, the pair in a materialized CTE with the names, both checks' full predicates. */
+            long s6 = -1;
+            if (src == "v_index_object_stats")
+            {
+                using var cmd6 = connection.CreateCommand();
+                cmd6.CommandText = @"
+WITH pair AS MATERIALIZED (SELECT collection_time, database_name, object_id, index_id, schema_name, table_name, index_name, reserved_mb,
+        COALESCE(row_lock_wait_in_ms,0) ms, COALESCE(index_lock_promotion_count,0) esc
+        FROM v_index_object_stats WHERE server_id = $1 AND collection_time IN ($2, $3)),
+gcur AS (SELECT database_name, object_id, MAX(schema_name) schema_name, MAX(table_name) table_name, SUM(reserved_mb) mb FROM pair WHERE collection_time = $2 GROUP BY database_name, object_id),
+gprv AS (SELECT database_name, object_id, SUM(reserved_mb) mb FROM pair WHERE collection_time = $3 GROUP BY database_name, object_id),
+growth AS (SELECT gcur.database_name, gcur.schema_name, gcur.table_name, gprv.mb pmb, gcur.mb cmb, gcur.mb - gprv.mb AS v
+        FROM gcur JOIN gprv ON gcur.database_name = gprv.database_name AND gcur.object_id = gprv.object_id
+        WHERE gcur.mb - gprv.mb >= 100 AND (gprv.mb <= 0 OR (gcur.mb - gprv.mb) * 100.0 / NULLIF(gprv.mb, 0) >= 20) ORDER BY v DESC LIMIT 1),
+contention AS (SELECT c.database_name, c.schema_name, c.table_name, c.index_name, c.ms - p.ms AS v, c.esc - p.esc AS e
+        FROM pair c JOIN pair p ON c.database_name = p.database_name AND c.object_id = p.object_id AND c.index_id = p.index_id
+        WHERE c.collection_time = $2 AND p.collection_time = $3 AND c.ms >= p.ms AND c.ms - p.ms >= 60000 ORDER BY v DESC LIMIT 1)
+SELECT 'g', database_name, schema_name, table_name, NULL, pmb, cmb, v FROM growth
+UNION ALL SELECT 'c', database_name, schema_name, table_name, index_name, e, NULL, v FROM contention";
+                cmd6.Parameters.Add(new DuckDBParameter { Value = ServerId });
+                cmd6.Parameters.Add(new DuckDBParameter { Value = latest });
+                cmd6.Parameters.Add(new DuckDBParameter { Value = prior });
+                var w6 = Stopwatch.StartNew();
+                using var reader6 = await cmd6.ExecuteReaderAsync(ct);
+                while (await reader6.ReadAsync(ct)) { }
+                s6 = w6.ElapsedMilliseconds;
+            }
+
+            /* V1: growth without the string aggregates, the winner's names read after. V3: contention with the floor on the current side. */
+            string GrowthNumbers(string s) => $@"
+WITH cur AS (SELECT database_name, object_id, SUM(reserved_mb) mb FROM {s} WHERE server_id = $1 AND collection_time = $2 GROUP BY database_name, object_id),
+prv AS (SELECT database_name, object_id, SUM(reserved_mb) mb FROM {s} WHERE server_id = $1 AND collection_time = $3 GROUP BY database_name, object_id)
+SELECT cur.database_name, cur.object_id, cur.mb - prv.mb AS growth_mb FROM cur JOIN prv ON cur.database_name = prv.database_name AND cur.object_id = prv.object_id
+WHERE cur.mb - prv.mb >= 1024 ORDER BY growth_mb DESC LIMIT 1";
+            string GrowthNames(string s) => $@"SELECT MAX(schema_name), MAX(table_name) FROM {s} WHERE server_id = $1 AND collection_time = $2 AND database_name = 'Db3' AND object_id = 1007 AND $3 IS NOT NULL";
+            string ContentionFloor(string s) => $@"
+WITH cur AS (SELECT database_name, object_id, index_id, COALESCE(row_lock_wait_in_ms,0) ms FROM {s} WHERE server_id = $1 AND collection_time = $2 AND COALESCE(row_lock_wait_in_ms,0) >= 60000),
+prv AS (SELECT database_name, object_id, index_id, COALESCE(row_lock_wait_in_ms,0) ms FROM {s} WHERE server_id = $1 AND collection_time = $3)
+SELECT cur.database_name, cur.ms - prv.ms AS ms_delta FROM cur JOIN prv ON cur.database_name = prv.database_name AND cur.object_id = prv.object_id AND cur.index_id = prv.index_id
+WHERE cur.ms >= prv.ms AND cur.ms - prv.ms >= 60000 ORDER BY ms_delta DESC LIMIT 1";
+            string Combined(string s) => $@"
+WITH pair AS MATERIALIZED (SELECT collection_time, database_name, object_id, index_id, reserved_mb, COALESCE(row_lock_wait_in_ms,0) ms
+        FROM {s} WHERE server_id = $1 AND collection_time IN ($2, $3)),
+cur AS (SELECT database_name, object_id, SUM(reserved_mb) mb FROM pair WHERE collection_time = $2 GROUP BY database_name, object_id),
+prv AS (SELECT database_name, object_id, SUM(reserved_mb) mb FROM pair WHERE collection_time = $3 GROUP BY database_name, object_id),
+growth AS (SELECT cur.database_name, cur.mb - prv.mb AS v FROM cur JOIN prv ON cur.database_name = prv.database_name AND cur.object_id = prv.object_id WHERE cur.mb - prv.mb >= 1024 ORDER BY v DESC LIMIT 1),
+contention AS (SELECT cur.database_name, cur.ms - prv.ms AS v FROM pair cur JOIN pair prv ON cur.database_name = prv.database_name AND cur.object_id = prv.object_id AND cur.index_id = prv.index_id
+        WHERE cur.collection_time = $2 AND prv.collection_time = $3 AND cur.ms >= 60000 AND cur.ms >= prv.ms AND cur.ms - prv.ms >= 60000 ORDER BY v DESC LIMIT 1)
+SELECT 'g', database_name, v FROM growth UNION ALL SELECT 'c', database_name, v FROM contention";
+            string GrowthIds(string s) => GrowthNumbers(s).Replace("database_name", "database_id", StringComparison.Ordinal);
+            var g1n = await RunAsync(GrowthNumbers(src));
+            var gnm = await RunAsync(GrowthNames(src));
+            var c3 = await RunAsync(ContentionFloor(src));
+            var s5 = await RunAsync(Combined(src));
+            var gid = await RunAsync(GrowthIds(src));
+
+            if (run == runs - 1 && Environment.GetEnvironmentVariable("PM_OBJ_PROFILE") == "1")
+            {
+                foreach (var (label, sql) in new[] { ("growth dev " + srcLabel, Growth(src)), ("growth numbers " + srcLabel, GrowthNumbers(src)), ("contention dev " + srcLabel, Contention(src)) })
+                    report.AppendLine(await ProfileAsync(connection, label, sql, ServerId, latest, prior));
+            }
 
             report.AppendLine(string.Create(CultureInfo.InvariantCulture,
-                $"{pass} {window.Name} run {run}: span {spanMs} ms (gen {generation}), hot probe {hotMs}, view probe {viewMs} (used {(archiveCannotBeNewer ? "hot only" : "view")}) | " +
-                $"S1 growth {g1} + contention {c1} = {g1 + c1} | S2 read {read2} + growth {g2} + contention {c2} = {read2 + g2 + c2} | " +
-                $"S3 list {listMs} ({files.Count} files) growth {g3} + contention {c3} = {listMs + g3 + c3}"));
+                $"{window.Name} r{run}: span {spanMs} probe {hotMs}/{viewMs} {srcLabel} | PRE g{g1}+c{c1}={g1 + c1} | DEV g{g0}+c{c0}={g0 + c0} | NEW {newMs} {newDetail} | S6 {s6} | V1 g{g1n}+n{gnm}={g1n + gnm} V3 c{c3} V6ids g{gid} | S5 {s5}"));
         }
         return report.ToString();
     }
@@ -280,7 +381,7 @@ FROM v_index_object_stats WHERE server_id = $1 AND collection_time IN ($2, $3)";
                     var (ms, facts) = await RunDetectorAsync(window.End);
                     first ??= facts;
                     Assert.Equal(first, facts);
-                    report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"detector {window.Name} run {run}: DetectObjectStatsAnomalies {ms} ms, facts {facts}"));
+                    report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"{window.Name} r{run}: DETECTOR {ms} ms"));
                 }
             }
         }
