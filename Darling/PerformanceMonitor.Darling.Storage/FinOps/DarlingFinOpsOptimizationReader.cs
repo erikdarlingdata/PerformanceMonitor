@@ -508,7 +508,7 @@ ORDER BY bc.total_wait_time_ms DESC";
     /// store whose hourly rollup does not cover the window (<see cref="ResolveExpensiveQueriesRouteAsync"/>); otherwise
     /// <see cref="ExpensiveQueriesSqlFor"/> answers from the rollup.</para>
     /// </summary>
-    public const string ExpensiveQueriesSql = $@"
+    public static readonly string ExpensiveQueriesSql = $@"
 WITH grp AS (
     SELECT
         f.database_name,
@@ -583,8 +583,7 @@ FROM top AS t
 JOIN resolved AS r
     ON  r.database_name IS NOT DISTINCT FROM t.database_name
     AND r.sql_handle IS NOT DISTINCT FROM t.sql_handle
-    AND r.query_text IS NOT DISTINCT FROM t.query_text
-LEFT JOIN query_plan_dim AS p ON p.digest = r.plan_digest
+    AND r.query_text IS NOT DISTINCT FROM t.query_text{PayloadDimensions.RoutedPlanContentLateral("ps", "r.plan_digest", "p")}
 GROUP BY
     t.database_name,
     t.sql_handle,
@@ -718,14 +717,13 @@ LEFT JOIN LATERAL (
 ) AS tx ON TRUE
 LEFT JOIN LATERAL (
     SELECT COALESCE(q.query_plan_xml, p.query_plan_xml) AS query_plan_xml, p.query_plan_gz
-    FROM query_stats AS q
-    LEFT JOIN query_plan_dim AS p ON p.digest = q.query_plan_digest
+    FROM query_stats AS q{PayloadDimensions.RoutedPlanContentLateral("ps", "q.query_plan_digest", "p")}
     WHERE q.server_id = $1
     AND   q.query_hash = t.query_hash
     AND   q.database_name IS NOT DISTINCT FROM t.database_name
     AND   q.sql_handle IS NOT DISTINCT FROM t.sql_handle
     AND   q.collection_time >= $2
-    AND   (q.query_plan_xml IS NOT NULL OR p.digest IS NOT NULL)
+    AND   (q.query_plan_xml IS NOT NULL OR p.query_plan_xml IS NOT NULL OR p.query_plan_gz IS NOT NULL)
     ORDER BY q.collection_time DESC, q.collection_id DESC
     LIMIT 1
 ) AS pl ON TRUE

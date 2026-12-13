@@ -88,11 +88,9 @@ internal static class DarlingStoredPlanReader
     /// text compare (no varbinary CONVERT the SQL-Server side needs). There is no v_procedure_stats to
     /// resolve the #1767 plan dimension, so this read joins it itself. $1 server_id, $2 sql_handle.
     /// </summary>
-    public const string ProcedurePlanXmlBySqlHandleSql = """
+    public static readonly string ProcedurePlanXmlBySqlHandleSql = $"""
         SELECT COALESCE(ps.query_plan_xml, qpd.query_plan_xml), qpd.query_plan_gz
-        FROM procedure_stats AS ps
-        LEFT JOIN query_plan_dim AS qpd
-          ON qpd.digest = ps.query_plan_digest
+        FROM procedure_stats AS ps{PayloadDimensions.RoutedPlanContentLateral("pds", "ps.query_plan_digest", "qpd")}
         WHERE ps.server_id = $1
         AND   ps.sql_handle = $2
         /* The guard rides the COALESCED expression, not the bare inline column: rows written since
@@ -300,11 +298,9 @@ internal static class DarlingStoredPlanReader
     /// The dimension row carries text, gzip bytes or (for the oldest rows) text only, so both columns come
     /// back and the C# side resolves text-else-gz. $1 server_id, $2 database_name, $3 plan_id.
     /// </summary>
-    public const string QueryStorePlanViaMapSql = """
+    public static readonly string QueryStorePlanViaMapSql = $"""
         SELECT d.query_plan_xml, d.query_plan_gz
-        FROM collect.query_store_plan_map AS m
-        LEFT JOIN query_plan_dim AS d
-          ON d.digest = m.digest
+        FROM collect.query_store_plan_map AS m{PayloadDimensions.RoutedPlanContentLateral("ds", "m.digest", "d")}
         WHERE m.server_id = $1
         AND   m.database_name = $2
         AND   m.plan_id = $3
@@ -624,8 +620,7 @@ internal static class DarlingStoredPlanReader
           ON  m.server_id = $1
           AND m.database_name = p.database_name
           AND m.plan_id = p.plan_id
-        LEFT JOIN query_plan_dim AS d
-          ON d.digest = m.digest
+        {{PayloadDimensions.RoutedPlanContentLateral("ds", "m.digest", "d")}}
         LEFT JOIN inline_text AS it
           ON  it.database_name = p.database_name
           AND it.query_id = p.query_id
