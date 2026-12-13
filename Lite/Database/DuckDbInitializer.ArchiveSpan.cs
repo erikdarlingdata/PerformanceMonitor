@@ -25,8 +25,10 @@ internal readonly record struct ArchiveSpan(DateTime? Oldest, DateTime? Newest);
 internal readonly record struct ArchiveFileStamp(string Name, string Path, long Length, long LastWriteTicks);
 
 /// <summary>One table a statement reads, the column its window filters on, and the earliest instant the statement reads from.
-/// Pass the earliest instant of every lookback, not the window start alone.</summary>
-internal readonly record struct ArchiveWindow(string Table, string TimeColumn, DateTime StartUtc);
+/// Pass the earliest instant of every lookback, not the window start alone. <paramref name="PruneFiles"/> opts the read in to
+/// reading only the archive files that can hold a row at or after the start (#11617): every row the plan's statements can read
+/// has <paramref name="TimeColumn"/> at or after <paramref name="StartUtc"/>.</summary>
+internal readonly record struct ArchiveWindow(string Table, string TimeColumn, DateTime StartUtc, bool PruneFiles = false);
 
 /// <summary>
 /// The archive span check (#7256), on the store so <c>LocalDataService</c> and every reader that holds only a
@@ -330,7 +332,44 @@ public partial class DuckDbInitializer
     {
         var generation = ArchiveViewGeneration;
         var hot = await GetHotOnlyArchiveTablesAsync(windows, cancellationToken);
-        return new ArchiveReadPlan(this, generation, hot);
+        return new ArchiveReadPlan(this, generation, hot, ArchiveFileSourcesFor(windows, hot));
+    }
+
+    /// <summary>
+    /// For each opted-in table of <paramref name="windows"/> that is not read as the hot table, the relation that reads the hot table
+    /// and only the archive files that can hold a row at or after the table's earliest start (#11617). The folder is listed once per
+    /// table, after the generation is sampled. A table whose view removes copies, and a listing that throws, keep the view.
+    /// </summary>
+    private Dictionary<string, (DateTime Start, string Relation)> ArchiveFileSourcesFor(ArchiveWindow[] windows, HashSet<string> hot)
+    {
+        var sources = new Dictionary<string, (DateTime Start, string Relation)>(StringComparer.Ordinal);
+        foreach (var group in windows.Where(w => w.PruneFiles && !hot.Contains(w.Table) && !ArchiveViewDedups(w.Table)).GroupBy(w => w.Table))
+        {
+            try
+            {
+                var start = group.Min(w => w.StartUtc);
+                sources[group.Key] = (start, HotWithArchiveFilesSql(group.Key, ArchiveFilesThatCanHoldAfter(ArchiveParquetFiles(group.Key), group.Key, start)));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                AppLogger.Warn("ArchiveSpan", $"Could not list the {group.Key} archive ({ex.GetType().Name}: {ex.Message}); reading the archive view instead");
+            }
+        }
+
+        return sources;
+    }
+
+    /// <summary>
+    /// The relation that reads <paramref name="files"/> beside the hot table of <paramref name="table"/>, the way its <c>v_</c> view does
+    /// (#11246, #11617): the hot table <c>UNION ALL BY NAME</c> a <c>read_parquet</c> of the listed files with <c>union_by_name</c>.
+    /// No files read the hot table alone.
+    /// </summary>
+    internal static string HotWithArchiveFilesSql(string table, IReadOnlyList<ArchiveFileStamp> files)
+    {
+        var hot = LiteTextDimensions.HotSource(table);
+        return files.Count == 0
+            ? hot
+            : $"(SELECT * FROM {hot} UNION ALL BY NAME SELECT * FROM read_parquet({ParquetSourceSql(files.Select(f => f.Path).ToList())}, union_by_name=true))";
     }
 
     /// <summary>The same plan for one table.</summary>
@@ -350,12 +389,19 @@ internal sealed class ArchiveReadPlan
     private readonly DuckDbInitializer _duckDb;
     private readonly long _generation;
     private readonly HashSet<string> _hot;
+    private readonly Dictionary<string, (DateTime Start, string Relation)> _fileSources;
+    private readonly System.Text.RegularExpressions.Regex? _views;
 
-    internal ArchiveReadPlan(DuckDbInitializer duckDb, long generation, HashSet<string> hot)
+    internal ArchiveReadPlan(DuckDbInitializer duckDb, long generation, HashSet<string> hot, Dictionary<string, (DateTime Start, string Relation)>? fileSources = null)
     {
         _duckDb = duckDb;
         _generation = generation;
         _hot = hot;
+        _fileSources = fileSources ?? [];
+        var names = hot.Concat(_fileSources.Keys).OrderByDescending(t => t.Length).Select(System.Text.RegularExpressions.Regex.Escape).ToList();
+        _views = names.Count == 0
+            ? null
+            : new System.Text.RegularExpressions.Regex("v_(?:" + string.Join("|", names) + ")", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     }
 
     /// <summary>The tables this plan reads as the hot table, while the generation holds.</summary>
@@ -366,19 +412,27 @@ internal sealed class ArchiveReadPlan
     internal string SourceFor(string table) => IsHot(table) ? LiteTextDimensions.HotSource(table) : "v_" + table;
 
     /// <summary><paramref name="sql"/> with each hot table's <c>v_</c> view replaced by the hot table (its <c>vh_</c> view when its query text is kept in a dimension, #9241). The view names are
-    /// distinct whole words in the statement's text, so a plain replace is exact. Call it with the read lock held.</summary>
-    internal string Apply(string sql)
+    /// distinct whole words in the statement's text, so a plain replace is exact. Call it with the read lock held.
+    /// <para><paramref name="readsFrom"/> opts the statement in to the files cut (#11617): the earliest instant of the plan's time
+    /// column any row of the statement can have. A table the plan listed files for reads the hot table and the files that can hold
+    /// that instant, when <paramref name="readsFrom"/> is not before the start the plan listed them for. Otherwise the view stays.</para></summary>
+    internal string Apply(string sql, DateTime? readsFrom = null)
     {
-        if (_hot.Count == 0 || _duckDb.ArchiveViewGeneration != _generation)
+        if (_views is null || _duckDb.ArchiveViewGeneration != _generation)
         {
             return sql;
         }
 
-        foreach (var table in _hot)
+        /* One pass, so the paths a file relation carries are never read as a view name. The longest table name is tried first. */
+        return _views.Replace(sql, m =>
         {
-            sql = sql.Replace("v_" + table, LiteTextDimensions.HotSource(table), StringComparison.Ordinal);
-        }
+            var table = m.Value[2..];
+            if (_hot.Contains(table))
+            {
+                return LiteTextDimensions.HotSource(table);
+            }
 
-        return sql;
+            return readsFrom is DateTime from && from >= _fileSources[table].Start ? _fileSources[table].Relation : m.Value;
+        });
     }
 }

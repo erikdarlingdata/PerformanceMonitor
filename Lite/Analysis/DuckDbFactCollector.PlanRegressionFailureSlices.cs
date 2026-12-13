@@ -263,7 +263,7 @@ SELECT 1 AS win, {IntervalWinnerColumns} FROM winners_1 WHERE rn = 1";
         cmd.Parameters.Add(new DuckDBParameter { Value = b.Start });
         cmd.Parameters.Add(new DuckDBParameter { Value = b.End });
         /* #7256: the plan is the cost read's (query_store_stats from the window start less 14 days, the same lower bound). */
-        cmd.CommandText = plan.Apply(SecondaryReplicaScope.Apply(PlanRegressionFailureSliceSql, cmd, context, "PLAN_REGRESSION", "database_name", 10));
+        cmd.CommandText = plan.Apply(SecondaryReplicaScope.Apply(PlanRegressionFailureSliceSql, cmd, context, "PLAN_REGRESSION", "database_name", 10), unionStart);
 
         var rows = new List<(int Win, FailureWinner Winner)>();
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-failures", context.CancellationToken);

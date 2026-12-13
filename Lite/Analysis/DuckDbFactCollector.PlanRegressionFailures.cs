@@ -187,7 +187,7 @@ WHERE timeouts_rise OR errors_rise";
         cmd.Parameters.Add(new DuckDBParameter { Value = window.End });
         /* #7256: the plan is the cost read's (query_store_stats from the window start less 14 days, the same lower bound). */
         /* The names are collected text, so the predicate is written after every other rewrite (DatabaseFilter). */
-        cmd.CommandText = plan.Apply(SecondaryReplicaScope.Apply(PlanRegressionFailureSql, cmd, context, "PLAN_REGRESSION", "database_name", 7))
+        cmd.CommandText = plan.Apply(SecondaryReplicaScope.Apply(PlanRegressionFailureSql, cmd, context, "PLAN_REGRESSION", "database_name", 7), window.Start)
             .Replace("/*DB*/", DatabaseFilter(databases), StringComparison.Ordinal);
 
         var rows = new List<PlanRegressionFailureRule.Failure>();
@@ -225,7 +225,7 @@ WHERE timeouts_rise OR errors_rise";
         cmd.Parameters.Add(new DuckDBParameter { Value = a.End > b.End ? a.End : b.End });
         a.AddTo(cmd);
         b.AddTo(cmd);
-        cmd.CommandText = plan.Apply(SecondaryReplicaScope.Apply(PlanRegressionFailurePairSql, cmd, first, "PLAN_REGRESSION", "database_name", 14))
+        cmd.CommandText = plan.Apply(SecondaryReplicaScope.Apply(PlanRegressionFailurePairSql, cmd, first, "PLAN_REGRESSION", "database_name", 14), a.Start < b.Start ? a.Start : b.Start)
             .Replace("/*DB*/", DatabaseFilter(databases), StringComparison.Ordinal);
 
         var firstRows = new List<PlanRegressionFailureRule.Failure>();

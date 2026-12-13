@@ -979,7 +979,7 @@ GROUP BY b";
         var both = new PlanRegressionCostWindow(
             firstScan.ScanStart < secondScan.ScanStart ? firstScan.ScanStart : secondScan.ScanStart,
             firstScan.ScanEnd > secondScan.ScanEnd ? firstScan.ScanEnd : secondScan.ScanEnd);
-        var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", both.ScanStart, first.CancellationToken);
+        var plan = await _duckDb.PlanArchiveReadAsync(first.CancellationToken, new ArchiveWindow("query_store_stats", "last_execution_time", both.ScanStart, PruneFiles: true));
         await ReadPlanRegressionPairByBucketsAsync(first, plan, both, firstScan, secondScan, buildOnly: true);
     }
 
@@ -1101,14 +1101,17 @@ GROUP BY b";
             await cmd.ExecuteNonQueryAsync(token);
         }
 
-        /* The command with the server as $1, the statement's own bound values after it ($2 on) and the secondary-replica scope's after those. */
-        (DuckDBCommand Cmd, string Sql) Prepare(DuckDBConnection connection, string sql, SqlParams values)
+        /* The command with the server as $1, the statement's own bound values after it ($2 on) and the secondary-replica scope's after those.
+           readsFrom is the earliest last_execution_time any row of the statement has: only the edge read filters on it, so only it reads
+           the archive files that can hold its window (#11617). The count and bucket reads select by first_execution_time, and a row's
+           last_execution_time can be NULL, so they read the view. */
+        (DuckDBCommand Cmd, string Sql) Prepare(DuckDBConnection connection, string sql, SqlParams values, DateTime? readsFrom = null)
         {
             var cmd = connection.CreateCommand();
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             foreach (var value in values.Values) cmd.Parameters.Add(new DuckDBParameter { Value = value });
             sql = SecondaryReplicaScope.Apply(sql, cmd, context, "PLAN_REGRESSION", "database_name", 2 + values.Values.Count);
-            sql = plan.Apply(sql);
+            sql = plan.Apply(sql, readsFrom);
             cmd.CommandText = sql;
             return (cmd, sql);
         }
@@ -1196,7 +1199,7 @@ GROUP BY b";
 
             var filter = $"AND last_execution_time >= {edgeValues.Add(windows[win].ScanStart)} AND collection_time <= {edgeValues.Add(windows[win].ScanEnd)}";
             BucketEdgeStatementForTests?.Invoke(win);
-            var (edgeCmd, edgeSql) = Prepare(connection, IvSql(edgePredicate, hours, filter, cap + 1), edgeValues);
+            var (edgeCmd, edgeSql) = Prepare(connection, IvSql(edgePredicate, hours, filter, cap + 1), edgeValues, windows[win].ScanStart);
             using (edgeCmd) { edgeCmd.CommandText = edgeSql; await edgeCmd.ExecuteNonQueryAsync(token); }
             long edgeIntervals;
             if (cap is { } rawCap)

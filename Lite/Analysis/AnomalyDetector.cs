@@ -307,17 +307,9 @@ public class AnomalyDetector
 
     private const string ObjectStatsTable = "index_object_stats";
 
-    /// <summary>
-    /// The relation that reads <paramref name="files"/> beside the hot table, the way <c>v_index_object_stats</c> does (#11246): the hot
-    /// table <c>UNION ALL BY NAME</c> a <c>read_parquet</c> of the listed files with <c>union_by_name</c>. No files read the hot table alone.
-    /// </summary>
-    private static string ObjectStatsSource(List<ArchiveFileStamp> files)
-    {
-        var hot = LiteTextDimensions.HotSource(ObjectStatsTable);
-        return files.Count == 0
-            ? hot
-            : $"(SELECT * FROM {hot} UNION ALL BY NAME SELECT * FROM read_parquet({DuckDbInitializer.ParquetSourceSql(files.Select(f => f.Path).ToList())}, union_by_name=true))";
-    }
+    /// <summary>The relation that reads <paramref name="files"/> beside the hot table, the way <c>v_index_object_stats</c> does (#11246).</summary>
+    private static string ObjectStatsSource(List<ArchiveFileStamp> files) =>
+        DuckDbInitializer.HotWithArchiveFilesSql(ObjectStatsTable, files);
 
     /// <summary>
     /// The newest two distinct snapshot times of the server before the window's end, however old they are (#9195): a server
