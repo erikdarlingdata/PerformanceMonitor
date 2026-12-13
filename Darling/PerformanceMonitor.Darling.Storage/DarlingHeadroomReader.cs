@@ -96,6 +96,21 @@ AND   u.sqlserver_cpu_utilization IS NOT NULL
 GROUP BY date_trunc('hour', coalesce(u.sample_time_utc, u.collection_time))
 ORDER BY hour_utc";
 
+    /// <summary>The hours <see cref="CpuHoursSql"/> returns and nothing else (#11404): the same rows by the same WHERE, one row per hour
+    /// holding a non-null SQL Server CPU sample, with no minute count, mean or percentile. A caller that needs only the hours, the
+    /// plan_risk ranking, reads them beside the CPU hours instead of after them, and its hour set is the CPU hours' by construction.</summary>
+    internal const string CpuSampleHoursSql = @"
+SELECT DISTINCT
+    date_trunc('hour', coalesce(u.sample_time_utc, u.collection_time)) AS hour_utc
+FROM collect.cpu_utilization_stats AS u
+WHERE u.server_id = $1
+AND   u.collection_time >= $2 - interval '2 hours'
+AND   u.collection_time < $3
+AND   coalesce(u.sample_time_utc, u.collection_time) >= $2
+AND   coalesce(u.sample_time_utc, u.collection_time) < $3
+AND   u.sqlserver_cpu_utilization IS NOT NULL
+ORDER BY hour_utc";
+
     /// <summary>One CPU count per collection, every collection inside [start, end) and the newest one before start. The newest one
     /// before start is carried only when the window holds a collection of its own (<see cref="ReadAsync"/> drops it otherwise), so
     /// the hours before the window's first collection carry the count the server had going in, and a window with no collection
@@ -176,9 +191,15 @@ AND   b.collection_time < $3
 GROUP BY b.bucket
 ORDER BY b.bucket";
 
-    /// <summary>Test seam (#11404): runs just before the load hours read, the last read of <see cref="ReadAsync"/>, with the token the
+    /// <summary>Test seam (#11404): runs just before the load hours read, which starts with the CPU hours read, with the token the
     /// read takes, so a test can hold it. Unset in production.</summary>
     internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeLoadHoursRead = new();
+
+    /// <summary>Test seam (#11404): runs just before the CPU hours read, the CPU counts read, the properties read and the properties
+    /// series read, with the statement's text (<see cref="CpuHoursSql"/>, <see cref="CpuCountsSql"/>, <see cref="PropertiesSql"/>,
+    /// <see cref="PropertiesSeriesSql"/>) and the token the read takes, so a test can hold one and see which of the others start while
+    /// it is held. Unset in production.</summary>
+    internal static readonly AsyncLocal<Func<string, CancellationToken, Task>?> TestOnlyBeforeRead = new();
 
     /// <summary>Reads one server's CPU, CPU counts and load inside [<paramref name="start"/>, <paramref name="end"/>).</summary>
     public static Task<HeadroomCpuRead> ReadAsync(
@@ -186,48 +207,106 @@ ORDER BY b.bucket";
         CancellationToken cancellationToken = default) =>
         ReadAsync(postgres, serverId, start, end, commandTimeoutSeconds, null, cancellationToken);
 
-    /// <summary>Reads one server's CPU, CPU counts and load inside [<paramref name="start"/>, <paramref name="end"/>).
-    /// <paramref name="afterCpuHours"/> (#11404) is called with the CPU hours the moment their read ends, before the counts and load
-    /// reads, so a caller whose work needs only those hours starts it then. It runs on the read's own flow, so it starts work and
-    /// returns.</summary>
+    /// <summary>Reads one server's CPU, CPU counts and load inside [<paramref name="start"/>, <paramref name="end"/>). The CPU hours
+    /// read, the CPU counts read (<see cref="ReadCpuCountsAsync"/>) and the load read start together (#11404): none takes another's
+    /// rows, and the CPU counts read is the longest. The clock seed read follows the counts read, which holds the capture it needs.
+    /// <paramref name="afterCpuHours"/> is called with the CPU hours the moment their read ends, whether or not the counts and load reads
+    /// have, so a caller whose work needs only those hours starts it then. It runs on the read's own flow, so it starts work and returns.
+    /// The reads still running when one fails or the caller cancels are cancelled and awaited before the call ends, so no command of
+    /// the read outlives it.</summary>
     public static async Task<HeadroomCpuRead> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int commandTimeoutSeconds,
         Action<IReadOnlyList<CpuHourSample>>? afterCpuHours, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
+        using var own = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var token = own.Token;
+        var hoursTask = ReadCpuHoursAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
+        var countsTask = ReadCpuCountsAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
+        var loadTask = ReadLoadHoursAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
+        try
+        {
+            var hours = await hoursTask;
+            afterCpuHours?.Invoke(hours);
+
+            var (counts, source, engineEdition, clock) = await countsTask;
+
+            /* #10629: a seed with no offset is skipped for the clock, and the newest capture before start that has one seeds it. */
+            if (clock.Count > 0 && clock[0].CapturedAtUtc < start && clock[0].UtcOffsetMinutes is null)
+            {
+                await using var command = postgres.CreateCommand(ClockSeedSql);
+                command.CommandTimeout = commandTimeoutSeconds;
+                command.Parameters.AddWithValue(serverId);
+                command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+                await using var reader = await command.ExecuteReaderAsync(token);
+                if (await reader.ReadAsync(token))
+                {
+                    clock.Insert(0, new ServerClockCapture(
+                        DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), reader.GetInt32(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
+                }
+            }
+
+            var (load, withoutInterval, loadMissing) = await loadTask;
+            return new HeadroomCpuRead(hours, counts, load, source, engineEdition, withoutInterval, loadMissing, clock);
+        }
+        finally
+        {
+            /* A read that failed or a cancel that came in leaves the others running: end them and observe their outcome. */
+            if (!(hoursTask.IsCompleted && countsTask.IsCompleted && loadTask.IsCompleted))
+            {
+                await own.CancelAsync();
+            }
+
+            await Task.WhenAll(hoursTask, countsTask, loadTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
+    /// <summary>The CPU hours read of <see cref="ReadAsync(NpgsqlDataSource, int, DateTime, DateTime, int, Action{IReadOnlyList{CpuHourSample}}?, CancellationToken)"/>.</summary>
+    private static async Task<List<CpuHourSample>> ReadCpuHoursAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        if (TestOnlyBeforeRead.Value is { } before)
+        {
+            await before(CpuHoursSql, cancellationToken);
+        }
+
         var hours = new List<CpuHourSample>();
-        await using (var command = Command(postgres, CpuHoursSql, serverId, start, end, commandTimeoutSeconds))
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        await using var command = Command(postgres, CpuHoursSql, serverId, start, end, commandTimeoutSeconds);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                hours.Add(new CpuHourSample(
-                    DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
-                    reader.GetInt32(1),
-                    reader.GetDouble(2),
-                    reader.GetDouble(3)));
-            }
+            hours.Add(new CpuHourSample(
+                DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
+                reader.GetInt32(1),
+                reader.GetDouble(2),
+                reader.GetDouble(3)));
         }
 
-        afterCpuHours?.Invoke(hours);
+        return hours;
+    }
 
-        var (counts, source, engineEdition, clock) = await ReadCpuCountsAsync(postgres, serverId, start, end, commandTimeoutSeconds, cancellationToken);
-
-        /* #10629: a seed with no offset is skipped for the clock, and the newest capture before start that has one seeds it. */
-        if (clock.Count > 0 && clock[0].CapturedAtUtc < start && clock[0].UtcOffsetMinutes is null)
+    /// <summary>The hours <see cref="CpuHoursSql"/> returns, oldest first, from <see cref="CpuSampleHoursSql"/> (#11404): every hour of
+    /// [<paramref name="start"/>, <paramref name="end"/>) that holds a SQL Server CPU sample, whatever its sampled minutes.</summary>
+    internal static async Task<List<DateTime>> ReadCpuSampleHoursAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        var hours = new List<DateTime>();
+        await using var command = Command(postgres, CpuSampleHoursSql, serverId, start, end, commandTimeoutSeconds);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
-            await using var command = postgres.CreateCommand(ClockSeedSql);
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            if (await reader.ReadAsync(cancellationToken))
-            {
-                clock.Insert(0, new ServerClockCapture(
-                    DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), reader.GetInt32(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
-            }
+            hours.Add(DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc));
         }
 
+        return hours;
+    }
+
+    /// <summary>The load hours read of <see cref="ReadAsync(NpgsqlDataSource, int, DateTime, DateTime, int, Action{IReadOnlyList{CpuHourSample}}?, CancellationToken)"/>:
+    /// the hourly Batch Requests/sec, the load collections with no sample interval, and whether the store has no load source.</summary>
+    private static async Task<(List<LoadHourSample> Load, int WithoutInterval, bool LoadMissing)> ReadLoadHoursAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
         var load = new List<LoadHourSample>();
         int withoutInterval = 0;
         bool loadMissing = false;
@@ -255,33 +334,78 @@ ORDER BY b.bucket";
             loadMissing = true;
         }
 
-        return new HeadroomCpuRead(hours, counts, load, source, engineEdition, withoutInterval, loadMissing, clock);
+        return (load, withoutInterval, loadMissing);
     }
 
     /// <summary>
     /// The CPU count read over [<paramref name="start"/>, <paramref name="end"/>), shared by the projection and the PerfCast resize read
     /// (#10534), so both rule the same samples: the cpu_scheduler_stats counts, the engine edition of the newest properties capture, the
-    /// properties series and <see cref="ApplyCountRule"/>. Also returns the series' clock captures, unseeded.
+    /// properties series and <see cref="ApplyCountRule"/>. Also returns the series' clock captures, unseeded. The counts read and the
+    /// properties read start together (#11404), and the series read starts when the properties read ends: it keeps the vCores only on
+    /// an engine whose hardware is the host's, which the properties read's engine edition says. At most two of its statements are
+    /// open at once. The statements still running when one fails or the caller cancels are cancelled and awaited before the call ends.
     /// </summary>
     internal static async Task<(IReadOnlyList<CpuCountSample> Counts, string? Source, int? EngineEdition, List<ServerClockCapture> Clock)> ReadCpuCountsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
-        var samples = new List<(DateTime At, int Count)>();
-        await using (var command = Command(postgres, CpuCountsSql, serverId, start, end, commandTimeoutSeconds))
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        using var own = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var token = own.Token;
+        var samplesTask = ReadCountSamplesAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
+        var propertiesTask = ReadPropertiesAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
+        try
         {
-            while (await reader.ReadAsync(cancellationToken))
+            var samples = await samplesTask;
+
+            /* The collection before start carries its count in only for a window that holds a collection of its own. With none inside
+               [start, end) the collector was off or failing, so its last count is stale and the server_properties captures are the count. */
+            if (!samples.Exists(s => s.At >= start))
             {
-                samples.Add((DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), reader.GetInt32(1)));
+                samples.Clear();
             }
+
+            var (engineEdition, vcores, propertyCounts, clock) = await propertiesTask;
+            var (counts, source) = ApplyCountRule(samples, engineEdition, vcores, propertyCounts);
+            return (counts, source, engineEdition, clock);
+        }
+        finally
+        {
+            if (!(samplesTask.IsCompleted && propertiesTask.IsCompleted))
+            {
+                await own.CancelAsync();
+            }
+
+            await Task.WhenAll(samplesTask, propertiesTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
+    private static async Task<List<(DateTime At, int Count)>> ReadCountSamplesAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        if (TestOnlyBeforeRead.Value is { } before)
+        {
+            await before(CpuCountsSql, cancellationToken);
         }
 
-        /* The collection before start carries its count in only for a window that holds a collection of its own. With none inside
-           [start, end) the collector was off or failing, so its last count is stale and the server_properties captures are the count. */
-        if (!samples.Exists(s => s.At >= start))
+        var samples = new List<(DateTime At, int Count)>();
+        await using var command = Command(postgres, CpuCountsSql, serverId, start, end, commandTimeoutSeconds);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
-            samples.Clear();
+            samples.Add((DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), reader.GetInt32(1)));
+        }
+
+        return samples;
+    }
+
+    /// <summary>The newest properties capture's engine edition, then the properties series, one statement open at a time.</summary>
+    private static async Task<(int? EngineEdition, List<(DateTime At, int? Vcores)> Vcores, List<(DateTime At, int? CpuCount)> PropertyCounts, List<ServerClockCapture> Clock)> ReadPropertiesAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        var before = TestOnlyBeforeRead.Value;
+        if (before is not null)
+        {
+            await before(PropertiesSql, cancellationToken);
         }
 
         int? engineEdition = null;
@@ -295,6 +419,11 @@ ORDER BY b.bucket";
             {
                 engineEdition = reader.IsDBNull(0) ? null : reader.GetInt32(0);
             }
+        }
+
+        if (before is not null)
+        {
+            await before(PropertiesSeriesSql, cancellationToken);
         }
 
         /* The properties series feeds the count on every engine: the vCores on an Azure SQL Database, and the cpu_count captures when
@@ -319,8 +448,7 @@ ORDER BY b.bucket";
             }
         }
 
-        var (counts, source) = ApplyCountRule(samples, engineEdition, vcores, propertyCounts);
-        return (counts, source, engineEdition, clock);
+        return (engineEdition, vcores, propertyCounts, clock);
     }
 
     /// <summary>
