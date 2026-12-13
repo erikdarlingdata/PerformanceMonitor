@@ -612,7 +612,7 @@ public sealed partial class DarlingWorker : BackgroundService
         new("query store interval partitions", StoreObjectConvergenceStage.Tuning, StoreObjectChangeSignal.Delta,
             async (connection, logger, ct) =>
             {
-                var pass = await QueryStoreIntervalPartitions.RunMaintenancePassAsync(connection, DateTime.UtcNow, logger, ct);
+                var pass = await QueryStoreIntervalPartitions.RunMaintenancePassAsync(connection, DateTime.UtcNow, logger, ct, StoreSessionNames.StoreConverge);
                 if (pass.Failed > 0)
                 {
                     throw new InvalidOperationException(

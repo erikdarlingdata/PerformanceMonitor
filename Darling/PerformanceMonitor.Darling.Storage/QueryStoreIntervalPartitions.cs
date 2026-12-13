@@ -1746,15 +1746,16 @@ WHERE s.relid = to_regclass($1);";
     /// tables of <see cref="All"/> (#11220).
     /// </summary>
     public static Task<PassResult> RunMaintenancePassAsync(
-        NpgsqlConnection connection, DateTime utcNow, ILogger logger, CancellationToken cancellationToken) =>
-        RunMaintenancePassAsync(connection, DayPartitioned, utcNow, logger, cancellationToken);
+        NpgsqlConnection connection, DateTime utcNow, ILogger logger, CancellationToken cancellationToken, string? applicationName = null) =>
+        RunMaintenancePassAsync(connection, DayPartitioned, utcNow, logger, cancellationToken, applicationName);
 
     internal static async Task<PassResult> RunMaintenancePassAsync(
         NpgsqlConnection connection,
         IReadOnlyList<IntervalTable> tables,
         DateTime utcNow,
         ILogger logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? applicationName = null)
     {
         var changed = 0;
         var failed = 0;
@@ -1784,7 +1785,7 @@ WHERE s.relid = to_regclass($1);";
                     logger.LogWarning(
                         "{Label} {Table}: turning BRIN autosummarize off failed ({Message}); the partitions are still maintained and the next pass retries.",
                         table.Label, table.Parent, ex.Message);
-                    await ReopenAsync(connection, logger, cancellationToken).ConfigureAwait(false);
+                    await ReopenAsync(connection, applicationName, logger, cancellationToken).ConfigureAwait(false);
                 }
             }
 
@@ -1803,7 +1804,7 @@ WHERE s.relid = to_regclass($1);";
                     "{Label} {Table}: partition maintenance failed ({Message}); the other table still runs and the next pass retries.",
                     table.Label, table.Parent, ex.Message);
 
-                await ReopenAsync(connection, logger, cancellationToken).ConfigureAwait(false);
+                await ReopenAsync(connection, applicationName, logger, cancellationToken).ConfigureAwait(false);
             }
 
             if (intervalTable)
@@ -1825,7 +1826,7 @@ WHERE s.relid = to_regclass($1);";
                     logger.LogWarning(
                         "{Label} {Table}: building the covering index on its closed day leaves failed ({Message}); the next pass retries.",
                         table.Label, table.Parent, ex.Message);
-                    await ReopenAsync(connection, logger, cancellationToken).ConfigureAwait(false);
+                    await ReopenAsync(connection, applicationName, logger, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
@@ -1834,7 +1835,7 @@ WHERE s.relid = to_regclass($1);";
     }
 
     /* A failure that closed the connection leaves the next table (and the next step) nothing to run on, so it is reopened. */
-    private static async Task ReopenAsync(NpgsqlConnection connection, ILogger logger, CancellationToken cancellationToken)
+    private static async Task ReopenAsync(NpgsqlConnection connection, string? applicationName, ILogger logger, CancellationToken cancellationToken)
     {
         if (connection.State == System.Data.ConnectionState.Open)
         {
@@ -1845,6 +1846,12 @@ WHERE s.relid = to_regclass($1);";
         {
             await connection.CloseAsync().ConfigureAwait(false);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+            /* #11529: the reopen starts from the pool's name, so a caller that named the connection names the session again. */
+            if (applicationName is not null)
+            {
+                await StoreSessionNames.NameAsync(connection, applicationName, cancellationToken).ConfigureAwait(false);
+            }
         }
         catch (Exception reopen) when (reopen is not OperationCanceledException)
         {
