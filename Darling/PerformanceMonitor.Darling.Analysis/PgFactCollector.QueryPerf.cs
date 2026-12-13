@@ -2467,6 +2467,16 @@ ORDER BY r.delta_worker_time DESC";
     public const string PlanAdvisoryParallelCostsSql = ParameterSensitivityParallelCostsSql;
 
     /// <summary>
+    /// #11356: sorts off for the rest of the transaction that runs <see cref="PlanAdvisorySql"/>. On a store whose plans are all
+    /// digests the planner estimates far more groups than the window holds and so sorts every compressed chunk to feed a
+    /// GroupAggregate. With sorts off it hashes each chunk (a partial aggregate) and finishes with one hash aggregate that stays
+    /// inside the stock hash memory limit. The statement's window, DISTINCT ON and LIMIT sorts have no other path and still run.
+    /// A larger work_mem gives the same plan with more memory per backend, so it is not used. Set for this statement only, never
+    /// for <see cref="ParameterSensitivityParallelCostsSql"/>.
+    /// </summary>
+    public const string PlanAdvisorySortOffSql = "SET LOCAL enable_sort TO off;";
+
+    /// <summary>
     /// WS4: plan-XML advisories. Parses the already-collected query plans of the top queries by
     /// cost with the shared ShowPlanParser/PlanAnalyzer and emits two advise-only facts —
     /// MISSING_INDEX (Value = distinct suggested indexes) and PLAN_WARNING (Value = actionable
@@ -2490,12 +2500,17 @@ ORDER BY r.delta_worker_time DESC";
                 /* #11356: the statement groups every raw query_stats row of the window on narrow keys (no plan text), which the
                    planner hashes per chunk. Under its default parallel costs it ran that on one backend; the same two costs at
                    zero, for this transaction only, let it give the partial aggregates workers (the parameter sensitivity read,
-                   over the same rows, has used them since #8570). The statement is the same, so the rows are too
+                   over the same rows, has used them since #8570). The settings change the plan and not the rows
                    (PlanAdvisoryParallelPlanLiveTests). */
                 await using (var set = new NpgsqlCommand(PlanAdvisoryParallelCostsSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds })
                     await set.ExecuteNonQueryAsync(context.CancellationToken);
 
                 await StampRawFirstRowAsync(connection, transaction, context, RawDataClips.PlanAdvisoryFamily, QueryStatsFirstRowSql, null);
+
+                /* #11356: sorts off, set after the stamp so the stamp's first-row read keeps its own plan. It stops the planner
+                   sorting every compressed chunk to feed a GroupAggregate it over-estimates (PlanAdvisorySortOffSql). */
+                await using (var sortOff = new NpgsqlCommand(PlanAdvisorySortOffSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds })
+                    await sortOff.ExecuteNonQueryAsync(context.CancellationToken);
 
                 using var command = new NpgsqlCommand(PlanAdvisorySql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
                 command.Parameters.AddWithValue(context.ServerId);
