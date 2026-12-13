@@ -225,6 +225,18 @@ VALUES ($1, $2, $3, $4, 'TB10096_BENIGN_WAIT', 50, 100)", connection);
     internal static string[] FactKeys(JsonElement reply) =>
         reply.GetProperty("facts").EnumerateArray().Select(f => f.GetProperty("key").GetString()!).ToArray();
 
+    /// <summary>
+    /// The keys a compare_analysis reply compared: the <c>facts</c> page plus the keys of the folded <c>stable_negligible</c> family, which
+    /// <c>facts</c> leaves out and the families list names (#11475).
+    /// </summary>
+    internal static string[] ComparedKeys(JsonElement reply)
+    {
+        var folded = reply.GetProperty("families").EnumerateArray()
+            .Where(f => f.GetProperty("family").GetString() == ComparisonResult.StableNegligibleFamily)
+            .SelectMany(f => f.GetProperty("keys").EnumerateArray().Select(k => k.GetString()!));
+        return FactKeys(reply).Concat(folded).ToArray();
+    }
+
     /// <summary>Whether the reply has the field, at the top level or under <c>hints</c>.</summary>
     internal static bool Has(JsonElement reply, string field) =>
         reply.TryGetProperty(field, out _)

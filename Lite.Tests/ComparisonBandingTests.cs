@@ -928,7 +928,7 @@ public sealed class ComparisonBandingTests
 
     /// <summary>
     /// Rows a cut answer keeps are the head of the list. Every row with a severity on either side, a key seen in one window
-    /// only included, comes before any zero-severity presence-only row, and the size note counts what the cut took of those.
+    /// only included, comes before any zero-severity presence-only row.
     /// </summary>
     [Fact]
     public void EveryRowWithASeverity_IsReturnedBeforeAnyZeroSeverityPresenceOnlyRow()
@@ -947,10 +947,44 @@ public sealed class ComparisonBandingTests
         Assert.Contains(result.Rows.Take(firstNegligible), r => r.Key == "SEV_PRESENCE_WAIT"); // a severity, one window only: before the tail
         Assert.Equal(40, result.Rows.Count - firstNegligible);
 
-        /* A cut that keeps the head and drops 25 of the tail says so as a count. */
-        var note = result.LeftOffNoteFor(result.Rows.Count - 25);
-        Assert.Contains("25 of the rows left off", note, StringComparison.Ordinal);
-        Assert.Equal(result.LeftOffNote, result.LeftOffNoteFor(result.Rows.Count)); // nothing cut, nothing to add
+    }
+
+    /// <summary>
+    /// #11475: the fact page leaves out the keys the folded <c>stable_negligible</c> entry already names, ranks the stable rows with a severity
+    /// before any at 0, and a cut's size note counts the graded and the severity-0 rows it left off. The summary and the families do not move.
+    /// </summary>
+    [Fact]
+    public void TheFactPage_LeavesOutTheFoldedKeys_RanksGradedRowsFirst_AndCountsWhatACutLeftOff()
+    {
+        var (baseline, comparison) = NegligibleScenario();
+        var result = ComparisonBanding.Compare(baseline, comparison, NoDispersion, coverageCaveat: false);
+
+        var foldedKeys = JsonSerializer.SerializeToElement(result.FamiliesPayload()).EnumerateArray()
+            .Single(f => f.GetProperty("family").GetString() == "stable_negligible")
+            .GetProperty("keys").EnumerateArray().Select(k => k.GetString()!).ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(100, foldedKeys.Count);
+
+        var page = result.FactPageRows;
+        Assert.DoesNotContain(page, r => foldedKeys.Contains(r.Key));
+        Assert.Equal(result.Rows.Count - 100, page.Count);
+        Assert.Equal(100, result.FoldedFactRows);
+        /* Every row that carries a severity is on the page. */
+        Assert.Equal(
+            result.Rows.Where(r => (r.BaselineSeverity ?? 0) > 0 || (r.ComparisonSeverity ?? 0) > 0).Select(r => r.Key).OrderBy(k => k, StringComparer.Ordinal),
+            page.Where(r => (r.BaselineSeverity ?? 0) > 0 || (r.ComparisonSeverity ?? 0) > 0).Select(r => r.Key).OrderBy(k => k, StringComparer.Ordinal));
+
+        /* Stable rows: severity descending, so a graded row never follows a severity-0 one. */
+        var stable = page.Where(r => r.Status == ComparisonBanding.StatusStable).Select(r => Math.Max(r.BaselineSeverity ?? 0, r.ComparisonSeverity ?? 0)).ToList();
+        Assert.Equal(stable.OrderByDescending(s => s), stable);
+
+        /* The page changes no count. */
+        Assert.Equal(102, result.FamiliesStable);
+        Assert.Equal(105, result.Families.Count);
+
+        /* A cut that keeps two rows counts the graded rows it left off, and none are left when everything fits. */
+        var gradedBeyondTwo = page.Skip(2).Count(r => (r.BaselineSeverity ?? 0) > 0 || (r.ComparisonSeverity ?? 0) > 0);
+        Assert.Contains($"Of the {page.Count - 2} rows left off, {gradedBeyondTwo} have a severity above 0", result.FactPageLeftOffNote(2), StringComparison.Ordinal);
+        Assert.Equal(result.LeftOffNote, result.FactPageLeftOffNote(page.Count));
     }
 
     /// <summary>A comparison with no zero-severity family lists the families it always has, with no folded entry.</summary>
