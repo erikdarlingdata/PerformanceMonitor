@@ -622,6 +622,29 @@ public sealed partial class DarlingWorker : BackgroundService
                 return pass.Changed;
             }),
 
+        /* #11516: the day partitions of collect.plan_content. Creates every missing day from yesterday through today + 3 (UTC), each in its
+           own transaction under a 5 s lock_timeout (55P03 is left for the next pass), and moves the rows DEFAULT holds into their own day
+           (PostgreSQL refuses to create or attach a day while DEFAULT holds rows in its range; a stamp's content_day never changes when its
+           row moves). Then reads whether DEFAULT still holds rows and hands that to the Store Plan Content Default Rows self-alert. A failure
+           is thrown after the step ran and the reading was taken, so the pass counts it. Counted as a delta: days created. */
+        new("plan content partitions", StoreObjectConvergenceStage.Tuning, StoreObjectChangeSignal.Delta,
+            async (connection, logger, ct) =>
+            {
+                var result = await PlanContentPartitions.RunCreateAheadAsync(connection, DateTime.UtcNow, logger, ct);
+                if (result.DefaultHoldsRows is { } holds)
+                {
+                    PlanContentLifecycleReadings.NoteDefaultHoldsRows(holds);
+                }
+
+                if (result.Failure is not null)
+                {
+                    throw new InvalidOperationException(
+                        "Plan content partition maintenance failed; the failure is logged above and the next pass retries.", result.Failure);
+                }
+
+                return result.Step.Count;
+            }),
+
         /* #9274: LAST in the list, so a budget cut can skip no step after it, and on the hourly pass only (the start path carries the
            compression catch-up and runs nothing here). A chunk of a rollup written once by its refresh can keep zero all-visible pages for
            days when its one autovacuum ran beside an old open snapshot, and autovacuum never returns to it. One catalog read; a VACUUM only

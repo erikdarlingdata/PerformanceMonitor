@@ -506,9 +506,60 @@ public static class SqlBuilder
         FROM pg_database d WHERE d.datname = current_database()
         """;
 
-    /// <summary>Fetches plan content for a batch of digests. Content is query_plan_xml if not NULL, else the gzip bytes in query_plan_gz (decompressed in C#).</summary>
+    /// <summary>
+    /// Fetches plan content for a batch of digests from a store that keeps it in <c>collect.query_plan_dim</c> alone (before the
+    /// routed plan content layout). Content is query_plan_xml if not NULL, else the gzip bytes in query_plan_gz (decompressed in C#).
+    /// </summary>
     public const string PlanDimBatchSql =
         "/* darling-export:plan_shape.content */ SELECT digest, query_plan_xml, query_plan_gz FROM collect.query_plan_dim WHERE digest = ANY(@digests)";
+
+    /// <summary>
+    /// True when the store holds plan content in the routed layout: <c>collect.plan_content</c> exists and the plan stamp table
+    /// <c>collect.query_plan_dim_seen</c> carries its <c>content_day</c> column. Run once per connection, it picks
+    /// <see cref="PlanDimRoutedBatchSql"/> over <see cref="PlanDimBatchSql"/>. The row has three columns: the layout answer, then
+    /// whether the current user can SELECT from <c>collect.query_plan_dim_seen</c> and from <c>collect.plan_content</c>. The routed read
+    /// needs both grants, so a routed store whose user lacks one is an error, never a reason to read the legacy table.
+    /// </summary>
+    public const string PlanContentRoutedProbeSql = """
+        /* darling-export:plan_shape.routed_probe */
+        SELECT to_regclass('collect.plan_content') IS NOT NULL
+               AND EXISTS (SELECT 1 FROM pg_attribute a
+                           WHERE a.attrelid = to_regclass('collect.query_plan_dim_seen')
+                                 AND a.attname = 'content_day' AND NOT a.attisdropped) AS routed,
+               coalesce(has_table_privilege(to_regclass('collect.query_plan_dim_seen'), 'SELECT'), false) AS can_read_seen,
+               coalesce(has_table_privilege(to_regclass('collect.plan_content'), 'SELECT'), false) AS can_read_content
+        """;
+
+    /// <summary>
+    /// The routed twin of <see cref="PlanDimBatchSql"/>: one row per digest that has content, read where the digest's stamp routes it,
+    /// in one statement. A stamp with a <c>content_day</c> probes the one day partition of <c>collect.plan_content</c> that holds that day,
+    /// so a superseded copy of the digest in an older partition is never read, and a stamp with a NULL <c>content_day</c> (or a digest
+    /// with no stamp) reads its <c>collect.query_plan_dim</c> row. A digest whose content is gone returns no row, as
+    /// <see cref="PlanDimBatchSql"/> does, so the rows fetched are the rows found. The stamp join stays a <c>LEFT JOIN</c> (a digest with
+    /// no stamp still reads its <c>query_plan_dim</c> row) and the content probe is an inner <c>JOIN LATERAL</c>. The
+    /// Exporter does not reference the store project, so the form is written here after the one <c>PayloadDimensions.RoutedPlanContentLateral</c>
+    /// builds, with that read's <c>LEFT JOIN LATERAL</c> made inner.
+    /// </summary>
+    public const string PlanDimRoutedBatchSql = """
+        /* darling-export:plan_shape.content */
+        SELECT u.digest, c.query_plan_xml, c.query_plan_gz
+        FROM unnest(@digests) AS u(digest)
+        LEFT JOIN collect.query_plan_dim_seen AS s ON s.digest = u.digest
+        JOIN LATERAL
+        (
+            SELECT x.query_plan_xml, x.query_plan_gz
+            FROM
+            (
+                SELECT pc.query_plan_xml, pc.query_plan_gz FROM collect.plan_content AS pc
+                WHERE s.content_day IS NOT NULL AND pc.digest = s.digest AND pc.day = s.content_day
+                UNION ALL
+                SELECT d.query_plan_xml, d.query_plan_gz FROM collect.query_plan_dim AS d
+                WHERE s.content_day IS NULL AND d.digest = u.digest
+            ) AS x
+            LIMIT 1
+            OFFSET 0
+        ) AS c ON true
+        """;
 
     /// <summary>Fetches query text content for a batch of digests.</summary>
     public const string QueryTextDimBatchSql =

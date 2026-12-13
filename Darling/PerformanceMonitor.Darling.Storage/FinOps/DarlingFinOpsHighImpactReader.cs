@@ -491,7 +491,7 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
     /// plan rows equal on execution count answered whichever the sort returned first, and a repeat read could return a different plan. The pick rollup's keys
     /// (<see cref="PickHourlyRollup"/>) are these orders, so <see cref="HighImpactSampleLookupSqlForPickRollup"/> answers the row this statement answers.</para>
     /// </summary>
-    public const string HighImpactSampleLookupSql = @"
+    public static readonly string HighImpactSampleLookupSql = @"
 SELECT
     h.query_hash,
     LEFT(COALESCE(ts.query_text, tf.query_text, td.query_text), 200) AS sample_query_text,
@@ -545,7 +545,8 @@ LEFT JOIN LATERAL (
     AND   ((qs.query_plan_xml IS NOT NULL AND qs.query_plan_xml != '') OR qs.query_plan_digest IS NOT NULL)
     ORDER BY qs.collection_time DESC, qs.creation_time DESC NULLS LAST, qs.delta_execution_count DESC NULLS LAST
     LIMIT 1) AS pf ON true
-LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.query_plan_digest)";
+"
+        + PayloadDimensions.RoutedPlanContentLateral("pds", "COALESCE(ps.query_plan_digest, pf.query_plan_digest)", "pd");
 
     /// <summary>
     /// <see cref="HighImpactSampleLookupSql"/> with the span's whole hours below the pick rollup's ceiling read from <c>collect.query_stats_pick_hourly</c>
@@ -675,7 +676,7 @@ LEFT JOIN LATERAL (
     AND   ((qs.query_plan_xml IS NOT NULL AND qs.query_plan_xml != '') OR qs.query_plan_digest IS NOT NULL)
     ORDER BY qs.collection_time DESC, qs.creation_time DESC NULLS LAST, qs.delta_execution_count DESC NULLS LAST
     LIMIT 1) AS pf ON true
-LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(d.plan_digest, pf.query_plan_digest)
+LEFT JOIN LATERAL (SELECT COALESCE(d.plan_digest, pf.query_plan_digest) AS digest) AS pdg ON true{PayloadDimensions.RoutedPlanContentLateral("pds", "pdg.digest", "pd")}
 ORDER BY d.position";
 
     /// <summary>

@@ -831,6 +831,87 @@ public sealed class StoreToastAndCheckpointerTests
         Assert.Single(h.History.Records);
     }
 
+    /* ---- #11516: the plan content partitions' three standing conditions ---- */
+
+    [Fact]
+    public async Task PlanContentDefaultRows_FireWarning_StayQuietUnread_AndClearWhenDefaultIsEmpty()
+    {
+        var h = new Harness();
+        var e = h.Build();
+
+        await e.ApplyPlanContentDefaultRowsAsync(null, Ct);
+        Assert.Empty(h.Deliverer.Outcomes);
+
+        await e.ApplyPlanContentDefaultRowsAsync(true, Ct);
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal(DarlingSelfAlertEvaluator.PlanContentDefaultRowsMetric, fired.MetricName);
+        Assert.Equal("WARNING", AlertSeverity.ForMetric(fired.MetricName).Item2);
+
+        /* A second reading inside the day does not re-fire, and an unread DEFAULT leaves the standing alert alone. */
+        await e.ApplyPlanContentDefaultRowsAsync(true, Ct);
+        await e.ApplyPlanContentDefaultRowsAsync(null, Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+        Assert.Empty(h.History.Records);
+
+        await e.ApplyPlanContentDefaultRowsAsync(false, Ct);
+        var cleared = Assert.Single(h.History.Records);
+        Assert.Equal(DarlingSelfAlertEvaluator.PlanContentDefaultRowsClearedMetric, cleared.MetricName);
+        Assert.True(AlertMetricClassifier.IsResolution(cleared.MetricName));
+
+        /* A store that was never in the condition writes no Cleared row. */
+        await e.ApplyPlanContentDefaultRowsAsync(false, Ct);
+        Assert.Single(h.History.Records);
+    }
+
+    [Fact]
+    public async Task PlanContentExpiryHeld_FiresWarning_WhenAPartitionIsHeld_AndClearsWhenAPassHoldsNone()
+    {
+        var h = new Harness();
+        var e = h.Build();
+
+        await e.ApplyPlanContentExpiryHeldAsync(0, Ct);
+        Assert.Empty(h.Deliverer.Outcomes);
+        Assert.Empty(h.History.Records);
+
+        await e.ApplyPlanContentExpiryHeldAsync(2, Ct);
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal(DarlingSelfAlertEvaluator.PlanContentExpiryHeldMetric, fired.MetricName);
+        Assert.Equal("WARNING", AlertSeverity.ForMetric(fired.MetricName).Item2);
+        Assert.Equal(2.0, fired.NumericCurrentValue);
+
+        h.Clock = h.Clock.AddHours(25);
+        await e.ApplyPlanContentExpiryHeldAsync(1, Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+
+        await e.ApplyPlanContentExpiryHeldAsync(0, Ct);
+        var cleared = Assert.Single(h.History.Records);
+        Assert.Equal(DarlingSelfAlertEvaluator.PlanContentExpiryHeldClearedMetric, cleared.MetricName);
+    }
+
+    [Fact]
+    public async Task PlanContentDanglingStamps_FireInfo_WhenTheSweepDeletedSome_AndClearOnACleanSweep()
+    {
+        var h = new Harness();
+        var e = h.Build();
+
+        await e.ApplyPlanContentDanglingStampsAsync(0, Ct);
+        Assert.Empty(h.Deliverer.Outcomes);
+
+        await e.ApplyPlanContentDanglingStampsAsync(7, Ct);
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal(DarlingSelfAlertEvaluator.PlanContentDanglingStampsMetric, fired.MetricName);
+        Assert.Equal("INFO", AlertSeverity.ForMetric(fired.MetricName).Item2);
+        Assert.True(AlertMetricClassifier.IsInformational(fired.MetricName));
+        Assert.Equal(7.0, fired.NumericCurrentValue);
+
+        await e.ApplyPlanContentDanglingStampsAsync(null, Ct);
+        Assert.Empty(h.History.Records);
+
+        await e.ApplyPlanContentDanglingStampsAsync(0, Ct);
+        var cleared = Assert.Single(h.History.Records);
+        Assert.Equal(DarlingSelfAlertEvaluator.PlanContentDanglingStampsClearedMetric, cleared.MetricName);
+    }
+
     [Fact]
     public async Task ToastSlack_TracksTheTwoDimensionsIndependently_AndClearsUnderTheFloorToo()
     {

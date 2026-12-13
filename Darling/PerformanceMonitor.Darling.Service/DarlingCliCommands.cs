@@ -7163,7 +7163,15 @@ public static partial class DarlingCliCommands
 
         output.WriteLine(Inv($"  {CountText.Plural(survey.Pending, "text row")} to convert; {survey.Converted:N0} already gzip; {survey.Total:N0} total."));
         output.WriteLine(Inv($"  Relation size (table + TOAST + indexes): {survey.RelationBytes / (1024.0 * 1024 * 1024):N1} GB."));
+        output.WriteLine("  This verb covers collect.query_plan_dim only. Plan content stored since V362 lives in collect.plan_content,");
+        output.WriteLine("  already gzip, and is not touched.");
         output.WriteLine();
+
+        if (survey.Total == 0)
+        {
+            output.WriteLine("  collect.query_plan_dim is empty (its content has aged out or moved to collect.plan_content), so there is nothing to recompress.");
+            output.WriteLine();
+        }
 
         if (!survey.HasWork)
         {
