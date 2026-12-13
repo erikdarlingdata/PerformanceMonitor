@@ -83,6 +83,8 @@ public partial class DrillDownCollector
     private async Task<object?> ReadPlanAnalysisCoreAsync(
         AnalysisFinding finding, AnalysisContext context, string queryHash, Action<long> lookedUp, Action<long> fetched, Action<int> planBytes)
     {
+        if (_planFetcher is not { } planFetcher) return null;
+
         // Look up plan_handle and the statement's offsets from DuckDB for this query_hash in the finding's database
         // (#8317). The offsets come from the same newest row as the handle, so the pair names one statement of one
         // plan (#9195). Byte-identical to Darling's PlanHandleLookupSql.
@@ -121,8 +123,8 @@ public partial class DrillDownCollector
         // Fetch plan XML live from SQL Server: the bad actor's own statement when its offsets are known, because a batch
         // plan can carry many statements and megabytes of XML (#9195).
         var planXml = statementStartOffset is { } start && statementEndOffset is { } end
-            ? await _planFetcher.FetchStatementPlanXmlAsync(context.ServerId, planHandle, start, end, context.CancellationToken)
-            : await _planFetcher.FetchPlanXmlAsync(context.ServerId, planHandle, context.CancellationToken);
+            ? await planFetcher.FetchStatementPlanXmlAsync(context.ServerId, planHandle, start, end, context.CancellationToken)
+            : await planFetcher.FetchPlanXmlAsync(context.ServerId, planHandle, context.CancellationToken);
         fetched(System.Diagnostics.Stopwatch.GetTimestamp());
         planBytes(planXml?.Length ?? 0);
         if (string.IsNullOrEmpty(planXml)) return null;
