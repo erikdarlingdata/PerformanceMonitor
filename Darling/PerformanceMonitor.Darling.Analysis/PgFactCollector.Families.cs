@@ -51,16 +51,18 @@ public sealed partial class PgFactCollector
         /// query statistics and bad actors. The scorer reads them first (FactScorer), so they start first.</summary>
         Core = 0,
 
+        /// <summary>The three families whose one statement reads the raw query statistics or Query Store history of the whole
+        /// window and runs longest alone: the plan regression, the plan advisory and the parameter sensitivity. They start right
+        /// after the core ones, so the slots the core families free (procedure statistics ends first) go to them and not to the
+        /// cheap families ahead of them. A family that starts at 2.6 s of a 3 s deadline cannot finish whatever it reads.</summary>
+        Long = 1,
+
         /// <summary>The cheap families, which finish in a few milliseconds each.</summary>
-        Cheap = 1,
+        Cheap = 2,
 
-        /// <summary>The families that read a large history relation after the core ones: parameter sensitivity, the
-        /// performance counters, the plan cache and plan advice.</summary>
-        Heavy = 2,
-
-        /// <summary>The plan regression read, which holds a slot to the deadline on the busiest stores and has its closed
-        /// days stored already.</summary>
-        Last = 3
+        /// <summary>The families that read a large history relation after the cheap ones: the performance counters and the
+        /// plan cache.</summary>
+        Heavy = 3
     }
 
     /// <summary>
@@ -103,12 +105,12 @@ public sealed partial class PgFactCollector
         [nameof(CollectServerPropertiesFactsAsync)] = FamilyStartTier.Cheap,
         [nameof(CollectDiskSpaceFactsAsync)] = FamilyStartTier.Cheap,
 
-        [nameof(CollectParameterSensitivityFactsAsync)] = FamilyStartTier.Heavy,
+        [nameof(CollectParameterSensitivityFactsAsync)] = FamilyStartTier.Long,
+        [nameof(CollectPlanRegressionFactsAsync)] = FamilyStartTier.Long,
+        [nameof(CollectPlanAdvisoryFactsAsync)] = FamilyStartTier.Long,
+
         [nameof(CollectPerfmonFactsAsync)] = FamilyStartTier.Heavy,
         [nameof(CollectPlanCacheFactsAsync)] = FamilyStartTier.Heavy,
-        [nameof(CollectPlanAdvisoryFactsAsync)] = FamilyStartTier.Heavy,
-
-        [nameof(CollectPlanRegressionFactsAsync)] = FamilyStartTier.Last,
     };
 
     /// <summary>The start tier of <paramref name="family"/> (<see cref="FamilyStartTiers"/>). A family the table does not name

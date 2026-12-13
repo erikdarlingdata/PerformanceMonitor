@@ -40,6 +40,13 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed partial class DarlingWorker
 {
     /// <summary>
+    /// #11607: how many failed store attempts log at Information, without the exception, before the retry line becomes a Warning with it.
+    /// A plain compose restart starts the service and the store together, so the store is often a few seconds from accepting connections:
+    /// three attempts is about 15 seconds at <see cref="StartupFailureTriage.RetryDelay"/>.
+    /// </summary>
+    internal const int StoreRetryQuietAttempts = 3;
+
+    /// <summary>
     /// Everything after the (optional) managed-Postgres bootstrap: store connection, migration,
     /// Timescale adoption, delta seeding, and the collection/alert/analysis loop. Split from
     /// <see cref="ExecuteAsync"/> so the bootstrap's finally can stop the bundled server after
@@ -173,14 +180,32 @@ public sealed partial class DarlingWorker
                    naming four things in five slots throws FormatException out of the logger, and out of
                    this BackgroundService, and StopHost then takes the process down - a retry path that
                    kills the service harder than the failure it was retrying. */
-                _logger.LogWarning(
-                    ex,
-                    "Cannot reach or migrate the Postgres store yet ({Message}) — attempt {Attempt} of " +
-                    "{Total}, retrying in {Delay}s. A store that is restarting, failing over or still " +
-                    "coming up recovers on its own; after the last attempt this keeps retrying more slowly " +
-                    "instead of giving up.",
-                    ex.Message, attempt, StartupFailureTriage.Attempts,
-                    (int)StartupFailureTriage.RetryDelay.TotalSeconds);
+                /* #11607: a plain "docker compose restart" starts this service beside a store that is not accepting connections yet, so the
+                   first attempt can fail and the next succeeds. The first StoreRetryQuietAttempts attempts (about 15 seconds at the 5 second
+                   delay) say so at Information, message only: a Warning with the exception's stack for a start that recovers by itself
+                   breaks "a plain restart logs no warnings". A store still down after them gets the Warning with the exception, as before. */
+                if (attempt <= StoreRetryQuietAttempts)
+                {
+                    _logger.LogInformation(
+                        "Cannot reach or migrate the Postgres store yet ({Message}) — attempt {Attempt} of " +
+                        "{Total}, retrying in {Delay}s. A store that is restarting, failing over or still " +
+                        "coming up recovers on its own; after the last attempt this keeps retrying more slowly " +
+                        "instead of giving up.",
+                        ex.Message, attempt, StartupFailureTriage.Attempts,
+                        (int)StartupFailureTriage.RetryDelay.TotalSeconds);
+                }
+                else
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "Cannot reach or migrate the Postgres store yet ({Message}) — attempt {Attempt} of " +
+                        "{Total}, retrying in {Delay}s. A store that is restarting, failing over or still " +
+                        "coming up recovers on its own; after the last attempt this keeps retrying more slowly " +
+                        "instead of giving up.",
+                        ex.Message, attempt, StartupFailureTriage.Attempts,
+                        (int)StartupFailureTriage.RetryDelay.TotalSeconds);
+                }
+
                 _collectorState.PublishRetrying(
                     CollectorRuntimeState.StartupStep.Store, attempt, StartupFailureTriage.Attempts);
                 /* #9794: startIsRetrying, because the line above already says the store cannot be reached: the row is written by the flush
@@ -1022,6 +1047,9 @@ public sealed partial class DarlingWorker
             digestWindowReason: muteRuleService.DigestWindowReason,
             /* #9000: the Store Growth switch and its two floors, read live. */
             storeGrowthSettings: () => new StoreGrowthSettings(alertSettings.SelfStoreGrowthEnabled, alertSettings.SelfStoreGrowthFloorGb, alertSettings.SelfStoreGrowthObjectFloorGb),
+            /* #1119: the Report Failure switch and lookback, read live; a per-server lookback override goes through resolveThreshold. Off until an operator turns it on. */
+            reportFailureEnabled: () => alertSettings.ReportFailureEnabled,
+            reportFailureLookbackMinutes: () => alertSettings.ReportFailureLookbackMinutes,
             /* #6874: the Agent Alert Gaps switch, read live. Off until an operator turns it on. */
             agentAlertSetupEnabled: () => alertSettings.AgentAlertGapsEnabled,
             /* #6873: the three database protection switches, read live. Off until an operator turns each on. */

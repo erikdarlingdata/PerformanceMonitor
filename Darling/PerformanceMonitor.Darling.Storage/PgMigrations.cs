@@ -4317,6 +4317,10 @@ END $$;";
            and the day partitions around today, and v_query_stats re-emitted with the routed read. Every stamp keeps a NULL content_day, so every read still finds its content in collect.query_plan_dim. An older
            build reads and writes collect.query_plan_dim only: docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
         new Migration(PlanContentPartitions.Version, "plan-content-routing", PlanContentPartitions.MigrationSql),
+        /* V363 (#1119): collect.ssrs_execution_log, the report server executions, a new plain table, and config.config_alert_settings.report_failure_enabled
+           (NOT NULL DEFAULT FALSE) and report_failure_lookback_minutes (NOT NULL DEFAULT 60), the Report Failure alert's settings. An older build never names
+           any of them, so no rollback line. */
+        new Migration(SsrsExecutionLogTable.Version, "ssrs-execution-log", SsrsExecutionLogTable.MigrationSql),
     };
 
     /// <summary>
