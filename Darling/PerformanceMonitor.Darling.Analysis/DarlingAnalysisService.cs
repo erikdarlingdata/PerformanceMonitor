@@ -90,7 +90,8 @@ public sealed class DarlingAnalysisService
         InferenceEngine Engine,
         IDrillDownCollector DrillDown,
         PgBaselineProvider Baselines,
-        string DataSpanSql);
+        string DataSpanSql,
+        string BoundedDataSpanSql);
 
     /// <summary>
     /// The deadline every command in the analysis pass runs under (#2871), and the reason it is a
@@ -424,7 +425,8 @@ public sealed class DarlingAnalysisService
             new InferenceEngine(new RelationshipGraph()),
             new PgDrillDownCollector(postgres, planFetcher, logger, analyzerConfig),
             sqlServerBaselines,
-            TotalDataSpanSql);
+            TotalDataSpanSql,
+            BoundedDataSpanSql);
 
         /* The PostgreSQL-target set (#3542). No plan fetcher: that object connects to a monitored SQL Server
            to fetch a cached plan, and a PostgreSQL target's plans arrive through the collectors
@@ -436,7 +438,8 @@ public sealed class DarlingAnalysisService
             new InferenceEngine(new PgTargetRelationshipGraph()),
             new PgTargetDrillDownCollector(postgres, logger),
             pgTargetBaselines,
-            PgTargetDataSpanSql);
+            PgTargetDataSpanSql,
+            PgTargetBoundedDataSpanSql);
     }
 
     /// <summary>
@@ -642,6 +645,7 @@ public sealed class DarlingAnalysisService
             AnalysisEngineSet engine = null!;
             string? engineKind = null;
             var dataSpanHours = 0.0;
+            var dataSpanIsExact = true;
             RetentionBoundary? replayBoundary = null;
             context.ReadTimeline?.Started(ReadTimeline.PrefixStage, EngineAndGateStep);
             var openingReadsFinished = await StageDeadline.RunUnownedAsync(context, StageTimeBudget.OpeningReads, async () =>
@@ -650,7 +654,10 @@ public sealed class DarlingAnalysisService
 
                     // 0. Check minimum data span — total history, not the analysis window.
                     // A server with 100h of total history can be analyzed over a 4h window.
-                    dataSpanHours = await GetTotalDataSpanHoursAsync(engine, context.ServerId, context.TimeRangeEnd, context.CancellationToken);
+                    /* #11356: a pass reads the recent range first, and the full history only when that range does not reach the minimum.
+                       On a pass dataSpanHours is then the span inside the range, not the total: the one place a passing pass shows the
+                       figure is the window-empty answer below, which reads the exact total itself. */
+                    (dataSpanHours, dataSpanIsExact) = await ReadHistoryGateAsync(engine, context.ServerId, context.TimeRangeEnd, context.CancellationToken);
                     if (!AnalysisHistoryGate.HasEnoughHistory(dataSpanHours, MinimumDataHours)
                         && await WindowEndsBeforeTheOldestRowAsync(engineKind, context))
                     {
@@ -817,8 +824,16 @@ public sealed class DarlingAnalysisService
                    message says so instead of blaming collection. The read costs one MIN, and only on this branch. */
                 /* #9879: one more opening read. A pass that could not finish it cannot say why the window is empty. */
                 RetentionBoundary? retention = null;
+                /* #11356: the gate passed on the recent range, so the total the answer names is read here, on the one branch that shows it. */
                 if (!await StageDeadline.RunUnownedAsync(context, StageTimeBudget.OpeningReads, async () =>
-                        retention = await ReadRetentionBoundaryAsync(CoverageTableFor(engineKind), context.ServerId, context.CancellationToken)))
+                    {
+                        retention = await ReadRetentionBoundaryAsync(CoverageTableFor(engineKind), context.ServerId, context.CancellationToken);
+                        if (!dataSpanIsExact)
+                        {
+                            dataSpanHours = await GetTotalDataSpanHoursAsync(engine, context.ServerId, context.TimeRangeEnd, context.CancellationToken);
+                            dataSpanIsExact = true;
+                        }
+                    }))
                 {
                     LastAnalysisTime = DateTime.UtcNow;
                     return [];
@@ -1814,6 +1829,34 @@ WHERE server_id = $1
 AND   collection_time <= $2";
 
     /// <summary>
+    /// #11356: <see cref="TotalDataSpanSql"/> bounded below by <c>$3</c> (exclusive). The gate only asks whether the span reaches
+    /// the minimum, and a span measured inside a recent range is never larger than the total, so a span that reaches the minimum
+    /// there passes without the unbounded read. The lower bound lets the planner leave the older chunks (compressed ones included)
+    /// out at plan time, which the unbounded statement cannot: it opens every chunk of the table and its MIN reaches the oldest.
+    /// </summary>
+    public const string BoundedDataSpanSql = @"
+SELECT EXTRACT(EPOCH FROM (MAX(collection_time) - MIN(collection_time))) / 3600.0
+FROM wait_stats
+WHERE server_id = $1
+AND   collection_time <= $2
+AND   collection_time > $3";
+
+    /// <summary>The PostgreSQL-target twin of <see cref="BoundedDataSpanSql"/> (#11356), over <c>pg_database_stats</c>.</summary>
+    public const string PgTargetBoundedDataSpanSql = @"
+SELECT EXTRACT(EPOCH FROM (MAX(collection_time) - MIN(collection_time))) / 3600.0
+FROM pg_database_stats
+WHERE server_id = $1
+AND   collection_time <= $2
+AND   collection_time > $3";
+
+    /// <summary>
+    /// #11356: set in the same round trip as the bounded probe, so the planner takes the bound values and drops the chunks outside
+    /// them at plan time (the pattern the procedure-stats guard uses). It is SET LOCAL, so it ends with the statement's transaction
+    /// and leaves the pooled session as it was.
+    /// </summary>
+    public const string BoundedProbePlanModeSql = "SET LOCAL plan_cache_mode = force_custom_plan";
+
+    /// <summary>
     /// The table that proves a SQL Server target is being collected: the one <see cref="TotalDataSpanSql"/> measures and
     /// the SQL Server fact collector stamps its coverage witness from.
     /// </summary>
@@ -2502,6 +2545,67 @@ WHERE server_id = $1";
     private async Task<bool> WindowEndsBeforeTheOldestRowAsync(string? engineKind, AnalysisContext context)
         => await ReadRetentionBoundaryAsync(CoverageTableFor(engineKind), context.ServerId, context.CancellationToken) is { } boundary
            && context.TimeRangeEnd < boundary.OldestRowUtc;
+
+    /// <summary>
+    /// #11356: how far back from the window's end the gate's first read looks: the minimum plus one chunk interval, whatever the
+    /// window's length (a range of just the minimum could never reach it). The range is fixed because the unbounded fallback keeps
+    /// every answer exact when it falls short, and because a cold backend loads each chunk's catalog the plan names: a range that
+    /// grew with the window made a long call's gate, which runs alone before the families start, plan every chunk of the window.
+    /// </summary>
+    internal static TimeSpan HistoryGateRange(double minimumDataHours) =>
+        TimeSpan.FromHours(minimumDataHours) + TimeSpan.FromDays(TimescaleSupport.ChunkIntervalDays);
+
+    /// <summary>
+    /// #11356: the history gate's read. The gate only asks whether the history reaches <see cref="MinimumDataHours"/>, so the span is
+    /// first measured over <see cref="HistoryGateRange"/> ending at the window's end. A span measured inside a range is never
+    /// larger than the total, so a span that reaches the minimum there is a pass and the unbounded read never runs. Otherwise the
+    /// unbounded read measures the exact total, so the insufficient-data answer and every other consumer see today's value.
+    /// <c>Exact</c> is false only for a pass the range decided: the hours are then the span inside the range, not the total.
+    /// </summary>
+    internal async Task<(double Hours, bool Exact)> ReadHistoryGateAsync(AnalysisEngineSet engine, int serverId, DateTime windowEndUtc, CancellationToken cancellationToken)
+    {
+        var range = HistoryGateRange(MinimumDataHours);
+        var recent = await GetRecentDataSpanHoursAsync(engine, serverId, windowEndUtc - range, windowEndUtc, cancellationToken);
+        if (AnalysisHistoryGate.HasEnoughHistory(recent, MinimumDataHours))
+            return (recent, false);
+
+        return (await GetTotalDataSpanHoursAsync(engine, serverId, windowEndUtc, cancellationToken), true);
+    }
+
+    /// <summary>
+    /// The span of data in <c>(</c><paramref name="lowerUtc"/><c>, </c><paramref name="windowEndUtc"/><c>]</c> (#11356). One round trip
+    /// sets the plan mode and runs the bounded statement, so the planner binds both bounds and leaves out the chunks outside them. A
+    /// failed probe reads as 0 and the caller goes on to the unbounded read, except on shutdown (#2299).
+    /// </summary>
+    private async Task<double> GetRecentDataSpanHoursAsync(AnalysisEngineSet engine, int serverId, DateTime lowerUtc, DateTime windowEndUtc, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFindings, cancellationToken);
+
+            await using var batch = new NpgsqlBatch(connection) { Timeout = AnalysisCommandTimeoutSeconds };
+            batch.BatchCommands.Add(new NpgsqlBatchCommand(BoundedProbePlanModeSql));
+            var probe = new NpgsqlBatchCommand(engine.BoundedDataSpanSql);
+            probe.Parameters.AddWithValue(serverId);
+            probe.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Unspecified));
+            probe.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(lowerUtc, DateTimeKind.Unspecified));
+            batch.BatchCommands.Add(probe);
+
+            await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+            /* The SET has no rows, and the reader may or may not still be on it. */
+            if (reader.FieldCount == 0 && !await reader.NextResultAsync(cancellationToken))
+                return 0;
+
+            if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0))
+                return 0;
+
+            return Convert.ToDouble(reader.GetValue(0), System.Globalization.CultureInfo.InvariantCulture);
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, cancellationToken))
+        {
+            return 0;
+        }
+    }
 
     /// <summary>
     /// Returns the total span of data collected for a server up to <paramref name="windowEndUtc"/>, measured on the
