@@ -173,6 +173,79 @@ public static class IntervalRollupCountGuard
     /// </summary>
     public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts, string rollupView, bool byResolvedIds)
     {
+        var tables = TablesOver(source, rollupView);
+        var unregistered = withUnregisteredServers ? "$4" : null;
+        var scope = ScopeSql(byResolvedIds, unregistered);
+        if (withSampleCounts)
+        {
+            /* #11356: the mark and the pending hours come from the statement's own CTEs here. SqlForBound takes them as parameters instead. */
+            var counts = CountsCte(tables, scope, "least($2, (SELECT mark FROM w))", "greatest($1, (SELECT mark FROM w))", "ARRAY(SELECT h FROM b)");
+            return $@"
+WITH {LedgerCte(tables, scope)},
+     {MarkCte(tables)},
+     {InvalidationCte(tables)},
+     {PendingHoursCte},
+     {counts},
+     {MismatchCte}
+{ResultSelect(tables)}";
+        }
+
+        return $@"
+WITH {LedgerCte(tables, scope)},
+     c AS (SELECT server_id, server_name, bucket, sum(sample_count) AS n FROM {tables.Rollup}
+           WHERE bucket >= $1 AND bucket < $2 AND ({scope}) GROUP BY 1, 2, 3),
+     {MismatchCte}
+{ResultSelect(tables)}";
+    }
+
+    /// <summary>
+    /// #11356: the sample-count form of <see cref="SqlFor(string, bool, bool, string, bool)"/> with the two facts the planner cannot see through a
+    /// subquery handed to it as parameters. In <see cref="SqlFor(string, bool, bool, string, bool)"/> the mark (<c>(SELECT mark FROM w)</c>) and the
+    /// pending hours (<c>ARRAY(SELECT h FROM b)</c>) are computed inside the statement, so TimescaleDB cannot exclude a chunk of the rollup, its
+    /// child or the ledger at plan time and the planner opens every compressed chunk of the relation (hundreds of milliseconds on a store with many).
+    /// Here <c>$4</c> is the mark already clamped into the window, <c>greatest($1, least($2, mark))</c>, and <c>$5</c> is a <c>timestamp[]</c> of the
+    /// pending hours, both read by <see cref="BoundGateSql"/> in the same snapshot. With the clamped mark the three arms read disjoint hours as before:
+    /// the child over <c>[$1, $4)</c> less the pending hours, the rollup over <c>[$4, $2)</c>, and the rollup for the pending hours. A mark before the
+    /// window clamps to <c>$1</c> (the rollup reads the whole window and the child none), and a mark after it clamps to <c>$2</c> (the child reads the
+    /// whole window and the rollup none), which are the same sets <c>least</c> and <c>greatest</c> give in the unbound statement. <c>$1</c>, <c>$2</c>
+    /// and <c>$3</c> mean what they mean there. The unregistered-name arm is not served: it needs <c>$4</c> for itself, so this throws when
+    /// <paramref name="withUnregisteredServers"/> is true and the caller uses <see cref="SqlFor(string, bool, bool, string, bool)"/>.
+    /// </summary>
+    public static string SqlForBound(string source, bool withUnregisteredServers, string rollupView, bool byResolvedIds)
+    {
+        if (withUnregisteredServers)
+        {
+            throw new ArgumentException("The bound count guard does not serve the unregistered-name arm: it needs $4 for the mark.", nameof(withUnregisteredServers));
+        }
+
+        var tables = TablesOver(source, rollupView);
+        var scope = ScopeSql(byResolvedIds, unregistered: null);
+        var counts = CountsCte(tables, scope, "$4", "$4", "$5");
+        return $@"
+WITH {LedgerCte(tables, scope)},
+     {counts},
+     {MismatchCte}
+{ResultSelect(tables)}";
+    }
+
+    /// <summary>
+    /// #11356: the statement that reads what <see cref="SqlForBound"/> takes as <c>$4</c> and <c>$5</c>: one row of the clamped mark
+    /// (<c>greatest($1, least($2, mark))</c>, a <c>timestamp</c>) and the pending hours (a <c>timestamp[]</c>, empty when none). <c>$1</c> and <c>$2</c>
+    /// are the guard's window. It is built from the same CTEs as <see cref="SqlFor(string, bool, bool, string, bool)"/>, so the mark and the hours are the
+    /// ones the unbound statement computes for itself. It reads catalog rows and the mark's two watermarks only, never the rollup.
+    /// </summary>
+    public static string BoundGateSql(string source, string rollupView)
+    {
+        var tables = TablesOver(source, rollupView);
+        return $@"
+WITH {MarkCte(tables)},
+     {InvalidationCte(tables)},
+     {PendingHoursCte}
+SELECT greatest($1, least($2, (SELECT mark FROM w))), ARRAY(SELECT h FROM b);";
+    }
+
+    private static GuardTables TablesOver(string source, string rollupView)
+    {
         var tables = Tables(source);
         if (!string.Equals(rollupView, tables.RollupView, StringComparison.Ordinal))
         {
@@ -185,16 +258,18 @@ public static class IntervalRollupCountGuard
             tables = tables with { Rollup = "collect." + rollupView, RollupView = rollupView, CountView = IoHourlySampleCounts.ChildOf(rollupView)! };
         }
 
-        var unregistered = withUnregisteredServers ? "$4" : null;
-        var scope = byResolvedIds
+        return tables;
+    }
+
+    private static string ScopeSql(bool byResolvedIds, string? unregistered) =>
+        byResolvedIds
             ? "$3::int[] IS NULL OR " + ServerScopeSql.ResolvedPredicate(string.Empty, "$3", unregistered)
             : "$3::text[] IS NULL OR " + ServerScopeSql.Predicate(string.Empty, "$3", unregistered);
-        if (withSampleCounts)
-        {
-            return $@"
-WITH l AS (SELECT server_id, server_name, bucket, n FROM {tables.Ledger}
-           WHERE bucket >= $1 AND bucket < $2 AND ({scope})),
-     w AS (SELECT least(
+
+    private static string LedgerCte(GuardTables tables, string scope) => $@"l AS (SELECT server_id, server_name, bucket, n FROM {tables.Ledger}
+           WHERE bucket >= $1 AND bucket < $2 AND ({scope}))";
+
+    private static string MarkCte(GuardTables tables) => $@"w AS (SELECT least(
                coalesce((SELECT CASE WHEN isfinite(x) AND x >= '2000-01-01'::timestamp THEN x END
                          FROM (SELECT _timescaledb_functions.to_timestamp_without_timezone(_timescaledb_functions.cagg_watermark(mat_hypertable_id)) AS x
                                FROM _timescaledb_catalog.continuous_agg
@@ -203,8 +278,9 @@ WITH l AS (SELECT server_id, server_name, bucket, n FROM {tables.Ledger}
                          FROM (SELECT _timescaledb_functions.to_timestamp_without_timezone(t.watermark) AS x
                                FROM _timescaledb_catalog.continuous_aggs_invalidation_threshold AS t
                                JOIN _timescaledb_catalog.continuous_agg AS p ON p.mat_hypertable_id = t.hypertable_id
-                               WHERE p.user_view_schema = 'collect' AND p.user_view_name = '{tables.RollupView}') AS y), '-infinity'::timestamp)) AS mark),
-     i AS (SELECT g.lowest_modified_value AS lo, g.greatest_modified_value AS hi
+                               WHERE p.user_view_schema = 'collect' AND p.user_view_name = '{tables.RollupView}') AS y), '-infinity'::timestamp)) AS mark)";
+
+    private static string InvalidationCte(GuardTables tables) => $@"i AS (SELECT g.lowest_modified_value AS lo, g.greatest_modified_value AS hi
            FROM _timescaledb_catalog.continuous_aggs_materialization_invalidation_log AS g
            JOIN _timescaledb_catalog.continuous_agg AS k ON g.materialization_id = k.mat_hypertable_id
            WHERE k.user_view_schema = 'collect' AND k.user_view_name = '{tables.CountView}'
@@ -212,31 +288,29 @@ WITH l AS (SELECT server_id, server_name, bucket, n FROM {tables.Ledger}
            SELECT g.lowest_modified_value, g.greatest_modified_value
            FROM _timescaledb_catalog.continuous_aggs_hypertable_invalidation_log AS g
            JOIN _timescaledb_catalog.continuous_agg AS p ON g.hypertable_id = p.mat_hypertable_id
-           WHERE p.user_view_schema = 'collect' AND p.user_view_name = '{tables.RollupView}'),
-     b AS (SELECT h FROM generate_series(date_trunc('hour', $1), $2 - interval '1 microsecond', interval '1 hour') AS h
+           WHERE p.user_view_schema = 'collect' AND p.user_view_name = '{tables.RollupView}')";
+
+    private const string PendingHoursCte = @"b AS (SELECT h FROM generate_series(date_trunc('hour', $1), $2 - interval '1 microsecond', interval '1 hour') AS h
            WHERE h < (SELECT mark FROM w)
            AND EXISTS (SELECT 1 FROM i WHERE i.lo < (extract(epoch FROM h + interval '1 hour') * 1000000)::bigint
-                                         AND i.hi >= (extract(epoch FROM h) * 1000000)::bigint)),
-     c AS (SELECT server_id, server_name, bucket, n FROM collect.{tables.CountView}
-           WHERE bucket >= $1 AND bucket < least($2, (SELECT mark FROM w)) AND bucket <> ALL (ARRAY(SELECT h FROM b)) AND ({scope})
-           UNION ALL
-           SELECT server_id, server_name, bucket, sum(sample_count) AS n FROM {tables.Rollup}
-           WHERE bucket >= greatest($1, (SELECT mark FROM w)) AND bucket < $2 AND ({scope}) GROUP BY 1, 2, 3
-           UNION ALL
-           SELECT server_id, server_name, bucket, sum(sample_count) AS n FROM {tables.Rollup}
-           WHERE bucket >= $1 AND bucket < $2 AND bucket = ANY (ARRAY(SELECT h FROM b)) AND ({scope}) GROUP BY 1, 2, 3),
-     m AS (SELECT count(*) AS n FROM l FULL JOIN c USING (server_id, server_name, bucket) WHERE l.n IS DISTINCT FROM c.n)
-SELECT CASE WHEN (SELECT counted_since FROM {tables.State} WHERE id = 1) <= $1
-            THEN (SELECT n FROM m) ELSE -1 END;";
-        }
+                                         AND i.hi >= (extract(epoch FROM h) * 1000000)::bigint))";
 
-        return $@"
-WITH l AS (SELECT server_id, server_name, bucket, n FROM {tables.Ledger}
-           WHERE bucket >= $1 AND bucket < $2 AND ({scope})),
-     c AS (SELECT server_id, server_name, bucket, sum(sample_count) AS n FROM {tables.Rollup}
-           WHERE bucket >= $1 AND bucket < $2 AND ({scope}) GROUP BY 1, 2, 3),
-     m AS (SELECT count(*) AS n FROM l FULL JOIN c USING (server_id, server_name, bucket) WHERE l.n IS DISTINCT FROM c.n)
-SELECT CASE WHEN (SELECT counted_since FROM {tables.State} WHERE id = 1) <= $1
+    /// <summary>
+    /// The three arms of the rollup half, which read disjoint hours: the child below <paramref name="childEnd"/> less the <paramref name="pending"/> hours,
+    /// the rollup from <paramref name="rollupStart"/> on, and the rollup for the pending hours. The unbound and the bound statement differ only in the three
+    /// expressions they pass.
+    /// </summary>
+    private static string CountsCte(GuardTables tables, string scope, string childEnd, string rollupStart, string pending) => $@"c AS (SELECT server_id, server_name, bucket, n FROM collect.{tables.CountView}
+           WHERE bucket >= $1 AND bucket < {childEnd} AND bucket <> ALL ({pending}) AND ({scope})
+           UNION ALL
+           SELECT server_id, server_name, bucket, sum(sample_count) AS n FROM {tables.Rollup}
+           WHERE bucket >= {rollupStart} AND bucket < $2 AND ({scope}) GROUP BY 1, 2, 3
+           UNION ALL
+           SELECT server_id, server_name, bucket, sum(sample_count) AS n FROM {tables.Rollup}
+           WHERE bucket >= $1 AND bucket < $2 AND bucket = ANY ({pending}) AND ({scope}) GROUP BY 1, 2, 3)";
+
+    private const string MismatchCte = "m AS (SELECT count(*) AS n FROM l FULL JOIN c USING (server_id, server_name, bucket) WHERE l.n IS DISTINCT FROM c.n)";
+
+    private static string ResultSelect(GuardTables tables) => $@"SELECT CASE WHEN (SELECT counted_since FROM {tables.State} WHERE id = 1) <= $1
             THEN (SELECT n FROM m) ELSE -1 END;";
-    }
 }
