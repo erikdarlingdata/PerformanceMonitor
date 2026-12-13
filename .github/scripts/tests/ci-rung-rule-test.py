@@ -119,7 +119,7 @@ check("a V<n>Sql declaration above the base's highest passes", r["ok"], True)
 # A PR with one of the three files only: a comment edit of the probe, a comment added at the end of the ladder.
 b, h = pair("GrantHourlyRollup", "QueryStatsCollectionCoveringIndex", "hasCovering", "to_regclass('c') IS NOT NULL")
 r = run({VDS: b[VDS], VER: b[VER], MIG: b[MIG]}, {VDS: b[VDS].replace("/* top */", "/* top, reworded */"), VER: b[VER], MIG: b[MIG]})
-check("a comment-only edit of the probe passes", (r["ok"], r["versions"]), (True, []))
+check("a comment-only edit of the probe passes", (r["ok"], r["reason"], r["versions"]), (True, "", []))
 r = run(b, {**b, MIG: b[MIG].replace("    };", "        /* a note */\n    };")})
 check("a comment added at the end of the ladder passes", (r["ok"], r["versions"]), (True, []))
 
