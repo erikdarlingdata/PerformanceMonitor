@@ -68,7 +68,7 @@ public sealed class DarlingMcpStoreMaintenanceReadinessTools
                 verdict = r.Verdict,
                 safe = r.Safe,
                 reasons = r.Reasons,
-                checked_at = DateTime.SpecifyKind(r.CheckedAtUtc, DateTimeKind.Unspecified),
+                checked_at = McpHelpers.FormatUtcInstant(r.CheckedAtUtc),
                 long_transaction_seconds = DarlingStoreMaintenanceReadinessReader.DefaultLongTransactionSeconds,
                 can_see_all_sessions = r.CanSeeAllSessions,
                 sessions_hidden_from_role = r.HiddenSessionCount,
@@ -130,5 +130,5 @@ public sealed class DarlingMcpStoreMaintenanceReadinessTools
         }
     }
 
-    private static string? Iso(DateTime? value) => value?.ToString("O", CultureInfo.InvariantCulture);
+    private static string? Iso(DateTime? value) => McpHelpers.FormatUtcInstant(value);
 }

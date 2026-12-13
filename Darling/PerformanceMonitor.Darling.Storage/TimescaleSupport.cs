@@ -2550,6 +2550,23 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
             /* A Broken connection must be closed before it can open again; closing a Closed one is a no-op. */
             await connection.CloseAsync();
             await connection.OpenAsync(cancellationToken);
+
+            /* #11529: the reopen starts from the pool's name, so a connection that was named when it was leased is named again, or the
+               rest of the pass shows in pg_stat_activity under the service's default name. A failed naming is a failed reopen: the
+               connection is closed again so the caller's next check reopens and names it, instead of carrying on unnamed. */
+            if (StoreSessionNames.NameOf(connection) is { } applicationName)
+            {
+                try
+                {
+                    await StoreSessionNames.NameAsync(connection, applicationName, cancellationToken);
+                }
+                catch
+                {
+                    await connection.CloseAsync();
+                    throw;
+                }
+            }
+
             return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

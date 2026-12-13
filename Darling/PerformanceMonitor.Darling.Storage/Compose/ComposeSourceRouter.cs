@@ -217,6 +217,9 @@ public static class ComposeSourceRouter
     /// <summary>The shortest window the hourly-raw-edges route serves. An Auto bucket on a fleet read of this length or more
     /// resolves to hour (#9883, <see cref="MeasureCatalog.ResolveBucket(ComposeTimeBucket, double, bool)"/>).</summary>
     internal static readonly TimeSpan HourlyRawEdgesMinWindow = TimeSpan.FromHours(12);
+
+    /// <summary>How far past <c>nowUtc</c> a window's end may sit and still be served: the clock a caller reads can run a little ahead of the one the router is given.
+    /// A window that ended in the past passes this gate, and one that ends later than now plus this is refused (<c>hourly_edges_window_end</c>).</summary>
     private static readonly TimeSpan HourlyRawEdgesEndSlack = TimeSpan.FromMinutes(1);
 
     /// <summary>The hourly CAGG is chosen up to this age — a day inside the 90-day (#1937) hourly retention; older windows
@@ -451,13 +454,13 @@ public static class ComposeSourceRouter
     }
 
     /// <summary>
-    /// The hourly-raw-edges candidate for a panel whose window ends now, or null. Null unless every gate holds:
+    /// The hourly-raw-edges candidate for a panel, or null. The window may end now or in the past. Null unless every gate holds:
     /// <see cref="Resolve"/> chose raw; the source is enabled; every measure is a cumulative delta column the
     /// successor holds; the aggregate is Sum, Max or Min (an overlay must match source and aggregate); the mode is
     /// Ranked or Scalar, or a time series bucketed by hour or day; every grouped or filtered dimension is a
     /// successor column or a module-join dimension whose fallback column the successor holds; the successor
     /// exists, reaches back to the first whole hour, and has a measured ceiling; the whole-hour middle is at
-    /// least an hour; the window ends within a minute of now; and it spans at least 12 hours.
+    /// least an hour; the window does not end after now plus a minute; and it spans at least 12 hours.
     ///
     /// <para>The <c>statement</c> dimension qualifies: its group expression is
     /// <c>COALESCE(m.object_name, f.query_hash)</c> (the module join plus the <c>query_hash</c> fallback), and
@@ -592,7 +595,10 @@ public static class ComposeSourceRouter
             return null;
         }
 
-        if (nowUtc - windowEndUtc > HourlyRawEdgesEndSlack)
+        /* The route never reads the clock: the count guard proves [hStart, hEnd), and the middle and the raw edges are bound to the window and
+           the rollup's ceiling, so a window that ended in the past reads its hours the same way a window ending now does. Only an end after
+           now (past the slack) is refused: the future holds no rows. */
+        if (windowEndUtc - nowUtc > HourlyRawEdgesEndSlack)
         {
             refusal = "hourly_edges_window_end";
             return null;

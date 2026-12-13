@@ -197,10 +197,10 @@ public sealed class DarlingMcpPvsTools
                    and the read de-skews them, so they compare directly against as_of above instead of reading
                    one whole UTC offset stale — 4 hours on the production fleet, on a value that is usually
                    seconds old, for the one question this tool exists to answer. */
-                aborted_version_cleaner_start_time = r.AbortedCleanerStartTimeUtc?.ToString("o"),
-                aborted_version_cleaner_end_time = r.AbortedCleanerEndTimeUtc?.ToString("o"),
-                offrow_version_cleaner_start_time = r.OffrowCleanerStartTimeUtc?.ToString("o"),
-                offrow_version_cleaner_end_time = r.OffrowCleanerEndTimeUtc?.ToString("o"),
+                aborted_version_cleaner_start_time = McpHelpers.FormatUtcInstant(r.AbortedCleanerStartTimeUtc),
+                aborted_version_cleaner_end_time = McpHelpers.FormatUtcInstant(r.AbortedCleanerEndTimeUtc),
+                offrow_version_cleaner_start_time = McpHelpers.FormatUtcInstant(r.OffrowCleanerStartTimeUtc),
+                offrow_version_cleaner_end_time = McpHelpers.FormatUtcInstant(r.OffrowCleanerEndTimeUtc),
                 /* The lag between these ids is how far cleanup is behind — the gap itself, never a verdict. */
                 oldest_active_transaction_id = r.OldestActiveTransactionId,
                 oldest_aborted_transaction_id = r.OldestAbortedTransactionId,
@@ -232,7 +232,7 @@ public sealed class DarlingMcpPvsTools
             {
                 server = resolved.DisplayName,
                 database_name = databaseFilter.Describe(),
-                as_of = rows[0].CollectionTime.ToString("o"),
+                as_of = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 /* #7706: null when every secondary copy here has a row (or there is none); the empty replies carry the same key. Fails open like every AG note. */
                 secondary_replica_note = await SecondaryNoteAsync(rows[0].CollectionTime),
                 databases,

@@ -137,35 +137,172 @@ CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 h
             connection, viewer, End.AddHours(-24), End, yesterday.From, yesterday.To, null, expectTable: false, "no coverage", ct);
     }
 
+    /// <summary>
+    /// The review fix for #11493: a baseline whose end raw has aged past. Last week's baseline is that on a store whose raw keeps four days,
+    /// so the raw rows at or before the baseline's end are deleted here and the table keeps them all. The table row of the interval open at
+    /// the baseline's end was collected after it, the second arm of the table read has no raw to rebuild it from, and the baseline used to
+    /// lose that interval while the current window, whose raw still reaches its end, kept its own. The baseline's executions and averages
+    /// must be the sums of the table's rows for every interval that began by its end, the last one included, and the current window's
+    /// columns must be the ones the old statement gave with all of raw in place.
+    /// </summary>
+    [Fact]
+    public async Task TheTableRead_KeepsTheBaselinesLastInterval_WhereRawHasAgedPastTheBaselinesEnd()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11493 live test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await ExecAsync(connection, "SET search_path = collect, config, public", ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedAsync(postgres, ct);
+        await ExecAsync(connection, @"
+INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, interval_length_minutes)
+SELECT 114930 + row_number() OVER (), c, @server_id, 'srv', d, 60
+FROM unnest(@dbs) AS dbs(d)
+CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 hours') AS caps(c)", ct,
+            ("server_id", ServerId), ("dbs", Databases), ("from", SeedFrom), ("through", SeedThrough));
+        await ExecAsync(connection, "UPDATE collect.query_store_interval_wide_coverage SET filled_since = @since WHERE server_id = @server_id", ct,
+            ("server_id", ServerId), ("since", SeedFrom.AddDays(-1)));
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+
+        var currentStart = End.AddHours(-24);
+        var (from, to) = ViewerServerTab.ShiftComparisonRange(2, currentStart, End)!.Value;
+
+        var filters = new string[]?[] { null, new[] { "dbB" } };
+        var withRaw = new Dictionary<string, List<QueryStatsComparisonItem>>();
+        foreach (var filter in filters)
+        {
+            withRaw[FilterLabel(filter)] = await ReadReferenceAsync(connection, currentStart, End, from, to, filter, ct);
+        }
+
+        await ExecAsync(connection, "DELETE FROM collect.query_store_stats WHERE server_id = @server_id AND collection_time <= @end", ct,
+            ("server_id", ServerId), ("end", to));
+
+        foreach (var filter in filters)
+        {
+            var label = FilterLabel(filter);
+            await using var tableConnection = new NpgsqlConnection(connection.ConnectionString);
+            await tableConnection.OpenAsync(ct);
+            await ExecAsync(tableConnection, "SET search_path = collect, config, public", ct);
+            var viaTable = await viewer.TryGetQueryStoreComparisonFromTableAsync(tableConnection, ServerId, currentStart, End, from, to, filter, keyTestReady: false, ct);
+            Assert.NotNull(viaTable);
+
+            /* The baseline side: the table's own rows, every interval that began by the baseline's end and was collected after its start,
+               the one still open at the end included (collected after it). */
+            var filterSql = filter is null ? "" : "AND database_name = ANY(@dbs)";
+            var interval = await TableSumsAsync(connection, $"collection_time > @from AND first_execution_time <= @to {filterSql}", from, to, filter, ct);
+            var closed = await TableSumsAsync(connection, $"collection_time > @from AND collection_time <= @to {filterSql}", from, to, filter, ct);
+            Assert.Contains(interval, kv => kv.Value.Exec > closed.GetValueOrDefault(kv.Key).Exec);
+
+            var matched = 0;
+            foreach (var row in viaTable!)
+            {
+                var key = (row.DatabaseName, row.QueryHash);
+                var expectedBaseline = interval.GetValueOrDefault(key);
+                Assert.True(expectedBaseline.Exec == row.BaselineExecutionCount, $"{label}: baseline executions of {row.DatabaseName}/{row.QueryHash}: the table rows sum to {expectedBaseline.Exec}, the read gave {row.BaselineExecutionCount}");
+                if (expectedBaseline.Exec > 0)
+                {
+                    Assert.Equal(expectedBaseline.AvgDurationMs, row.BaselineAvgDurationMs, 6);
+                    matched++;
+                }
+            }
+
+            Assert.True(matched > 50, $"{label}: only {matched} rows carry a baseline, so the check proves little");
+
+            /* The current window reads as it did with all of raw in place. */
+            var currentMatched = 0;
+            foreach (var row in viaTable)
+            {
+                var old = withRaw[label].FirstOrDefault(o => o.DatabaseName == row.DatabaseName && o.QueryHash == row.QueryHash);
+                if (old is null || old.ExecutionCount == 0)
+                {
+                    continue;
+                }
+
+                Assert.Equal(old.ExecutionCount, row.ExecutionCount);
+                Assert.Equal(old.AvgDurationMs, row.AvgDurationMs, 6);
+                Assert.Equal(old.AvgCpuMs, row.AvgCpuMs, 6);
+                Assert.Equal(old.AvgReads, row.AvgReads, 6);
+                currentMatched++;
+            }
+
+            Assert.True(currentMatched > 50, $"{label}: only {currentMatched} rows carry the current window");
+
+            var endToEnd = await viewer.GetQueryStoreComparisonAsync(ServerId, currentStart, End, from, to, filter, ct);
+            Assert.Equal(Sorted(viaTable), Sorted(endToEnd));
+        }
+    }
+
+    private static string FilterLabel(string[]? filter) => filter is null ? "filter none" : "filter dbB";
+
+    /// <summary>The table's rows read directly (the statement under test is not involved): executions and the execution-weighted average duration per database and hash.</summary>
+    private static async Task<Dictionary<(string Db, string Hash), (long Exec, double AvgDurationMs)>> TableSumsAsync(
+        NpgsqlConnection connection, string predicate, DateTime from, DateTime to, string[]? filter, CancellationToken ct)
+    {
+        var sums = new Dictionary<(string Db, string Hash), (long Exec, double AvgDurationMs)>();
+        await using var command = new NpgsqlCommand($@"
+SELECT database_name, query_hash, SUM(execution_count)::bigint,
+       SUM(execution_count * avg_duration_us::double precision) / NULLIF(SUM(execution_count), 0) / 1000.0
+FROM collect.query_store_interval_wide
+WHERE server_id = @server_id AND execution_count > 0 AND {predicate}
+GROUP BY database_name, query_hash", connection);
+        command.Parameters.AddWithValue("server_id", ServerId);
+        command.Parameters.AddWithValue("from", DateTime.SpecifyKind(from, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue("to", DateTime.SpecifyKind(to, DateTimeKind.Unspecified));
+        if (filter is not null)
+        {
+            command.Parameters.AddWithValue("dbs", filter);
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            sums[(reader.GetString(0), reader.GetString(1))] = (reader.GetInt64(2), reader.GetDouble(3));
+        }
+
+        return sums;
+    }
+
+    private static async Task<List<QueryStatsComparisonItem>> ReadReferenceAsync(
+        NpgsqlConnection connection, DateTime currentStart, DateTime currentEnd, DateTime baselineStart, DateTime baselineEnd,
+        string[]? databaseFilter, CancellationToken ct)
+    {
+        var oldRows = new List<QueryStatsComparisonItem>();
+        await using var command = new NpgsqlCommand(QueryStoreComparisonReferenceSql.Sql, connection);
+        ViewerDataService.AddComparisonParameters(command, ServerId, currentStart, currentEnd, baselineStart, baselineEnd);
+        command.Parameters.Add(ViewerDataService.DatabaseFilterParameter(databaseFilter));
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            oldRows.Add(new QueryStatsComparisonItem
+            {
+                DatabaseName = reader.IsDBNull(0) ? "" : reader.GetString(0),
+                QueryHash = reader.IsDBNull(1) ? "" : reader.GetString(1),
+                QueryText = reader.IsDBNull(2) ? "" : reader.GetString(2),
+                ExecutionCount = reader.IsDBNull(3) ? 0 : Convert.ToInt64(reader.GetValue(3)),
+                AvgDurationMs = reader.IsDBNull(4) ? 0 : Convert.ToDouble(reader.GetValue(4)),
+                AvgCpuMs = reader.IsDBNull(5) ? 0 : Convert.ToDouble(reader.GetValue(5)),
+                AvgReads = reader.IsDBNull(6) ? 0 : Convert.ToDouble(reader.GetValue(6)),
+                BaselineExecutionCount = reader.IsDBNull(7) ? 0 : Convert.ToInt64(reader.GetValue(7)),
+                BaselineAvgDurationMs = reader.IsDBNull(8) ? 0 : Convert.ToDouble(reader.GetValue(8)),
+                BaselineAvgCpuMs = reader.IsDBNull(9) ? 0 : Convert.ToDouble(reader.GetValue(9)),
+                BaselineAvgReads = reader.IsDBNull(10) ? 0 : Convert.ToDouble(reader.GetValue(10)),
+            });
+        }
+
+        return oldRows;
+    }
+
     private static async Task<List<Item>> AssertEqualToOldStatementAsync(
         NpgsqlConnection connection, ViewerDataService viewer,
         DateTime currentStart, DateTime currentEnd, DateTime baselineStart, DateTime baselineEnd,
         string[]? databaseFilter, bool expectTable, string label, CancellationToken ct)
     {
-        var oldRows = new List<QueryStatsComparisonItem>();
-        await using (var command = new NpgsqlCommand(QueryStoreComparisonReferenceSql.Sql, connection))
-        {
-            ViewerDataService.AddComparisonParameters(command, ServerId, currentStart, currentEnd, baselineStart, baselineEnd);
-            command.Parameters.Add(ViewerDataService.DatabaseFilterParameter(databaseFilter));
-            await using var reader = await command.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct))
-            {
-                oldRows.Add(new QueryStatsComparisonItem
-                {
-                    DatabaseName = reader.IsDBNull(0) ? "" : reader.GetString(0),
-                    QueryHash = reader.IsDBNull(1) ? "" : reader.GetString(1),
-                    QueryText = reader.IsDBNull(2) ? "" : reader.GetString(2),
-                    ExecutionCount = reader.IsDBNull(3) ? 0 : Convert.ToInt64(reader.GetValue(3)),
-                    AvgDurationMs = reader.IsDBNull(4) ? 0 : Convert.ToDouble(reader.GetValue(4)),
-                    AvgCpuMs = reader.IsDBNull(5) ? 0 : Convert.ToDouble(reader.GetValue(5)),
-                    AvgReads = reader.IsDBNull(6) ? 0 : Convert.ToDouble(reader.GetValue(6)),
-                    BaselineExecutionCount = reader.IsDBNull(7) ? 0 : Convert.ToInt64(reader.GetValue(7)),
-                    BaselineAvgDurationMs = reader.IsDBNull(8) ? 0 : Convert.ToDouble(reader.GetValue(8)),
-                    BaselineAvgCpuMs = reader.IsDBNull(9) ? 0 : Convert.ToDouble(reader.GetValue(9)),
-                    BaselineAvgReads = reader.IsDBNull(10) ? 0 : Convert.ToDouble(reader.GetValue(10)),
-                });
-            }
-        }
+        var oldRows = await ReadReferenceAsync(connection, currentStart, currentEnd, baselineStart, baselineEnd, databaseFilter, ct);
 
         var expected = Sorted(oldRows);
         Assert.True(expected.Count > 0, $"{label}: the old statement returned no rows, so the comparison would prove nothing");

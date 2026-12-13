@@ -228,7 +228,7 @@ VALUES ($1, $2, $3, $4, 100, 900, 2048, $5, $6, $7, $8, $9, $10, $11, $12, $13)"
                 Assert.Equal(88, root.GetProperty("log_holder_session_id").GetInt32());
                 Assert.Equal("bulk_loader", root.GetProperty("log_holder_login_name").GetString());
                 Assert.Equal("latest_sample", root.GetProperty("log_holder_source").GetString());
-                Assert.Equal(DateTime.SpecifyKind(tSpike, DateTimeKind.Unspecified).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
+                Assert.Equal(DateTime.SpecifyKind(tSpike, DateTimeKind.Utc).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
             }
 
             /* (b) Spike cleared before newest sample -> surfaces historical holder with peak_in_window + captured_at. */
@@ -240,7 +240,7 @@ VALUES ($1, $2, $3, $4, 100, 900, 2048, $5, $6, $7, $8, $9, $10, $11, $12, $13)"
                 Assert.Equal(88, root.GetProperty("log_holder_session_id").GetInt32());
                 Assert.Equal("bulk_loader", root.GetProperty("log_holder_login_name").GetString());
                 Assert.Equal("peak_in_window", root.GetProperty("log_holder_source").GetString());
-                Assert.Equal(DateTime.SpecifyKind(tSpike, DateTimeKind.Unspecified).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
+                Assert.Equal(DateTime.SpecifyKind(tSpike, DateTimeKind.Utc).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
                 Assert.Contains("session 88", root.GetProperty("log_holder_note").GetString(), StringComparison.Ordinal);
                 Assert.DoesNotContain("is held up by", root.GetProperty("log_holder_note").GetString(), StringComparison.Ordinal);
             }
@@ -324,7 +324,7 @@ VALUES ($1, $2, $3, $4, 100, 900, 2048, $5, $6, 'ACTIVE_TRANSACTION', 'ACTIVE_TR
         }
     }
 
-    private static string Stamp(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified).ToString("o");
+    private static string Stamp(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToString("o");
 
     private async Task InsertPeakRowAsync(int serverId, string serverName, long id, DateTime utc, double percent, string? reuseWait, int? sessionId, string? login, long? bytesUsed)
     {

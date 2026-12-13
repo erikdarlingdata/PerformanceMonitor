@@ -98,8 +98,8 @@ public sealed class TopQueriesDetailLiveTests
             using var f = JsonDocument.Parse(full);
             var queries = f.RootElement.GetProperty("queries").EnumerateArray().ToList();
             var fq = queries.First(x => x.GetProperty("query_hash").GetString() == "0xFULLHASH");
-            Assert.Equal("2026-03-04T09:06:07.0000000", fq.GetProperty("last_execution_time").GetString());
-            Assert.Equal("2026-03-01T06:03:04.0000000", fq.GetProperty("creation_time").GetString());
+            Assert.Equal("2026-03-04T09:06:07.0000000Z", fq.GetProperty("last_execution_time").GetString());
+            Assert.Equal("2026-03-01T06:03:04.0000000Z", fq.GetProperty("creation_time").GetString());
             Assert.Equal(900, fq.GetProperty("max_grant_kb").GetInt64());
             Assert.Equal(1.0, fq.GetProperty("total_clr_ms").GetDouble(), 3);
             Assert.Equal(3, fq.GetProperty("plan_generation_num").GetInt64());
@@ -122,7 +122,7 @@ public sealed class TopQueriesDetailLiveTests
             using (var r = JsonDocument.Parse(rolled))
             {
                 var rq = r.RootElement.GetProperty("queries").EnumerateArray().First(x => x.GetProperty("query_hash").GetString() == "0xFULLHASH");
-                Assert.Equal("2026-03-04T09:06:07.0000000", rq.GetProperty("last_execution_time").GetString());
+                Assert.Equal("2026-03-04T09:06:07.0000000Z", rq.GetProperty("last_execution_time").GetString());
                 Assert.Equal(900, rq.GetProperty("max_grant_kb").GetInt64());
             }
 

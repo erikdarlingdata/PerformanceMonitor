@@ -87,7 +87,7 @@ public sealed class DarlingMcpForcedPlanTools
         _ => 5,
     };
 
-    private static string? Format(DateTime? t) => t?.ToString("o", CultureInfo.InvariantCulture);
+    private static string? Format(DateTime? t) => McpHelpers.FormatUtcInstant(t);
 
     internal const string FirstSeenNote =
         "first_seen is the first capture in the window that shows the force. Query Store keeps no force time, so the real force can be up to one collector pass earlier (5 minutes by default). " +

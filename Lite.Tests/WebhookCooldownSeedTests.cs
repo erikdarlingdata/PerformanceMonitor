@@ -175,24 +175,31 @@ public class WebhookCooldownSeedTests : IDisposable
                 while (!_stop.IsCancellationRequested)
                 {
                     using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
-                    using var stream = client.GetStream();
-
-                    /* Read to the blank line after the headers, then answer. The small JSON body may still be
-                       unread when the connection closes; the client has the status line by then. */
-                    var buffer = new byte[16 * 1024];
-                    var seen = new StringBuilder();
-                    while (!seen.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
+                    try
                     {
-                        var read = await stream.ReadAsync(buffer, _stop.Token);
-                        if (read == 0)
-                            break;
-                        seen.Append(Encoding.ASCII.GetString(buffer, 0, read));
-                    }
+                        using var stream = client.GetStream();
 
-                    var response = Encoding.ASCII.GetBytes(
-                        "HTTP/1.1 500 Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                    await stream.WriteAsync(response, _stop.Token);
-                    await stream.FlushAsync(_stop.Token);
+                        /* Read to the blank line after the headers, then answer. The small JSON body may still be
+                           unread when the connection closes; the client has the status line by then. */
+                        var buffer = new byte[16 * 1024];
+                        var seen = new StringBuilder();
+                        while (!seen.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
+                        {
+                            var read = await stream.ReadAsync(buffer, _stop.Token);
+                            if (read == 0)
+                                break;
+                            seen.Append(Encoding.ASCII.GetString(buffer, 0, read));
+                        }
+
+                        var response = Encoding.ASCII.GetBytes(
+                            "HTTP/1.1 500 Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        await stream.WriteAsync(response, _stop.Token);
+                        await stream.FlushAsync(_stop.Token);
+                    }
+                    catch (System.IO.IOException)
+                    {
+                        /* #11537: one client that resets or closes mid-exchange is that client's loss. The loop goes on to the next accept, so a later post to this endpoint is still answered. */
+                    }
                 }
             }
             catch (OperationCanceledException) { /* Dispose */ }
