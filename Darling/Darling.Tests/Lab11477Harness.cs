@@ -1,0 +1,132 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/* LAB ONLY (#11477), removed before the PR is ready. */
+public sealed class Lab11477Harness
+{
+    private const int Servers = 6;
+    private const int QueriesPerServer = 3000;
+    private const int ModulesPerServer = 800;
+
+    private static string Out(string line)
+    {
+        File.AppendAllText("lab11477.txt", line + "\n");
+        return line;
+    }
+
+    [Fact]
+    public async Task Lab()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "no pg");
+        var ct = TestContext.Current.CancellationToken;
+        File.WriteAllText("lab11477.txt", "");
+        var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct));
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        for (var s = 1; s <= Servers; s++)
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, -61000 - s, "LabSrv" + s, ct);
+        }
+
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+        Assert.True(await DarlingModuleMap.EnsureTableAsync(connection, null, ct));
+
+        var now = DateTime.UtcNow;
+        var t0 = DateTime.SpecifyKind(new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0).AddHours(-31), DateTimeKind.Unspecified);
+        var sw = Stopwatch.StartNew();
+        // procedure_stats: every module, every 30 minutes over 31 hours
+        await Exec(connection, $@"
+INSERT INTO collect.procedure_stats
+    (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle,
+     delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT 1000000000 + ((s * 1000 + m) * 100 + k), '{t0:yyyy-MM-dd HH:mm:ss}'::timestamp + (k * interval '30 minutes'), -61000 - s, 'LabSrv' || s,
+       'Db' || (m % 5), 'dbo', 'usp_Mod' || m, '0xM' || s || '_' || m, 5 + m, 7 + m, 1, 1800
+FROM generate_series(1, {Servers}) s CROSS JOIN generate_series(1, {ModulesPerServer}) m CROSS JOIN generate_series(0, 61) k", ct);
+        // query_stats: every query on half of the 15 minute samples; handle is a module's for the first 800, ad hoc beyond
+        await Exec(connection, $@"
+INSERT INTO collect.query_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
+     delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT 2000000000 + ((s * 10000 + q) * 200 + k), '{t0:yyyy-MM-dd HH:mm:ss}'::timestamp + (k * interval '15 minutes'), -61000 - s, 'LabSrv' || s,
+       'Db' || (q % 5), 'H' || s || '_' || q,
+       CASE WHEN q <= {ModulesPerServer} THEN '0xM' || s || '_' || q ELSE '0xA' || s || '_' || q END,
+       10 + q + k, 3 * (q + k) + 1, 1 + (q % 7), 900
+FROM generate_series(1, {Servers}) s CROSS JOIN generate_series(1, {QueriesPerServer}) q CROSS JOIN generate_series(0, 123) k
+WHERE (q + k) % 2 = 0", ct);
+        Out($"plant {sw.ElapsedMilliseconds} ms");
+        await DarlingModuleMap.RefreshRecentAsync(connection, null, now, ct);
+        var names = new List<string>();
+        await using (var cmd = new NpgsqlCommand("SELECT view_name FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND (view_name LIKE 'query_stats%hourly%' OR view_name LIKE 'procedure_stats%hourly%')", connection))
+        await using (var rd = await cmd.ExecuteReaderAsync(ct))
+        {
+            while (await rd.ReadAsync(ct)) { names.Add(rd.GetString(0)); }
+        }
+
+        foreach (var n in names)
+        {
+            await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{n}'::regclass, $1::timestamp, $2::timestamp)", connection);
+            refresh.CommandTimeout = 600;
+            refresh.Parameters.AddWithValue(t0.AddHours(-2));
+            refresh.Parameters.AddWithValue(DateTime.SpecifyKind(new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0), DateTimeKind.Unspecified));
+            await refresh.ExecuteNonQueryAsync(ct);
+        }
+
+        Out("cagg " + string.Join(",", names));
+        await QueryStatsLedgerSeed.SeedAsync(connection, t0.AddDays(-1), now.AddDays(1), ct);
+        await Exec(connection, "ANALYZE collect.procedure_stats; ANALYZE collect.query_stats; ANALYZE collect.module_map", ct);
+        Out($"ready {sw.ElapsedMilliseconds} ms");
+
+        var panels = new (string Name, string Json)[]
+        {
+            ("dbobj", "{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"topN\":20,\"groupBy\":[\"database_name\",\"object_name\"],\"viz\":\"table\"}"),
+            ("hash", "{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"topN\":20,\"groupBy\":[\"query_hash\"],\"viz\":\"table\"}"),
+        };
+
+        foreach (var (name, json) in panels)
+        {
+            var body = new JsonObject { ["panel"] = JsonNode.Parse(json), ["hours"] = 24 };
+            for (var run = 0; run < 4; run++)
+            {
+                await using var ds = run == 0 ? NpgsqlDataSource.Create(scratch.ConnectionString) : NpgsqlDataSource.Create(scratch.ConnectionString);
+                var t = Stopwatch.StartNew();
+                var outcome = await DarlingWebEndpoints.RunComposedPanelAsync(ds, (JsonObject)body.DeepClone(), ct);
+                var first = t.ElapsedMilliseconds;
+                var t2 = Stopwatch.StartNew();
+                var again = await DarlingWebEndpoints.RunComposedPanelAsync(ds, (JsonObject)body.DeepClone(), ct);
+                var second = t2.ElapsedMilliseconds;
+                var sql = outcome.Payload?["sql"]?.GetValue<string>() ?? ("ERR " + outcome.Error);
+                var rows = (outcome.Payload?["rows"] as JsonArray)?.Count;
+                Out($"e2e {name} run{run} fresh={first} ms again={second} ms rows={rows}");
+                if (run == 0)
+                {
+                    Out($"sql {name} len={sql.Length} hourly={sql.Contains("interval_hourly") || sql.Contains("io_hourly")} :: " + sql.Replace("\r", " ").Replace("\n", " "));
+                }
+            }
+        }
+
+        await scratch.DisposeAsync();
+    }
+
+    private static async Task Exec(NpgsqlConnection c, string sql, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(sql, c) { CommandTimeout = 900 };
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+}
