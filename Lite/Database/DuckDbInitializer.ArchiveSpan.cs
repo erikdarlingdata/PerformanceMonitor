@@ -234,6 +234,48 @@ public partial class DuckDbInitializer
         }
     }
 
+    /// <summary>
+    /// The instant after which a file of <paramref name="table"/> cannot hold a row, read from its name alone (#11246), or null when the
+    /// name does not say. A file is named for the UTC day or month of the archive pass that wrote it, and a pass writes rows that are
+    /// already collected, so no row is newer than the end of that period. The bound carries a day of margin for a collection time kept
+    /// in local time. The shapes are <c>YYYYMMDD_HHMM_table</c> (a cycle's file), <c>YYYYMMDD_table</c> (a day file) and
+    /// <c>YYYYMM_table</c> (a month file), each with an optional <c>_ptNNN</c>. Any other name (an import, a consolidation, a legacy
+    /// month) has no bound. The bound is an upper limit only: a file named late can hold rows from long before.
+    /// </summary>
+    internal static DateTime? ArchiveFileNewestPossibleRow(string name, string table)
+    {
+        try
+        {
+            var shapes = new System.Text.RegularExpressions.Regex(
+                $@"^(?:(\d{{8}})(?:_\d{{4}})?|(\d{{6}}))_{System.Text.RegularExpressions.Regex.Escape(table)}(_pt\d{{3}})?\.parquet$",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+            var match = shapes.Match(name);
+            if (!match.Success)
+            {
+                return null;
+            }
+
+            if (match.Groups[1].Success)
+            {
+                return DateTime.TryParseExact(match.Groups[1].Value, "yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None, out var day) ? day.AddDays(2) : null;
+            }
+
+            return DateTime.TryParseExact(match.Groups[2].Value, "yyyyMM", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var month) ? month.AddMonths(1).AddDays(1) : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The files of <paramref name="files"/> that can hold a row newer than <paramref name="after"/> (#11246): every file whose
+    /// name does not bound its rows, and each file whose bound (<see cref="ArchiveFileNewestPossibleRow"/>) is later than <paramref name="after"/>.
+    /// With <paramref name="after"/> a snapshot's time these are the files that can hold that snapshot, as no name says how old a file's rows are.</summary>
+    internal static List<ArchiveFileStamp> ArchiveFilesThatCanHoldAfter(IReadOnlyList<ArchiveFileStamp> files, string table, DateTime after) =>
+        files.Where(f => ArchiveFileNewestPossibleRow(f.Name, table) is not DateTime bound || bound > after).ToList();
+
     private async Task<LockedConnection> OpenSpanConnectionAsync(CancellationToken cancellationToken)
     {
         var readLock = AcquireReadLock(cancellationToken);
