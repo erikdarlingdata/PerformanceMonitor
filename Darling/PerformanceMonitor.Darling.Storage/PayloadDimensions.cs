@@ -557,6 +557,14 @@ public static class PayloadDimensions
     /// <para>The result is the digests of the array that are absent: no stamp that names a day, and no legacy row. A stamp with a
     /// <c>content_day</c> reads as present without a probe of the partition (a dangling stamp reads as present until the sweep that
     /// deletes it runs), so absent means no stamp, or a NULL-routed stamp whose legacy row is gone.</para>
+    ///
+    /// <para><b>A legacy stamp the refresh skipped is absent too (#11570).</b> The legacy GC row-locks the stale NULL-routed stamps it is
+    /// about to delete (<see cref="CursoredDeleteSql"/>), and <c>stamped</c> skips a locked stamp. The touch's snapshot still sees the
+    /// legacy row, so without this it would report the plan present and the GC would then delete it, leaving the fact with no plan. A stale
+    /// NULL-routed stamp that <c>stamped</c> did not update is therefore returned as absent, and the collector fetches the plan again: its
+    /// stamp insert waits for the GC's delete, and once that commits it inserts the stamp and the content. A stamp that was only locked
+    /// briefly and survives costs one extra plan fetch at most: the re-fetch writes no content for a digest that has a stamp, and the next
+    /// touch refreshes it.</para>
     /// </summary>
     internal static string RoutedPlanTouchSql()
     {
@@ -570,7 +578,7 @@ public static class PayloadDimensions
             $"        AND   s.{LastSeenColumn} < $2 - {LastSeenRefreshGuardInterval}\n" +
             $"        ORDER BY s.{DigestColumn}\n" +
             $"        FOR UPDATE SKIP LOCKED)\n" +
-            $"    RETURNING 1),\n" +
+            $"    RETURNING {DigestColumn}),\n" +
             $"adopted AS (\n" +
             $"    INSERT INTO {seen} ({DigestColumn}, {LastSeenColumn})\n" +
             $"    SELECT m.{DigestColumn}, $2\n" +
@@ -582,8 +590,13 @@ public static class PayloadDimensions
             $"    ON CONFLICT ({DigestColumn}) DO NOTHING\n" +
             $"    RETURNING 1)\n" +
             $"SELECT w.digest FROM unnest($1::bytea[]) AS w(digest)\n" +
-            $"WHERE NOT EXISTS (SELECT 1 FROM {seen} s WHERE s.{DigestColumn} = w.digest AND s.{PlanContentPartitions.ContentDayColumn} IS NOT NULL)\n" +
-            $"AND   NOT EXISTS (SELECT 1 FROM collect.{QueryPlanDimTable} d WHERE d.{DigestColumn} = w.digest)\n" +
+            $"WHERE (NOT EXISTS (SELECT 1 FROM {seen} s WHERE s.{DigestColumn} = w.digest AND s.{PlanContentPartitions.ContentDayColumn} IS NOT NULL)\n" +
+            $"       AND   NOT EXISTS (SELECT 1 FROM collect.{QueryPlanDimTable} d WHERE d.{DigestColumn} = w.digest))\n" +
+            $"OR    EXISTS (SELECT 1 FROM {seen} s\n" +
+            $"              WHERE s.{DigestColumn} = w.digest\n" +
+            $"              AND   s.{PlanContentPartitions.ContentDayColumn} IS NULL\n" +
+            $"              AND   s.{LastSeenColumn} < $2 - {LastSeenRefreshGuardInterval}\n" +
+            $"              AND   NOT EXISTS (SELECT 1 FROM stamped t WHERE t.{DigestColumn} = w.digest))\n" +
             $"ORDER BY w.digest";
     }
 

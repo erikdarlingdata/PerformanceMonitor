@@ -563,6 +563,49 @@ public sealed class PlanContentWriterLiveTests
         Assert.Equal(0L, await CountAsync(observer, "SELECT count(*) FROM collect.query_plan_dim WHERE digest = $1", ct, Bytea(untouched)));
     }
 
+    /// <summary>
+    /// The legacy GC's batch has locked a stale legacy stamp and not committed (#11570). A touch of the same digest skips the locked stamp,
+    /// and the legacy row is still visible to its snapshot, so it used to report the plan present while the GC went on to delete it. The
+    /// touch now reports the digest absent, so the collector fetches the plan again. When the batch rolls back instead (the stamp was only
+    /// locked, not deleted), the next touch refreshes the stamp and reports nothing absent: the skipped stamp costs one extra fetch.
+    /// </summary>
+    [Fact]
+    public async Task ATouch_OfALegacyStampTheGcHasLocked_ReportsTheDigestAbsent_UntilTheBatchLetsGo()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var gc = await OpenAsync(scratch, ct);
+        await using var toucher = await OpenAsync(scratch, ct);
+
+        var old = T.AddDays(-30);
+        var locked = Dg(1);
+        await SeedLegacyAsync(toucher, locked, "locked-content", old, ct);
+
+        await using (var gcTransaction = await gc.BeginTransactionAsync(ct))
+        {
+            await using (var batch = new NpgsqlCommand(PayloadDimensions.CursoredDeleteSql(PayloadDimensions.QueryPlanDimTable, 1000, hasCursor: false), gc, gcTransaction))
+            {
+                batch.Parameters.Add(Ts(T.AddDays(-10)));
+                var deleted = 0;
+                await using var reader = await batch.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    deleted++;
+                }
+
+                Assert.Equal(1, deleted);
+            }
+
+            Assert.Equal([Convert.ToHexString(locked)], await TouchAsync(toucher, [locked], T, ct));
+            await gcTransaction.RollbackAsync(ct);
+        }
+
+        Assert.Empty(await TouchAsync(toucher, [locked], T, ct));
+        Assert.Equal(T, await StampLastSeenAsync(toucher, locked, ct));
+        Assert.Equal("locked-content", (await RoutedReadAsync(toucher, [locked], ct))[Convert.ToHexString(locked)]);
+    }
+
     [Fact]
     public async Task TheInsert_IsAtomic_AFailureInTheContentInsertLeavesNoStamp()
     {
