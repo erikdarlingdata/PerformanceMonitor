@@ -1053,8 +1053,9 @@ latest AS (
         /* Today's statement, and the same statement with its latest CTE replaced by the repeat-only window (a variant, not the shipped read). */
         var oldSql = LocalDataService.RegressionsSql("", 4, "", "168", "168", "FALSE", "CAST($5 AS INTEGER)");
         var cut = oldSql.IndexOf("deduped_baseline AS (", StringComparison.Ordinal);
-        Assert.True(cut > 0 && oldSql.StartsWith("\nWITH latest AS (", StringComparison.Ordinal));
-        var newSql = "\n" + RepeatOnlyLatestCte + oldSql[cut..];
+        var head = oldSql.IndexOf("WITH latest AS (", StringComparison.Ordinal);
+        Assert.True(head >= 0 && cut > head);
+        var newSql = oldSql[..head] + RepeatOnlyLatestCte + oldSql[cut..];
         var oldMs = new List<long>(); var newMs = new List<long>();
         var newFirst = Environment.GetEnvironmentVariable("PM_QS_FIRST") == "new";
         for (var round = 0; round < EnvInt("PM_RUNS", 7); round++)
