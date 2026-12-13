@@ -97,18 +97,31 @@ public partial class DrillDownCollector
                exists, because every older row is older than all of those. So the lookup reads from the window start first, where
                the archive plan prunes to the files that overlap it, and reads the whole history only for a hash with no handle
                in that span. Unbounded, each bad actor's lookup scanned every archived file of the largest table. */
-            var lookupPlan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
-            using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
-            using var connection = _duckDb.CreateConnection();
-            await connection.OpenAsync(context.CancellationToken);
+            /* #11246: the pass's one bad actor read (the detail's scan also keeps each hash's newest handle row) answers the lookup. A hash
+               it did not read, or a read that failed, reads for itself as before. */
+            var batch = await BadActorBatchOncePerPassAsync(context);
+            if (batch is not null && batch.Requested.Contains(queryHash))
+            {
+                var handle = batch.HandleFor(queryHash, finding.DatabaseName ?? "");
+                planHandle = handle?.PlanHandle;
+                statementStartOffset = handle?.StartOffset;
+                statementEndOffset = handle?.EndOffset;
+            }
+            else
+            {
+                var lookupPlan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+                using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
+                using var connection = _duckDb.CreateConnection();
+                await connection.OpenAsync(context.CancellationToken);
 
-            var found = await ReadPlanHandleAsync(connection, context, queryHash, finding.DatabaseName ?? "", lookupPlan, windowed: true);
-            if (found.PlanHandle is null)
-                found = await ReadPlanHandleAsync(connection, context, queryHash, finding.DatabaseName ?? "", lookupPlan, windowed: false);
+                var found = await ReadPlanHandleAsync(connection, context, queryHash, finding.DatabaseName ?? "", lookupPlan, windowed: true);
+                if (found.PlanHandle is null)
+                    found = await ReadPlanHandleAsync(connection, context, queryHash, finding.DatabaseName ?? "", lookupPlan, windowed: false);
 
-            planHandle = found.PlanHandle;
-            statementStartOffset = found.StartOffset;
-            statementEndOffset = found.EndOffset;
+                planHandle = found.PlanHandle;
+                statementStartOffset = found.StartOffset;
+                statementEndOffset = found.EndOffset;
+            }
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
         {
@@ -240,6 +253,12 @@ LIMIT 1";
     {
         /// <summary>The pass's one metadata read, started by the first finding that needs it. Guarded by a lock on this object.</summary>
         internal TaskCompletionSource<(PerformanceMonitor.PlanAnalysis.ServerMetadata? Metadata, bool Succeeded)>? MetadataRead;
+
+        /// <summary>The (hash, database) of every bad actor the pass enriches, set before any finding reads. Null when the pass has none.</summary>
+        internal List<(string Hash, string Database)>? BadActors;
+
+        /// <summary>The pass's one bad actor read (#11246), started by the first finding that needs it. Guarded by a lock on this object.</summary>
+        internal TaskCompletionSource<BadActorBatchRows?>? BadActorRead;
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<AnalysisContext, PassReads> s_passReads = new();
