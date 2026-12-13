@@ -76,7 +76,11 @@ public sealed class FactPassArchiveFilesTests : IDisposable
         TimeRangeEnd = end,
     };
 
-    private async Task SeedAsync(string type, string database, long queryId, long executions, DateTime lastExecution, DateTime collected)
+    private Task SeedAsync(string type, string database, long queryId, long executions, DateTime lastExecution, DateTime collected) =>
+        SeedPlanAsync(type, database, queryId, queryId * 10, "0xPH" + queryId, 1000, executions, lastExecution, collected);
+
+    private async Task SeedPlanAsync(
+        string type, string database, long queryId, long planId, string planHash, long cpuUs, long executions, DateTime lastExecution, DateTime collected)
     {
         var id = _nextId++;
         var interval = _nextInterval++;
@@ -90,15 +94,15 @@ public sealed class FactPassArchiveFilesTests : IDisposable
      query_hash, execution_count, avg_cpu_time_us, avg_duration_us,
      query_plan_hash, is_forced_plan, force_failure_count,
      runtime_stats_interval_id, interval_start_time_utc, replica_role, query_text, avg_rowcount)
-VALUES ({id}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', {queryId}, {queryId * 10}, '{type}',
-        {Ts(lastExecution.AddMinutes(-30))}, {Ts(lastExecution)}, '0xQH{queryId}', {executions}, 1000, 2000,
-        '0xPH{queryId}', false, 0, {interval}, {Ts(lastExecution.AddMinutes(-30))}, NULL, 'SELECT 1', NULL)";
+VALUES ({id}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', {queryId}, {planId}, '{type}',
+        {Ts(lastExecution.AddMinutes(-30))}, {Ts(lastExecution)}, '0xQH{queryId}', {executions}, {cpuUs}, 2000,
+        '{planHash}', false, 0, {interval}, {Ts(lastExecution.AddMinutes(-30))}, NULL, 'SELECT 1', NULL)";
         await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
     /// <summary>Failing queries in three databases. Db1 has a baseline in the archive and a recent rise in the hot table, Db2 only
     /// archived failures, Db3 only recent ones. The archive holds rows collected 9 to 12 days back, inside the 14-day lookback.</summary>
-    private async Task SeedAndArchiveAsync()
+    private async Task SeedAndArchiveAsync(bool twoPlans = false)
     {
         for (var q = 1; q <= 6; q++)
         {
@@ -107,6 +111,18 @@ VALUES ({id}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', {queryI
             await SeedAsync("Exception", "Db2", q, 30, Now.AddDays(-11), Now.AddDays(-11));
             await SeedAsync("Exception", "Db3", q, 800 + q, Now.AddHours(-3), Now.AddHours(-3));
             await SeedAsync("Regular", "Db1", q, 50, Now.AddDays(-10), Now.AddDays(-10));
+        }
+
+        if (twoPlans)
+        {
+            /* #11638: Regular queries with two plans. The cheap plan ran only in the archived days, so the plan regression cost reads find
+               it in the archive file alone. The costly plan is hot: query 101's ran in the last two hours (the second window only), and
+               query 102's five hours back (both windows, the first ending three hours back). */
+            foreach (var (queryId, costlyAt) in new[] { (101L, Now.AddHours(-2)), (102L, Now.AddHours(-5)) })
+            {
+                await SeedPlanAsync("Regular", "Db1", queryId, queryId * 10 + 1, "0xCHEAP" + queryId, 1_000, 50, Now.AddDays(-10), Now.AddDays(-10));
+                await SeedPlanAsync("Regular", "Db1", queryId, queryId * 10 + 2, "0xCOSTLY" + queryId, 50_000, 900, costlyAt, costlyAt);
+            }
         }
 
         var archiver = new ArchiveService(_duckDb, _archiveDir);
@@ -155,6 +171,38 @@ VALUES ({id}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', {queryI
         var databases = await DuckDbFactCollector.ReadPlanRegressionDatabasesAsync(
             connection, second, plan, new DuckDbFactCollector.PlanRegressionCostWindow(start, Now), failures: true);
         return new Reads(one, firstRows, secondRows, databases);
+    }
+
+    /// <summary>The one-window cost statement over <see cref="Window"/> of now, through a plan that listed the archive for the window's scan.</summary>
+    private async Task<List<DuckDbFactCollector.RankedPlanRegression>> ReadRankedCostAsync(bool prune)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var context = Window(Now);
+        var scan = DuckDbFactCollector.PlanRegressionCostWindow.Exact(context);
+        var plan = await PlanAsync(scan.ScanStart, prune);
+
+        using var readLock = _duckDb.AcquireReadLock(token);
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(token);
+        return await DuckDbFactCollector.ReadRankedPlanRegressionCandidatesAsync(
+            connection, context, plan, DuckDbFactCollector.PlanRegressionCostSql, databases: null);
+    }
+
+    /// <summary>The two-window cost statement over the windows of <see cref="ReadAsync"/>, through a plan that listed the archive for both.</summary>
+    private async Task<List<DuckDbFactCollector.WindowedPlanRegression>> ReadCostPairAsync(bool prune)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var first = Window(Now.AddHours(-3));
+        var second = Window(Now);
+        var firstScan = DuckDbFactCollector.PlanRegressionCostWindow.Exact(first);
+        var secondScan = DuckDbFactCollector.PlanRegressionCostWindow.Exact(second);
+        var both = new DuckDbFactCollector.PlanRegressionCostWindow(firstScan.ScanStart, secondScan.ScanEnd);
+        var plan = await PlanAsync(both.ScanStart, prune);
+
+        using var readLock = _duckDb.AcquireReadLock(token);
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(token);
+        return await DuckDbFactCollector.ReadRankedPlanRegressionPairAsync(connection, second, plan, null, both, firstScan, secondScan);
     }
 
     private static void AssertSame(Reads expected, Reads actual)
@@ -224,5 +272,38 @@ VALUES ({id}, {Ts(collected)}, {ServerId}, '{ServerName}', '{database}', {queryI
         Assert.Equal(sql, plan.Apply(sql, start.AddDays(-1)));
         Assert.Equal(sql, plan.Apply(sql));
         Assert.NotEqual(sql, plan.Apply(sql, start.AddHours(1)));
+    }
+
+    /// <summary>
+    /// #11638: the cost statement's reads opt in to the files cut with the statement's own lower bound (#11635). A store whose Regular
+    /// rows hold a query with two plans, the cheap one in the archive file only, gives the reads rows; the decoys are named before the
+    /// window, so a read that kept the view instead of the cut opens one and fails, and a read that dropped the file with the cheap plan
+    /// returns fewer rows.
+    /// </summary>
+    [Fact]
+    public async Task TheRankedCostRead_ThroughAPlanThatPrunesFiles_ReturnsTheRowsOfTheView()
+    {
+        await SeedAndArchiveAsync(twoPlans: true);
+        var view = await ReadRankedCostAsync(prune: false);
+        Assert.Equal(new long[] { 101, 102 }, view.Select(r => r.Candidate.QueryId).Order().ToArray());
+
+        Assert.NotNull(await _duckDb.GetArchiveSpanAsync(Table, "last_execution_time", TestContext.Current.CancellationToken));
+        WriteDecoys();
+
+        Assert.Equal(view, await ReadRankedCostAsync(prune: true));
+    }
+
+    [Fact]
+    public async Task TheCostPairRead_ThroughAPlanThatPrunesFiles_ReturnsTheRowsOfTheView()
+    {
+        await SeedAndArchiveAsync(twoPlans: true);
+        var view = await ReadCostPairAsync(prune: false);
+        /* Query 101 has its costly plan in the second window only, query 102 in both. */
+        Assert.Equal(new[] { (0, 102L), (1, 101L), (1, 102L) }, view.Select(r => (r.Window, r.Row.Candidate.QueryId)).Order().ToArray());
+
+        Assert.NotNull(await _duckDb.GetArchiveSpanAsync(Table, "last_execution_time", TestContext.Current.CancellationToken));
+        WriteDecoys();
+
+        Assert.Equal(view, await ReadCostPairAsync(prune: true));
     }
 }
