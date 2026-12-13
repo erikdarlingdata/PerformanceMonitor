@@ -285,7 +285,7 @@ SET built_seq = EXCLUDED.built_seq,
             var hour = hourNow.AddHours(-12);
             await ComposeStampLiveSupport.InsertRowAsync(connection, 1, hour.AddMinutes(55), 9_300_001, ct);
             var lateSeq = await ComposeStampLiveSupport.CountAsync(connection, $"SELECT late_seq FROM collect.query_store_compose_stamp_built WHERE server_id = 1 AND hour = TIMESTAMP '{At(hour)}'", ct);
-            Assert.Equal(1, lateSeq);
+            Assert.Equal(1, await ComposeStampLiveSupport.CountAsync(connection, $"SELECT count(*) FROM collect.query_store_compose_stamp_built WHERE server_id = 1 AND hour = TIMESTAMP '{At(hour)}' AND built_seq < late_seq", ct));
 
             /* The old build rebuilt the pair and recorded it as built for every table it knows. */
             await using (var upsert = new NpgsqlCommand(PreV361UpsertBuiltSql, connection))
