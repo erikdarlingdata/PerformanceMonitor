@@ -199,20 +199,21 @@ WHERE ct <= TIMESTAMP '{nowText}'");
             ("mid-interval end", new[] { midE.AddHours(-24), midE, midE.AddHours(-48), midE.AddHours(-24) }),
             ("mid-interval end last week", new[] { midE.AddHours(-24), midE, midE.AddDays(-7).AddHours(-24), midE.AddDays(-7) }),
         };
+        const string R = "* REPLACE (round(avg_duration_ms, 6) AS avg_duration_ms, round(avg_cpu_ms, 6) AS avg_cpu_ms, round(avg_reads, 6) AS avg_reads, round(baseline_avg_duration_ms, 6) AS baseline_avg_duration_ms, round(baseline_avg_cpu_ms, 6) AS baseline_avg_cpu_ms, round(baseline_avg_reads, 6) AS baseline_avg_reads)";
         using (var readLock = _duckDb.AcquireReadLock())
         using (var c = _duckDb.CreateConnection())
         {
             await c.OpenAsync(ct);
             foreach (var p in eqPicks)
             foreach (var dbs in new string[]?[] { null, new[] { "db1" } })
-            foreach (var cand in cands.Skip(1))
+            foreach (var cand in cands)
             {
                 await Run(c, dev, p.W, dbs, "v_query_store_stats", "ra");
                 await Run(c, cand.Sql, p.W, dbs, "v_query_store_stats", "rb");
                 async Task<long> Scalar(string q) { using var cmd = c.CreateCommand(); cmd.CommandText = q; return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture); }
                 var n = await Scalar("SELECT count(*) FROM ra");
-                var ab = await Scalar("SELECT count(*) FROM ((SELECT * FROM ra) EXCEPT ALL (SELECT * FROM rb)) d");
-                var ba = await Scalar("SELECT count(*) FROM ((SELECT * FROM rb) EXCEPT ALL (SELECT * FROM ra)) d");
+                var ab = await Scalar($"SELECT count(*) FROM ((SELECT {R} FROM ra) EXCEPT ALL (SELECT {R} FROM rb)) d");
+                var ba = await Scalar($"SELECT count(*) FROM ((SELECT {R} FROM rb) EXCEPT ALL (SELECT {R} FROM ra)) d");
                 L($"EQ {p.Name} db={(dbs == null ? "all" : "db1")} {cand.Name}: rows={n} devOnly={ab} candOnly={ba}");
             }
 
@@ -220,7 +221,7 @@ WHERE ct <= TIMESTAMP '{nowText}'");
             {
                 var times = cands.ToDictionary(x => x.Name, _ => new List<double>());
                 var rel = p.Name == "Yesterday" ? LiteTextDimensions.HotSource("query_store_stats") : "v_query_store_stats";
-                for (var i = 0; i < 9; i++)
+                for (var i = 0; i < 16; i++)
                     foreach (var cand in cands)
                     {
                         var t = Stopwatch.StartNew();
