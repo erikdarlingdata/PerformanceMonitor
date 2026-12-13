@@ -1997,10 +1997,6 @@ HAVING bool_or(two_plans)";
         /* #11174: a list of only the databases that can return a row, with none in it, leaves no statement to run. */
         if (first && listPriceableCpu is not null && pending.Count == 0) first = false;
 
-        /* #11484: the failure read lists the databases that hold a row that is not Regular, the only rows its statement reads, so a
-           window with none has nothing to read and runs no statement. */
-        if (first && listFailures && listedRows == 0) first = false;
-
         while (first || pending.Count > 0)
         {
             /* With a hold of its own for the list, the first batch is the largest database alone: nothing is known yet of how fast a

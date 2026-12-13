@@ -250,7 +250,7 @@ WHERE timeouts_rise OR errors_rise";
     /// scan (#11484). The rows are the one statement's: every step of it stays inside one database. <paramref name="inFirstHold"/>
     /// runs inside the first hold (the one that lists the databases) before its first statement, <paramref name="inSlice"/> inside each
     /// slice's hold before its statement, and <paramref name="betweenSlices"/> before each hold after the first slice, holding no lock.
-    /// A window with no such row runs no statement.
+    /// A window with no such row runs its one statement over every database, which returns no row.
     /// </summary>
     internal static async Task<(List<PlanRegressionFailureRule.Failure> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionFailuresInSlicesAsync(
         DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan, TimeSpan? holdTarget, Action? betweenSlices, Action? inFirstHold,
