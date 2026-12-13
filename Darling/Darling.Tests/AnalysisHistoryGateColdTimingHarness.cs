@@ -142,8 +142,9 @@ public sealed class AnalysisHistoryGateColdTimingHarness
 
         batch.BatchCommands.Add(explain);
         await using var reader = await batch.ExecuteReaderAsync(ct);
-        if (reader.FieldCount == 0)
+        if (setMode)
         {
+            /* The plan-mode statement's one row comes first. */
             await reader.NextResultAsync(ct);
         }
 
