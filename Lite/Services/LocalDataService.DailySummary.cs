@@ -19,6 +19,8 @@ namespace PerformanceMonitorLite.Services;
 
 public partial class LocalDataService
 {
+    private const string DailyQueriesSourceMarker = "/*daily_queries_source*/";
+
     /// <summary>
     /// The Performance Calendar / Daily Summary aggregate, grouped one row per day over a half-open
     /// [fromDate, toDate) window. One row is returned for every day that had ANY collection (present in
@@ -29,8 +31,6 @@ public partial class LocalDataService
     /// This is the single source of truth for the daily aggregate; <see cref="GetDailySummaryAsync"/>
     /// (single day) delegates here so the calendar cell and the drilled-in day can never disagree.
     /// </summary>
-    private const string DailyQueriesSourceMarker = "/*daily_queries_source*/";
-
     private static readonly string DailySummaryRangeSql = @"
 WITH wait_per_type AS (
     SELECT date_trunc('day', collection_time) AS d, rtrim(wait_type) AS wait_type, SUM(delta_wait_time_ms) AS ms

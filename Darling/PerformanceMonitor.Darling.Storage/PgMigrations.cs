@@ -12229,17 +12229,17 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     }
 
     /// <summary>
-    /// #5773: the README section the newer-store warning sends the operator to. It lists, rung by rung, what a
+    /// #5773: the admin guide section the newer-store warning sends the operator to. It lists, rung by rung, what a
     /// build older than that rung reads differently.
     /// </summary>
-    internal const string RollbackReadmeSection = "\"Rolling back to an older build\" in Darling/README.md";
+    internal const string RollbackAdminSection = "\"Rolling back to an older build\" in docs/darling/admin.md";
 
     /// <summary>
     /// #5773: logs ONE warning when the store's stamped version is above the highest rung this build knows, and
     /// returns whether it did. A newer build migrated this store and this one was started against it, which is the
     /// documented rollback (upgrade-darling.ps1 restores the install files, not the store). Rungs are additive, so
     /// this build keeps starting; refusing would break that rollback. But an older build can read some newer data
-    /// differently, and without this line nothing tells the operator. The README section lists each case.
+    /// differently, and without this line nothing tells the operator. The admin guide section lists each case.
     /// The seam the startup check goes through: <see cref="MigrateAsync(NpgsqlConnection, ILogger, CancellationToken)"/>
     /// passes the version it read and <c>Scripts[^1].Version</c>, and tests plant any pair without a store.
     /// </summary>
@@ -12258,9 +12258,9 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
         logger?.LogWarning(
             "The store is at V{StoreVersion}; this build knows up to V{BuildVersion}, so {UnknownRungs} unknown to it. " +
             "A newer build migrated this store. This build keeps running against it, because migrations only add, " +
-            "but it can read some of the data those rungs added differently. See {ReadmeSection} for what each rung " +
+            "but it can read some of the data those rungs added differently. See {AdminSection} for what each rung " +
             "changes for an older build, and what to do before rolling back.",
-            storeVersion, buildVersion, unknownRungs, RollbackReadmeSection);
+            storeVersion, buildVersion, unknownRungs, RollbackAdminSection);
         return true;
     }
 

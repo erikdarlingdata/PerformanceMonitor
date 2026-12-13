@@ -181,20 +181,32 @@ public static class StoreSessionNames
         var connection = await source.OpenConnectionAsync(cancellationToken);
         try
         {
-            if (connection.PostgresParameters.TryGetValue("application_name", out var current)
-                && current.StartsWith(ServicePrefix, StringComparison.Ordinal))
-            {
-                await using var command = new NpgsqlCommand("SELECT pg_catalog.set_config('application_name', $1, false)", connection) { CommandTimeout = SetNameTimeoutSeconds };
-                command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = applicationName });
-                await command.ExecuteNonQueryAsync(cancellationToken);
-            }
-
+            await NameSessionAsync(connection, applicationName, cancellationToken);
             return connection;
         }
         catch
         {
             await connection.DisposeAsync();
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Names an open connection <paramref name="applicationName"/> for this use, under the rule
+    /// <see cref="OpenConnectionAsync(NpgsqlDataSource, string, CancellationToken)"/> states. A caller that reopens a closed
+    /// connection (an XX-class error closes it, #11529) calls this again, because a new session starts with the pool's name.
+    /// </summary>
+    public static async Task NameSessionAsync(NpgsqlConnection connection, string applicationName, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentException.ThrowIfNullOrEmpty(applicationName);
+
+        if (connection.PostgresParameters.TryGetValue("application_name", out var current)
+            && current.StartsWith(ServicePrefix, StringComparison.Ordinal))
+        {
+            await using var command = new NpgsqlCommand("SELECT pg_catalog.set_config('application_name', $1, false)", connection) { CommandTimeout = SetNameTimeoutSeconds };
+            command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = applicationName });
+            await command.ExecuteNonQueryAsync(cancellationToken);
         }
     }
 }

@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
@@ -40,12 +41,33 @@ public sealed class RepairEpochStampRetryLiveTests
         await DarlingWorker.RunWithCatalogRaceRetryAsync(
             run.Connection,
             token => ExecuteAsync(run.Connection, ++attempts == 1 ? RaceSql : "SELECT 1", token),
-            run.Log, "query_store_stats", TestContext.Current.CancellationToken, run.Delay);
+            run.Log, "query_store_stats", StoreSessionNames.HoleRepair, TestContext.Current.CancellationToken, run.Delay);
 
         Assert.Equal(2, attempts);
         Assert.Equal([TimeSpan.FromMilliseconds(200)], run.Pauses);
         Assert.Equal(ConnectionState.Open, run.Connection.State);
         Assert.Equal(0, run.Log.CountAtLevel(LogLevel.Warning) + run.Log.CountAtLevel(LogLevel.Error) + run.Log.CountAtLevel(LogLevel.Information));
+    }
+
+    /// <summary>
+    /// #11529: the XX000 closes the session, so the helper's reopen starts a new one, which begins under the service's own name.
+    /// The hole repair's name has to be back on it, so the rest of the repair shows under it in pg_stat_activity.
+    /// </summary>
+    [Fact]
+    public async Task TheReopenedSession_IsNamedAsTheHoleRepairAgain()
+    {
+        await using var run = await StartAsync();
+        var attempts = 0;
+        await ExecuteAsync(run.Connection, "SELECT 1", TestContext.Current.CancellationToken);
+        Assert.Equal(StoreSessionNames.ServicePrefix, await ApplicationNameAsync(run.Connection));
+
+        await DarlingWorker.RunWithCatalogRaceRetryAsync(
+            run.Connection,
+            token => ExecuteAsync(run.Connection, ++attempts == 1 ? RaceSql : "SELECT 1", token),
+            run.Log, "query_store_stats", StoreSessionNames.HoleRepair, TestContext.Current.CancellationToken, run.Delay);
+
+        Assert.Equal(2, attempts);
+        Assert.Equal(StoreSessionNames.HoleRepair, await ApplicationNameAsync(run.Connection));
     }
 
     [Fact]
@@ -61,7 +83,7 @@ public sealed class RepairEpochStampRetryLiveTests
                 attempts++;
                 return ExecuteAsync(run.Connection, RaceSql, token);
             },
-            run.Log, "query_store_stats", TestContext.Current.CancellationToken, run.Delay));
+            run.Log, "query_store_stats", StoreSessionNames.HoleRepair, TestContext.Current.CancellationToken, run.Delay));
 
         Assert.Equal("XX000", thrown.SqlState);
         Assert.Equal(3, attempts);
@@ -87,12 +109,18 @@ public sealed class RepairEpochStampRetryLiveTests
                 attempts++;
                 return ExecuteAsync(run.Connection, $"DO $$ BEGIN RAISE EXCEPTION '{message}' USING ERRCODE = '{sqlState}'; END $$", token);
             },
-            run.Log, "query_store_stats", TestContext.Current.CancellationToken, run.Delay));
+            run.Log, "query_store_stats", StoreSessionNames.HoleRepair, TestContext.Current.CancellationToken, run.Delay));
 
         Assert.Equal(sqlState, thrown.SqlState);
         Assert.Equal(1, attempts);
         Assert.Empty(run.Pauses);
         Assert.Equal(ConnectionState.Open, run.Connection.State);
+    }
+
+    private static async Task<string> ApplicationNameAsync(NpgsqlConnection connection)
+    {
+        await using var command = new NpgsqlCommand("SELECT current_setting('application_name')", connection);
+        return (string)(await command.ExecuteScalarAsync(TestContext.Current.CancellationToken))!;
     }
 
     private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, CancellationToken token)
@@ -107,7 +135,9 @@ public sealed class RepairEpochStampRetryLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live #11527 retry tests.");
 
         var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, TestContext.Current.CancellationToken, plainPostgres: true, emptyStore: true);
-        var connection = new NpgsqlConnection(scratch.ConnectionString);
+        /* The service's pooled sessions start under its prefix, which is what NameSessionAsync renames. */
+        var named = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { ApplicationName = StoreSessionNames.ServicePrefix };
+        var connection = new NpgsqlConnection(named.ConnectionString);
         await connection.OpenAsync(TestContext.Current.CancellationToken);
         return new Run(scratch, connection);
     }

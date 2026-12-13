@@ -3200,10 +3200,11 @@ public sealed partial class DarlingWorker
     /// <see cref="DarlingManagedRoles.ExecuteSerializedAsync(NpgsqlConnection, Func{NpgsqlTransaction, CancellationToken, Task{NpgsqlCommand?}}, ILogger, CancellationToken, TimeSpan?)"/>).
     /// So after ANY failure the connection is reopened when it is closed: the retry needs it, and so do the next relation's
     /// stamp, the partial-daily heal (#4716) and the daily-child repair (#6070), which share this connection and
-    /// otherwise failed on a closed session after one lost stamp.</para>
+    /// otherwise failed on a closed session after one lost stamp. The reopened session is named <paramref name="applicationName"/>
+    /// again (#11529), so the rest of the repair still shows under its own name in <c>pg_stat_activity</c>.</para>
     /// </summary>
     internal static async Task RunWithCatalogRaceRetryAsync(
-        NpgsqlConnection connection, Func<CancellationToken, Task> write, ILogger logger, string relation,
+        NpgsqlConnection connection, Func<CancellationToken, Task> write, ILogger logger, string relation, string applicationName,
         CancellationToken cancellationToken, Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
         delay ??= Task.Delay;
@@ -3221,6 +3222,7 @@ public sealed partial class DarlingWorker
                     try
                     {
                         await connection.OpenAsync(cancellationToken);
+                        await StoreSessionNames.NameSessionAsync(connection, applicationName, cancellationToken);
                     }
                     catch (Exception reopen) when (reopen is not OperationCanceledException)
                     {
@@ -3328,7 +3330,7 @@ public sealed partial class DarlingWorker
                             await using var stamp = new NpgsqlCommand(stampSql, connection);
                             stamp.Parameters.AddWithValue(postmasterEpoch);
                             await stamp.ExecuteNonQueryAsync(token);
-                        }, _logger, relation, stoppingToken);
+                        }, _logger, relation, StoreSessionNames.HoleRepair, stoppingToken);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {

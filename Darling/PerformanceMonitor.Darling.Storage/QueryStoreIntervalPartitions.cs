@@ -722,8 +722,8 @@ SELECT COALESCE
         if (!usable)
         {
             logger.LogWarning(
-                "Query Store interval table {Table}: {Index} is missing or unusable, so the newest first_execution_time of {Legacy} was not read.",
-                table.Parent, table.LegacyFirstExecIndex, table.Legacy);
+                "Day-partitioned table {Table}: {Index} is missing or unusable, so the newest {Key} of {Legacy} was not read.",
+                table.Parent, table.LegacyFirstExecIndex, table.KeyColumn, table.Legacy);
             return null;
         }
 
@@ -753,8 +753,8 @@ SELECT COALESCE
         {
             await ExecuteAsync(connection, "ROLLBACK TO SAVEPOINT legacy_max;", ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
             logger.LogWarning(
-                "Query Store interval table {Table}: reading the newest first_execution_time of {Legacy} took longer than {Seconds} s and was cancelled.",
-                table.Parent, table.Legacy, LegacyMaxTimeoutSeconds);
+                "Day-partitioned table {Table}: reading the newest {Key} of {Legacy} took longer than {Seconds} s and was cancelled.",
+                table.Parent, table.KeyColumn, table.Legacy, LegacyMaxTimeoutSeconds);
             return null;
         }
     }
@@ -869,13 +869,13 @@ SELECT COALESCE
                 if (s > normal)
                 {
                     logger.LogWarning(
-                        "Query Store interval table {Table}: the legacy table holds first_execution_time up to {Max:O} (a monitored clock ahead of the store's), "
+                        "Day-partitioned table {Table}: the legacy table holds {Key} up to {Max:O} (a monitored clock ahead of the store's), "
                         + "so the legacy bound S is {Bound:O} instead of {Normal:O}. The day partitions start at S.",
-                        table.Parent, legacyMax, s, normal);
+                        table.Parent, table.KeyColumn, legacyMax, s, normal);
                 }
 
                 logger.LogInformation(
-                    "Query Store interval table {Table}: armed the legacy bound S = {Bound:O} ({Action}).",
+                    "Day-partitioned table {Table}: armed the legacy bound S = {Bound:O} ({Action}).",
                     table.Parent, s, reArm ? "re-armed" : "armed");
                 return new StepResult(StepOutcome.Done, $"{(reArm ? "re-armed" : "armed")} at {Literal(s)}", 1);
             }
@@ -884,13 +884,13 @@ SELECT COALESCE
                 if (attempt >= retries)
                 {
                     logger.LogWarning(
-                        "Query Store interval table {Table}: arming the legacy bound hit a {Reason} {Attempts} time(s); the next pass retries.",
+                        "Day-partitioned table {Table}: arming the legacy bound hit a {Reason} {Attempts} time(s); the next pass retries.",
                         table.Parent, LockReason(ex), attempt + 1);
                     return new StepResult(StepOutcome.RetryLater, LockReason(ex));
                 }
 
                 logger.LogInformation(
-                    "Query Store interval table {Table}: arming the legacy bound hit a {Reason}; retrying in {Seconds:F0}s.",
+                    "Day-partitioned table {Table}: arming the legacy bound hit a {Reason}; retrying in {Seconds:F0}s.",
                     table.Parent, LockReason(ex), retryDelay.TotalSeconds);
                 await Task.Delay(retryDelay, cancellationToken).ConfigureAwait(false);
             }
@@ -907,11 +907,11 @@ SELECT COALESCE
         }
 
         logger.LogWarning(
-            "Query Store interval table {Table}: {Legacy} holds a row with first_execution_time {Max:O}, more than {Horizon} days past the normal "
+            "Day-partitioned table {Table}: {Legacy} holds a row with {Key} {Max:O}, more than {Horizon} days past the normal "
             + "legacy bound {Normal:O}. The table stays unpartitioned until that row is gone: arming over it would keep every new row in the legacy "
             + "table for that long, and a promoted table is never re-armed. Delete the row (or let the retention horizon reach it); the first "
             + "hourly pass after that arms the table.",
-            table.Parent, table.Legacy, legacyMax, table.HorizonDays, ArmBound(utcNow));
+            table.Parent, table.Legacy, table.KeyColumn, legacyMax, table.HorizonDays, ArmBound(utcNow));
     }
 
     /// <summary>
@@ -958,7 +958,7 @@ SELECT COALESCE
                 /* A promote that fails for any reason but a lock wait must not skip the re-arm below: at S a valid CHECK refuses
                    every current row (#5571 review round 2 L3). */
                 logger.LogWarning(
-                    "Query Store interval table {Table}: the promotion failed ({Message}); the CHECK is re-armed if S is close, and the next pass tries again.",
+                    "Day-partitioned table {Table}: the promotion failed ({Message}); the CHECK is re-armed if S is close, and the next pass tries again.",
                     table.Parent, ex.Message);
                 promoteResult = new StepResult(StepOutcome.Refused, $"the promotion failed: {ex.Message}");
             }
@@ -1024,7 +1024,7 @@ SELECT COALESCE
         catch (PostgresException ex) when (IsLockContention(ex))
         {
             logger.LogWarning(
-                "Query Store interval table {Table}: validating the legacy bound hit a {Reason}; the background loop retries it.", table.Parent, LockReason(ex));
+                "Day-partitioned table {Table}: validating the legacy bound hit a {Reason}; the background loop retries it.", table.Parent, LockReason(ex));
             return new StepResult(StepOutcome.RetryLater, LockReason(ex));
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
@@ -1033,7 +1033,7 @@ SELECT COALESCE
         }
 
         logger.LogInformation(
-            "Query Store interval table {Table}: validated the legacy bound in {Seconds:F1}s.", table.Parent, started.Elapsed.TotalSeconds);
+            "Day-partitioned table {Table}: validated the legacy bound in {Seconds:F1}s.", table.Parent, started.Elapsed.TotalSeconds);
         return new StepResult(StepOutcome.Done, "validated");
     }
 
@@ -1055,7 +1055,7 @@ SELECT COALESCE
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning("Query Store interval table {Table}: the legacy maximum could not be read: {Message}", table.Parent, ex.Message);
+            logger.LogWarning("Day-partitioned table {Table}: the legacy maximum could not be read: {Message}", table.Parent, ex.Message);
         }
 
         var dropped = false;
@@ -1073,9 +1073,9 @@ SELECT COALESCE
         }
 
         logger.LogWarning(
-            "Query Store interval table {Table}: the legacy bound S = {Bound:O} could not be validated, because {Legacy} holds a row at or "
-            + "after it (newest first_execution_time {Max}). {Action}",
-            table.Parent, s, table.Legacy,
+            "Day-partitioned table {Table}: the legacy bound S = {Bound:O} could not be validated, because {Legacy} holds a row at or "
+            + "after it (newest {Key} {Max}). {Action}",
+            table.Parent, s, table.Legacy, table.KeyColumn,
             legacyMax.HasValue ? legacyMax.Value.ToString("O", CultureInfo.InvariantCulture) : "unknown",
             dropped
                 ? "The CHECK was dropped; the next arm uses a later S when the newest row can be read."
@@ -1159,7 +1159,7 @@ SELECT COALESCE
             {
                 await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
                 logger.LogWarning(
-                    "Query Store interval table {Table}: promotion refused and rolled back, because the parent index(es) {Indexes} have no valid "
+                    "Day-partitioned table {Table}: promotion refused and rolled back, because the parent index(es) {Indexes} have no valid "
                     + "child on {Legacy}, and the re-attach would build them on its whole heap. The background index step attaches them; "
                     + "promotion is tried again.",
                     table.Parent, string.Join(", ", missing), table.Legacy);
@@ -1189,14 +1189,14 @@ SELECT COALESCE
             await QueryStoreIntervalBrin.TurnOffInTransactionAsync(connection, transaction, table.Parent, cancellationToken).ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             logger.LogInformation(
-                "Query Store interval table {Table}: promoted. {Legacy} is bounded below {Bound:O}; {Days} day partition(s) and DEFAULT created.",
+                "Day-partitioned table {Table}: promoted. {Legacy} is bounded below {Bound:O}; {Days} day partition(s) and DEFAULT created.",
                 table.Parent, table.Legacy, s, days.Count);
             return new StepResult(StepOutcome.Done, $"promoted at {Literal(s)}", days.Count);
         }
         catch (PostgresException ex) when (IsLockContention(ex))
         {
             logger.LogWarning(
-                "Query Store interval table {Table}: promotion hit a {Reason} and rolled back; it is tried again.", table.Parent, LockReason(ex));
+                "Day-partitioned table {Table}: promotion hit a {Reason} and rolled back; it is tried again.", table.Parent, LockReason(ex));
             return new StepResult(StepOutcome.RetryLater, LockReason(ex));
         }
     }
@@ -1248,13 +1248,13 @@ SELECT COALESCE
         catch (PostgresException ex) when (IsLockContention(ex))
         {
             logger.LogInformation(
-                "Query Store interval table {Table}: analyzing the parent hit a {Reason} after at most {LockMs} ms (deadlock_timeout is {DeadlockMs} ms); the next background pass retries.",
+                "Day-partitioned table {Table}: analyzing the parent hit a {Reason} after at most {LockMs} ms (deadlock_timeout is {DeadlockMs} ms); the next background pass retries.",
                 table.Parent, LockReason(ex), lockMs, deadlockMs);
             return new StepResult(StepOutcome.RetryLater, $"{LockReason(ex)} after at most {lockMs} ms");
         }
 
         logger.LogInformation(
-            "Query Store interval table {Table}: analyzed the parent in {Seconds:F1}s.", table.Parent, started.Elapsed.TotalSeconds);
+            "Day-partitioned table {Table}: analyzed the parent in {Seconds:F1}s.", table.Parent, started.Elapsed.TotalSeconds);
         return new StepResult(StepOutcome.Done, "analyzed");
     }
 
@@ -1417,7 +1417,7 @@ WHERE s.relid = to_regclass($1);";
             if (NotPermittedWarned.TryAdd(table.Parent, 0))
             {
                 logger.LogWarning(
-                    "Query Store interval table {Table}: {Detail} (it is neither the owner nor holds MAINTAIN), so the hourly ANALYZE of the current partition is skipped. "
+                    "Day-partitioned table {Table}: {Detail} (it is neither the owner nor holds MAINTAIN), so the hourly ANALYZE of the current partition is skipped. "
                     + "Collection is not affected. Give the service role ownership of the partitions, or MAINTAIN on PostgreSQL 17 and later, to keep the planner's statistics current.",
                     table.Parent, detail);
             }
@@ -1448,7 +1448,7 @@ WHERE s.relid = to_regclass($1);";
         if (busy)
         {
             logger.LogDebug(
-                "Query Store interval table {Table}: {Partition} is being vacuumed or analyzed, so its ANALYZE waits for the next background pass.", table.Parent, current.Name);
+                "Day-partitioned table {Table}: {Partition} is being vacuumed or analyzed, so its ANALYZE waits for the next background pass.", table.Parent, current.Name);
             return new StepResult(StepOutcome.RetryLater, $"{current.Name} is being vacuumed or analyzed, so it was not asked for a lock");
         }
 
@@ -1463,7 +1463,7 @@ WHERE s.relid = to_regclass($1);";
         catch (PostgresException ex) when (IsLockContention(ex))
         {
             logger.LogInformation(
-                "Query Store interval table {Table}: analyzing {Partition} hit a {Reason} after at most {LockMs} ms (deadlock_timeout is {DeadlockMs} ms); the next background pass retries.",
+                "Day-partitioned table {Table}: analyzing {Partition} hit a {Reason} after at most {LockMs} ms (deadlock_timeout is {DeadlockMs} ms); the next background pass retries.",
                 table.Parent, current.Name, LockReason(ex), lockMs, deadlockMs);
             return new StepResult(StepOutcome.RetryLater, $"{LockReason(ex)} after at most {lockMs} ms");
         }
@@ -1528,7 +1528,7 @@ WHERE s.relid = to_regclass($1);";
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 logger.LogWarning(
-                    "Query Store interval table {Table}: analyzing the parent after the promotion failed ({Message}); the daily ANALYZE retries.",
+                    "Day-partitioned table {Table}: analyzing the parent after the promotion failed ({Message}); the daily ANALYZE retries.",
                     table.Parent, ex.Message);
             }
 
@@ -1619,7 +1619,7 @@ WHERE s.relid = to_regclass($1);";
                 if (drained > 0)
                 {
                     logger.LogWarning(
-                        "Query Store interval table {Table}: moved {Rows} row(s) for {Day:yyyy-MM-dd} out of DEFAULT into {Partition}. "
+                        "Day-partitioned table {Table}: moved {Rows} row(s) for {Day:yyyy-MM-dd} out of DEFAULT into {Partition}. "
                         + "Rows only reach DEFAULT when the clock is more than {DaysAhead} days ahead of the store or this step stalled.",
                         table.Parent, drained, day, name, DaysAhead);
                 }
@@ -1627,7 +1627,7 @@ WHERE s.relid = to_regclass($1);";
             catch (PostgresException ex) when (IsLockContention(ex))
             {
                 logger.LogWarning(
-                    "Query Store interval table {Table}: creating {Partition} hit a {Reason} and rolled back; the next pass retries.",
+                    "Day-partitioned table {Table}: creating {Partition} hit a {Reason} and rolled back; the next pass retries.",
                     table.Parent, name, LockReason(ex));
                 return new StepResult(StepOutcome.RetryLater, LockReason(ex), created);
             }
@@ -1652,7 +1652,7 @@ WHERE s.relid = to_regclass($1);";
         if (rows > 0)
         {
             logger.LogWarning(
-                "Query Store interval table {Table}: DEFAULT holds {Rows}{More} row(s). They are outside the day partitions "
+                "Day-partitioned table {Table}: DEFAULT holds {Rows}{More} row(s). They are outside the day partitions "
                 + "(a monitored clock far from the store's, or a stalled maintenance step); retention deletes them once they expire.",
                 table.Parent, rows, rows >= 1000 ? "+" : string.Empty);
         }
@@ -1686,14 +1686,14 @@ WHERE s.relid = to_regclass($1);";
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
                 dropped++;
                 logger.LogInformation(
-                    "Query Store interval table {Table}: dropped expired partition {Partition} (upper bound {Upper:O}).",
+                    "Day-partitioned table {Table}: dropped expired partition {Partition} (upper bound {Upper:O}).",
                     table.Parent, partition.Name, partition.Upper);
             }
             catch (PostgresException ex) when (IsLockContention(ex))
             {
                 /* #6317: the DROP is aborted as the deadlock victim under TimescaleDB when another session drops the same partition. */
                 logger.LogInformation(
-                    "Query Store interval table {Table}: dropping {Partition} hit a {Reason}; the next pass retries.",
+                    "Day-partitioned table {Table}: dropping {Partition} hit a {Reason}; the next pass retries.",
                     table.Parent, partition.Name, LockReason(ex));
                 return new StepResult(StepOutcome.RetryLater, LockReason(ex), dropped);
             }
@@ -1779,7 +1779,7 @@ WHERE s.relid = to_regclass($1);";
                 {
                     failed++;
                     logger.LogWarning(
-                        "Query Store interval table {Table}: turning BRIN autosummarize off failed ({Message}); the partitions are still maintained and the next pass retries.",
+                        "Day-partitioned table {Table}: turning BRIN autosummarize off failed ({Message}); the partitions are still maintained and the next pass retries.",
                         table.Parent, ex.Message);
                     await ReopenAsync(connection, logger, cancellationToken).ConfigureAwait(false);
                 }
@@ -1797,7 +1797,7 @@ WHERE s.relid = to_regclass($1);";
             {
                 failed++;
                 logger.LogWarning(
-                    "Query Store interval table {Table}: partition maintenance failed ({Message}); the other table still runs and the next pass retries.",
+                    "Day-partitioned table {Table}: partition maintenance failed ({Message}); the other table still runs and the next pass retries.",
                     table.Parent, ex.Message);
 
                 await ReopenAsync(connection, logger, cancellationToken).ConfigureAwait(false);
@@ -1820,7 +1820,7 @@ WHERE s.relid = to_regclass($1);";
                 {
                     failed++;
                     logger.LogWarning(
-                        "Query Store interval table {Table}: building the covering index on its closed day leaves failed ({Message}); the next pass retries.",
+                        "Day-partitioned table {Table}: building the covering index on its closed day leaves failed ({Message}); the next pass retries.",
                         table.Parent, ex.Message);
                     await ReopenAsync(connection, logger, cancellationToken).ConfigureAwait(false);
                 }
@@ -2028,13 +2028,13 @@ WHERE s.relid = to_regclass($1);";
             var result = await step(table, cancellationToken).ConfigureAwait(false);
             var level = quiet && result.Outcome is StepOutcome.NothingToDo or StepOutcome.NotReady ? LogLevel.Debug : LogLevel.Information;
             logger.Log(
-                level, "Query Store interval table {Table}: {Step} step ended {Outcome} ({Detail}).", table.Parent, what, result.Outcome, result.Detail);
+                level, "Day-partitioned table {Table}: {Step} step ended {Outcome} ({Detail}).", table.Parent, what, result.Outcome, result.Detail);
             return result.Outcome;
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             logger.LogWarning(
-                "Query Store interval table {Table}: the {Step} step failed ({Message}); the other table still runs and the background task tries again in an hour.",
+                "Day-partitioned table {Table}: the {Step} step failed ({Message}); the other table still runs and the background task tries again in an hour.",
                 table.Parent, what, ex.Message);
             return null;
         }
