@@ -177,6 +177,13 @@ public sealed class PlanRegressionDailyPartitionLiveTests
             Assert.Contains("autovacuum_vacuum_threshold=10000", await TextAsync(connection, $"SELECT array_to_string(reloptions, ',') FROM pg_class WHERE oid = to_regclass('{partition.Name}')", ct), StringComparison.Ordinal);
         }
 
+        /* Every partition above already carries the setting, so that loop passes even when the pass skips the partitions. Clear one and run the pass
+           again: only a statement that names the partitions (a plain ALTER on the parent is refused by PostgreSQL) puts the setting back. */
+        await ExecAsync(connection, "ALTER TABLE collect.plan_regression_daily_legacy RESET (autovacuum_vacuum_threshold)", ct);
+        Assert.DoesNotContain("autovacuum_vacuum_threshold", await TextAsync(connection, "SELECT coalesce(array_to_string(reloptions, ','), '') FROM pg_class WHERE oid = to_regclass('collect.plan_regression_daily_legacy')", ct), StringComparison.Ordinal);
+        await PgTableTuning.ApplyAsync(connection, NullLogger.Instance, hourly: true, ct);
+        Assert.Contains("autovacuum_vacuum_threshold=10000", await TextAsync(connection, "SELECT array_to_string(reloptions, ',') FROM pg_class WHERE oid = to_regclass('collect.plan_regression_daily_legacy')", ct), StringComparison.Ordinal);
+
         Assert.Equal(string.Empty, await TextAsync(connection, "SELECT array_to_string(reloptions, ',') FROM pg_class WHERE oid = to_regclass('collect.plan_regression_daily')", ct));
         Assert.Contains("autovacuum_vacuum_threshold=1000", await TextAsync(connection, "SELECT array_to_string(reloptions, ',') FROM pg_class WHERE oid = to_regclass('collect.plan_regression_daily_built')", ct), StringComparison.Ordinal);
         Assert.True(partitions.Count >= 3);

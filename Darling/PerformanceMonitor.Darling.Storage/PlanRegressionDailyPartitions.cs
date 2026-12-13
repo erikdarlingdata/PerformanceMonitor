@@ -27,11 +27,14 @@ namespace PerformanceMonitor.Darling.Storage;
 ///
 /// <para><b>An older build</b> reads and writes the partitioned parent as it did the table: its whole-day builds, ON CONFLICT upsert,
 /// per-key deletes and reads run on the parent, a day with no partition lands in DEFAULT, and the newer build moves DEFAULT's rows
-/// into their own partition when it creates it. One statement fails: the older BuildSliceSql, which adds an open day's new hours,
+/// into their own partition when it creates it. Two statements fail. The older BuildSliceSql, which adds an open day's new hours,
 /// ends in <c>RETURNING (t.xmax = 0)</c>, and PostgreSQL refuses a system column in the RETURNING of a partitioned table (0A000).
 /// So the older build's slice of an open day rolls back and the day keeps its last watermark, the tick logs one warning per open
 /// day, and the regressions read takes the rest of that day from raw rows. Whole-day builds and the closing build still work, so
-/// nothing is lost. No Lite twin: Lite has no table of this name.</para>
+/// nothing is lost. The older PgTableTuning also runs <c>ALTER TABLE collect.plan_regression_daily SET (autovacuum_...)</c> on the
+/// parent: its reloptions read has no <c>relkind &lt;&gt; 'p'</c> filter, so the parent never looks converged, PostgreSQL refuses
+/// storage parameters on a partitioned table, and each tuning pass logs "Composer performance-tuning statement failed". The
+/// partitions keep the settings this build gave them, so nothing is lost. No Lite twin: Lite has no table of this name.</para>
 /// </summary>
 public static class PlanRegressionDailyPartitions
 {
