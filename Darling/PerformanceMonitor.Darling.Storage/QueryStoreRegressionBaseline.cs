@@ -876,7 +876,7 @@ CROSS JOIN LATERAL
     /// capped at <see cref="PlanRegressionDaily.AsOfWholeMargin"/> (the whole <c>PurgeEdgeMargin</c>). A server whose interval length is not
     /// trusted, or whose interval is a full day, gets the cap: with a full day interval a row can be collected after the end and still be
     /// dated a day before it, so only the whole <c>PurgeEdgeMargin</c> holds for any server. The PLAN_REGRESSION fact and its drill-down
-    /// cut by the cap alone. Up to about three hours of day coverage is read live at the cap.</para>
+    /// cut by the same rule, with the margin their late floor measures. Up to about three hours of day coverage is read live at the cap.</para>
     ///
     /// <para><b>The seams.</b> The live ranges and the day lower bounds are <see cref="ChooseRecent"/>'s. A day later than the last one is read
     /// from the table under <c>collection_time &lt;= end</c>, with the late set added, as it was without days.</para>
@@ -928,7 +928,7 @@ CROSS JOIN LATERAL
     /// (27 hours 10 minutes) left yesterday on the live arm for most of the day. It is never more than <see cref="PlanRegressionDaily.AsOfWholeMargin"/>
     /// (<see cref="QueryStoreIntervalWide.EdgeMarginFor"/> caps there), and a server whose interval length is not trusted gets exactly that.
     /// </summary>
-    internal static TimeSpan WholeMarginFor(TimeSpan? measuredMargin) =>
+    public static TimeSpan WholeMarginFor(TimeSpan? measuredMargin) =>
         measuredMargin is TimeSpan measured && measured < PlanRegressionDaily.AsOfWholeMargin ? measured : PlanRegressionDaily.AsOfWholeMargin;
 
     /// <summary>

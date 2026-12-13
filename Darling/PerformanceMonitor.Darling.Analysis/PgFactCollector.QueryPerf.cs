@@ -1580,6 +1580,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             /* A pass anchored at an instant reads nothing stored after its window's end: its statements carry that bound,
                and it takes day totals only for the days that were whole by then. */
             var anchored = context.AsOfUtc is not null;
+            TimeSpan? lateFloorMargin = null;
             if (readsTable)
             {
                 /* One REPEATABLE READ READ ONLY transaction for the built-days read and the daily read: both see the same
@@ -1587,17 +1588,27 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 snapshot = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, context.CancellationToken);
                 await BoundTheReadAsync();
 
+                if (anchored)
+                {
+                    /* #11408: the edge margin, measured once, in this snapshot and before the built-days read (a failed built-days read
+                       aborts the transaction). It cuts the whole days below and floors the late set's table half further down. */
+                    lateFloorMargin = await QueryStoreAsOfSplit.MeasureLateFloorMarginAsync(
+                        connection, context.ServerId, AsNaive(context.TimeRangeEnd), DateTime.UtcNow, FactCommandTimeoutSeconds, context.CancellationToken);
+                }
+
                 builtDays = await QueryStoreIntervalLatest.ReadBuiltDaysAsync(
                     connection, snapshot, context.ServerId, windowFloor, FactCommandTimeoutSeconds, _logger,
                     ex => AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken), context.CancellationToken);
-                if (anchored)
+                if (lateFloorMargin is { } measuredMargin)
                 {
                     /* A day's totals are built from the newest snapshot of each of its intervals. A day that closed by the
-                       window's end less PlanRegressionDaily.AsOfWholeMargin has every one of those snapshots stored before the
-                       end, so the totals are what the store held at the end; a later day is read from the interval table, under
-                       the bound. One skew day is too short for a full-day Query Store interval, whose late snapshot can land on
-                       a day that closed a day before the end (#11416, the argument is on QueryStoreRegressionBaseline.ChooseRecentAsOf). */
-                    var wholeBy = AsNaive(context.TimeRangeEnd) - PlanRegressionDaily.AsOfWholeMargin;
+                       window's end less the measured margin has every one of those snapshots stored before the end, because the
+                       late set holds every interval that began after the end less that margin, so the totals are what the store
+                       held at the end; a later day is read from the interval table, under the bound. A server whose interval length
+                       cannot be trusted measures PlanRegressionDaily.AsOfWholeMargin, which holds for a full-day Query Store interval,
+                       whose late snapshot can land on a day that closed a day before the end (#11416, the argument is on
+                       QueryStoreRegressionBaseline.ChooseRecentAsOf). */
+                    var wholeBy = AsNaive(context.TimeRangeEnd) - QueryStoreRegressionBaseline.WholeMarginFor(measuredMargin);
                     builtDays = builtDays.Where(b => b.ThroughOrDayEnd <= wholeBy).ToList();
                 }
 
@@ -1672,10 +1683,9 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 : readsTable ? PlanRegressionTableSql : PlanRegressionSql, context.CancellationToken);
             if (anchored && readsTable)
             {
-                /* #11358: the late set's table half starts at the measured edge margin below the end, not at the live floor. Resolved once,
-                   on this read's connection, in its transaction. A fault is this read's own (the catch below). */
-                regressionSql = await QueryStoreAsOfSplit.WithMeasuredLateFloorAsync(
-                    regressionSql, connection, context.ServerId, AsNaive(context.TimeRangeEnd), DateTime.UtcNow, FactCommandTimeoutSeconds, context.CancellationToken);
+                /* #11358: the late set's table half starts at the measured edge margin below the end, not at the live floor: the margin
+                   measured above (#11408), the one the whole days were cut by. A fault in the measurement is this read's own (the catch below). */
+                regressionSql = QueryStoreAsOfSplit.WithLateFloorMargin(regressionSql, lateFloorMargin!.Value);
             }
 
             using var cmd = new NpgsqlCommand(regressionSql, connection, snapshot)
