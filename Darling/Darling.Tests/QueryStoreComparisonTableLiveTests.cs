@@ -1,0 +1,255 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #11493: the Viewer's Query Store comparison read takes each window's newest-snapshot-per-interval from
+/// <c>query_store_interval_wide</c> where the gate lets it, and from raw where it does not. The rows must be exactly the old statement's
+/// (<see cref="ViewerDataService.QueryStoreComparisonSql"/>), every column, whichever source each window got. The seed holds hourly
+/// intervals of three snapshots each, so a window that ends part way through an interval has that interval open: its table row was collected
+/// after the window's end, and only the edge arm of <see cref="ViewerDataService.QueryStoreComparisonTableSql"/> brings back the snapshot
+/// the old statement kept.
+/// </summary>
+public sealed class QueryStoreComparisonTableLiveTests
+{
+    private const int ServerId = -11493;
+
+    /// <summary>A current window ending twenty minutes into an hour, so the interval of that hour is open at the end.</summary>
+    private static readonly DateTime End = new(2026, 9, 20, 20, 20, 0, DateTimeKind.Unspecified);
+
+    private static readonly DateTime SeedFrom = new(2026, 9, 10, 0, 0, 0, DateTimeKind.Unspecified);
+    private static readonly DateTime SeedThrough = new(2026, 9, 21, 0, 0, 0, DateTimeKind.Unspecified);
+
+    private static readonly string[] Databases = ["dbA", "dbB"];
+
+    private sealed record Item(
+        string Db, string Hash, string Text, long Exec, double Dur, double Cpu, double Reads,
+        long BExec, double BDur, double BCpu, double BReads);
+
+    private static Item Of(QueryStatsComparisonItem i) => new(
+        i.DatabaseName, i.QueryHash, i.QueryText, i.ExecutionCount, i.AvgDurationMs, i.AvgCpuMs, i.AvgReads,
+        i.BaselineExecutionCount, i.BaselineAvgDurationMs, i.BaselineAvgCpuMs, i.BaselineAvgReads);
+
+    private static List<Item> Sorted(IEnumerable<QueryStatsComparisonItem> rows) =>
+        rows.Select(Of).OrderBy(i => i.Db, StringComparer.Ordinal).ThenBy(i => i.Hash, StringComparer.Ordinal).ToList();
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheTableRead_ReturnsExactlyTheOldStatementsRows_ForEveryPick_AndEverySourceMix(bool trustedIntervalLength)
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11493 live test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await ExecAsync(connection, "SET search_path = collect, config, public", ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedAsync(postgres, ct);
+        if (trustedIntervalLength)
+        {
+            /* One 60-minute capture per database every twelve hours across the seed: the trust test then gives a 60-minute span and the
+               read's edge margin narrows to it. Without them the margin is the full one, and the rows must be the same. */
+            await ExecAsync(connection, @"
+INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, interval_length_minutes)
+SELECT 114930 + row_number() OVER (), c, @server_id, 'srv', d, 60
+FROM unnest(@dbs) AS dbs(d)
+CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 hours') AS caps(c)", ct,
+                ("server_id", ServerId), ("dbs", Databases), ("from", SeedFrom), ("through", SeedThrough));
+        }
+
+        await ExecAsync(connection, "UPDATE collect.query_store_interval_wide_coverage SET filled_since = @since WHERE server_id = @server_id", ct,
+            ("server_id", ServerId), ("since", SeedFrom.AddDays(-1)));
+
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+
+        var picks = new (string Name, int Index, DateTime CurrentStart, DateTime CurrentEnd)[]
+        {
+            ("Yesterday", 1, End.AddHours(-24), End),
+            ("Last week", 2, End.AddHours(-24), End),
+            ("Same day last week", 3, End.AddHours(-24), End),
+            ("a window ending on the hour", 1, End.AddHours(-24).AddMinutes(-20), End.AddMinutes(-20)),
+        };
+
+        foreach (var pick in picks)
+        {
+            var (from, to) = ViewerServerTab.ShiftComparisonRange(pick.Index, pick.CurrentStart, pick.CurrentEnd)!.Value;
+            foreach (var databaseFilter in new string[]?[] { null, new[] { "dbB" } })
+            {
+                await AssertEqualToOldStatementAsync(
+                    connection, viewer, pick.CurrentStart, pick.CurrentEnd, from, to, databaseFilter, expectTable: true, $"{pick.Name}, filter {(databaseFilter is null ? "none" : "dbB")}", ct);
+            }
+        }
+
+        /* A baseline the store holds nothing for (the empty-baseline banner case): the gate says raw for it, the current window reads the table. */
+        var emptyBaseline = await AssertEqualToOldStatementAsync(
+            connection, viewer, End.AddHours(-24), End, End.AddDays(-60), End.AddDays(-59), null, expectTable: true, "an empty baseline", ct);
+        Assert.All(emptyBaseline, i => Assert.Equal(0, i.BExec));
+        Assert.NotEmpty(emptyBaseline);
+
+        /* A query with rows in only one of the two periods: the seed's current-only and baseline-only statements are there, on each side. */
+        var yesterday = ViewerServerTab.ShiftComparisonRange(1, End.AddHours(-24), End)!.Value;
+        var oneSided = await AssertEqualToOldStatementAsync(
+            connection, viewer, End.AddHours(-24), End, yesterday.From, yesterday.To, null, expectTable: true, "Yesterday, one-sided queries", ct);
+        Assert.Contains(oneSided, i => i.Exec > 0 && i.BExec == 0);
+        Assert.Contains(oneSided, i => i.Exec == 0 && i.BExec > 0);
+        Assert.Contains(oneSided, i => i.Exec > 0 && i.BExec > 0);
+
+        /* A baseline that starts before the table's coverage: the gate refuses it, the current window still reads the table, and the mix is the
+           old statement's rows. */
+        await ExecAsync(connection, "UPDATE collect.query_store_interval_wide_coverage SET filled_since = @since WHERE server_id = @server_id", ct,
+            ("server_id", ServerId), ("since", End.AddHours(-30)));
+        await AssertEqualToOldStatementAsync(
+            connection, viewer, End.AddHours(-24), End, yesterday.From, yesterday.To, null, expectTable: true, "a baseline before the coverage", ct);
+
+        /* Coverage that starts after both windows: the gate says raw for both, the table read steps aside and the read is the old statement. */
+        await ExecAsync(connection, "UPDATE collect.query_store_interval_wide_coverage SET filled_since = @since WHERE server_id = @server_id", ct,
+            ("server_id", ServerId), ("since", End.AddHours(1)));
+        await AssertEqualToOldStatementAsync(
+            connection, viewer, End.AddHours(-24), End, yesterday.From, yesterday.To, null, expectTable: false, "no coverage", ct);
+    }
+
+    private static async Task<List<Item>> AssertEqualToOldStatementAsync(
+        NpgsqlConnection connection, ViewerDataService viewer,
+        DateTime currentStart, DateTime currentEnd, DateTime baselineStart, DateTime baselineEnd,
+        string[]? databaseFilter, bool expectTable, string label, CancellationToken ct)
+    {
+        var oldRows = new List<QueryStatsComparisonItem>();
+        await using (var command = new NpgsqlCommand(ViewerDataService.QueryStoreComparisonSql, connection))
+        {
+            ViewerDataService.AddComparisonParameters(command, ServerId, currentStart, currentEnd, baselineStart, baselineEnd);
+            command.Parameters.Add(ViewerDataService.DatabaseFilterParameter(databaseFilter));
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                oldRows.Add(new QueryStatsComparisonItem
+                {
+                    DatabaseName = reader.IsDBNull(0) ? "" : reader.GetString(0),
+                    QueryHash = reader.IsDBNull(1) ? "" : reader.GetString(1),
+                    QueryText = reader.IsDBNull(2) ? "" : reader.GetString(2),
+                    ExecutionCount = reader.IsDBNull(3) ? 0 : Convert.ToInt64(reader.GetValue(3)),
+                    AvgDurationMs = reader.IsDBNull(4) ? 0 : Convert.ToDouble(reader.GetValue(4)),
+                    AvgCpuMs = reader.IsDBNull(5) ? 0 : Convert.ToDouble(reader.GetValue(5)),
+                    AvgReads = reader.IsDBNull(6) ? 0 : Convert.ToDouble(reader.GetValue(6)),
+                    BaselineExecutionCount = reader.IsDBNull(7) ? 0 : Convert.ToInt64(reader.GetValue(7)),
+                    BaselineAvgDurationMs = reader.IsDBNull(8) ? 0 : Convert.ToDouble(reader.GetValue(8)),
+                    BaselineAvgCpuMs = reader.IsDBNull(9) ? 0 : Convert.ToDouble(reader.GetValue(9)),
+                    BaselineAvgReads = reader.IsDBNull(10) ? 0 : Convert.ToDouble(reader.GetValue(10)),
+                });
+            }
+        }
+
+        var expected = Sorted(oldRows);
+        Assert.True(expected.Count > 0, $"{label}: the old statement returned no rows, so the comparison would prove nothing");
+
+        await using var tableConnection = new NpgsqlConnection(connection.ConnectionString);
+        await tableConnection.OpenAsync(ct);
+        await ExecAsync(tableConnection, "SET search_path = collect, config, public", ct);
+        var viaTable = await viewer.TryGetQueryStoreComparisonFromTableAsync(
+            tableConnection, ServerId, currentStart, currentEnd, baselineStart, baselineEnd, databaseFilter, keyTestReady: false, ct);
+        Assert.Equal(expectTable, viaTable is not null);
+        if (viaTable is not null)
+        {
+            Assert.Equal(expected, Sorted(viaTable));
+        }
+
+        /* The public read lands on the same rows whichever source it took. */
+        var endToEnd = await viewer.GetQueryStoreComparisonAsync(ServerId, currentStart, currentEnd, baselineStart, baselineEnd, databaseFilter, ct);
+        Assert.Equal(expected, Sorted(endToEnd));
+        return expected;
+    }
+
+    /// <summary>
+    /// Hourly intervals from <see cref="SeedFrom"/> to <see cref="SeedThrough"/>, each with three snapshots of growing counts and averages
+    /// (collected 10 and 35 minutes into the interval and 5 minutes into the next hour), two databases, and 20 statements per database.
+    /// Statement 18 exists only in the 24 hours before <see cref="End"/> and statement 19 only in the 24 hours before that and in the day a week
+    /// earlier, so each pick has statements in one period only.
+    /// </summary>
+    private static async Task SeedAsync(NpgsqlDataSource postgres, CancellationToken ct)
+    {
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+        var context = new CollectorContext { ServerId = ServerId, ServerName = "srv", CollectionTime = DateTime.UtcNow, Deltas = new CollectorDeltaCalculator() };
+        var server = new ServerRuntime
+        {
+            Config = new MonitoredServer { Name = "srv", Host = "srv" }, ConnectionString = "Server=srv",
+            Target = new CollectorTargetInfo { SqlMajorVersion = 16 }, StorageName = "srv", ServerId = ServerId, EngineEdition = 3,
+        };
+
+        var currentFrom = End.AddHours(-24);
+        var hours = (int)(SeedThrough - SeedFrom).TotalHours;
+        for (var h = 0; h < hours; h++)
+        {
+            var start = SeedFrom.AddHours(h);
+            for (var snap = 0; snap < 3; snap++)
+            {
+                var collectedAt = snap switch { 0 => start.AddMinutes(10), 1 => start.AddMinutes(35), _ => start.AddMinutes(65) };
+                var list = new List<QueryStoreCollector.Row>();
+                for (var d = 0; d < Databases.Length; d++)
+                {
+                    for (var q = 0; q < 20; q++)
+                    {
+                        var onlyCurrent = q == 18;
+                        var onlyBaselines = q == 19;
+                        if ((onlyCurrent && start < currentFrom)
+                            || (onlyBaselines && !((start >= currentFrom.AddHours(-24) && start < currentFrom) || (start >= End.AddDays(-8) && start < End.AddDays(-7)))))
+                        {
+                            continue;
+                        }
+
+                        var qid = d * 1000 + q + 1;
+                        if (q < 18 && (qid * 7 + h * 13) % 10 >= 7)
+                        {
+                            continue;
+                        }
+
+                        list.Add(new QueryStoreCollector.Row
+                        {
+                            DatabaseName = Databases[d], QueryId = qid, PlanId = qid * 10, ExecutionTypeDesc = "Regular",
+                            FirstExecutionTime = start, LastExecutionTime = collectedAt < start.AddHours(1) ? collectedAt : start.AddMinutes(59),
+                            QueryHash = "0x" + (d * 100 + q).ToString("X8", System.Globalization.CultureInfo.InvariantCulture),
+                            QueryPlanHash = "0x" + (qid * 10).ToString("X8", System.Globalization.CultureInfo.InvariantCulture),
+                            ExecutionCount = (snap + 1) * (1 + q % 5) * (1 + (h % 3)),
+                            AvgCpuTimeUs = 100 + q + snap * 10 + h % 7, AvgDurationUs = 300 + q * 2 + snap * 20, AvgLogicalIoReads = 50 + q + snap * 5,
+                            ReplicaRole = null, RuntimeStatsIntervalId = 1000 + h, IntervalStartTimeUtc = start, IntervalEndTimeUtc = start.AddHours(1),
+                        });
+                    }
+                }
+
+                await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, list, server, collectedAt, context, ct);
+            }
+        }
+    }
+
+    private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct, params (string Name, object Value)[] parameters)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        foreach (var (name, value) in parameters)
+        {
+            command.Parameters.AddWithValue(name, value is DateTime t ? DateTime.SpecifyKind(t, DateTimeKind.Unspecified) : value);
+        }
+
+        await command.ExecuteNonQueryAsync(ct);
+    }
+}

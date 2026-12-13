@@ -23,8 +23,9 @@ public sealed class QueryStoreComparisonLabHarness
     [Fact]
     public async Task Lab()
     {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Set PM_TIMING_HARNESS=1 (and DARLING_TEST_PG) to run the #11493 timing harness.");
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string.");
         var ct = TestContext.Current.CancellationToken;
         var log = new StringBuilder();
         void L(string s) { log.AppendLine(s); }
@@ -38,7 +39,7 @@ public sealed class QueryStoreComparisonLabHarness
 
         var now = DateTime.UtcNow;
         var top = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified);
-        var days = 8.5;
+        var days = 10.5;
         var hours = (int)(days * 24);
         var sw = Stopwatch.StartNew();
         var context = new CollectorContext { ServerId = ServerId, ServerName = "lab", CollectionTime = DateTime.UtcNow, Deltas = new CollectorDeltaCalculator() };
@@ -92,129 +93,78 @@ public sealed class QueryStoreComparisonLabHarness
         await Exec(connection, "ANALYZE collect.query_store_stats; ANALYZE collect.query_store_interval_wide", ct);
         L("raw=" + await Scalar(connection, "SELECT count(*) FROM collect.query_store_stats", ct) + " wide=" + await Scalar(connection, "SELECT count(*) FROM collect.query_store_interval_wide", ct));
         await Exec(connection, "SET search_path = collect, public", ct);
+        /* One 60-minute capture per database every twelve hours, so the edge margin narrows as it does on a store that reports its length, and a
+           coverage claim that starts before the seed, as a store that has been filling for longer does. */
+        await Exec(connection, @"
+INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, interval_length_minutes)
+SELECT 114930 + row_number() OVER (), c, " + ServerId + @", 'lab', 'db' || d, 60
+FROM generate_series(0, 3) AS dbs(d)
+CROSS JOIN generate_series(now()::timestamp - interval '9 days', now()::timestamp, interval '12 hours') AS caps(c)", ct);
+        await Exec(connection, "UPDATE collect.query_store_interval_wide_coverage SET filled_since = now()::timestamp - interval '12 days' WHERE server_id = " + ServerId, ct);
 
         var dev = ViewerDataService.QueryStoreComparisonSql;
-        var cut = dev.IndexOf("top_current AS (", StringComparison.Ordinal);
-        var tail = dev.Substring(cut);
-        const string sel = "database_name, query_id, query_hash, query_text, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads";
-        const string key = "query_id, plan_id, runtime_stats_interval_id, first_execution_time, database_name, execution_type_desc, replica_role";
-        string RawDistinct(string lo, string hi) => $@"SELECT DISTINCT ON ({key}) {sel}, 1 AS rn FROM query_store_stats
-            WHERE server_id = $1 AND collection_time > {lo} AND collection_time <= {hi} AND ($6::text[] IS NULL OR database_name = ANY($6))
-            ORDER BY {key}, collection_time DESC, execution_count DESC";
-        string Wide(string lo, string hi) => $@"SELECT {sel}, 1 AS rn FROM query_store_interval_wide
-            WHERE server_id = $1 AND collection_time > {lo} AND collection_time <= {hi}
-            AND first_execution_time >= {lo} - {QueryStoreIntervalWide.PurgeEdgeMarginSql} AND first_execution_time <= {hi}
-            AND ($6::text[] IS NULL OR database_name = ANY($6))";
-        string WideEdge(string lo, string hi) => Wide(lo, hi) + $@"
-            UNION ALL
-            (SELECT DISTINCT ON ({key}) {sel}, 1 AS rn FROM query_store_stats r
-             WHERE r.server_id = $1 AND r.collection_time > {lo} AND r.collection_time <= {hi}
-             AND r.collection_time > {hi} - interval '4 hours 10 minutes'
-             AND ($6::text[] IS NULL OR r.database_name = ANY($6))
-             AND EXISTS (SELECT 1 FROM query_store_interval_wide w WHERE w.server_id = $1 AND w.collection_time > {hi}
-                         AND w.first_execution_time <= {hi} AND w.first_execution_time > {hi} - interval '4 hours 10 minutes'
-                         AND w.query_id = r.query_id AND w.plan_id = r.plan_id AND w.first_execution_time = r.first_execution_time
-                         AND w.database_name IS NOT DISTINCT FROM r.database_name AND w.execution_type_desc IS NOT DISTINCT FROM r.execution_type_desc
-                         AND w.replica_role IS NOT DISTINCT FROM r.replica_role AND w.runtime_stats_interval_id IS NOT DISTINCT FROM r.runtime_stats_interval_id)
-             ORDER BY {key}, r.collection_time DESC, r.execution_count DESC)";
-        string Build(Func<string, string, string> f) =>
-            "WITH deduped_current AS (" + f("$2", "$3") + "), deduped_baseline AS (" + f("$4", "$5") + "),\n" + tail;
-        var cands = new (string Name, string Sql)[]
-        {
-            ("A dev", dev),
-            ("B distinct-on raw", Build(RawDistinct)),
-            ("C wide (no edge)", Build(Wide)),
-            ("D wide+raw edge", Build(WideEdge)),
-        };
-
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
         var curStart = top.AddHours(-24);
         var curEnd = top;
         var picks = new (string Name, DateTime S, DateTime E, DateTime BS, DateTime BE)[]
         {
-            ("1d", curStart, curEnd, curStart.AddDays(-1), curStart),
-            ("7d", curStart, curEnd, curStart.AddDays(-7), curEnd.AddDays(-7) > curStart ? curStart : curEnd.AddDays(-7)),
-            ("empty-baseline", curStart, curEnd, curStart.AddDays(-60), curStart.AddDays(-59)),
-            ("current-now-edge", curStart.AddHours(-3), curEnd.AddMinutes(-20), curStart.AddDays(-1).AddHours(-3), curStart.AddHours(-3)),
+            ("Yesterday", curStart, curEnd, curStart.AddDays(-1), curStart),
+            ("Last week", curStart, curEnd, curStart.AddDays(-7), curEnd.AddDays(-7) > curStart ? curStart : curEnd.AddDays(-7)),
         };
 
-        async Task<(double Ms, long N)> Run(string sql, (string Name, DateTime S, DateTime E, DateTime BS, DateTime BE) p, string[]? dbf)
+        async Task<(double Ms, long N)> RunDev((string Name, DateTime S, DateTime E, DateTime BS, DateTime BE) p)
         {
             var t = Stopwatch.StartNew();
-            await using var cmd = new NpgsqlCommand(sql, connection);
+            await using var cmd = new NpgsqlCommand(dev, connection);
             cmd.CommandTimeout = 300;
             ViewerDataService.AddComparisonParameters(cmd, ServerId, p.S, p.E, p.BS, p.BE);
-            cmd.Parameters.Add(ViewerDataService.DatabaseFilterParameter(dbf));
+            cmd.Parameters.Add(ViewerDataService.DatabaseFilterParameter(null));
             long n = 0;
             await using var rd = await cmd.ExecuteReaderAsync(ct);
             while (await rd.ReadAsync(ct)) { n++; }
             return (t.Elapsed.TotalMilliseconds, n);
         }
 
-        /* equality */
+        async Task<(double Ms, long N)> RunProduct((string Name, DateTime S, DateTime E, DateTime BS, DateTime BE) p)
+        {
+            var t = Stopwatch.StartNew();
+            var rows = await viewer.GetQueryStoreComparisonAsync(ServerId, p.S, p.E, p.BS, p.BE, null, ct);
+            return (t.Elapsed.TotalMilliseconds, rows.Count);
+        }
+
+        /* Interleaved: dev, then the product's read, repeated. The first run of each is cold and is reported apart. */
         foreach (var p in picks)
         {
-            foreach (var dbf in new string[]?[] { null, new[] { "db1" } })
-            {
-                foreach (var c in cands.Skip(1))
-                {
-                    await Exec(connection, "DROP TABLE IF EXISTS pg_temp.ra; DROP TABLE IF EXISTS pg_temp.rb", ct);
-                    foreach (var (tbl, sql) in new[] { ("ra", dev), ("rb", c.Sql) })
-                    {
-                        await using var cmd = new NpgsqlCommand($"CREATE TEMP TABLE {tbl} AS " + sql, connection);
-                        ViewerDataService.AddComparisonParameters(cmd, ServerId, p.S, p.E, p.BS, p.BE);
-                        cmd.Parameters.Add(ViewerDataService.DatabaseFilterParameter(dbf));
-                        await cmd.ExecuteNonQueryAsync(ct);
-                    }
-
-                    var n = await Scalar(connection, "SELECT count(*) FROM ra", ct);
-                    var ab = await Scalar(connection, "SELECT count(*) FROM ((SELECT * FROM ra) EXCEPT ALL (SELECT * FROM rb)) d", ct);
-                    var ba = await Scalar(connection, "SELECT count(*) FROM ((SELECT * FROM rb) EXCEPT ALL (SELECT * FROM ra)) d", ct);
-                    L($"EQ pick={p.Name} db={(dbf == null ? "all" : "db1")} {c.Name}: rows={n} devOnly={ab} candOnly={ba}");
-                }
-            }
-        }
-
-        /* timing */
-        foreach (var p in picks.Take(2))
-        {
-            var times = cands.ToDictionary(c => c.Name, _ => new List<double>());
+            var devTimes = new List<double>();
+            var productTimes = new List<double>();
+            long devRows = 0;
+            long productRows = 0;
             for (var i = 0; i < 9; i++)
             {
-                foreach (var c in cands)
-                {
-                    var r = await Run(c.Sql, p, null);
-                    times[c.Name].Add(r.Ms);
-                }
+                var d = await RunDev(p);
+                var n = await RunProduct(p);
+                devTimes.Add(d.Ms);
+                productTimes.Add(n.Ms);
+                devRows = d.N;
+                productRows = n.N;
             }
 
-            foreach (var c in cands)
+            string Describe(List<double> t)
             {
-                var t = times[c.Name];
-                var first = t[0];
                 var warm = t.Skip(1).OrderBy(x => x).ToList();
-                L($"TIME pick={p.Name} {c.Name}: first={first:F0}ms warm median={warm[warm.Count / 2]:F0} min={warm[0]:F0} max={warm[^1]:F0}");
+                return $"first={t[0]:F0}ms warm median={warm[warm.Count / 2]:F0} min={warm[0]:F0} max={warm[^1]:F0}";
             }
-        }
 
-        /* explain of dev */
-        foreach (var p in picks.Take(2))
-        {
-            await using var cmd = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING ON) " + dev, connection);
-            ViewerDataService.AddComparisonParameters(cmd, ServerId, p.S, p.E, p.BS, p.BE);
-            cmd.Parameters.Add(ViewerDataService.DatabaseFilterParameter(null));
-            await using var rd = await cmd.ExecuteReaderAsync(ct);
-            while (await rd.ReadAsync(ct))
-            {
-                var line = rd.GetString(0);
-                if (line.Contains("Scan on") || line.Contains("Execution Time") || line.Contains("WindowAgg") || line.Contains("Sort Method") || line.Contains("CTE") || line.Contains("Buffers:"))
-                {
-                    L($"EXPLAIN {p.Name}: {line.Trim()}");
-                }
-            }
+            L($"TIME pick={p.Name} rows dev={devRows} product={productRows}");
+            L($"TIME pick={p.Name} dev: {Describe(devTimes)}");
+            L($"TIME pick={p.Name} product: {Describe(productTimes)}");
         }
 
         File.WriteAllText("qs-lab.txt", log.ToString());
-        Console.WriteLine(log.ToString());
+        foreach (var line in log.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            Console.WriteLine("KEEP: " + line.TrimEnd());
+        }
     }
 
     private static async Task Exec(NpgsqlConnection c, string sql, CancellationToken ct)

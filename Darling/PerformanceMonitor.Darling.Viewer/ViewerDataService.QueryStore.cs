@@ -1779,6 +1779,93 @@ public sealed partial class ViewerDataService
         WHERE {{QueryStoreSelfStatement.NotSelfOfText("COALESCE(c.query_text, b.query_text)")}}
         """;
 
+    /// <summary>
+    /// #11493: <see cref="QueryStoreComparisonSql"/> with a window's dedupe read from <c>query_store_interval_wide</c> instead of
+    /// <c>query_store_stats</c>, for each window <paramref name="currentWide"/> / <paramref name="baselineWide"/> names. The raw
+    /// statement keeps the newest snapshot of every interval with a ROW_NUMBER over every snapshot of the window, once per window, which
+    /// was over half the read. The table holds one row per interval, its newest snapshot, so a window reads it by <c>collection_time</c>.
+    /// <para>The table's row of an interval still open at the window's end was collected AFTER the end, so the window's own newest snapshot
+    /// of it is only in raw. The second arm re-dedupes from raw exactly those intervals: raw snapshots of the window whose interval has a
+    /// table row collected after the end. An interval starts at most <paramref name="currentEdgeMargin"/> / <paramref name="baselineEdgeMargin"/>
+    /// (<see cref="QueryStoreIntervalWide.EdgeMarginFor"/>) before the collection time of any of its rows, so both arms stay on the intervals that
+    /// began inside that margin of the end. Without the second arm the open interval is dropped or counted at its later snapshot.</para>
+    /// <para>The first_execution_time bounds are the table's own (#4605, #5523). A raw snapshot sits at most
+    /// <see cref="QueryStoreIntervalWide.AsOfProbeClockSlack"/> before its interval's first_execution_time (#11340). The rest of the statement
+    /// is <see cref="QueryStoreComparisonSql"/>'s, byte for byte, so the rows are the same. The self-statement slot sits in each arm.</para>
+    /// </summary>
+    internal static string QueryStoreComparisonTableSql(
+        bool currentWide, TimeSpan currentEdgeMargin, bool baselineWide, TimeSpan baselineEdgeMargin)
+    {
+        var dev = QueryStoreComparisonSql;
+        var currentAt = dev.IndexOf("deduped_current AS (", StringComparison.Ordinal);
+        var baselineAt = dev.IndexOf("deduped_baseline AS (", StringComparison.Ordinal);
+        var topAt = dev.IndexOf("top_current AS (", StringComparison.Ordinal);
+        if (currentAt < 0 || baselineAt < currentAt || topAt < baselineAt)
+        {
+            throw new InvalidOperationException("QueryStoreComparisonSql no longer has the deduped_current, deduped_baseline and top_current markers.");
+        }
+
+        var rawCurrent = dev[currentAt..baselineAt].TrimEnd().TrimEnd(',');
+        var rawBaseline = dev[baselineAt..topAt].TrimEnd().TrimEnd(',');
+        return "WITH "
+            + (currentWide ? ComparisonWideWindowCte("deduped_current", "$2", "$3", currentEdgeMargin) : rawCurrent)
+            + ",\n        "
+            + (baselineWide ? ComparisonWideWindowCte("deduped_baseline", "$4", "$5", baselineEdgeMargin) : rawBaseline)
+            + ",\n        "
+            + dev[topAt..];
+    }
+
+    private static string ComparisonWideWindowCte(string name, string lo, string hi, TimeSpan edgeMargin)
+    {
+        var margin = QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin);
+        var upperSlack = QueryStoreIntervalWide.FirstExecUpperSlackSql;
+        var probeSlack = QueryStoreIntervalWide.AsOfProbeClockSlackSql;
+        const string select = "database_name, query_id, query_hash, query_text, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, 1 AS rn";
+        const string key = "query_id, plan_id, runtime_stats_interval_id, first_execution_time, database_name, execution_type_desc, replica_role";
+
+        /* The table is aliased query_store_stats so the self-statement key test (QueryStoreSelfStatement.WithComparisonKeyTest), which names
+           that relation, applies to this arm unchanged. */
+        return $$"""
+            {{name}} AS (
+                SELECT {{select}}
+                FROM query_store_interval_wide AS query_store_stats
+                WHERE server_id = $1
+                AND   collection_time > {{lo}} AND collection_time <= {{hi}}
+                AND   first_execution_time >= {{lo}} - {{margin}}
+                AND   first_execution_time <= {{hi}} + {{upperSlack}}
+                AND   ($6::text[] IS NULL OR database_name = ANY($6))
+                /*SELFKEY:stats*/
+                UNION ALL
+                (
+                    SELECT DISTINCT ON ({{key}}) {{select}}
+                    FROM query_store_stats
+                    WHERE server_id = $1
+                    AND   collection_time > {{lo}} AND collection_time <= {{hi}}
+                    AND   collection_time > {{hi}} - {{margin}} - {{probeSlack}}
+                    AND   ($6::text[] IS NULL OR database_name = ANY($6))
+                    /*SELFKEY:stats*/
+                    AND   EXISTS
+                    (
+                        SELECT 1
+                        FROM query_store_interval_wide AS w
+                        WHERE w.server_id = $1
+                        AND   w.collection_time > {{hi}}
+                        AND   w.first_execution_time > {{hi}} - {{margin}}
+                        AND   w.first_execution_time <= {{hi}} + {{upperSlack}}
+                        AND   w.query_id = query_store_stats.query_id
+                        AND   w.plan_id = query_store_stats.plan_id
+                        AND   w.first_execution_time = query_store_stats.first_execution_time
+                        AND   w.database_name IS NOT DISTINCT FROM query_store_stats.database_name
+                        AND   w.execution_type_desc IS NOT DISTINCT FROM query_store_stats.execution_type_desc
+                        AND   w.replica_role IS NOT DISTINCT FROM query_store_stats.replica_role
+                        AND   w.runtime_stats_interval_id IS NOT DISTINCT FROM query_store_stats.runtime_stats_interval_id
+                    )
+                    ORDER BY {{key}}, collection_time DESC, execution_count DESC
+                )
+            )
+            """;
+    }
+
     /// <summary>Query-Store current-vs-baseline comparison rows (shared .Ui item; delta % + NEW/GONE badges).</summary>
     public async Task<List<QueryStatsComparisonItem>> GetQueryStoreComparisonAsync(
         int serverId,
@@ -1787,18 +1874,102 @@ public sealed partial class ViewerDataService
         IReadOnlyList<string>? databaseNames = null,
         CancellationToken cancellationToken = default)
     {
-        var items = new List<QueryStatsComparisonItem>();
-
         await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
         /* #7730: the key table's test ahead of each window's top-100 cut once its backfill has run; the tail's text test stays for the
            marker texts of a store the backfill has not reached. */
-        var comparisonSql = await QueryStoreSelfKeys.ReadyAsync(connection, null, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken)
+        var keyTestReady = await QueryStoreSelfKeys.ReadyAsync(connection, null, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+
+        /* #11493: the interval table first, for each window the gate lets it serve. Null is "read raw": the gate said no for both windows, or
+           the table read failed. */
+        var fromTable = await TryGetQueryStoreComparisonFromTableAsync(
+            connection, serverId, currentStart, currentEnd, baselineStart, baselineEnd, databaseNames, keyTestReady, cancellationToken);
+        if (fromTable is not null)
+        {
+            return fromTable;
+        }
+
+        var comparisonSql = keyTestReady
             ? QueryStoreSelfStatement.WithComparisonKeyTest(QueryStoreComparisonSql)
             : QueryStoreComparisonSql;
         await using var command = new Npgsql.NpgsqlCommand(comparisonSql, connection);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         AddComparisonParameters(command, serverId, currentStart, currentEnd, baselineStart, baselineEnd);
         command.Parameters.Add(DatabaseFilterParameter(databaseNames));
+        return await ReadComparisonRowsAsync(command, cancellationToken);
+    }
+
+    /// <summary>
+    /// #11493: the comparison read from <c>query_store_interval_wide</c> (<see cref="QueryStoreComparisonTableSql"/>), on ONE read-only
+    /// REPEATABLE READ transaction with the gate, so the decision and the read see one snapshot. Each window is gated on its own
+    /// (<see cref="QueryStoreIntervalWide.ResolveReadAsync"/>, with the split at a literal end the table statement handles): a baseline that
+    /// starts before the table's coverage reads raw while the current window reads the table, and the read starts a window at the gate's own
+    /// <see cref="QueryStoreIntervalWide.WideReadPlan.ReadStart"/>. The edge margin is the one the server's own interval length gives
+    /// (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync"/>). Returns null, with a Debug line saying why, when the gate says
+    /// raw for both windows or any step fails (cancellation propagates), and the caller reads <see cref="QueryStoreComparisonSql"/>.
+    /// </summary>
+    internal async Task<List<QueryStatsComparisonItem>?> TryGetQueryStoreComparisonFromTableAsync(
+        Npgsql.NpgsqlConnection connection, int serverId,
+        DateTime currentStart, DateTime currentEnd, DateTime baselineStart, DateTime baselineEnd,
+        IReadOnlyList<string>? databaseNames, bool keyTestReady, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+            await using (var readOnly = new Npgsql.NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
+            {
+                await readOnly.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            async Task<(bool Wide, DateTime ReadStart, TimeSpan Margin, string Why)> ResolveWindowAsync(DateTime start, DateTime end)
+            {
+                var plan = await QueryStoreIntervalWide.ResolveReadAsync(
+                    connection, serverId, start, end, end, QueryStoreIntervalWide.GridWideMinWindow,
+                    ViewerCommandDeadlines.CurrentInteractiveReadSeconds, logger: null, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow,
+                    cancellationToken, splitAtLiteralEnd: true, inTransaction: true);
+                if (!plan.UseTable)
+                {
+                    return (false, start, TimeSpan.Zero, plan.DecisionFailed ? "the source decision failed" : "the gate says raw");
+                }
+
+                var (margin, _) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(
+                    connection, serverId, plan.ReadStart, end, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+                return (true, plan.ReadStart, margin, "");
+            }
+
+            var current = await ResolveWindowAsync(currentStart, currentEnd);
+            var baseline = await ResolveWindowAsync(baselineStart, baselineEnd);
+            if (!current.Wide && !baseline.Wide)
+            {
+                ViewerLogger.Debug("QueryStore", $"Query Store comparison: reading raw history (current window: {current.Why}; baseline window: {baseline.Why}) (#11493)");
+                return null;
+            }
+
+            var sql = QueryStoreComparisonTableSql(current.Wide, current.Margin, baseline.Wide, baseline.Margin);
+            if (keyTestReady)
+            {
+                sql = QueryStoreSelfStatement.WithComparisonKeyTest(sql);
+            }
+
+            await using var command = new Npgsql.NpgsqlCommand(sql, connection, transaction)
+            {
+                CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
+            };
+            AddComparisonParameters(command, serverId, current.ReadStart, currentEnd, baseline.ReadStart, baselineEnd);
+            command.Parameters.Add(DatabaseFilterParameter(databaseNames));
+            var items = await ReadComparisonRowsAsync(command, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return items;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Debug("QueryStore", $"Query Store comparison: the interval-table read failed ({ex.GetType().Name}: {ex.Message}); reading raw history (#11493)");
+            return null;
+        }
+    }
+
+    private static async Task<List<QueryStatsComparisonItem>> ReadComparisonRowsAsync(Npgsql.NpgsqlCommand command, CancellationToken cancellationToken)
+    {
+        var items = new List<QueryStatsComparisonItem>();
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await reader.ReadAsync(cancellationToken))
         {
