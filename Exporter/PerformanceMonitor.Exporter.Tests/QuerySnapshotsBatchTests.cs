@@ -5,7 +5,7 @@ namespace PerformanceMonitor.Exporter.Tests;
 
 /// <summary>
 /// `query_snapshots` checks its first-in-run plan keys and feature digests against the state store in batches, not one
-/// call per key (the per-key calls cost 29 s of a 100 s export at 1.7 million state keys). These tests prove the batch
+/// call per key (the per-key calls cost tens of seconds of an export with a million-plus state keys). These tests prove the batch
 /// path (1) calls the state store a bounded number of times and (2) decides exactly as the per-key check does, for every
 /// combination of IgnoreState, pending core keys, pending core digests and state-known keys.
 /// </summary>

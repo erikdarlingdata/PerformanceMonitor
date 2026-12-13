@@ -3,8 +3,8 @@ namespace PerformanceMonitor.Exporter;
 /// <summary>
 /// Batches the state-store checks of `query_snapshots` plan candidates. A candidate is a plan key the run meets for the
 /// first time. Each state-store filter builds a temp table and anti-joins it against every `plan_keys` row of the store,
-/// a cost per call that does not depend on the batch size (10 ms at 1.7 million keys), so one call per key cost 29 s for
-/// 2,855 keys. The batcher holds candidates until their plan text reaches <see cref="DefaultFlushBytes"/>, then runs ONE
+/// a cost per call that does not depend on the batch size (about 10 ms with a million-plus keys in the state), so one call per key cost
+/// tens of seconds for a few thousand keys. The batcher holds candidates until their plan text reaches <see cref="DefaultFlushBytes"/>, then runs ONE
 /// plan-key filter and ONE feature-digest filter for the whole batch and writes the survivors. The result is the same as
 /// checking each key alone: a candidate is written when its key is unknown to the state and not pending, and its
 /// features are parsed when its digest is neither pending nor known; nothing in a run changes the state, so the order of
