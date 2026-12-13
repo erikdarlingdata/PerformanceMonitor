@@ -697,11 +697,17 @@ public static class ComposeCompiler
             + "    ) AS f\n"
             + $"    WHERE cv.covered_from <= {startParam}{tail}\n"
             + "    UNION ALL\n"
-            /* (c) every other server with a row in the window: dev's predicate on the servers the two arms above do not read. The cardinality gate
-               holds no column of the table, so the planner makes it a one-time filter and a window whose servers are all covered reads nothing here. */
-            + $"    SELECT f.* FROM {table} AS f\n"
-            + $"    WHERE f.{timeColumn} >= {startParam} AND f.{timeColumn} <= {endParam}\n"
-            + $"      AND f.server_id = ANY({uncovered}) AND cardinality({uncovered}) > 0{factWhere}\n"
+            /* (c) every other server with a row in the window: dev's predicate on the servers the two arms above do not read. The read is a subquery
+               under OFFSET 0 and the cardinality gate sits outside it: the gate holds no column, so the planner makes it a one-time filter on the
+               subquery's scan, ABOVE the subquery's own Gather. A gate inside the same query level lands below that Gather, which still starts its
+               workers (#11583 round 2). */
+            + $"    SELECT f.* FROM (\n"
+            + $"        SELECT f.* FROM {table} AS f\n"
+            + $"        WHERE f.{timeColumn} >= {startParam} AND f.{timeColumn} <= {endParam}\n"
+            + $"          AND f.server_id = ANY({uncovered}){factWhere}\n"
+            + "        OFFSET 0\n"
+            + "    ) AS f\n"
+            + $"    WHERE cardinality({uncovered}) > 0\n"
             + ")";
     }
 

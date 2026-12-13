@@ -180,7 +180,7 @@ WHERE k.last_seen < excluded.last_seen - interval '1 hour' OR k.first_seen > exc
                 foreach (var line in plan.Where(l => l.Contains("ColumnarScan", StringComparison.Ordinal) || l.Contains("DecompressChunk", StringComparison.Ordinal)
                     || l.Contains("Execution Time", StringComparison.Ordinal) || l.Contains("Gather", StringComparison.Ordinal) || l.Contains("One-Time", StringComparison.Ordinal)
                     || l.Contains("Workers", StringComparison.Ordinal) || l.Contains("Batches", StringComparison.Ordinal) || l.Contains("Index Cond", StringComparison.Ordinal)
-                    || l.Contains("Index Scan", StringComparison.Ordinal) || l.Contains("Seq Scan", StringComparison.Ordinal)).Take(30))
+                    || l.Contains("Index Scan", StringComparison.Ordinal) || l.Contains("Seq Scan", StringComparison.Ordinal)).Take(40))
                 {
                     Keep($"[{label}] [{stage}] {name} plan: {line.Trim()}");
                 }
