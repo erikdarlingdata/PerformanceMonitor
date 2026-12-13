@@ -221,9 +221,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", connection);
 
         /* #11356: sorts off is the last thing set before the statement, and after the plan advisory first-row stamp (the nearest
            MIN(collection_time) read before it), so the stamp's own read keeps its plan. */
+        var sortOffText = PgFactCollector.PlanAdvisorySortOffSql.TrimEnd(';');
         var executing = all.Where(m => m.StartsWith("Executing ", StringComparison.Ordinal)).ToList();
-        Assert.Single(executing, m => m.Contains(PgFactCollector.PlanAdvisorySortOffSql, StringComparison.Ordinal));
-        var sortOff = executing.FindIndex(m => m.Contains(PgFactCollector.PlanAdvisorySortOffSql, StringComparison.Ordinal));
+        Assert.Single(executing, m => m.Contains(sortOffText, StringComparison.Ordinal));
+        var sortOff = executing.FindIndex(m => m.Contains(sortOffText, StringComparison.Ordinal));
         var statementAmongExecuting = executing.FindIndex(m => m.Contains(PgFactCollector.PlanAdvisorySql.Trim(), StringComparison.Ordinal));
         Assert.Equal(statementAmongExecuting - 1, sortOff);
         var stamp = executing.FindLastIndex(sortOff, m => m.Contains("MIN(collection_time)", StringComparison.Ordinal));
