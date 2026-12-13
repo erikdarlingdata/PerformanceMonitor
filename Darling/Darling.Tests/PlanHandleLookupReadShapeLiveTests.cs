@@ -94,6 +94,54 @@ public sealed class PlanHandleLookupReadShapeLiveTests
         }
     }
 
+    /// <summary>
+    /// A tie on collection time takes the row Lite's batch read takes: the database that sorts first by bytes (a NULL one before any name, a
+    /// capital before a lowercase letter whatever the store's collation), then the smaller handle (#11246).
+    /// </summary>
+    [Fact]
+    public async Task ARowsTie_TakesTheDatabaseThatSortsFirstByBytes_ThenTheSmallerHandle()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live plan tests (each mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var serverId = ServerIdHelper.GetDeterministicHashCode(ServerName);
+        await DarlingMcpTestData.RegisterServerAsync(connection, serverId, ServerName, ct);
+        var tie = DarlingMcpTestData.Naive(DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc)).AddMinutes(-30);
+
+        /* All at one instant. The lowercase name and the larger handle go in first, so neither insert order nor a case-insensitive collation picks the expected row. */
+        foreach (var (database, handle, start) in new[] { ("dbA", "H2", 3), ("DbB", "H1", 1), ("DbB", "H0", 5) })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO query_stats
+                      (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_hash, sql_handle, plan_handle,
+                       statement_start_offset, statement_end_offset, query_text, delta_execution_count, delta_worker_time, delta_elapsed_time,
+                       delta_logical_reads, delta_logical_writes, delta_physical_reads, min_worker_time, max_worker_time, min_elapsed_time,
+                       max_elapsed_time, min_dop, max_dop, sample_interval_seconds)
+                  VALUES ($1, $2, $3, $4, $5, '0xT', '0xP', '0xS', $6, $7, $8, 'SELECT 1', 10, 100, 100, 100, 0, 0, 1, 100, 1, 100, 1, 1, 3600)",
+                CollectionIdGenerator.Next(), tie, serverId, ServerName, database, handle, start, start + 1);
+        }
+
+        async Task<string> LookupAsync(string database)
+        {
+            await using var command = new NpgsqlCommand(PgDrillDownCollector.PlanHandleLookupSql, connection);
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = "0xT" });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = database });
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            Assert.True(await reader.ReadAsync(ct));
+            return reader.GetString(0) + " " + reader.GetInt32(1);
+        }
+
+        Assert.Equal("H0 5", await LookupAsync(""));
+        Assert.Equal("H0 5", await LookupAsync("DbB"));
+        Assert.Equal("H2 3", await LookupAsync("dbA"));
+    }
+
     private sealed record Read(string NodeType, long Loops, long Rows, long Removed);
 
     private static System.Collections.Generic.IEnumerable<Read> Reads(JsonElement node, string relation)

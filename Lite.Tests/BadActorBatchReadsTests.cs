@@ -196,5 +196,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 4, 10, $12, 1000000, 1000,
 
         Assert.Equal(["statement TP1 1 2", "statement TP1 1 2", "statement TQ1 5 6"], alone.Fetches);
         Assert.Equal(1, alone.DetailStatements);
+
+        /* A hash the pass did not read looks its handle up for itself, and a tie takes the same row there (#11246). */
+        var fallback = await RunAsync(3, perHash: true, pairs);
+        Assert.Equal(alone.Fetches, fallback.Fetches);
     }
 }
