@@ -55,12 +55,14 @@ def storage(expr):
 
 def viewer(sentinels, args, params, arms, comment="/* top */", other='"keep"', arm_cond="hasA"):
     """ViewerDataService.cs: the probe SQL (sentinels after the first), the call, the signature and the arm ladder (newest first)."""
-    sql = 'SELECT\n    to_regclass(\'a\') IS NOT NULL' + "".join(",\n    " + s for s in sentinels)
+    # The real probe is several literals joined by `+ X.ProbeSentinelSql +`, and a rung's text goes at the end of the last one (#11437).
+    sql = ('SELECT\n    to_regclass(\'a\') IS NOT NULL" + Mid.ProbeSentinelSql + @",\n    to_regclass(\'m\') IS NOT NULL'
+           + "".join(",\n    " + s for s in sentinels))
     out = ["namespace X;", "public class ViewerDataService", "{", f'    public const string Other = {other};',
            f'    public const string StoreSchemaProbeSql = @"{sql}";', "",
            "    public async Task<int?> GetStoreSchemaVersionAsync()", "    {",
            f"        return MapProbedSchemaVersion({', '.join(f'reader.GetBoolean({i})' for i in range(args))});", "    }", "",
-           f"    internal static int MapProbedSchemaVersion({', '.join(f'bool {p}' for p in params)})", "    {"]
+           f"    internal static int MapProbedSchemaVersion({', '.join(f'bool {p} = false' for p in params)})", "    {"]
     for i, (cond, ret) in enumerate(arms):
         out += [f"        {comment if i == 0 else '/* older */'}", f"        if ({cond})", "        {", f"            return {ret};", "        }", ""]
     out += ["        return 0;", "    }", "}", ""]
@@ -146,6 +148,12 @@ check("a rung with no version change falls back", r["ok"], False)
 bad = h[VDS].replace("to_regclass('b') IS NOT NULL", "to_regclass('z') IS NOT NULL")
 r = run(b, {**h, VDS: bad})
 check("an old probe sentinel edit falls back", r["ok"], False)
+bad = h[VDS].replace("to_regclass('m') IS NOT NULL", "to_regclass('n') IS NOT NULL")
+r = run(b, {**h, VDS: bad})
+check("an edit of an earlier literal of the joined probe SQL falls back", r["ok"], False)
+bad = h[VDS].replace("bool hasCovering = false", "bool hasCovering = true")
+r = run(b, {**h, VDS: bad})
+check("a new probe parameter that defaults to true falls back", r["ok"], False)
 bad = h[VDS].replace('"keep"', '"changed"')
 r = run(b, {**h, VDS: bad})
 check("an edit of another string in the viewer falls back", r["ok"], False)

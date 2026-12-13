@@ -1754,6 +1754,63 @@ _nested = cp.load_weights(_wf)
 check("load_weights: a nested class is keyed by its own name", sorted(_nested), ["Inner", "Outer", "Plain"])
 check("suite_minutes: a nested class counts its table weight", cp.suite_minutes(["Inner"], _nested, 0.0), 10.0)
 
+# #11437: a change that only adds a migration rung runs the fixed rung classes, not the map's edges of the three store files.
+# End to end through git: build_selection() reads the rung check from a real two-commit repo, and the plan is the one the run would make.
+RUNG_MIG, RUNG_VER = cs.RUNG_MIGRATIONS, cs.RUNG_VERSION
+_rung_ladder = ("namespace X;\npublic static class PgMigrations\n{\n    public static IReadOnlyList<Migration> Scripts { get; } = new[]\n    {\n"
+                '        new Migration(1, "one", V1Sql),\n        new Migration(354, "grant", V354Sql),\n%s    };\n\n'
+                '    private static string Helper() { return "%s"; }\n}\n')
+_rung_entry = '        new Migration(355, "n", V355Sql),\n'
+
+
+def _rung_version(n):
+    return "namespace X;\npublic static class StorageVersion\n{\n    public const int SchemaVersion = %d;\n}\n" % n
+
+
+def rung_selection(head_files):
+    """Two commits in a temp repo: the base ladder at V354, and `head_files` ({path: text}) on top. The selection is built from the
+    second, with the stand-in map and the clock of the other map checks."""
+    with tempfile.TemporaryDirectory() as rroot:
+        def rgit(*args):
+            return subprocess.run(["git", "-C", rroot, *args], capture_output=True, text=True, check=True).stdout
+
+        def rput(rel, text):
+            os.makedirs(os.path.dirname(os.path.join(rroot, rel)), exist_ok=True)
+            with open(os.path.join(rroot, rel), "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+        rput(RUNG_MIG, _rung_ladder % ("", "a"))
+        rput(RUNG_VER, _rung_version(354))
+        rput(SERVICE, "class X { int a = 1; }\n")
+        rput(DT + "D4Tests.cs", "public class D4\n{\n    [Fact]\n    public void T() { var v = StorageVersion.SchemaVersion; }\n}\n")
+        rgit("init", "-q")
+        rgit("add", "-A")
+        rgit("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "base")
+        for rel, text in head_files.items():
+            rput(rel, text)
+        rgit("add", "-A")
+        rgit("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "head")
+        files = [ln for ln in rgit("diff", "--name-only", "--no-renames", "HEAD^1", "HEAD").split("\n") if ln.strip()]
+        mpath = os.path.join(rroot, "test-map.json")
+        with open(mpath, "w", encoding="utf-8") as fh:
+            json.dump(make_map(), fh)
+        built = cp.build_selection(mpath, "", root=rroot, event="push", files=files)
+        built["now"] = NOW
+        return files, built, ready_run(files, selection=built)
+
+
+_rung_pair = {RUNG_MIG: _rung_ladder % (_rung_entry, "a"), RUNG_VER: _rung_version(355)}
+files, built, r = rung_selection(_rung_pair)
+check("rung: a change that only adds a rung passes the check", (sorted(files), built.get("rung", {}).get("versions"), built.get("rung_reason")),
+      (sorted([RUNG_MIG, RUNG_VER]), [355], None))
+check("rung: it runs the Guard class and the rung classes, not every class", (r.get("darling_scope"), r.get("darling_classes")), ("classes", "D1,D4"))
+check("rung: the why line says the rung rule applied", "migration rung rule applied" in r.get("why", ""), True)
+files, built, r = rung_selection({**_rung_pair, SERVICE: "class X { int a = 2; }\n"})
+check("rung: with another file, the check still passes", built.get("rung", {}).get("versions"), [355])
+check("rung: with another file, the other file's class joins the rung classes", r.get("darling_classes"), "D1,D2,D4")
+files, built, r = rung_selection({RUNG_MIG: _rung_ladder % (_rung_entry, "b"), RUNG_VER: _rung_version(355)})
+check("rung: an edit of a helper beside the new rung fails the check", ("rung" in built, bool(built.get("rung_reason"))), (False, True))
+check("rung: an edit beside the rung keeps today's plan, with every Darling class", (r.get("darling_scope"), "migration rung rule" in r.get("why", "")), ("full", False))
+
 if failures:
     print("\\n".join(failures))
     sys.exit(1)
