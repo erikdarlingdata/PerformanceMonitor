@@ -151,7 +151,7 @@ public static class DarlingForcedPlanStateReader
     /// <summary>
     /// The stored plan XML of the plans of one database that ran after a force, through the plan map. $1 server, $2 database array, $3 plan_id
     /// array (parallel). A plan with no map row is absent from the result; a row with NULL XML and NULL gzip is a map row whose content is not
-    /// there (a NULL digest, or a digest the dimension no longer holds). The same two index lookups as the stored-plan read by plan_id.
+    /// there (a NULL digest, or a digest whose content is no longer stored). The content is read where the digest's stamp routes it (<see cref="PayloadDimensions.RoutedPlanContentLateral"/>).
     /// </summary>
     public static readonly string StoredPlansSql = @"
 WITH t AS (

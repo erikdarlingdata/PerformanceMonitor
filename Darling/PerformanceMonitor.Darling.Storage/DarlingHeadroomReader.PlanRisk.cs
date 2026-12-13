@@ -107,8 +107,8 @@ public static partial class DarlingHeadroomReader
     /// zero gzip bytes, are passed over the same way, as is a digest in $7. The test reads the first 64 characters of the xml and reads the
     /// whole text only when those are all blank. The 64-character read is a slice for an uncompressed out-of-line or pglz value; an
     /// lz4 value is fetched whole. It sits in the select list and the probe's filter, so the LIMIT read on the index is unchanged. Its
-    /// content is the plan dimension's row by digest, one primary key probe per digest row, or, for an inline row, one exact lookup of that
-    /// row.</item>
+    /// content is read where the digest's stamp routes it (<see cref="PayloadDimensions.RoutedPlanContentLateral"/>), one probe per digest row, or, for an inline
+    /// row, one exact lookup of that row.</item>
     /// <item>too_large: the rows among them whose plan was over the capture cap. For a hash with no picked row, the distinct backlog keys of
     /// those rows are probed on oversized_plan_backlog's primary key, captured in ($5, $3], and the newest captured copy that holds content
     /// wins (a copy with no content is passed over, #10992). The backlog is never scanned by query_hash.</item>
