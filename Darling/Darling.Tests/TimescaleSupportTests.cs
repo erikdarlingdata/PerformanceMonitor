@@ -2723,7 +2723,9 @@ LIMIT 1", connection))
            which the light band's own guard already excludes. */
         /* #10226: eleven light minutes :00-:10, the heaviest at :14 and the corrected Query Store hourly at :59. The
            band keeps :35-:58, because 14 + 21 = :35. */
-        Assert.Equal(new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 59 }, refreshMinutes);
+        /* #11477: the query_stats io hourly's end offset asks for a refresh minute of :15 or later, so it leaves the light band's :07 for :29, the first
+           minute after the heaviest refresh's recorded run. :07 is the band's one hole, and every other member keeps its minute. */
+        Assert.Equal(new[] { 0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 14, 29, 59 }, refreshMinutes);
         Assert.Equal(TimescaleSupport.HourlyRefreshPhaseOrder.Count, refreshMinutes.Length);
 
         var heaviestMinute = TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.HeaviestHourlyRefreshView);
@@ -2779,7 +2781,9 @@ LIMIT 1", connection))
            the 19 minutes :17-:35. */
         /* #10226: eleven light starts at :00-:10 exclude :00-:13 and the tail at :59 excludes :59, fifteen minutes,
            and the heaviest window is the 21 minutes :14-:34. */
-        Assert.Equal(15, excludedByGuard.Length);
+        /* #11477: ten light starts (the band less :07) still exclude :00-:13, the io hourly at :29 excludes :29-:32 inside the heaviest window, and the tail
+           at :59 excludes :59, nineteen minutes. */
+        Assert.Equal(19, excludedByGuard.Length);
         Assert.Equal(21, excludedByHeaviestWindow.Length);
         Assert.Contains(heaviestMinute + 1, excludedByHeaviestWindow);
         Assert.Empty(excludedByGuard.Intersect(TimescaleSupport.CompressionPhaseMinutes));
@@ -3805,7 +3809,9 @@ LIMIT 1", connection))
             (TimescaleSupport.QueryStoreStatsIntervalHourlyView, 14),
             (TimescaleSupport.QueryStoreStatsCorrectedHourlyView, 59),
             (TimescaleSupport.QueryStatsDbIntervalHourlyView, 0),
-            (TimescaleSupport.QueryStatsIoHourlyView, 7),
+            /* #11477: the query_stats io hourly refreshes to 15 minutes before now, so it takes the first minute after the heaviest refresh's
+               recorded run and leaves the light band's position 7 open. */
+            (TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.QueryStatsIoHourlyRefreshMinute),
             (TimescaleSupport.ProcedureStatsIoHourlyView, 1),
             (TimescaleSupport.PerfmonIntervalBaselineView, 2),
             (TimescaleSupport.WaitStatsCadenceBaselineView, 4),

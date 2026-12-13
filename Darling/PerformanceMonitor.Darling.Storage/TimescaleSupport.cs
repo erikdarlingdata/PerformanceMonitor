@@ -954,7 +954,7 @@ GROUP BY server_id, date_trunc('day', collection_time), wait_type";
 
     /// <summary><see cref="WaitStatsDailyView"/>'s refresh policy (#8549): the daily tier's four days of window, and the HOURLY tier's
     /// <see cref="HourlyRefreshScheduleInterval"/> as BOTH <c>schedule_interval</c> and <c>end_offset</c>, never the end offset alone
-    /// (<see cref="ScheduleIntervalDoublesAsEndOffset"/>: every refresh policy here passes one value for both). A day is materialized
+    /// (<see cref="ScheduleIntervalDoublesAsEndOffset"/>: every refresh policy here passes one value for both, except the query_stats io hourly's and its sample-count child's own end offset). A day is materialized
     /// once it is a whole day inside <c>[now - 4 days, now - 1 hour]</c>, so yesterday lands at the first run after 01:00 UTC. With the
     /// daily tier's own one-day end offset a refresh over that window wrote the day before yesterday and left yesterday raw for the
     /// whole of the next day. Four days minus one hour is still more than the two buckets TimescaleDB requires. The open day is never
@@ -4831,6 +4831,45 @@ WITH NO DATA";
     public static readonly TimeSpan HourlyRefreshScheduleSpan = TimeSpan.FromHours(1);
 
     /// <summary>
+    /// The <c>end_offset</c> of <see cref="QueryStatsIoHourlyView"/>'s refresh policy and of its sample-count child
+    /// (<see cref="IoHourlySampleCounts.QueryStatsView"/>): 15 minutes, in place of the one hour every other hourly
+    /// policy carries (<see cref="HourlyRefreshEndOffsetFor"/>) (#11477).
+    ///
+    /// <para><b>What it buys.</b> A refresh materializes the whole buckets that end at or before <c>now - end_offset</c>. With the
+    /// offset at one hour and the refresh on a fixed minute of the hour, bucket B lands at (B+2):minute, so a read reaches an
+    /// hour of raw rows past the rollup's ceiling that a 15-minute offset does not. With 15 minutes and a refresh minute of 15 or
+    /// later (<see cref="QueryStatsIoHourlyRefreshMinute"/>) the run still stops at the hour just closed, and bucket B lands at
+    /// (B+1):minute.</para>
+    ///
+    /// <para><b>Why 15 and not less.</b> The collector commits each batch seconds after the batch's stamp, far inside a quarter of an
+    /// hour, so a refresh that materializes an hour 15 minutes after it closed finds every batch of the hour committed. A batch committed after the run is not in the rollup, the hour's sample count no longer
+    /// matches the hour ledger, and the count guard sends that cell to raw until the next refresh. The refresh minute must stay at or
+    /// after this offset's minutes, or the run stops an hour earlier than the bucket it is meant to reach.</para>
+    /// </summary>
+    public const string QueryStatsIoHourlyEndOffset = "15 minutes";
+
+    /// <summary><see cref="TimeSpan"/> twin of <see cref="QueryStatsIoHourlyEndOffset"/>.</summary>
+    public static readonly TimeSpan QueryStatsIoHourlyEndSpan = TimeSpan.FromMinutes(15);
+
+    /// <summary>
+    /// The <c>end_offset</c> text of <paramref name="view"/>'s hourly refresh policy: <see cref="QueryStatsIoHourlyEndOffset"/> for
+    /// <see cref="QueryStatsIoHourlyView"/> and its query_stats sample-count child, <see cref="HourlyRefreshScheduleInterval"/> for
+    /// every other hourly aggregate, so the still-filling current bucket is the only one left unmaterialized for those.
+    /// </summary>
+    public static string HourlyRefreshEndOffsetFor(string view)
+        => HasOwnRefreshEndOffset(view) ? QueryStatsIoHourlyEndOffset : HourlyRefreshScheduleInterval;
+
+    /// <summary><see cref="TimeSpan"/> twin of <see cref="HourlyRefreshEndOffsetFor"/>.</summary>
+    public static TimeSpan HourlyRefreshEndSpanFor(string view)
+        => HasOwnRefreshEndOffset(view) ? QueryStatsIoHourlyEndSpan : HourlyRefreshScheduleSpan;
+
+    /// <summary>Whether <paramref name="view"/>'s refresh policy carries an <c>end_offset</c> of its own rather than its
+    /// <c>schedule_interval</c>: the query_stats io hourly and its sample-count child.</summary>
+    public static bool HasOwnRefreshEndOffset(string? view)
+        => string.Equals(view, QueryStatsIoHourlyView, StringComparison.Ordinal)
+            || string.Equals(view, IoHourlySampleCounts.QueryStatsView, StringComparison.Ordinal);
+
+    /// <summary>
     /// The DAILY refresh window: 4 days.
     ///
     /// <para>The daily tier is NOT the tier #3012 was about and must not be "made consistent" with the hourly
@@ -4948,7 +4987,8 @@ WITH NO DATA";
     /// <para><b>The grid is four bands, read left to right across the hour.</b> First the LIGHT refreshes,
     /// one per minute, <see cref="LightRefreshStepMinutes"/> apart. Then <see cref="CompressionPhaseGuardMinutes"/>
     /// of clear, so the last of them has finished. Then the HEAVIEST refresh's window,
-    /// <see cref="HeaviestRefreshWindowMinutes"/> wide, which no other refresh starts inside. Then the
+    /// <see cref="HeaviestRefreshWindowMinutes"/> wide, which no other refresh starts inside until that refresh's recorded run has ended
+    /// (<see cref="QueryStatsIoHourlyRefreshMinute"/>, #11477). Then the
     /// compression band, <see cref="CompressionPhaseBandMinutes"/> wide. Then the TAIL (#8053): the hourly
     /// refreshes built from another hourly refresh, one per minute in the hour's last
     /// <see cref="HierarchicalHourlyRefreshCount"/> minutes, after every parent's slot and window have closed.
@@ -5084,6 +5124,33 @@ WITH NO DATA";
     /// </summary>
     public static int HeaviestRefreshWindowMinutes =>
         MinutesInHourlyCadence - HeaviestRefreshStartMinute - CompressionPhaseBandMinutes - HierarchicalHourlyRefreshCount;
+
+    /// <summary>
+    /// The minute <see cref="QueryStatsIoHourlyView"/>'s refresh starts on (#11477): the first whole minute at or past the end of
+    /// <see cref="HeaviestHourlyRefreshView"/>'s recorded run, <see cref="HeaviestRefreshStartMinute"/> plus
+    /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> rounded up to minutes.
+    ///
+    /// <para><b>Why this minute.</b> The io hourly's <c>end_offset</c> is <see cref="QueryStatsIoHourlyEndOffset"/>, so a run reaches
+    /// the hour just closed only from 15 minutes past the hour on, and the light band (:00 to :10) ends before that. Every minute
+    /// from there to the end of <see cref="HeaviestRefreshWindowMinutes"/> is the heaviest refresh's, and a start inside its run
+    /// would put two long aggregations on one CPU and one disk (#3185). The first minute past that run is the earliest start that
+    /// overlaps no other refresh. It sits inside the window, which the compression grid already excludes whole, and its own
+    /// <see cref="CompressionPhaseGuardMinutes"/> ends before the compression band opens, so the band keeps its minutes and the
+    /// tiling of the hour is unchanged.</para>
+    ///
+    /// <para><b>The light band keeps the position the io hourly would have taken.</b> The band is laid out as if the io hourly
+    /// were a member of it, so every other aggregate keeps its minute, and the position it leaves is a gap
+    /// (<see cref="LightBandHoleMinutes"/>), the only unused minute of the band.</para>
+    /// </summary>
+    public static int QueryStatsIoHourlyRefreshMinute =>
+        HeaviestRefreshStartMinute + (int)Math.Ceiling(HeaviestHourlyRefreshObservedCeilingSeconds / 60.0);
+
+    /// <summary>The minute of the light band the io hourly's slot left unused (#11477): where
+    /// <see cref="RefreshPhaseMinutesFor(IReadOnlyList{string}, string)"/> would have put it were it a light member.</summary>
+    public static IReadOnlyList<int> LightBandHoleMinutes =>
+        HourlyRefreshPhaseOrder.Contains(QueryStatsIoHourlyView)
+            ? new[] { LightBandMinuteOf(HourlyRefreshPhaseOrder, QueryStatsIoHourlyView) }
+            : Array.Empty<int>();
 
     /// <summary>
     /// One refresh slot as a percent of the hourly cadence — the value #2136's Store Job Over Cadence warning
@@ -5583,6 +5650,16 @@ WITH NO DATA";
         => RefreshPhaseMinutesFor(HourlyRefreshPhaseOrder, view);
 
     /// <summary>
+    /// The minute an existing hourly refresh policy converges onto (#11477): <see cref="RefreshPhaseMinutesFor(string)"/> for a view on the
+    /// grid, and <see cref="IoHourlySampleCounts.QueryStatsRefreshMinute"/> for the query_stats io sample-count child, which sits off the grid
+    /// (<see cref="OffGridAggregates"/>) and takes the minute its own policy statement names.
+    /// </summary>
+    public static int RefreshPhaseMinuteOf(string view)
+        => string.Equals(view, IoHourlySampleCounts.QueryStatsView, StringComparison.Ordinal)
+            ? IoHourlySampleCounts.QueryStatsRefreshMinute
+            : RefreshPhaseMinutesFor(view);
+
+    /// <summary>
     /// The phase map itself, over an EXPLICIT order — the seam that lets the injectivity claim be tested
     /// against the shipped algorithm rather than against a copy of its rule.
     ///
@@ -5632,11 +5709,30 @@ WITH NO DATA";
     /// aggregate. It is reported by that predicate at build time rather than by an exception at run time,
     /// and a build it is false on does not ship.</para>
     ///
+    /// <para><b>One member is answered by identity at <see cref="QueryStatsIoHourlyRefreshMinute"/> (#11477):</b>
+    /// <see cref="QueryStatsIoHourlyView"/>, whose <c>end_offset</c> asks for a minute of 15 or later. The band is
+    /// laid out as though it were a light member (<see cref="LightBandMinuteOf"/>), so every other member keeps the
+    /// minute it has, and the io hourly's own band position is the band's one hole.</para>
+    ///
     /// <para><c>internal</c> rather than public: the product must always reach the map through the overload
     /// that supplies its own list, or a caller could phase a policy against an order the converge does not
     /// share.</para>
     /// </summary>
     internal static int RefreshPhaseMinutesFor(IReadOnlyList<string> order, string view)
+    {
+        var layoutMinute = LightBandMinuteOf(order, view);
+
+        return string.Equals(view, QueryStatsIoHourlyView, StringComparison.Ordinal)
+            ? QueryStatsIoHourlyRefreshMinute
+            : layoutMinute;
+    }
+
+    /// <summary>
+    /// The minute <paramref name="view"/> takes in the grid's layout of <paramref name="order"/>: its light-band position, the
+    /// heaviest refresh's start or its tail minute. <see cref="QueryStatsIoHourlyView"/> is laid out as a light member here, which
+    /// keeps every other member where it is, and <see cref="RefreshPhaseMinutesFor(IReadOnlyList{string}, string)"/> moves it.
+    /// </summary>
+    private static int LightBandMinuteOf(IReadOnlyList<string> order, string view)
     {
         if (order is null)
         {
@@ -7444,13 +7540,14 @@ WITH NO DATA";
 
     /// <summary>
     /// An HOURLY continuous aggregate's refresh policy: <see cref="HourlyRefreshStartOffset"/> of window, an
-    /// <see cref="HourlyRefreshScheduleInterval"/> cadence, and this view's own slot on the phase grid.
+    /// <see cref="HourlyRefreshScheduleInterval"/> cadence, this view's own <c>end_offset</c>
+    /// (<see cref="HourlyRefreshEndOffsetFor"/>: the cadence, except for the io hourly) and its own slot on the phase grid.
     /// </summary>
     public static string AddHourlyRefreshPolicySql(string view)
         => AddContinuousAggregatePolicySql(
             view,
             HourlyRefreshStartOffset,
-            HourlyRefreshScheduleInterval,
+            HourlyRefreshEndOffsetFor(view),
             HourlyRefreshScheduleInterval,
             RefreshPhaseMinutesFor(view));
 
@@ -7480,11 +7577,16 @@ WITH NO DATA";
     /// Whether a background job's <c>schedule_interval</c> is ALSO its <c>end_offset</c>, decided from the
     /// job label the store telemetry names it by.
     ///
-    /// <para><b>It is the same argument twice for every refresh policy this product creates.</b>
+    /// <para><b>It is the same argument twice for every refresh policy this product creates except the
+    /// query_stats io hourly's and its sample-count child's.</b>
     /// <see cref="AddHourlyRefreshPolicySql"/> passes <see cref="HourlyRefreshScheduleInterval"/> as both,
     /// and <see cref="AddDailyRefreshPolicySql"/> passes <see cref="DailyRefreshScheduleInterval"/> as both;
     /// TimescaleContinuousAggregateTests pins that equality out of the EMITTED statement, so this predicate
-    /// cannot outlive the fact it reports.</para>
+    /// cannot outlive the fact it reports. The two views with their own end offset
+    /// (<see cref="HasOwnRefreshEndOffset"/>) are answered false: their <c>end_offset</c> is
+    /// <see cref="QueryStatsIoHourlyEndOffset"/> whatever the interval is, so widening the interval does not move
+    /// it. The view is the second token of the label (<see cref="JobCadenceReadSql"/> builds the label as
+    /// <c>proc_name</c> then <c>hypertable_name</c>); a label that names no view keeps the default answer.</para>
     ///
     /// <para><b>Which makes "widen the interval" a collection change here, not a relaxed deadline</b> — the
     /// half of #3060 an operator actually hits. On the hourly tier it does three things at once: the refresh
@@ -7501,9 +7603,40 @@ WITH NO DATA";
     /// policy.</para>
     /// </summary>
     public static bool ScheduleIntervalDoublesAsEndOffset(string? jobLabel)
+        => IsRefreshPolicyLabel(jobLabel) && !HasOwnRefreshEndOffset(ViewOfRefreshPolicyLabel(jobLabel));
+
+    /// <summary>Whether <paramref name="jobLabel"/> is a continuous-aggregate refresh policy's label: the policy proc,
+    /// alone or followed by a space and the view.</summary>
+    public static bool IsRefreshPolicyLabel(string? jobLabel)
         => jobLabel is not null
             && (jobLabel.Equals(RefreshPolicyProcName, StringComparison.Ordinal)
                 || jobLabel.StartsWith(RefreshPolicyProcName + " ", StringComparison.Ordinal));
+
+    /// <summary>The view a refresh policy's label names (its second token: a telemetry label's <c>[job_id]</c> suffix is not part of it), or null when <paramref name="jobLabel"/> is not a refresh label or names none.</summary>
+    public static string? ViewOfRefreshPolicyLabel(string? jobLabel)
+    {
+        if (!IsRefreshPolicyLabel(jobLabel) || jobLabel!.Length <= RefreshPolicyProcName.Length + 1)
+        {
+            return null;
+        }
+
+        var view = jobLabel[(RefreshPolicyProcName.Length + 1)..].Trim();
+        var end = view.IndexOf(' ', StringComparison.Ordinal);
+        if (end >= 0)
+        {
+            view = view[..end];
+        }
+
+        return view.Length == 0 ? null : view;
+    }
+
+    /// <summary>The <c>end_offset</c> text of the refresh policy <paramref name="jobLabel"/> names when that policy has one of its own
+    /// (<see cref="HasOwnRefreshEndOffset"/>), otherwise null: the label of every other policy, and of a policy that names no view.</summary>
+    public static string? OwnRefreshEndOffsetOfLabel(string? jobLabel)
+    {
+        var view = ViewOfRefreshPolicyLabel(jobLabel);
+        return view is not null && HasOwnRefreshEndOffset(view) ? HourlyRefreshEndOffsetFor(view) : null;
+    }
 
     /// <summary>
     /// The refresh policy for a continuous aggregate: materialize
@@ -7958,7 +8091,7 @@ WITH NO DATA";
     /// This was a real defect caught by the live test rather than a hypothetical: the materialization-only
     /// form shipped first and read back nothing at all.</para>
     ///
-    /// <para>Emitted as NUMBERS, not text: <c>start_offset</c> comes back as seconds so a C# comparison cannot
+    /// <para>Emitted as NUMBERS, not text: <c>start_offset</c> and <c>end_offset</c> come back as seconds so a C# comparison cannot
     /// be fooled by <c>1 day</c> / <c>1 day 00:00:00</c> / <c>24:00:00</c> all meaning the same interval, and
     /// the phase comes back as a minute-of-hour already converted to UTC (a bare
     /// <c>EXTRACT(MINUTE FROM initial_start)</c> would read the SESSION time zone). A policy created with a
@@ -7974,7 +8107,8 @@ SELECT
     CASE
         WHEN j.initial_start IS NULL THEN NULL
         ELSE EXTRACT(MINUTE FROM j.initial_start AT TIME ZONE 'UTC')::int
-    END AS phase_minutes
+    END AS phase_minutes,
+    EXTRACT(EPOCH FROM (j.config->>'end_offset')::interval)::bigint AS end_offset_seconds
 FROM timescaledb_information.jobs AS j
 JOIN timescaledb_information.continuous_aggregates AS ca
   ON  (ca.view_schema = j.hypertable_schema AND ca.view_name = j.hypertable_name)
@@ -7986,7 +8120,7 @@ AND   ca.view_schema = 'collect'";
     /// Moves one EXISTING hourly refresh policy onto the shipped window and phase. <c>$1</c> the job id
     /// (<c>::integer</c> — <c>alter_job</c> takes <c>job_id INTEGER</c> and PostgreSQL does not down-cast
     /// bigint during function resolution, the #1586 trap), <c>$2</c> the <c>start_offset</c> text, <c>$3</c>
-    /// the minute of the hour.
+    /// the minute of the hour, <c>$4</c> the <c>end_offset</c> text (#11477) or NULL to leave the job's own <c>end_offset</c> as it is.
     ///
     /// <para><b>Why this has to exist, and why it is worse than the sibling cases.</b>
     /// <see cref="ConvergeRetentionHorizonSql"/> and <see cref="ConvergeCompressionScheduleAsync"/> exist
@@ -8001,7 +8135,7 @@ AND   ca.view_schema = 'collect'";
     /// into the same convoy.</para>
     ///
     /// <para><c>config</c> is updated with <c>jsonb_set</c> against the job's OWN config so the other keys
-    /// (<c>end_offset</c>, <c>mat_hypertable_id</c>) are preserved untouched, which is why this is a
+    /// (<c>mat_hypertable_id</c>, and <c>end_offset</c> when <c>$4</c> is NULL) are preserved untouched, which is why this is a
     /// <c>SELECT ... FROM timescaledb_information.jobs</c> rather than a bare function call. <c>scheduled</c>
     /// is deliberately not named: every un-named <c>alter_job</c> parameter means "leave unchanged", so this
     /// cannot arm a paused job.</para>
@@ -8009,7 +8143,7 @@ AND   ca.view_schema = 'collect'";
     public const string SetContinuousAggregateRefreshSql = @"
 SELECT alter_job(
     j.job_id,
-    config => jsonb_set(j.config, '{start_offset}', to_jsonb($2::text)),
+    config => jsonb_set(jsonb_set(j.config, '{start_offset}', to_jsonb($2::text)), '{end_offset}', COALESCE(to_jsonb($4::text), j.config->'end_offset')),
     fixed_schedule => true,
     initial_start => date_trunc('hour', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' + INTERVAL '1 hour' + ($3::int * INTERVAL '1 minute'))
 FROM timescaledb_information.jobs AS j
@@ -8038,6 +8172,12 @@ WHERE j.job_id = $1::integer";
     /// obvious future regression — a "make every refresh window consistent" edit — arriving through the
     /// converge path instead of through the create path.</para>
     ///
+    /// <para><b>The io hourly's own end offset (#11477).</b> <see cref="QueryStatsIoHourlyView"/> and its sample-count child
+    /// (<see cref="IoHourlySampleCounts.QueryStatsView"/>, off the grid) are also stale when their <c>end_offset</c> is not
+    /// <see cref="QueryStatsIoHourlyEndOffset"/>, and are rewritten to it together with their minute in one <c>alter_job</c>. Every other
+    /// view's <c>end_offset</c> is neither compared nor written. The first start after deploy rewrites the two policies and the
+    /// next start finds them current and returns 0.</para>
+    ///
     /// <para>Failure-isolated PER JOB, the #1775 shape: one <c>alter_job</c> that fails (most often because a
     /// least-privilege bring-your-own store's login does not own the job) leaves that one policy on its old
     /// window and the rest still converge. Returns how many it moved.</para>
@@ -8053,7 +8193,7 @@ WHERE j.job_id = $1::integer";
         var hourly = new HashSet<string>(HourlyRefreshPhaseOrder, StringComparer.Ordinal);
         var desiredSeconds = (long)HourlyRefreshStartSpan.TotalSeconds;
 
-        var stale = new List<(int JobId, string View, long? WasSeconds, bool WasFixed, int? WasPhase)>();
+        var stale = new List<(int JobId, string View, long? WasSeconds, bool WasFixed, int? WasPhase, long? WasEndSeconds)>();
         try
         {
             using var probe = new NpgsqlCommand(ContinuousAggregateRefreshStateSql, connection) { CommandTimeout = SetupTimeoutSeconds };
@@ -8061,7 +8201,7 @@ WHERE j.job_id = $1::integer";
             while (await reader.ReadAsync(cancellationToken))
             {
                 var view = reader.GetString(1);
-                if (!hourly.Contains(view))
+                if (!hourly.Contains(view) && !HasOwnRefreshEndOffset(view))
                 {
                     continue;
                 }
@@ -8069,13 +8209,17 @@ WHERE j.job_id = $1::integer";
                 var seconds = reader.IsDBNull(2) ? (long?)null : reader.GetInt64(2);
                 var fixedSchedule = !reader.IsDBNull(3) && reader.GetBoolean(3);
                 var phase = reader.IsDBNull(4) ? (int?)null : reader.GetInt32(4);
+                var endSeconds = reader.IsDBNull(5) ? (long?)null : reader.GetInt64(5);
 
-                if (seconds == desiredSeconds && fixedSchedule && phase == RefreshPhaseMinutesFor(view))
+                /* A view with its own end offset (#11477) is also stale on that offset; every other view's end offset is not read. */
+                var endOffsetCurrent = !HasOwnRefreshEndOffset(view) || endSeconds == (long)HourlyRefreshEndSpanFor(view).TotalSeconds;
+
+                if (seconds == desiredSeconds && fixedSchedule && phase == RefreshPhaseMinuteOf(view) && endOffsetCurrent)
                 {
                     continue;
                 }
 
-                stale.Add((Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture), view, seconds, fixedSchedule, phase));
+                stale.Add((Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture), view, seconds, fixedSchedule, phase, endSeconds));
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -8087,21 +8231,22 @@ WHERE j.job_id = $1::integer";
         }
 
         var converged = 0;
-        foreach (var (jobId, view, wasSeconds, wasFixed, wasPhase) in stale)
+        foreach (var (jobId, view, wasSeconds, wasFixed, wasPhase, wasEndSeconds) in stale)
         {
-            var phase = RefreshPhaseMinutesFor(view);
+            var phase = RefreshPhaseMinuteOf(view);
             try
             {
                 using var alter = new NpgsqlCommand(SetContinuousAggregateRefreshSql, connection) { CommandTimeout = SetupTimeoutSeconds };
                 alter.Parameters.AddWithValue(jobId);
                 alter.Parameters.AddWithValue(HourlyRefreshStartOffset);
                 alter.Parameters.AddWithValue(phase);
+                alter.Parameters.AddWithValue(HasOwnRefreshEndOffset(view) ? (object)HourlyRefreshEndOffsetFor(view) : DBNull.Value);
                 await alter.ExecuteNonQueryAsync(cancellationToken);
                 converged++;
 
                 logger?.LogInformation(
-                    "TimescaleDB: moved {View}'s refresh policy to a {Now} window on a fixed :{Phase} schedule (was {WasSeconds}s of window, fixed_schedule={WasFixed}, phase {WasPhase}) — a refresh window wider than its own cadence is what turns a shared lock into a convoy (#3012).",
-                    view, HourlyRefreshStartOffset, phase.ToString("00", CultureInfo.InvariantCulture), wasSeconds, wasFixed, wasPhase);
+                    "TimescaleDB: moved {View}'s refresh policy to a {Now} window on a fixed :{Phase} schedule (was {WasSeconds}s of window, fixed_schedule={WasFixed}, phase {WasPhase}, end offset {WasEndSeconds}s) — a refresh window wider than its own cadence is what turns a shared lock into a convoy (#3012).",
+                    view, HourlyRefreshStartOffset, phase.ToString("00", CultureInfo.InvariantCulture), wasSeconds, wasFixed, wasPhase, wasEndSeconds);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -15896,7 +16041,7 @@ WITH NO DATA";
     public static readonly TimeSpan CollectionHealthConsumerWindow = TimeSpan.FromDays(7);
 
     /// <summary>The refresh cadence of <see cref="CollectionHealthHourlyView"/>, and ALSO its end offset — the
-    /// same argument twice, like every refresh policy here (<see cref="ScheduleIntervalDoublesAsEndOffset"/>).
+    /// same argument twice, like every refresh policy here but the query_stats io hourly's (<see cref="ScheduleIntervalDoublesAsEndOffset"/>).
     /// One hour: the bucket width.</summary>
     public const string CollectionHealthRefreshScheduleInterval = "1 hour";
 
