@@ -24,6 +24,9 @@ namespace Darling.Tests;
 /// it: the Sort (node 2) runs 17,111 ms on threads 1 to 8, the Nested Loops below its Repartition Streams runs
 /// 17,110 ms on thread 1 and 0 ms on threads 2 to 8, so threads 2 to 8 gave the Sort 17,111 ms of its own. The Sort did
 /// about 1 ms of work and was reported as the plan's most expensive operator.
+/// Since #11605 an exchange under a parent that did not spill comes off by its own per-thread elapsed on the same
+/// thread (see <see cref="PlanSync11605SelfTimeAboveExchangeTests"/>). The slowest-producer-thread rule these tests
+/// pin still holds for a parent with a spill warning, so the Sorts below carry one.
 /// </summary>
 public sealed class PlanSync7979SelfTimeAcrossExchangeTests
 {
@@ -93,6 +96,9 @@ public sealed class PlanSync7979SelfTimeAcrossExchangeTests
     private static PerThreadRuntimeInfo Thread(int id, long elapsedMs) =>
         new() { ThreadId = id, ActualElapsedMs = elapsedMs };
 
+    private static List<PlanWarning> SortSpill() =>
+        [new PlanWarning { WarningType = "Sort Spill", SpillDetails = new SpillDetail { SpillType = "Sort" } }];
+
     private static PlanNode SortOverRepartition(PerThreadRuntimeInfo[] sortThreads, PerThreadRuntimeInfo[] producerThreads)
     {
         var producer = new PlanNode
@@ -117,6 +123,7 @@ public sealed class PlanSync7979SelfTimeAcrossExchangeTests
             HasActualStats = true,
             ActualElapsedMs = sortThreads.Max(t => t.ActualElapsedMs),
             PerThreadStats = [.. sortThreads],
+            Warnings = SortSpill(),
             Children = [exchange],
         };
     }
@@ -177,6 +184,7 @@ public sealed class PlanSync7979SelfTimeAcrossExchangeTests
             HasActualStats = true,
             ActualElapsedMs = 100,
             PerThreadStats = [.. sortThreads],
+            Warnings = SortSpill(),
             Children = [Repartition(sortThreads, passThrough)],
         };
 
@@ -220,6 +228,7 @@ public sealed class PlanSync7979SelfTimeAcrossExchangeTests
             HasActualStats = true,
             ActualElapsedMs = 100,
             PerThreadStats = [.. sortThreads],
+            Warnings = SortSpill(),
             Children = [Repartition(sortThreads, hashMatch)],
         };
 

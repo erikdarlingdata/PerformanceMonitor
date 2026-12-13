@@ -2311,9 +2311,13 @@ public static partial class PlanAnalyzer
 
     /// <summary>
     /// Per-thread self-time calculation for parallel row mode operators.
-    /// For each worker thread: self = parent[t] - sum(effective children[t]),
-    /// less the slowest producer thread below any exchange among the children,
-    /// which comes off every thread alike (#7979).
+    /// For each worker thread: self = parent[t] - sum(effective children[t]).
+    /// An exchange child comes off by its own consumer-side elapsed on the same
+    /// thread, because its counters carry the parent's thread numbers and already
+    /// include the wait on the branch below (#11605). A parent with a spill
+    /// warning is the exception: its tempdb time lands in the exchange's own
+    /// elapsed, so the slowest producer thread below the exchange comes off every
+    /// thread alike instead (#7979).
     /// Returns max across worker threads. Thread 0 (the coordinator) is excluded
     /// from the parent side by WorkThreads, and the child side looks through
     /// batch subtrees and pass-throughs the same way the serial path does.
@@ -2329,13 +2333,14 @@ public static partial class PlanAnalyzer
         // time that comes off every thread alike (the slowest producer below an exchange)
         var childSumByThread = new Dictionary<int, long>();
         var everyThreadMs = 0L;
+        var spilled = HasOwnSpill(node);
         foreach (var child in node.Children)
         {
             // An exchange's own children run on the other side of it, on other threads
             if (node.PhysicalOp == "Parallelism")
                 everyThreadMs += SlowestThreadElapsedMs(child);
             else
-                AddEffectiveChildElapsedByThread(child, childSumByThread, ref everyThreadMs);
+                AddEffectiveChildElapsedByThread(child, childSumByThread, ref everyThreadMs, spilled);
         }
 
         // Self-time per thread = parent - children, take max across worker threads
@@ -2351,15 +2356,30 @@ public static partial class PlanAnalyzer
     }
 
     /// <summary>
+    /// True when the operator itself reports a spill to tempdb: a Sort, Hash or
+    /// standalone spill-to-tempdb warning, an exchange spill, or the SpillOccurred
+    /// flag. Decides whether an exchange child's own elapsed can be subtracted
+    /// (#11605).
+    /// </summary>
+    private static bool HasOwnSpill(PlanNode node)
+    {
+        return node.SpillOccurredDetail
+            || node.Warnings.Any(w => w.SpillDetails != null
+                || w.WarningType is "Spill to TempDb" or "Spill Occurred");
+    }
+
+    /// <summary>
     /// The longest any one worker thread spent in a subtree that runs on the
     /// producer side of an exchange, by the same look-through rules as
-    /// <see cref="AddEffectiveChildElapsedByThread"/>.
+    /// <see cref="AddEffectiveChildElapsedByThread"/>. Anything below that
+    /// exchange still takes the slowest-thread rule, so it is reached as a
+    /// spilling parent would reach it.
     /// </summary>
     private static long SlowestThreadElapsedMs(PlanNode node)
     {
         var byThread = new Dictionary<int, long>();
         var everyThreadMs = 0L;
-        AddEffectiveChildElapsedByThread(node, byThread, ref everyThreadMs);
+        AddEffectiveChildElapsedByThread(node, byThread, ref everyThreadMs, parentSpilled: true);
         return (byThread.Count > 0 ? byThread.Values.Max() : 0) + everyThreadMs;
     }
 
@@ -2408,11 +2428,20 @@ public static partial class PlanAnalyzer
     /// </summary>
     private static void AddEffectiveChildCpuByThread(PlanNode child, Dictionary<int, long> acc)
     {
-        // Exchange operators have unreliable times — look through to their child
-        if (child.PhysicalOp == "Parallelism" && child.Children.Count > 0)
+        // An exchange's own per-thread CPU is its consumer side, under the parent's
+        // thread numbers, and a row-mode parent's counter includes it. The branch
+        // below runs on other workers whose threads are numbered from 1 again, so
+        // pairing it by number took another thread's CPU off the parent and left the
+        // exchange's own on it (#11605). CPU never accumulates while a thread waits,
+        // so a spilling parent needs no exception. An exchange with no per-thread
+        // counters subtracts nothing.
+        if (child.PhysicalOp == "Parallelism")
         {
-            var dominant = child.Children.OrderByDescending(c => c.ActualCPUMs).First();
-            AddEffectiveChildCpuByThread(dominant, acc);
+            foreach (var ts in WorkThreads(child))
+            {
+                acc.TryGetValue(ts.ThreadId, out var existing);
+                acc[ts.ThreadId] = existing + ts.ActualCPUMs;
+            }
             return;
         }
 
@@ -2492,30 +2521,49 @@ public static partial class PlanAnalyzer
     /// Together these can crown a row-mode operator above a batch subtree as
     /// the hottest operator in its plan, with the subtree's time double-counted.
     ///
-    /// An exchange child adds to <paramref name="everyThreadMs"/> instead of
-    /// <paramref name="acc"/>: what is below it ran on other threads (#7979).
+    /// An exchange child is subtracted by its own per-thread elapsed on the same
+    /// thread (#11605). When the parent spilled
+    /// (<paramref name="parentSpilled"/>) it adds to <paramref name="everyThreadMs"/>
+    /// instead: what is below it ran on other threads (#7979).
     /// </summary>
-    private static void AddEffectiveChildElapsedByThread(PlanNode child, Dictionary<int, long> acc, ref long everyThreadMs)
+    private static void AddEffectiveChildElapsedByThread(PlanNode child, Dictionary<int, long> acc, ref long everyThreadMs, bool parentSpilled)
     {
         // An exchange moves rows between threads, so thread t above it is not doing
-        // thread t's work below it. Pairing them by number gave a Sort over a branch
-        // that ran on one producer thread the whole branch's time on every other
-        // thread (#7979). Every consumer thread waits on all the producers, and none
-        // finishes before the slowest does, so the slowest producer thread comes off
-        // every thread above: the per-thread form of the serial path's max child.
-        // The exchange's own time is not used. It soaks up time a spilling parent
-        // spends (sql.kiwi/2021/03), and subtracting it would hand that time to the
-        // exchange instead of the parent.
-        if (child.PhysicalOp == "Parallelism" && child.Children.Count > 0)
+        // thread t's work below it, and pairing them by number gave a Sort over a
+        // branch that ran on one producer thread the whole branch's time on every
+        // other thread (#7979). The exchange's own counters are its consumer side
+        // under the parent's thread numbers and already include the wait on the
+        // branch below, so they come off the same thread and nothing below does
+        // (#11605). An exchange with no per-thread counters subtracts nothing.
+        // A spilling parent keeps the older rule: its tempdb time soaks into the
+        // exchange's own elapsed (sql.kiwi/2021/03), and subtracting that would
+        // hand the spill to the exchange. Every consumer thread waits on all the
+        // producers and none finishes before the slowest does, so the slowest
+        // producer thread comes off every thread above: the per-thread form of the
+        // serial path's max child.
+        if (child.PhysicalOp == "Parallelism")
         {
-            everyThreadMs += child.Children.Max(SlowestThreadElapsedMs);
-            return;
+            if (parentSpilled && child.Children.Count > 0)
+            {
+                everyThreadMs += child.Children.Max(SlowestThreadElapsedMs);
+                return;
+            }
+
+            if (!parentSpilled)
+            {
+                foreach (var ts in WorkThreads(child))
+                {
+                    acc.TryGetValue(ts.ThreadId, out var existing);
+                    acc[ts.ThreadId] = existing + ts.ActualElapsedMs;
+                }
+                return;
+            }
         }
 
         var mode = child.ActualExecutionMode ?? child.ExecutionMode;
         if (mode == "Batch" && child.HasActualStats)
         {
-            AddBatchSubtreeElapsedByThread(child, acc, ref everyThreadMs);
+            AddBatchSubtreeElapsedByThread(child, acc, ref everyThreadMs, parentSpilled);
             return;
         }
 
@@ -2532,14 +2580,14 @@ public static partial class PlanAnalyzer
         // No runtime stats (e.g. a Compute Scalar pass-through): look through
         // to the descendants that have them.
         foreach (var grandchild in child.Children)
-            AddEffectiveChildElapsedByThread(grandchild, acc, ref everyThreadMs);
+            AddEffectiveChildElapsedByThread(grandchild, acc, ref everyThreadMs, parentSpilled);
     }
 
     /// <summary>
     /// Per-thread sum across a contiguous batch-mode zone, stopping at exchanges.
     /// Batch operators pipeline, so their times add rather than nest.
     /// </summary>
-    private static void AddBatchSubtreeElapsedByThread(PlanNode node, Dictionary<int, long> acc, ref long everyThreadMs)
+    private static void AddBatchSubtreeElapsedByThread(PlanNode node, Dictionary<int, long> acc, ref long everyThreadMs, bool parentSpilled)
     {
         foreach (var ts in WorkThreads(node))
         {
@@ -2553,9 +2601,9 @@ public static partial class PlanAnalyzer
 
             var childMode = child.ActualExecutionMode ?? child.ExecutionMode;
             if (childMode == "Batch" && child.HasActualStats)
-                AddBatchSubtreeElapsedByThread(child, acc, ref everyThreadMs);
+                AddBatchSubtreeElapsedByThread(child, acc, ref everyThreadMs, parentSpilled);
             else
-                AddEffectiveChildElapsedByThread(child, acc, ref everyThreadMs);
+                AddEffectiveChildElapsedByThread(child, acc, ref everyThreadMs, parentSpilled);
         }
     }
 
