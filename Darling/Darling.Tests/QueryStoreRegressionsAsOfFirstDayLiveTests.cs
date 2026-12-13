@@ -101,7 +101,8 @@ public sealed class QueryStoreRegressionsAsOfFirstDayLiveTests
     public async Task TheFirstDayCut_OnTheUtcDayGrid_AnswersAsTheLiveLowRangeDoes()
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var rig = await QueryStoreRegressionsAsOfRecentDaysLiveTests.StartAsync(ct, asOfTimeOfDay: s_midMorning);
+        /* #11643: the plan is raised onto the grid, so the seed keeps every row inside its UTC day, as Query Store's own intervals are. */
+        await using var rig = await QueryStoreRegressionsAsOfRecentDaysLiveTests.StartAsync(ct, asOfTimeOfDay: s_midMorning, onUtcDayGrid: true);
         var plan = QueryStoreRegressionBaseline.WithMeasuredHighStart(await ResolveAsync(rig, ct), TimeSpan.FromHours(3), onUtcDayGrid: true);
 
         Assert.Equal(plan.RecentLowEnd, plan.FirstDayLowStart);
