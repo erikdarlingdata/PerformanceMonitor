@@ -104,7 +104,7 @@ public static class QueryStoreWindow
             // `to + 2h`, the same late-snapshot margin the SQL below applies), run before this or any other core
             // table's read.
             // An in-memory window database (see DuckDbSession.CreateWindowDatabase), opened by every consumer with this path.
-            using var duckConnection = DuckDbSession.CreateWindowDatabase(tempDbPath);
+            using var duckConnection = DuckDbSession.CreateWindowDatabase(tempDbPath, options.ToUtc - options.FromUtc);
             report?.AddPhase(QueryStoreSourcePhases.WindowOpenMs, System.Diagnostics.Stopwatch.GetElapsedTime(buildStart).TotalMilliseconds);
 
             var mode = report?.Mode ?? QueryStoreSourceMode.Raw;

@@ -5,7 +5,7 @@ using Xunit;
 namespace PerformanceMonitor.Exporter.Tests;
 
 /// <summary>
-/// The raw windows live in in-memory DuckDB databases keyed by their path (<see cref="DuckDbSession.CreateWindowDatabase"/>):
+/// The raw windows live in in-memory DuckDB databases keyed by their path (<see cref="DuckDbSession.CreateWindowDatabase(string)"/>):
 /// every consumer's <see cref="DuckDbSession.Open"/> of that path must reach the same rows, with the configured limits,
 /// and <see cref="DuckDbSession.DeleteTempDatabase"/> must close it and leave nothing on disk.
 /// </summary>
@@ -45,6 +45,11 @@ public sealed class DuckDbWindowDatabaseTests
                 Assert.Equal(DuckDbSession.Threads.ToString(CultureInfo.InvariantCulture), Convert.ToString(Scalar(second, "SELECT current_setting('threads')"), CultureInfo.InvariantCulture));
                 Assert.Equal("false", Convert.ToString(Scalar(second, "SELECT current_setting('preserve_insertion_order')"), CultureInfo.InvariantCulture)!.ToLowerInvariant());
                 Assert.EndsWith(".spill", Convert.ToString(Scalar(second, "SELECT current_setting('temp_directory')"), CultureInfo.InvariantCulture));
+                using (var reference = DuckDbSession.OpenInMemory(path + ".reference.spill"))
+                {
+                    // the window keeps the configured memory limit, the same as any other exporter instance
+                    Assert.Equal(Scalar(reference, "SELECT current_setting('memory_limit')"), Scalar(second, "SELECT current_setting('memory_limit')"));
+                }
             }
 
             Assert.False(File.Exists(path));
@@ -52,6 +57,7 @@ public sealed class DuckDbWindowDatabaseTests
         finally
         {
             DuckDbSession.DeleteTempDatabase(path);
+            DuckDbSession.DeleteSpillDirectory(path + ".reference.spill");
         }
 
         Assert.False(DuckDbSession.IsWindowDatabase(path));
@@ -93,5 +99,38 @@ public sealed class DuckDbWindowDatabaseTests
         DuckDbSession.DeleteTempDatabase(path);
         Assert.Equal(7, Convert.ToInt32(Scalar(consumer, "SELECT x FROM t"), CultureInfo.InvariantCulture));
         Assert.False(DuckDbSession.IsWindowDatabase(path));
+    }
+
+    [Fact]
+    public void A_window_longer_than_one_hour_stays_an_on_disk_file()
+    {
+        var hourPath = NewPath();
+        var longPath = NewPath();
+        try
+        {
+            using (var hour = DuckDbSession.CreateWindowDatabase(hourPath, TimeSpan.FromHours(1)))
+            {
+                Scalar(hour, "CREATE TABLE t AS SELECT 1 AS x");
+            }
+
+            using (var multiHour = DuckDbSession.CreateWindowDatabase(longPath, TimeSpan.FromHours(3)))
+            {
+                Scalar(multiHour, "CREATE TABLE t AS SELECT 2 AS x");
+            }
+
+            Assert.True(DuckDbSession.IsWindowDatabase(hourPath));
+            Assert.False(File.Exists(hourPath));
+            Assert.False(DuckDbSession.IsWindowDatabase(longPath));
+            Assert.True(File.Exists(longPath));
+            using var reopened = DuckDbSession.Open(longPath);
+            Assert.Equal(2, Convert.ToInt32(Scalar(reopened, "SELECT x FROM t"), CultureInfo.InvariantCulture));
+        }
+        finally
+        {
+            DuckDbSession.DeleteTempDatabase(hourPath);
+            DuckDbSession.DeleteTempDatabase(longPath);
+        }
+
+        Assert.False(File.Exists(longPath));
     }
 }

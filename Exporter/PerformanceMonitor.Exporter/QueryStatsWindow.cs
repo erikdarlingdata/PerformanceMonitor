@@ -104,7 +104,7 @@ public static class QueryStatsWindow
     /// rollup and key queries group and min/max text-bearing columns, and this is the one
     /// place every consumer of the window (query_stats_hourly, plan_shape, query_text) passes
     /// through, so checking here means every consumer is covered without repeating the check.
-    /// The window is an in-memory database (<see cref="DuckDbSession.CreateWindowDatabase"/>) that every consumer opens
+    /// The window is an in-memory database (<see cref="DuckDbSession.CreateWindowDatabase(string)"/>) that every consumer opens
     /// through <see cref="DuckDbSession.Open"/> with the returned path. Caller owns and must delete it
     /// (<see cref="TryDeleteTempFile"/>); a failed build deletes it here.
     /// </summary>
@@ -133,7 +133,7 @@ public static class QueryStatsWindow
 
         try
         {
-            using var duckConnection = DuckDbSession.CreateWindowDatabase(tempDbPath);
+            using var duckConnection = DuckDbSession.CreateWindowDatabase(tempDbPath, options.ToUtc - options.FromUtc);
 
             var columnDefs = string.Join(", ", RawColumns.Select(c => $"\"{c}\" {DuckDbTypeFor(c)}"));
             using (var createCommand = duckConnection.CreateCommand())

@@ -120,7 +120,7 @@ public static class ProcedureStatsWindow
         // An in-memory window database (see DuckDbSession.CreateWindowDatabase), opened by every consumer with this path.
         try
         {
-            using var duckConnection = DuckDbSession.CreateWindowDatabase(tempDbPath);
+            using var duckConnection = DuckDbSession.CreateWindowDatabase(tempDbPath, options.ToUtc - options.FromUtc);
 
             var columnDefs = string.Join(", ", RawColumns.Select(c => $"\"{c}\" {DuckDbTypeFor(c)}"));
             using (var createCommand = duckConnection.CreateCommand())

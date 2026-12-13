@@ -66,6 +66,21 @@ public static partial class DuckDbSession
     private static readonly ConcurrentDictionary<string, DuckDBConnection> WindowDatabases = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// Creates the raw window database for <paramref name="databasePath"/>: in memory (<see cref="CreateWindowDatabase(string)"/>)
+    /// when <paramref name="windowSpan"/> is at most <see cref="InMemoryWindowMaxSpan"/>, otherwise the on-disk temp file at
+    /// that path, as before. Consumers open either kind with <see cref="Open"/> and the same path.
+    /// </summary>
+    public static DuckDBConnection CreateWindowDatabase(string databasePath, TimeSpan windowSpan) =>
+        windowSpan > InMemoryWindowMaxSpan ? Open(databasePath) : CreateWindowDatabase(databasePath);
+
+    /// <summary>
+    /// The longest export window whose raw window is held in memory. A longer window (a catch-up over several hours) keeps
+    /// the on-disk temp file: each in-memory window grows toward its own memory limit (about 0.9 GB per million query_stats
+    /// rows), so three multi-hour windows on a large store could pass the process memory alarm.
+    /// </summary>
+    internal static readonly TimeSpan InMemoryWindowMaxSpan = TimeSpan.FromHours(1);
+
+    /// <summary>
     /// Creates the in-memory window database for <paramref name="databasePath"/> (no file is written at that path) and
     /// returns a connection to it. Every later <see cref="Open"/> of the same path connects to this same database, until
     /// <see cref="DeleteTempDatabase"/> closes it.
@@ -95,7 +110,7 @@ public static partial class DuckDbSession
 
     /// <summary>
     /// Opens the DuckDB database at <paramref name="databasePath"/> with the configured limits. When the path names a live
-    /// window database (<see cref="CreateWindowDatabase"/>), this is a new connection to that in-memory database; its
+    /// window database (<see cref="CreateWindowDatabase(string)"/>), this is a new connection to that in-memory database; its
     /// limits are the instance's, set when it was created.
     /// </summary>
     public static DuckDBConnection Open(string databasePath) =>
