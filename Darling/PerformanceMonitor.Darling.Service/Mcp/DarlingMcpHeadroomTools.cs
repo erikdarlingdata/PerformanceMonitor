@@ -243,7 +243,7 @@ public sealed class DarlingMcpHeadroomTools
             finally
             {
                 // #11137: every section has ended here (AllSectionsAsync waits for each first), so each has added its note.
-                sources.NoteSlowest();
+                sources.NoteLastEnded();
             }
             var limits = await limitsTask;
             var ceilingsSection = await ceilingsTask;
@@ -759,12 +759,11 @@ public sealed class DarlingMcpHeadroomTools
 
     /// <summary>#11048: one of the sections that read together, started here. A section that throws cancels <paramref name="together"/>, the
     /// token the others read on, so they stop instead of reading on for an answer that will not be given. #11137: the section's source
-    /// note goes to <paramref name="sources"/> with its elapsed time, so the call keeps the slowest section's source, not the last one
-    /// noted.</summary>
+    /// note goes to <paramref name="sources"/> with the instant it ended, so the call keeps the source of the section that ended last,
+    /// not the last one noted.</summary>
     private static async Task<T> TogetherAsync<T>(CancellationTokenSource together, SectionSources sources, string name, Func<Task<T>> section)
     {
         var capture = ReadScope.CaptureSources();
-        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             return await section();
@@ -776,27 +775,43 @@ public sealed class DarlingMcpHeadroomTools
         }
         finally
         {
-            sources.Add(name, capture, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            sources.Add(name, capture);
         }
     }
 
-    /// <summary>Test seam (#11137): the elapsed time, in milliseconds, each section that reads together is taken to have run, by section
-    /// name (ceilings, resize, plan_risk, storage, maintenance), in place of its measured time. Unset in production.</summary>
-    internal static readonly AsyncLocal<Func<string, double>?> TestOnlySectionElapsedMs = new();
+    /// <summary>Test seam (#11137): the instant, in milliseconds on the call's clock, each section that reads together is taken to have
+    /// ended, by section name (ceilings, resize, plan_risk, storage, maintenance), in place of the call's stopwatch. Unset in
+    /// production.</summary>
+    internal static readonly AsyncLocal<Func<string, double>?> TestOnlySectionClockMs = new();
 
-    /// <summary>#11137: the source each section that reads together noted, with its elapsed time. The call's source is the slowest
-    /// section's, as that section is the most of the call's time: the section that ran longest, which with every section started together
-    /// is the one that ended last, whatever order the sections noted in (#11175). Equal times keep the section listed first in
-    /// <see cref="Order"/>.</summary>
+    /// <summary>#11137: the source each section that reads together noted, with the instant it ended on the call's clock, which starts
+    /// with the call. The call's source is the one the section that ended last noted, as that section is the one the call waited on
+    /// longest, whatever order the sections noted in (#11175). Sections are ranked by the instant they ended and not by how long they
+    /// ran: plan_risk and resize start before the fan-out (#11404), so they run longer than a section that starts later and ends after
+    /// them. Equal instants keep the section listed first in <see cref="Order"/>.</summary>
     private sealed class SectionSources
     {
         /// <summary>The sections in the order they are started.</summary>
         internal static readonly string[] Order = ["ceilings", "resize", "plan_risk", "storage", "maintenance"];
 
-        private readonly Func<string, double>? _elapsedOf = TestOnlySectionElapsedMs.Value;
-        private readonly List<(string Name, string Source, string? Reason, double ElapsedMs)> _noted = [];
+        private readonly Func<string, double>? _clockOf = TestOnlySectionClockMs.Value;
+        private readonly long _started = System.Diagnostics.Stopwatch.GetTimestamp();
+        private readonly Dictionary<string, double> _ended = [];
+        private readonly List<(string Name, string Source, string? Reason, double EndedMs)> _noted = [];
 
-        internal void Add(string name, ReadScope.SourceCapture capture, double elapsedMs)
+        private double Now(string name) => _clockOf?.Invoke(name) ?? System.Diagnostics.Stopwatch.GetElapsedTime(_started).TotalMilliseconds;
+
+        /// <summary>Marks the instant a section's reads end, for a section whose task goes on past them: the resize section's store read
+        /// ends before it waits for the projection, and that wait is not time the call spent reading. The first mark of a section
+        /// stands, and <see cref="Add"/> uses it in place of the instant the task ends.</summary>
+        internal void MarkEnded(string name)
+        {
+            var now = Now(name);
+            lock (_noted)
+                _ended.TryAdd(name, now);
+        }
+
+        internal void Add(string name, ReadScope.SourceCapture capture)
         {
             string? source;
             string? reason;
@@ -808,25 +823,29 @@ public sealed class DarlingMcpHeadroomTools
 
             if (source is null)
                 return;
+            double? marked;
             lock (_noted)
-                _noted.Add((name, source, reason, _elapsedOf?.Invoke(name) ?? elapsedMs));
+                marked = _ended.TryGetValue(name, out var mark) ? mark : null;
+            var ended = marked ?? Now(name);
+            lock (_noted)
+                _noted.Add((name, source, reason, ended));
         }
 
-        /// <summary>Notes the slowest section's source on the call's scope. A call whose sections noted none notes nothing, so the source
-        /// the CPU read noted stays.</summary>
-        internal void NoteSlowest()
+        /// <summary>Notes the source of the section that ended last on the call's scope. A call whose sections noted none notes nothing,
+        /// so the source the CPU read noted stays.</summary>
+        internal void NoteLastEnded()
         {
-            (string Name, string Source, string? Reason, double ElapsedMs)? slowest = null;
+            (string Name, string Source, string? Reason, double EndedMs)? last = null;
             lock (_noted)
             {
                 foreach (var noted in _noted.OrderBy(n => Array.IndexOf(Order, n.Name)))
                 {
-                    if (slowest is null || noted.ElapsedMs > slowest.Value.ElapsedMs)
-                        slowest = noted;
+                    if (last is null || noted.EndedMs > last.Value.EndedMs)
+                        last = noted;
                 }
             }
 
-            if (slowest is { } kept)
+            if (last is { } kept)
                 ReadScope.NoteSource(kept.Source, kept.Reason);
         }
     }
@@ -863,11 +882,14 @@ public sealed class DarlingMcpHeadroomTools
     /// </list>
     /// Store connections stay at 8 or fewer at any moment. Before the fan-out: the CPU read's own connection (1), the kind read (1, ended
     /// when the CPU counts come in), the probe (1, which plan_risk and resize wait on without a connection) and, once the ranking has
-    /// answered, plan_risk's three (spills, plans, semaphores) and the resize read (1), the probe having ended by then, so at most 6. At
-    /// the fan-out the kind read has been awaited and the CPU read has ended: limits, ceilings, storage and maintenance (4) beside
-    /// plan_risk (3) and resize (1) are 8, and a probe still running then holds back every reader of it, so none of plan_risk's three is
-    /// open beside it. <see cref="StopAsync"/> ends every task that is still running, on the token they read on, and awaits it, so no
-    /// command of theirs outlives the call, apart from a probe another read shares, which a caller's token only stops waiting for
+    /// answered, plan_risk's three (spills, plans, semaphores) and the resize read (1), the probe having ended by then, so at most 6. The
+    /// tenants read runs after the CPU read has ended and is awaited before the fan-out: its widest unit, the schema unit's procedure,
+    /// statement, size and runs reads, is 4 at once beside plan_risk (3) and resize (1), which is 8, and a probe still running then holds
+    /// back every reader of it, so the probe (1) and the tenants read (4) are 5. At the fan-out the kind read has been awaited and the CPU
+    /// and tenants reads have ended: limits, ceilings, storage and maintenance (4) beside plan_risk (3) and resize (1) are 8, and a probe
+    /// still running then holds back every reader of it, so none of plan_risk's three is open beside it. <see cref="StopAsync"/> ends
+    /// every task that is still running, on the token they read on, and awaits it, so no command of theirs outlives the call, apart from
+    /// a probe another read shares, which a caller's token only stops waiting for
     /// (<see cref="ComposeStoreAvailability.GetRollupsAsync(NpgsqlDataSource, CancellationToken)"/>).
     /// </summary>
     private sealed class EarlySections : IDisposable
@@ -949,6 +971,7 @@ public sealed class DarlingMcpHeadroomTools
                 var kind = await KindAsync(server.ServerId);
                 var step = await DarlingMcpHeadroomResizeSection.ReadStepAsync(_postgres, server.ServerId, server.DisplayName, windowEnd, _lookbackDays,
                     DarlingMcpHeadroomResizeSection.ReadSeconds, _logger, _together.Token, kind.Kind);
+                _sources.MarkEnded("resize");
                 var (request, projection, tripped) = await _resizeInputs.Task.WaitAsync(_together.Token);
                 return DarlingMcpHeadroomResizeSection.Complete(step, request, projection, DarlingMcpHeadroomResizeSection.ReadSeconds, server.ServerId, _logger, tripped);
             });
