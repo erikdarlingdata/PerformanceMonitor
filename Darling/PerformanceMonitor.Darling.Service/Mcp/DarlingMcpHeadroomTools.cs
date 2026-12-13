@@ -82,11 +82,11 @@ public sealed class DarlingMcpHeadroomTools
         "The queries multiplier is checked per server on hours with both CPU and Batch Requests/sec (at least 24): CPU fitted against load on the quieter 80% of hours by load must predict the busiest 20% within 1.5 times its in-sample error (floored at 0.25 points). A failing server is not offered it, the answer saying why, a passing one up to its highest hourly load over its typical weekly peak load (the measured_load_only assumption), no hour projected past it, a higher ask clamped to it (an assumption says so). The hourly mean moves along that fit, the hourly 95th percentile along its own fit against load, or the larger slope of the two when its own fit fails the same check (the queries_multiplier assumption). multiplier_check carries slope (the mean's), p95_slope (moving the 95th percentile, its band and headroom), p95_fit_holds, p95_fit_failure (slope, busiest_hours or both: the part that failed, null when it holds or was not checked), and in_sample_fit_error_points and busy_hour_fit_error_points (the fit's mean miss in CPU points on each set). With p95_fit_holds false the 95th percentile, band and peak move by p95_slope above 1x and stay at today's below it (drop not known), with no reach with growth, its date or quiet answer past today's queries (a quiet answer then needs no multiplier over 1x applied), and the sentence says why. Where the mean's line crosses the 95th percentile's at a multiplier, the mean is held at it, and an hour whose own mean is over its 95th percentile keeps it. Load hours whose collections carry no sample interval are skipped and those with no finite Batch Requests/sec left out, each counted in an assumption (non_finite_load_hours for the second). " +
         "The limit is 80% of today's CPUs. With lookahead_days under 7, the peak, state, reached_at_multiplier, reached_at_utc and quiet answer are judged on the days asked only, the sentence naming the peak within them, not a weekly peak. reached_at_today: the projected weekly peak at today's queries is at or over the limit (the only state with reached_at_multiplier 1.0), reached_at_utc its first such hour. reached_with_growth: the peak reaches the limit at reached_at_multiplier (1.01 or more), within what the server offers, reached_at_utc the first hour over the limit at the multiplier applied, null while that is under reached_at_multiplier. cpu.headroom.state, reached_at_utc and the sentence agree, judged on the same unrounded projection, and not_reached and quiet carry no date. The sentence gives the date as MM-dd HH:mm UTC and any peak at the multiplier applied, as projected_weekly_peak_percent is. A quiet server (outer band under half the limit at every multiplier offered) gets one plain sentence and no hours, but never on a low confidence answer or with cpu.guardrail tripped. " +
         "today_use_percent is the highest hourly 95th percentile of the counted hours in the 24 hours before as_of, null with an assumption when there are none. " +
-        "cpu.days lists each projected day's peak hour in date order, days cut at the server's local midnight (include_hours adds every hour). days, then hours, are one sequence cut to the response budget: cpu.days_total and cpu.hours_total count them, and when truncated is true next_offset and budget_note give the call that reads the rest. " +
+        "cpu.days lists each projected day's peak hour in date order, days cut at the server's local midnight. days, then hours, are one sequence cut to the response budget: cpu.days_total and cpu.hours_total count them, and when truncated is true next_offset and budget_note give the call that reads the rest. A page past offset 0 holds only that sequence, the paging fields, note, sections_note and cpu's state, band_measured, low_confidence, today_cpu_count and guardrail tripped and band_shown: every other section is on offset 0. " +
         "storage projects each data file over lookahead_days from 60 days of database_size_stats rows ending at as_of, one sample per UTC day (the last with a used size), along least-squares lines over the last 14 and 60 days. The projection (projected_used_mb) starts at the latest used size and follows the 14-day slope, held at 0 MB like the fitted value (fitted_used_mb), which its 80% and 95% bands center on: the 14-day line's prediction interval (t quantile at n - 2 degrees of freedom times the residual standard error, widened with days ahead). A file's limit is the first reached of its allocated size when it cannot grow (max size 0 or autogrow off), its max size, the 16 TB data file cap (boxed SQL Server only) and its allocated size plus its volume's free space, read from its newest row (a later failed used-space probe included, rows with one stamp ordered by collection), as are file_name and, when that row read the volume's free space, volume. A file with none is left out (no_limit). A date (reached_at_utc on reached_at_today) needs 7 or more samples in the 14-day line and the 60-day fitted line inside the 14-day one's 95% band, or within 1% of the room left, at the day the projection reaches the limit or the lookahead's end, else the state is no_date. A slope under 0.000001 MB a day is not growing. The state is judged at today's data. reached_at_multiplier is the data multiplier (scaling used size and growth together) at which the projection reaches the limit by the lookahead's end, rounded up to the hundredth: at or below 1 on reached_at_today, 1.01 to 1000 on reached_with_growth (reached_at_utc null), null on not_reached (over 1000) and no_date. headroom_multiplier is every file's limit over today's used size, with no growth, rounded to the nearest hundredth (reached_at_multiplier counts the growth and rounds up, so on a file barely growing it can read 0.01 above headroom_multiplier), and a file not growing reaches its limit at the unrounded ratio (500 MB used of a 617 MB limit shows 1.23 and reaches it at 1.234), so it is reached_with_growth up to 1000 and not_reached above. Each file is judged as the only one growing on its volume, so headrooms on one volume must not be summed. storage.files lists every file reaching its limit inside the lookahead, by date, up to 25, else 10: those first, then growing or undatable files by headroom, then files not growing by headroom. storage.low_confidence is the nearest file's, or true when no listed file reaches its limit and any listed file is low confidence. storage.left_out gives each reason's count and first 5 files (fewer for every reason past 6,144 bytes of names, as storage.files_note says, every count kept): log files, tempdb, FILESTREAM, full-text and unknown types, no used size, no sample in the 3 days before as_of (a dropped database), and missing from its own database's latest size collection, read in the same statement as the samples. " +
         "limits reads the newest server_properties row at or before as_of, cpu_scheduler_stats worker threads and memory_stats over the lookback, each database's latest database_size_stats collection in the 7 days before as_of (less any missing from the newest database_states snapshot unless collected after it, and any over 3 days older than the newest of those left), that snapshot for databases per instance (without one the count is a lower bound, with no verdict) and the identity columns get_identity_capacity reads over the same 7 days (with today's exclusions, on an as_of answer too). It checks worker threads against max_workers_count, each file's size against its max size or the engine's file cap, each database's data size (on an Azure SQL Database, against the lower of its own MaxSizeInBytes and its objective's max data size, both read in the same run as its files, the finding naming which bound it. A database whose newest run lacks either gets its objective's row only if the server_properties row was read in it: the whole objective's where the reference table has one, as for every General Purpose and Business Critical Gen5 objective under 24 vCores (serverless too for General Purpose) and DC-series under its largest size, else the most its hardware allows on scale-up. Any other such database on the logical server is named in database_size_other_databases, not checked), the cores, sockets and buffer pool memory the edition or tier can use, databases per instance, and identity columns. Edition, tier and engine caps come from a hand-written reference table, each finding with its source_url and checked_on (none on a file's own max size, max_workers_count or the identity projection), and limits.edition is the edition or tier row matched (null when none is). The cores needed are CPU's projected weekly 95th percentile peak at the multiplier applied, as a share of today's CPU count. Only worker threads and the cores needed move with the multiplier applied, and either one crossed at today's queries too is reached_at_today, its used today's, its sentence giving today's finding, that today's queries already reach the limit, then the finding at the multiplier applied. used null and state no_data mark a file that cannot grow with no used space collected and a file that may be another database's, with limit.value null (ranked after measured files, so the cap of 10 cuts them first), and cores needed, in logical CPUs, above a limit in cores they do not convert to (the store has no logical CPU count, fewer logical CPUs than cores, or no socket and core count). A file with no max size off boxed SQL Server has no file size finding (file_cap_not_applicable). On an Azure SQL Database, state no_date with used kept and crossed false is no verdict: a database size against a service objective read before the database now under that name was created, or read before its files were sized, which the files neither confirm nor replace with one objective of their own that the reference table has a row for, at any size. A database whose files all name another objective with a row is judged against that objective's cap, the finding naming it. The cores needed against an objective read before that create date, or before the files were sized and not confirmed by them, are used null and state no_data, because the need is counted from that objective's vCores. Other findings are reached_at_today (crossed at today's queries, or with no multiplier to move it), reached_with_growth (crossed only at the multiplier applied, reached_at_multiplier) or not_reached, with untested beside the state: true for worker threads, and for a crossing at growth until the CPU check passes with p95_fit_holds true. Files, databases and identity columns list crossed first, then nearest their limit, at most 10, 5 and 5, and findings_total, findings_crossed and findings_note count every finding. database_name narrows those three, not the server limits. limits_status is ok, not_collected (a PostgreSQL target, or an engine edition the reference does not cover), unavailable (no server_properties row with an engine edition at or before as_of) or failed. A worker threads finding's used is the whole count its sentence shows, and cpu.queries_multiplier_applied is shown as the sentences show it, to the hundredth, or to two significant digits for a positive one under 0.005, so applied load never reads as 0. " +
-        "maintenance projects the Agent jobs tagged with set_maintenance_job (the tags as stored now) over the CPU section's lookback_days, at today's data, as get_maintenance_jobs does: a run counts by its start, (start, as_of], from job history collected by as_of. Each job has job_name, kind, must_finish_by, status (crosses_window, fits_up_to, past_window_today, not_growing_with_size, weak_fit, no_growth_number, too_few_runs or no_size_spread), crossing_growth, crossing_beyond_measured_size, fitted_runs, r_squared (2 decimals, null with no fit), fit_quality and summary, and the section has assumptions and untested, true until a lab window scores the duration fit. It lists at most 5 jobs (past the window today, then crossing it by lowest growth, then fitting up to 10x, then by name), the same in every page in at most 5,120 bytes (fewer past that), jobs_total and jobs_note counting the rest. maintenance_status is ok, empty (no job tagged), not_collected (no Agent job history on the engine, as on an Azure SQL Database, tagged or not) or failed (20 s deadline). " +
-        "storage and limits are the same in every page and together take at most 20,480 bytes, less while a page of one day beside the other sections would pass the reply budget: over their share, the larger drops its file, database or identity column farthest from its limit, one at a time, and once storage lists no file, storage.left_out names one fewer file per reason, down to none, storage.files_note and limits.findings_note saying so and counting the rest. A storage section cut to no file keeps its state and low_confidence, its sentence naming the byte budget. Only when both list nothing and the page still passes the reply budget does ceilings list fewer consumers, down to none, which consumers_note says. " +
+        "maintenance projects the Agent jobs tagged with set_maintenance_job (the tags as stored now) over the CPU section's lookback_days, at today's data, as get_maintenance_jobs does: a run counts by its start, (start, as_of], from job history collected by as_of. Each job has job_name, kind, must_finish_by, status (crosses_window, fits_up_to, past_window_today, not_growing_with_size, weak_fit, no_growth_number, too_few_runs or no_size_spread), crossing_growth, crossing_beyond_measured_size, fitted_runs, r_squared (2 decimals, null with no fit), fit_quality and summary, and the section has assumptions and untested, true until a lab window scores the duration fit. It lists at most 5 jobs (past the window today, then crossing it by lowest growth, then fitting up to 10x, then by name), in at most 5,120 bytes (fewer past that), jobs_total and jobs_note counting the rest. maintenance_status is ok, empty (no job tagged), not_collected (no Agent job history on the engine, as on an Azure SQL Database, tagged or not) or failed (20 s deadline). " +
+        "storage and limits together take at most 20,480 bytes, less while a page of one day beside the other sections would pass the reply budget: over their share, the larger drops its file, database or identity column farthest from its limit, one at a time, and once storage lists no file, storage.left_out names one fewer file per reason, down to none, storage.files_note and limits.findings_note counting the rest. Only when both list nothing and the page still passes the reply budget does ceilings list fewer consumers, down to none. " +
         "ceilings says which work is behind a CPU crossing and the most removing it could buy, on the hours cpu.headroom judged (ceilings.crossing_utc is cpu.headroom.reached_at_utc): query_stats CPU by query hash and procedure_stats CPU by database.schema.name in the lookback's UTC hours at the crossing hours of the week (the projection's clock) holding a cpu_utilization_stats sample, the 25 of each kind with the most CPU there by name, the rest of each kind counted. A consumer's share is of its kind's CPU (query CPU holds statements inside procedures). A listed consumer's crossing_utc is the first hour still at or over the limit with its share of each crossing hour removed, a proportional scenario, not a bound, null when it clears (clears true). At most 10 listed (clearing first, then latest crossing, then most CPU), consumers_left_off counting the rest. ceilings.split is SQL Server's and other processes' mean percent of the box in those hours, context only (split.cpu_scope box, or database_quota on Azure SQL Database: of its CPU quota, no other-process CPU), the sentence saying the box is busier than projected when other processes hold 25% or more. ceilings.state is ceilings, nothing_to_recommend (no hour reaches the limit, no store read), consumers_not_collected (no consumer CPU in those hours), consumers_measured_zero (collected, all zero), projection_unavailable, not_collected or failed (15 s deadline), all with the same fields. Over 6,144 bytes the section lists fewer consumers, consumers_note counting each left off, the sentence giving no count. attribution_unknown_hours_of_week counts crossing hours of the week no consumer CPU above zero explains, which no ceiling lowers. Each listed consumer's links names its query hash's findings in the lookback (forced_plan and plan_correction by query_id, spill as QUERY_SPILLS counts one, by query_hash, missing_index its newest plan's top request per database, no DDL), as source, change_class (plan_force, spill query_change, missing_index index), tool and args (on as_of, missing_index: tool_note), at most 3, each source keeping its newest, newest first, links_left_off counting the rest: empty when none is in reach (always for a procedure, links_note naming a shorter spill reach and counting queries with no stored plan), null with links_note on a failed or timed-out read. ranked_lower: listed last, every link's class far_below (class_rank_note). " +
         "resize: the newest CPU count change's before and after, else gap in cores at its queries_multiplier (a best case), or only today_gap at 1x on cannot_be_sized. Never a cost. " +
         "plan_risk is in docs/mcp-server.md. A query's spills is the 8 KB pages spilled (query_stats delta_spills) summed over its spilling rows in the spill reach, not a count of spill events, and executions_in_spill_intervals the executions of those rows. spills_read is false when its read passed its deadline or the spill floor is at or after as_of (no spill row in reach), and a section that would say nothing_flagged says spills_not_read. database_name has the most of a hash's CPU, other_databases the rest with CPU, and with no sample in the hash's newest 100 no plan is judged (plans_missing). " +
@@ -171,9 +171,12 @@ public sealed class DarlingMcpHeadroomTools
         var sources = new SectionSources();
         using var early = new EarlySections(postgres, lookback_days, together, sources, logger, cancellationToken,
             startStorage: tenants_to_add is null, storageDatabaseName: database_name);
+        /* #11642: a page past offset 0 carries the CPU days and hours and what places them, so none of the sections that start beside the
+           CPU read (the engine kind, plan_risk, storage, resize and the coverage probe) is started for it. */
+        bool laterPage = offset > 0;
         try
         {
-            var answer = await ComputeAsync(postgres, server_name, lookback_days, lookahead_days, queries_multiplier, level_shift, as_of, NameClash.StoredNameWins, forSave: false, guardrailSetting, cancellationToken, early);
+            var answer = await ComputeAsync(postgres, server_name, lookback_days, lookahead_days, queries_multiplier, level_shift, as_of, NameClash.StoredNameWins, forSave: false, guardrailSetting, cancellationToken, laterPage ? null : early);
             var (computed, refusal) = answer;
             if (computed is null)
                 await early.StopAsync();
@@ -200,6 +203,11 @@ public sealed class DarlingMcpHeadroomTools
                         computed = computed with { Projection = tenantCpu.Projection, Request = tenantCpu.Request };
                 }
             }
+
+            /* #11642: the tenants read above is kept for a page past offset 0, since the CPU projection takes the tenants it applies, and
+               so is the guardrail read, which sets the hours' bands. Every other section is left off the page and not read. */
+            if (laterPage)
+                return LaterPage(computed, include_hours, offset, database_name, lookback_days, lookahead_days);
 
             var (resolved, windowEnd, read, projection) = computed;
             /* #11212: the engine kind is the one thing the sections take from the limits read, so it is read first and the limits facts
@@ -268,34 +276,7 @@ public sealed class DarlingMcpHeadroomTools
                measured, which the guardrail's sentence and band_shown then say (#10653). */
             var guardrail = computed.Guardrail!;
             bool band = projection.BandMeasured;
-            object HourNode(CpuProjectionHour h) => new
-            {
-                hour_utc = Format(h.HourUtc),
-                projected_p95 = h.ProjectedP95,
-                projected_mean = h.ProjectedMean,
-                lower_80 = band && !guardrail.Tripped ? h.Lower80 : (double?)null,
-                upper_80 = band && !guardrail.Tripped ? h.Upper80 : (double?)null,
-                lower_95 = band ? h.Lower95 : (double?)null,
-                upper_95 = band ? h.Upper95 : (double?)null,
-            };
-
-            /* #10629: days are the server's, cut at its local midnight on the clock the projection keys its hours on, and listed in date
-               order before paging: an offset change that moves the clock back over midnight lists a date after its next one has begun. */
-            var serverClock = CpuHeadroomEngine.ServerClock(computed.Request.ClockCaptures);
-            var days = projection.Hours
-                .GroupBy(h => serverClock(h.HourUtc).Date)
-                .OrderBy(g => g.Key)
-                .Select(g =>
-                {
-                    var peak = g.OrderByDescending(h => h.ProjectedP95).ThenBy(h => h.HourUtc).First();
-                    return new
-                    {
-                        day = g.Key.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                        peak = HourNode(peak),
-                    };
-                })
-                .ToList();
-            var hourNodes = include_hours ? projection.Hours.Select(HourNode).ToList() : null;
+            var (days, hourNodes) = CpuPageRows(computed, include_hours);
 
             var orderedFiles = storageResult is null ? [] : OrderedFiles(storageResult);
             // #10942: the tenant assumptions follow the storage projection, which says whether any host file took the added schemas.
@@ -338,10 +319,7 @@ public sealed class DarlingMcpHeadroomTools
             string Reply(int n)
             {
                 int end = first + n;
-                int dayFrom = Math.Min(first, daysTotal);
-                int dayTo = Math.Min(end, daysTotal);
-                int hourFrom = Math.Max(first - daysTotal, 0);
-                int hourTo = Math.Max(end - daysTotal, 0);
+                var (dayFrom, dayTo, hourFrom, hourTo) = PageSlice(first, n, daysTotal);
                 bool cut = n < left;
                 return JsonSerializer.Serialize(new
                 {
@@ -426,17 +404,13 @@ public sealed class DarlingMcpHeadroomTools
                     offset = first,
                     truncated = cut,
                     next_offset = cut ? end : (int?)null,
-                    budget_note = cut
-                        ? McpResponseBudget.PageCutNote(left, n, "days by date, then hours by hour", "days and hours",
-                            string.Create(CultureInfo.InvariantCulture,
-                                $"Call get_headroom_projection with the same arguments, as_of {Format(windowEnd)} and offset {end} to read the rest."))
-                        : null,
-                    note = "A projection, not a forecast of plan changes: plan_risk names risks, never the plan that will be chosen. Times are UTC. CPU figures are percent of today's CPU count. days[] lists each projected day's peak hour in date order, and days[].day is the server's local date, cut at its local midnight (the UTC date when no offset was captured). include_hours true adds every hour. Band fields are null when band_measured is false.",
+                    budget_note = cut ? PageCutNote(left, n, end, windowEnd) : null,
+                    note = AnswerNote,
                 }, McpHelpers.JsonOptions);
             }
 
-            /* The storage, limits, maintenance, ceilings and resize sections and the CPU node without its days are the same in every page.
-               Storage and limits are cut to SectionsBytes together, then, while the page of one day or hour passes the reply budget beside
+            /* The page at offset 0 carries the storage, limits, maintenance, ceilings, resize and plan_risk sections and the CPU node
+               without its days (a page past offset 0 carries none of them, #11642). Storage and limits are cut to SectionsBytes together, then, while the page of one day or hour passes the reply budget beside
                the maintenance, ceilings and resize sections as measured, cut again to their bytes less what the page passes (#10686), down
                to no file, database, identity column or left_out name (#10677). Only then does the ceilings section list fewer consumers,
                down to none, and after it the resize section fewer older CPU count changes, down to none (#10534). A page lists fewer days
@@ -552,6 +526,118 @@ public sealed class DarlingMcpHeadroomTools
         }
     }
 
+    /// <summary>The <c>note</c> every page of the answer carries.</summary>
+    private const string AnswerNote = "A projection, not a forecast of plan changes: plan_risk names risks, never the plan that will be chosen. Times are UTC. CPU figures are percent of today's CPU count. days[] lists each projected day's peak hour in date order, and days[].day is the server's local date, cut at its local midnight (the UTC date when no offset was captured). include_hours true adds every hour. Band fields are null when band_measured is false.";
+
+    /// <summary>Why a page past offset 0 has no sections: they are answered once, on the page at offset 0 (#11642).</summary>
+    private const string SectionsNote = "The sections that do not page (the rest of cpu, storage, limits, maintenance, ceilings, tenants, resize and plan_risk) are on the page at offset 0 with the same arguments.";
+
+    /// <summary>The CPU projection's days and hours as a page lists them. A day is its peak hour, the days are the server's, cut at its
+    /// local midnight on the clock the projection keys its hours on, and listed in date order before paging: an offset change that moves
+    /// the clock back over midnight lists a date after its next one has begun (#10629). The hours, with <paramref name="includeHours"/>,
+    /// are every projected hour. An hour carries the 80% band unless the guardrail tripped, and the 95% band when one was measured.</summary>
+    private static (List<object> Days, List<object>? Hours) CpuPageRows(HeadroomComputation computed, bool includeHours)
+    {
+        var projection = computed.Projection;
+        var guardrail = computed.Guardrail!;
+        bool band = projection.BandMeasured;
+        object HourNode(CpuProjectionHour h) => new
+        {
+            hour_utc = Format(h.HourUtc),
+            projected_p95 = h.ProjectedP95,
+            projected_mean = h.ProjectedMean,
+            lower_80 = band && !guardrail.Tripped ? h.Lower80 : (double?)null,
+            upper_80 = band && !guardrail.Tripped ? h.Upper80 : (double?)null,
+            lower_95 = band ? h.Lower95 : (double?)null,
+            upper_95 = band ? h.Upper95 : (double?)null,
+        };
+
+        var serverClock = CpuHeadroomEngine.ServerClock(computed.Request.ClockCaptures);
+        var days = projection.Hours
+            .GroupBy(h => serverClock(h.HourUtc).Date)
+            .OrderBy(g => g.Key)
+            .Select(g =>
+            {
+                var peak = g.OrderByDescending(h => h.ProjectedP95).ThenBy(h => h.HourUtc).First();
+                return (object)new
+                {
+                    day = g.Key.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    peak = HourNode(peak),
+                };
+            })
+            .ToList();
+        return (days, includeHours ? projection.Hours.Select(HourNode).ToList() : null);
+    }
+
+    /// <summary>The days, then the hours, of a page of <paramref name="count"/> entries from <paramref name="first"/> in the sequence of
+    /// <paramref name="daysTotal"/> days followed by the hours: each part's start and end.</summary>
+    private static (int DayFrom, int DayTo, int HourFrom, int HourTo) PageSlice(int first, int count, int daysTotal)
+    {
+        int end = first + count;
+        return (Math.Min(first, daysTotal), Math.Min(end, daysTotal), Math.Max(first - daysTotal, 0), Math.Max(end - daysTotal, 0));
+    }
+
+    /// <summary>The <c>budget_note</c> of a page cut after <paramref name="shown"/> of the <paramref name="left"/> entries from its
+    /// offset, naming the call that reads the rest from <paramref name="next"/>.</summary>
+    private static string PageCutNote(int left, int shown, int next, DateTime windowEnd) =>
+        McpResponseBudget.PageCutNote(left, shown, "days by date, then hours by hour", "days and hours",
+            string.Create(CultureInfo.InvariantCulture,
+                $"Call get_headroom_projection with the same arguments, as_of {Format(windowEnd)} and offset {next} to read the rest."));
+
+    /// <summary>
+    /// #11642: a page past offset 0. It carries the paging fields, the days and hours from <paramref name="offset"/>, the note, what
+    /// places those hours (the server, database, as_of, lookback and lookahead, and in cpu its state, whether the band was measured,
+    /// low confidence, today's CPU count and the guardrail's tripped and band_shown) and <see cref="SectionsNote"/>. Every other section
+    /// is on the page at offset 0, so the fixed part of the page is small and the budget cut keeps more hours. The page is cut to the
+    /// same reply budget, from the same sequence in the same order, as the page at offset 0.
+    /// </summary>
+    private static string LaterPage(HeadroomComputation computed, bool includeHours, int offset, string? databaseName, int lookbackDays, int lookaheadDays)
+    {
+        var projection = computed.Projection;
+        var guardrail = computed.Guardrail!;
+        var summary = projection.Summary;
+        bool band = projection.BandMeasured;
+        var (days, hourNodes) = CpuPageRows(computed, includeHours);
+        int daysTotal = days.Count;
+        int hoursTotal = hourNodes?.Count ?? 0;
+        int first = Math.Min(offset, daysTotal + hoursTotal);
+        int left = daysTotal + hoursTotal - first;
+        string Reply(int n)
+        {
+            int end = first + n;
+            var (dayFrom, dayTo, hourFrom, hourTo) = PageSlice(first, n, daysTotal);
+            bool cut = n < left;
+            return JsonSerializer.Serialize(new
+            {
+                server = computed.Server.DisplayName,
+                database = string.IsNullOrWhiteSpace(databaseName) ? null : databaseName.Trim(),
+                as_of = Format(computed.WindowEnd),
+                lookback_days = lookbackDays,
+                lookahead_days = lookaheadDays,
+                cpu = new
+                {
+                    state = Snake(summary.Headroom.State.ToString()),
+                    low_confidence = summary.LowConfidence || guardrail.Tripped,
+                    guardrail = DarlingMcpPerfCastGuardrail.PageNode(guardrail, band),
+                    band_measured = band,
+                    today_cpu_count = projection.TodayCpuCount,
+                    days_total = daysTotal,
+                    hours_total = includeHours ? hoursTotal : (int?)null,
+                    days = days.Skip(dayFrom).Take(dayTo - dayFrom).ToList(),
+                    hours = hourNodes?.Skip(hourFrom).Take(hourTo - hourFrom).ToList(),
+                },
+                offset = first,
+                truncated = cut,
+                next_offset = cut ? end : (int?)null,
+                budget_note = cut ? PageCutNote(left, n, end, computed.WindowEnd) : null,
+                sections_note = SectionsNote,
+                note = AnswerNote,
+            }, McpHelpers.JsonOptions);
+        }
+
+        return McpResponseBudget.FitPrefix(left, Reply).Json;
+    }
+
     /// <summary><c>get_headroom_projection</c>'s answer, with the tenant read's deadline as an argument (#10528), for the database unit with
     /// no include or exclude list.</summary>
     internal static Task<string> ProjectAsync(
@@ -589,7 +675,7 @@ public sealed class DarlingMcpHeadroomTools
     internal const int StorageFilesShownMost = 25;
 
     /// <summary>
-    /// The most the storage and limits sections take together, in bytes. Both are the same in every page, and so are the maintenance
+    /// The most the storage and limits sections take together, in bytes. Both are on the page at offset 0 only, and so are the maintenance
     /// section, which takes at most <see cref="DarlingMcpHeadroomMaintenance.SectionBytes"/>, the ceilings section, which takes at most
     /// <see cref="DarlingMcpHeadroomCeilings.SectionBytes"/>, the resize section, which takes at most
     /// <see cref="DarlingMcpHeadroomResizeSection.SectionBytes"/>, the plan_risk section, which takes at most
