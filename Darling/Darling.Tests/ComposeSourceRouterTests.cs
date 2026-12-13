@@ -797,7 +797,8 @@ public sealed class ComposeSourceRouterTests
     {
         var end = Now.AddHours(-6).AddMinutes(10);
 
-        var candidate = Edge(start: end.AddHours(-24), end: end, coverage: EdgeCoverage(Now.AddDays(-3), Now.AddHours(-9).AddMinutes(30)));
+        /* the rollup's newest bucket is the hour at Now - 10 h: the middle ends there, hours before the window's last whole hour */
+        var candidate = Edge(start: end.AddHours(-24), end: end, coverage: EdgeCoverage(Now.AddDays(-3), Now.AddHours(-10).AddMinutes(30)));
 
         Assert.NotNull(candidate);
         Assert.Equal(Now.AddHours(-29), candidate!.HourStartUtc);

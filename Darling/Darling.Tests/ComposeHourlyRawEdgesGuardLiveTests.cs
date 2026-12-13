@@ -482,7 +482,7 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         await SeedAnchorAsync(store);
         /* head edge on two servers, and a row two hours before the window */
         await QsAsync(store, ServerA, "PastHeadDb", "HPH", "0xPH", h1.AddSeconds(-1), 11, 300);
-        await QsAsync(store, ServerB, "PastHeadDb", "HPH", "0xPH", h1.AddMinutes(-25), 13, 300);
+        await QsAsync(store, ServerB, "PastHeadDb", "HPH", "0xPH", h1.AddMinutes(-10), 13, 300);
         await QsAsync(store, ServerA, "PastBeforeDb", "HPB", "0xPB", h1.AddHours(-2), 7777, 300);
         /* the middle: a group of restart rows only (NULL on both routes), a restart row carrying a delta next to measured rows, a NULL interval */
         await QsAsync(store, ServerA, "PastRestartDb", "HPR", "0xPR", h1.AddHours(2).AddMinutes(5), 777, 0);
