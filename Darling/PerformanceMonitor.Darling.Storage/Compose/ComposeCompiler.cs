@@ -631,7 +631,7 @@ public static class ComposeCompiler
     /// <item>(a) a server whose coverage holds from the window start (<c>covered_from &lt;= start</c>), collection times from the start through
     /// the lesser of the end and <c>covered_through</c>: the catalog keys whose name matches the filter and whose <c>[first_seen, last_seen + 1 hour]</c>
     /// reaches the window, each read as one seek on <see cref="ProcedureStatsNameIndex"/> (a LATERAL probe per key, on the index's own key
-    /// expression). Every row of a covered server has its key in the catalog, so no matching row is missed.</item>
+    /// expression, with OFFSET 0 so the planner keeps a nested loop of probes and never flattens the probe into a join it may hash). Every row of a covered server has its key in the catalog, so no matching row is missed.</item>
     /// <item>(b) the same servers, collection times after <c>covered_through</c> up to the end: the plain predicate, a short tail on
     /// (server_id, collection_time).</item>
     /// <item>(c) every other server id with a row in the window, a server the registry no longer lists included: the plain predicate, on the
@@ -670,6 +670,7 @@ public static class ComposeCompiler
             + $"          AND {FullName("f")} = {FullName("k")}\n"
             + "          AND f.object_name = k.object_name AND COALESCE(f.schema_name, '') = k.schema_name\n"
             + $"          AND f.{timeColumn} >= {startParam} AND f.{timeColumn} <= LEAST({endParam}, cv.covered_through){factWhere}\n"
+            + "        OFFSET 0\n"
             + "    ) AS f\n"
             + $"    WHERE cv.covered_from <= {startParam} AND cv.covered_through >= {startParam}{tail}\n"
             + $"      AND k.last_seen >= {startParam} - interval '1 hour' AND k.first_seen <= {endParam}{keyWhere}\n"
@@ -680,6 +681,7 @@ public static class ComposeCompiler
             + $"        SELECT f.* FROM {table} AS f\n"
             + "        WHERE f.server_id = cv.server_id\n"
             + $"          AND f.{timeColumn} >= GREATEST(cv.covered_through + interval '1 microsecond', {startParam}) AND f.{timeColumn} <= {endParam}{factWhere}\n"
+            + "        OFFSET 0\n"
             + "    ) AS f\n"
             + $"    WHERE cv.covered_from <= {startParam}{tail}\n"
             + "    UNION ALL\n"
