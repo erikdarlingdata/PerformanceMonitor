@@ -1421,6 +1421,15 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
     /// The three arguments are the SQL text of the server, the end and the database filter.
     /// </summary>
     internal static string AsOfLateSelectSql(string server, string end, string databases) => $$"""
+            WITH m AS MATERIALIZED (
+                SELECT d.database_name, MAX(d.first_execution_time) AS max_fet
+                FROM query_store_stats AS d
+                WHERE d.server_id = {{server}}
+                AND   d.collection_time >= {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}} - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
+                AND   d.collection_time <= {{end}}
+                AND   ({{databases}}::text[] IS NULL OR d.database_name = ANY({{databases}}))
+                GROUP BY d.database_name
+            )
             SELECT w.database_name, w.runtime_stats_interval_id, w.query_id, w.plan_id, w.execution_type_desc,
                    CASE WHEN r.found THEN r.query_text ELSE w.query_text END AS query_text,
                    CASE WHEN r.found THEN r.execution_count ELSE w.execution_count END AS execution_count,
@@ -1438,15 +1447,7 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                     AND   h.collection_time > {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
                 ) AS covers
             ) AS c
-            LEFT JOIN (
-                SELECT d.database_name, MAX(d.first_execution_time) AS max_fet
-                FROM query_store_stats AS d
-                WHERE d.server_id = {{server}}
-                AND   d.collection_time >= {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}} - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
-                AND   d.collection_time <= {{end}}
-                AND   ({{databases}}::text[] IS NULL OR d.database_name = ANY({{databases}}))
-                GROUP BY d.database_name
-            ) AS m ON m.database_name = w.database_name
+            LEFT JOIN m ON m.database_name = w.database_name
             LEFT JOIN LATERAL (
                 SELECT TRUE AS found, s.query_text, s.execution_count, s.avg_duration_us, s.avg_cpu_time_us, s.last_execution_time
                 FROM query_store_stats AS s
