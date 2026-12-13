@@ -329,6 +329,61 @@ public sealed class DarlingStoreHostProfileTests
         }
     }
 
+    /// <summary>A store the unfixed migration already went through (#11613): the product's own shared_buffers line sits
+    /// below the include line, in postgresql.conf, with the value the service renders. Built from the real writers,
+    /// then the line appended where the migration left it. Returns the attribution plus the rendered value in MB.</summary>
+    private static (ConfSettingAttribution Attribution, long RenderedMb, string RenderedText) AttributeLeftoverLine(string lineValue)
+    {
+        var renderedText = ManagedConfFileRenderedSharedBuffers();
+        var dataDirectory = WriteFreshInstallOnSmallHost("\nshared_buffers = " + lineValue + "\n");
+        try
+        {
+            var renderedMb = long.Parse(renderedText.Replace("MB", "", StringComparison.Ordinal), CultureInfo.InvariantCulture);
+            return (DarlingStoreHostProfile.AttributeManagedSetting(dataDirectory, "shared_buffers"), renderedMb, renderedText);
+        }
+        finally
+        {
+            DarlingManagedPostgresTests.TryDeleteRecursive(dataDirectory);
+        }
+    }
+
+    private static string ManagedConfFileRenderedSharedBuffers()
+    {
+        var derivedMb = DarlingManagedPostgres.DeriveMemorySettings(SmallHostRamBytes).SharedBuffersMb;
+        return derivedMb.ToString(CultureInfo.InvariantCulture) + "MB";
+    }
+
+    [Fact]
+    public void ClassifyVerdict_ALeftoverLineWithTheManagedValue_IsNotAnOverride()
+    {
+        /* #11613: 511MB, the value the service renders for a 2 GB host, on a line below the include. pg_settings reports
+           it in 8kB pages, so the compare goes through the same unit normalization the live read uses. */
+        var (attribution, renderedMb, renderedText) = AttributeLeftoverLine(ManagedConfFileRenderedSharedBuffers());
+        Assert.Equal(ConfSettingOrigin.OperatorOverride, attribution.Origin);
+        Assert.Equal(renderedText, attribution.RawValue);
+
+        var inForce = DarlingStoreHostProfile.NormalizePgSetting((renderedMb * 1024 / 8).ToString(CultureInfo.InvariantCulture), "8kB");
+        var (source, verdict) = DarlingStoreHostProfile.ClassifyVerdict(attribution, inForce ?? long.MinValue, renderedMb);
+
+        Assert.Equal(HostSettingVerdict.Matches, verdict);
+        Assert.Contains("postgresql.conf", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("operator override", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ClassifyVerdict_ALeftoverLineWithAnotherValue_StaysAnOverride()
+    {
+        /* The same layout, but the line pins a value that is not the rendered one (the host's RAM changed after the
+           line was written, or an operator typed it). */
+        var (attribution, renderedMb, _) = AttributeLeftoverLine("2GB");
+        Assert.Equal(ConfSettingOrigin.OperatorOverride, attribution.Origin);
+
+        var inForce = DarlingStoreHostProfile.NormalizePgSetting("2097152", "kB");
+        var (_, verdict) = DarlingStoreHostProfile.ClassifyVerdict(attribution, inForce ?? long.MinValue, renderedMb);
+
+        Assert.Equal(HostSettingVerdict.OperatorOverride, verdict);
+    }
+
     /* -------------------------------------------- verdict classification -------------------------------------------- */
 
     [Fact]
