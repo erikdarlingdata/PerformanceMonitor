@@ -1677,7 +1677,9 @@ public sealed partial class ViewerDataService
             WHERE rn = 1
             AND   execution_count > 0
             GROUP BY database_name, query_hash
-            ORDER BY SUM(execution_count) DESC
+            /* #11493: query_hash and database_name break a tie on the count, so two statements equal at the cut of 100 are kept in one order
+               on every read, and the table read and the raw read keep the same ones. */
+            ORDER BY SUM(execution_count) DESC, query_hash, database_name
             LIMIT 100
         ),
         top_baseline AS (
@@ -1686,7 +1688,9 @@ public sealed partial class ViewerDataService
             WHERE rn = 1
             AND   execution_count > 0
             GROUP BY database_name, query_hash
-            ORDER BY SUM(execution_count) DESC
+            /* #11493: query_hash and database_name break a tie on the count, so two statements equal at the cut of 100 are kept in one order
+               on every read, and the table read and the raw read keep the same ones. */
+            ORDER BY SUM(execution_count) DESC, query_hash, database_name
             LIMIT 100
         ),
         top_hashes AS (

@@ -39,6 +39,9 @@ public sealed class QueryStoreComparisonTableLiveTests
     private static readonly DateTime SeedFrom = new(2026, 9, 10, 0, 0, 0, DateTimeKind.Unspecified);
     private static readonly DateTime SeedThrough = new(2026, 9, 21, 0, 0, 0, DateTimeKind.Unspecified);
 
+    /* 70 statements in each of two databases put 140 groups in a period, so the top-100 cut falls among statements tied on the count (#11493). */
+    private const int StatementsPerDatabase = 70;
+
     private static readonly string[] Databases = ["dbA", "dbB"];
 
     private sealed record Item(
@@ -183,7 +186,7 @@ CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 h
 
     /// <summary>
     /// Hourly intervals from <see cref="SeedFrom"/> to <see cref="SeedThrough"/>, each with three snapshots of growing counts and averages
-    /// (collected 10 and 35 minutes into the interval and 5 minutes into the next hour), two databases, and 20 statements per database.
+    /// (collected 10 and 35 minutes into the interval and 5 minutes into the next hour), two databases, and 70 statements per database.
     /// Statement 18 exists only in the 24 hours before <see cref="End"/> and statement 19 only in the 24 hours before that and in the day a week
     /// earlier, so each pick has statements in one period only.
     /// </summary>
@@ -208,7 +211,7 @@ CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 h
                 var list = new List<QueryStoreCollector.Row>();
                 for (var d = 0; d < Databases.Length; d++)
                 {
-                    for (var q = 0; q < 20; q++)
+                    for (var q = 0; q < StatementsPerDatabase; q++)
                     {
                         var onlyCurrent = q == 18;
                         var onlyBaselines = q == 19;
@@ -219,7 +222,7 @@ CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 h
                         }
 
                         var qid = d * 1000 + q + 1;
-                        if (q < 18 && (qid * 7 + h * 13) % 10 >= 7)
+                        if (q != 18 && q != 19 && (qid * 7 + h * 13) % 10 >= 7)
                         {
                             continue;
                         }
