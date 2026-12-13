@@ -25,7 +25,7 @@ namespace Darling.Tests;
 /// from a real server (<c>RAISE ... USING ERRCODE = 'XX000'</c>, the way <see cref="ProvisioningSerializationTests"/> does) and
 /// run the worker's retry helper against it on a real connection, which Npgsql closes on an XX-class error.
 ///
-/// <para>Own-store (#1776): a scratch database from <see cref="ScratchPostgres"/>, no TimescaleDB needed.</para>
+/// <para>#1776 own-store: a scratch database from <see cref="ScratchPostgres"/>, no TimescaleDB needed.</para>
 /// </summary>
 public sealed class RepairEpochStampRetryLiveTests
 {
