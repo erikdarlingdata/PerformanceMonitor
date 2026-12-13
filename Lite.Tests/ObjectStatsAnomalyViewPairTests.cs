@@ -254,7 +254,7 @@ ORDER BY ms_delta DESC LIMIT 1".Replace("/*SRC*/", relation, StringComparison.Or
         await SeedSnapshotAsync(_now.AddHours(-2), 40);
         await SeedCpuAsync();
 
-        var facts = DetectorFingerprint(await DetectAsync(_now.AddDays(-8).AddHours(-12)));
+        var facts = DetectorFingerprint(await DetectAsync(_now.AddDays(-8).AddHours(12)));
         Assert.Equal(await ReferenceFingerprintAsync("v_index_object_stats", latest, prior), facts);
     }
 
