@@ -967,6 +967,48 @@ public sealed class QueryStoreReadBudgetLiveTests
         Assert.True((await StoredPlansAsync(rig, Alpha, token)).Count > 10, "plans behind the gone ids were stored");
     }
 
+    /// <summary>
+    /// #11562: the debt rule of #11560 judges each chunk by what that chunk shipped. One attempt spans two chunks of four ids: the carried plans 101 to 104
+    /// (101 is gone), then the new plans 5 to 8. The byte budget runs out inside the second chunk, which ships 5 and 6 and leaves 7 and 8. The gone id leaves
+    /// the debt, and 7 and 8 stay owed although both sit below the highest plan the FIRST chunk shipped (104): only the highest plan of their own chunk counts.
+    /// </summary>
+    [Fact]
+    public async Task AnOwedIdAboveTheHighestPlanItsChunkShipped_StaysOwed_WhenAnEarlierChunkShippedAHigherPlan()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #11562 chunk scope pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token, textBudgetMb: 1);
+        var span = TimeSpan.FromMilliseconds(3200);
+        rig.Runner.QueryStorePlanFetchBudgetSpan = span;
+        var collector = QueryStoreCollector.Instance.Name;
+
+        /* One plan at 500 ms leaves a measured time per plan, which sizes every chunk after it at four ids (3200 x 0.75 / 500 is 4.8). */
+        var now = WholeSecondNow();
+        var target = new Target { PlanXmlChars = 115_000, ShipPerPlan = TimeSpan.FromMilliseconds(500) };
+        target.Rows[Alpha] = [Row(100, now.AddMinutes(-20))];
+        await PassAsync(rig, target, token, Alpha);
+        target.ShipPerPlan = TimeSpan.Zero;
+        var measured = rig.Runner.PlanFetchMsPerPlanForTests(LiveServerId, Alpha, collector);
+        Assert.Equal(4, QueryStoreReadBudget.PlanFetchWidth(span, measured, 400, firstChunk: true));
+
+        /* Plans 101 to 104 are owed after a pass whose read threw. */
+        target.Rows[Alpha].AddRange(Enumerable.Range(101, 4).Select(id => Row(id, now.AddMinutes(-14))));
+        target.FailPlanIds.Add(101);
+        await PassAsync(rig, target, token, Alpha);
+        Assert.Equal([101L, 102L, 103L, 104L], rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
+
+        /* Each plan is about 230 KB against a 1 MB budget: the first chunk ships three, and the second ships two and runs the budget out. */
+        target.FailPlanIds.Clear();
+        target.GonePlanIds.Add(101);
+        target.Rows[Alpha].AddRange(Enumerable.Range(5, 4).Select(id => Row(id, now.AddMinutes(-8))));
+        await PassAsync(rig, target, token, Alpha);
+
+        Assert.Equal([4, 4], target.WidthsFor(Alpha).TakeLast(2));
+        var owed = rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector);
+        Assert.True(owed.SequenceEqual([7L, 8L]), $"carried [{string.Join(",", owed)}], 101 is gone and 7 and 8 were cut");
+        Assert.Equal([5L, 6L, 100L, 102L, 103L, 104L], await StoredPlansAsync(rig, Alpha, token));
+    }
+
     /// <summary>#7187: the statement-text fetch's twin of the plan fetch's keep-on-throw.</summary>
     [Fact]
     public async Task ATextFetchThatThrows_KeepsTheIdsItJustFoundMissing_ForTheNextPass()
