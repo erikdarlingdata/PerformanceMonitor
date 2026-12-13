@@ -67,57 +67,66 @@ public sealed class IoLatencyColdPlanningTimingHarness
         await SeedAsync(connection, end, ct);
         Say($"server version {await Scalar(connection, "SHOW server_version", ct)}, timescaledb {await Scalar(connection, "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'", ct)}");
 
+        /* The control: the same statement with each bound a subquery, which TimescaleDB cannot read at plan time. It names every chunk the store holds. */
+        var control = PgFactCollector.IoLatencySql
+            .Replace("collection_time >= $2", "collection_time >= (SELECT $2::timestamp)", StringComparison.Ordinal)
+            .Replace("collection_time <= $3", "collection_time <= (SELECT $3::timestamp)", StringComparison.Ordinal);
+        Assert.NotEqual(PgFactCollector.IoLatencySql, control);
+        var statements = new[] { ("shipped", PgFactCollector.IoLatencySql), ("control", control) };
+
         foreach (var (label, hours) in new[] { ("168h", 168), ("3h", 3) })
         {
             var from = end.AddHours(-hours);
-            var windowChunks = await ChunksOverlappingAsync(connection, from, end, ct);
-            var allChunks = await ChunksOverlappingAsync(connection, end.AddYears(-1), end.AddYears(1), ct);
-            await using var fresh = await OpenFreshAsync(scratch.ConnectionString, ct);
-            using var plan = await ExplainAsync(fresh, from, end, ct);
-            var planned = PlannedChunks(plan.RootElement[0].GetProperty("Plan")).ToHashSet(StringComparer.Ordinal);
-            var window = windowChunks.Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
-            if (hours == 168)
-            {
-                var root = plan.RootElement[0].GetProperty("Plan");
-                var nodeTypes = new List<string>();
-                CollectNodeTypes(root, nodeTypes);
-                Say("168h plan nodes: " + string.Join(" > ", nodeTypes.Distinct().Take(12)));
-                var outside = planned.Where(p => !window.Contains(p)).OrderBy(p => p, StringComparer.Ordinal).ToList();
-                Say("168h outside chunks: " + string.Join(", ", outside.Take(30)));
-                Say("168h window chunks: " + string.Join(", ", window.OrderBy(p => p, StringComparer.Ordinal)));
-                var skipped = new List<string>();
-                CollectNeverRun(root, skipped);
-                Say($"168h chunks the executor never ran: {skipped.Count} ({string.Join(", ", skipped.Take(8))})");
-                var rangeText = await Scalar(connection, "SELECT string_agg(chunk_name || ' ' || range_start::timestamp::text || ' ' || is_compressed::text, '; ' ORDER BY range_start) FROM timescaledb_information.chunks WHERE hypertable_name = 'file_io_stats' AND chunk_name = ANY($$1$$)".Replace("$$1$$", "ARRAY['" + string.Join("','", outside.Take(4)) + "']"), ct);
-                Say("168h first outside ranges: " + rangeText);
-                Say("168h window is " + from.ToString("o", CultureInfo.InvariantCulture) + " .. " + end.ToString("o", CultureInfo.InvariantCulture));
-            }
-
-            Say($"{label}: store holds {allChunks.Count} chunks ({allChunks.Count(c => c.Compressed)} compressed), the window overlaps {window.Count} ({windowChunks.Count(c => c.Compressed)} compressed), the plan names {planned.Count}, of which {planned.Count(p => !window.Contains(p))} lie outside the window and {window.Count(w => !planned.Contains(w))} of the window's are not named");
-        }
-
-        /* Cold: a new backend per run. Warm: the same statement a second time on that backend. */
-        foreach (var (label, hours) in new[] { ("168h", 168), ("3h", 3) })
-        {
-            var from = end.AddHours(-hours);
-            var cold = new List<(double Plan, double Exec, long Hit, long Read)>();
-            var warm = new List<(double Plan, double Exec, long Hit, long Read)>();
-            for (var run = 0; run < Runs; run++)
+            var window = (await ChunksOverlappingAsync(connection, from, end, ct)).Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
+            var all = await ChunksOverlappingAsync(connection, end.AddYears(-1), end.AddYears(1), ct);
+            Say($"{label}: the store holds {all.Count} chunks ({all.Count(c => c.Compressed)} compressed), the window overlaps {window.Count}");
+            foreach (var (name, sql) in statements)
             {
                 await using var fresh = await OpenFreshAsync(scratch.ConnectionString, ct);
-                using (var first = await ExplainAsync(fresh, from, end, ct))
+                using var plan = await ExplainAsync(fresh, sql, from, end, ct);
+                var planned = PlannedChunks(plan.RootElement[0].GetProperty("Plan")).ToHashSet(StringComparer.Ordinal);
+                Say($"{label} {name}: the plan names {planned.Count} chunks, {planned.Count(p => !window.Contains(p))} outside the window, {window.Count(w => !planned.Contains(w))} of the window's not named");
+                if (name == "shipped")
                 {
-                    cold.Add(Reading(first));
+                    Assert.Equal(window.OrderBy(w => w, StringComparer.Ordinal), planned.OrderBy(w => w, StringComparer.Ordinal));
                 }
-
-                using (var second = await ExplainAsync(fresh, from, end, ct))
+                else
                 {
-                    warm.Add(Reading(second));
+                    Assert.True(planned.Count > window.Count, $"the control names chunks outside the window ({planned.Count} named, {window.Count} in the window)");
+                }
+            }
+        }
+
+        /* Cold: a new backend per run, the statements interleaved. Warm: the same statement a second time on that backend. */
+        foreach (var (label, hours) in new[] { ("168h", 168), ("3h", 3) })
+        {
+            var from = end.AddHours(-hours);
+            var cold = statements.ToDictionary(s => s.Item1, _ => new List<(double Plan, double Exec, long Hit, long Read)>());
+            var warm = statements.ToDictionary(s => s.Item1, _ => new List<(double Plan, double Exec, long Hit, long Read)>());
+            for (var run = 0; run < Runs; run++)
+            {
+                foreach (var (name, sql) in statements)
+                {
+                    await using var fresh = await OpenFreshAsync(scratch.ConnectionString, ct);
+                    using (var first = await ExplainAsync(fresh, sql, from, end, ct))
+                    {
+                        cold[name].Add(Reading(first));
+                    }
+
+                    using (var second = await ExplainAsync(fresh, sql, from, end, ct))
+                    {
+                        warm[name].Add(Reading(second));
+                    }
                 }
             }
 
-            Say($"{label} cold  plan {Spread(cold.Select(r => r.Plan))} ms, exec {Spread(cold.Select(r => r.Exec))} ms, planning buffers hit {Spread(cold.Select(r => (double)r.Hit))} read {Spread(cold.Select(r => (double)r.Read))}");
-            Say($"{label} warm  plan {Spread(warm.Select(r => r.Plan))} ms, exec {Spread(warm.Select(r => r.Exec))} ms, planning buffers hit {Spread(warm.Select(r => (double)r.Hit))} read {Spread(warm.Select(r => (double)r.Read))}");
+            foreach (var (name, _) in statements)
+            {
+                foreach (var (temperature, readings) in new[] { ("cold", cold[name]), ("warm", warm[name]) })
+                {
+                    Say($"{label} {name} {temperature}: plan {Spread(readings.Select(r => r.Plan))} ms, exec {Spread(readings.Select(r => r.Exec))} ms, planning buffers hit {Spread(readings.Select(r => (double)r.Hit))} read {Spread(readings.Select(r => (double)r.Read))}");
+                }
+            }
         }
 
         if (Environment.GetEnvironmentVariable("PM_TIMING_OUT") is { Length: > 0 } outPath)
@@ -148,53 +157,21 @@ public sealed class IoLatencyColdPlanningTimingHarness
         return connection;
     }
 
-    private static async Task<JsonDocument> ExplainAsync(NpgsqlConnection c, DateTime from, DateTime to, CancellationToken ct)
+    private static async Task<JsonDocument> ExplainAsync(NpgsqlConnection c, string sql, DateTime from, DateTime to, CancellationToken ct)
     {
-        await using var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, SUMMARY, FORMAT JSON) " + PgFactCollector.IoLatencySql, c);
+        await using var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, SUMMARY, FORMAT JSON) " + sql, c);
         explain.Parameters.AddWithValue(ServerId);
         explain.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, from);
         explain.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, to);
         return JsonDocument.Parse((string)(await explain.ExecuteScalarAsync(ct))!);
     }
 
-    private static void CollectNodeTypes(JsonElement node, List<string> into)
-    {
-        if (node.TryGetProperty("Node Type", out var type))
-        {
-            into.Add(type.GetString()!);
-        }
-
-        if (node.TryGetProperty("Plans", out var children))
-        {
-            foreach (var child in children.EnumerateArray())
-            {
-                CollectNodeTypes(child, into);
-            }
-        }
-    }
-
-    private static void CollectNeverRun(JsonElement node, List<string> into)
-    {
-        if (node.TryGetProperty("Relation Name", out var name) && name.GetString() is { } relation && relation.StartsWith("_hyper_", StringComparison.Ordinal)
-            && node.TryGetProperty("Actual Loops", out var loops) && loops.GetDouble() == 0)
-        {
-            into.Add(relation);
-        }
-
-        if (node.TryGetProperty("Plans", out var children))
-        {
-            foreach (var child in children.EnumerateArray())
-            {
-                CollectNeverRun(child, into);
-            }
-        }
-    }
-
     private static IEnumerable<string> PlannedChunks(JsonElement node)
     {
         if (node.TryGetProperty("Relation Name", out var name) && name.GetString() is { } relation && relation.StartsWith("_hyper_", StringComparison.Ordinal))
         {
-            yield return relation;
+            /* A compressed chunk's columnar scan names the chunk with a suffix. */
+            yield return relation.EndsWith("_compressed", StringComparison.Ordinal) ? relation[..^"_compressed".Length] : relation;
         }
 
         if (node.TryGetProperty("Plans", out var children))
