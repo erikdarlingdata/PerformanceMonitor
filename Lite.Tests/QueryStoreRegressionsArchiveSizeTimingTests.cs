@@ -441,6 +441,61 @@ FROM ({source}) s";
         Keep("statement alone: " + Spread(statementMs) + "; runs " + string.Join(",", statementMs));
     }
 
+    /// <summary>#11245: the steps of the regressions read, each timed apart, <c>PM_RUNS</c> times: the archive plan, the source build, the statement, the query text by key.</summary>
+    [Fact]
+    public async Task ArchivedQueryStore_RegressionsReadSteps()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
+        var token = TestContext.Current.CancellationToken;
+        var report = new StringBuilder();
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(new ServerConnection { Id = "x", ServerName = ServerName }));
+        await SeedArchiveAsync(serverId, EnvInt("PM_QS_DAYS", 10), EnvInt("PM_QS_ROWS", 3000), report);
+        await QueryStoreDerivedFiles.ReconcileAsync(_duckDb!.ArchivePath, logger: null, token);
+        var service = new LocalDataService(_duckDb!);
+        var names = new[] { "plan", "open", "begin+build", "statement", "text", "text days" };
+        var times = names.ToDictionary(n => n, _ => new List<long>());
+        for (var rep = 0; rep < EnvInt("PM_RUNS", 7); rep++)
+        {
+            var end = DateTime.UtcNow;
+            var start = end.AddHours(-168);
+            var baselineStart = start.AddDays(-LocalDataService.BaselineLookbackDays);
+            ArchiveReadPlan? plan = null;
+            times["plan"].Add(await TimeAsync(async () => plan = await service.PlanArchiveReadAsync(token, new ArchiveWindow("query_store_stats", "collection_time", baselineStart))));
+            LockedConnection? connection = null;
+            times["open"].Add(await TimeAsync(async () => connection = await service.OpenConnectionAsync()));
+            using var held = connection!;
+            using var cmd = held.CreateCommand();
+            cmd.CommandText = LocalDataService.RegressionsSql("", 4, "", "168", "168", "FALSE", "CAST($5 AS INTEGER)");
+            cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = start });
+            cmd.Parameters.Add(new DuckDBParameter { Value = end });
+            cmd.Parameters.Add(new DuckDBParameter { Value = baselineStart });
+            cmd.Parameters.Add(new DuckDBParameter { Value = 31 });
+            var textKeys = new List<(long, DateTime)>();
+            var began = System.Diagnostics.Stopwatch.GetTimestamp();
+            await QueryStoreReducedSource.RunAsync(
+                held.Connection, _duckDb, plan!, serverId, [new QueryStoreReducedSource.Window(baselineStart, end)],
+                async source =>
+                {
+                    times["begin+build"].Add((long)System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds);
+                    cmd.CommandText = source.Apply(cmd, cmd.CommandText);
+                    times["statement"].Add(await TimeAsync(async () =>
+                    {
+                        using var reader = await cmd.ExecuteReaderAsync(token);
+                        while (await reader.ReadAsync(token))
+                            if (!reader.IsDBNull(39) && !reader.IsDBNull(14) && !reader.IsDBNull(16))
+                                textKeys.Add((reader.GetInt64(14), reader.GetDateTime(16)));
+                    }));
+                    return 0;
+                }, token, QueryStoreReducedSource.Kind.Regressions);
+            times["text"].Add(await TimeAsync(async () => await LocalDataService.ReadQueryStoreTextByRowAsync(held, serverId, textKeys, plan!.SourceFor("query_store_stats"))));
+            times["text days"].Add(textKeys.Select(k => k.Item2.Date).Distinct().Count());
+        }
+
+        foreach (var name in names)
+            Keep($"{name}: {Spread(times[name])}; runs {string.Join(",", times[name])}");
+    }
+
     /// <summary>#11245: ways to rank the newest snapshot per interval over the regressions source, alternating, on the seeded store.</summary>
     [Fact]
     public async Task ArchivedQueryStore_DedupeVariants()
