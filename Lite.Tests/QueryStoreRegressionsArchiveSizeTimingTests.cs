@@ -1207,7 +1207,7 @@ FROM parquet_metadata({Paths(derived)}) WHERE path_in_schema IN ('first_ct', 'co
                         scanOneMs.Add(Time(() => scanOneAnswer = Answer(con, $"SELECT min(first_ct), max(collection_time), min(min_let), coalesce(bool_or(min_let IS NULL), false), max(max_let), coalesce(bool_or(max_let IS NULL), false) FROM read_parquet({Paths(derived)}, filename=true) GROUP BY filename ORDER BY filename")));
                         break;
                     case "spanstats":
-                        spanStatsMs.Add(Time(() => spanStatsAnswer = Answer(con, DuckDbInitializer.SpanFromStatisticsSql(rawGlobs, "collection_time"))));
+                        spanStatsMs.Add(Time(() => spanStatsAnswer = Answer(con, $"SELECT min(TRY_CAST(stats_min_value AS TIMESTAMP)), max(TRY_CAST(stats_max_value AS TIMESTAMP)), 0 FROM parquet_metadata({DuckDbInitializer.ParquetSourceSql(rawGlobs)}) WHERE path_in_schema = 'collection_time'")));
                         break;
                     default:
                         spanMs.Add(Time(() => spanScanAnswer = Answer(con, $"SELECT MIN(collection_time), MAX(collection_time) FROM read_parquet({DuckDbInitializer.ParquetSourceSql(rawGlobs)}, union_by_name=true)")));
