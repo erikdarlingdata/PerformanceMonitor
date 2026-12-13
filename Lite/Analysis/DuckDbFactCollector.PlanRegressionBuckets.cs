@@ -155,6 +155,9 @@ public partial class DuckDbFactCollector
     /// <summary>A test's price of a build hold's raw row, in microseconds: it sets the budget of every hold of a build whatever the holds measure, so a test fixes the budget without timing.</summary>
     internal double? BucketBuildMicrosPerRowForTests { get; set; }
 
+    /// <summary>A test's price of a count hold (#11442): the microseconds a row it read costs and the fixed microseconds of the hold. It stands in for the time the count hold measured, so the limit of a split day's grouped hour count, which is fitted over the count holds, does not depend on the timer.</summary>
+    internal (double MicrosPerRow, double FixedMicros)? BucketCountPriceForTests { get; set; }
+
     /// <summary>Called with the rows a capped count read and the cap it stopped at (one more than the rows the count may pass).</summary>
     internal Action<long, long>? BucketCappedCountForTests { get; set; }
 
@@ -1345,6 +1348,10 @@ GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_
            of a count's own time per row, which is not a build's. */
         var countHolds = new List<(long Rows, TimeSpan Held)>();
 
+        /* Notes one count hold's rows and time in the fit of the count holds; a test's price (#11442) replaces the time the hold measured. */
+        void NoteCountHold(long rows, TimeSpan held) =>
+            countHolds.Add((rows, BucketCountPriceForTests is { } price ? TimeSpan.FromMicroseconds(price.FixedMicros + rows * price.MicrosPerRow) : held));
+
         /* The raw rows a split day's grouped hour count reads before it stops (#11429): what the one-sample ceiling, the limit the edge
            count sizes to, allows at the time per row the count holds of this read have measured. A day's hours hold more than one build
            hold budget by definition, and a count's rows cost less than a build's, so the build's budget does not price the count. Before
@@ -1735,7 +1742,7 @@ GROUP BY b", values);
             });
             if (abandoned) return false;
             var read = perHour.Values.Sum();
-            countHolds.Add((read, held));
+            NoteCountHold(read, held);
             BucketCappedCountForTests?.Invoke(read, limit);
             if (read >= limit)
             {
@@ -1788,7 +1795,7 @@ LIMIT {budget + 1})", values);
                 /* A count's rows are no build's rows: none goes into the fit of the build's time per row. */
                 return 0L;
             });
-            if (!abandoned) countHolds.Add((read, held));
+            if (!abandoned) NoteCountHold(read, held);
             BucketCappedCountForTests?.Invoke(read, budget + 1);
             lazyCounts[(width, index)] = read;
             return read;
