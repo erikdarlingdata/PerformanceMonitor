@@ -687,7 +687,7 @@ top_current AS (
     WHERE rn = 1
     AND   execution_count > 0
     GROUP BY database_name, query_hash
-    ORDER BY SUM(execution_count) DESC
+    ORDER BY SUM(execution_count) DESC, query_hash, database_name /* #11493: a tie at the cut of 100 keeps one order */
     LIMIT 100
 ),
 top_baseline AS (
@@ -696,7 +696,7 @@ top_baseline AS (
     WHERE rn = 1
     AND   execution_count > 0
     GROUP BY database_name, query_hash
-    ORDER BY SUM(execution_count) DESC
+    ORDER BY SUM(execution_count) DESC, query_hash, database_name /* #11493: a tie at the cut of 100 keeps one order */
     LIMIT 100
 ),
 top_hashes AS (
