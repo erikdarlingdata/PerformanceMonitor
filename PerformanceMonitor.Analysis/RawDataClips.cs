@@ -75,7 +75,7 @@ public static class RawDataClips
             if (!context.RawFirstRows.TryGetValue(family, out var first)) continue;
             /* #11443: a family stamps at the start of its read, so one the time budget then stopped has a stamp and no facts. It is named in
                the left-out list, and saying it covers hours would read as a family that ran. */
-            if (context.FamiliesLeftOutForTime.Contains(family, StringComparer.Ordinal)) continue;
+            // proof
             var late = first - context.TimeRangeStart;
             if (late <= Tolerance) continue;
             /* A server whose collection began inside the window has its raw first row and the wait series' first sample together. The
