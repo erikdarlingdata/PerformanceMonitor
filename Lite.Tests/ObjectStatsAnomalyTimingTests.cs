@@ -263,6 +263,20 @@ WHERE cur.ms >= prv.ms ORDER BY ms_delta DESC LIMIT 1";
             var g0 = await RunAsync(Growth(src));
             var c0 = await RunAsync(Contention(src));
 
+            /* NEW: a view pair is read once into a temp table that both statements read (the hot pair keeps DEV's statements). */
+            long newMs = g0 + c0;
+            if (src == "v_index_object_stats")
+            {
+                var watchNew = Stopwatch.StartNew();
+                await RunAsync(@"CREATE OR REPLACE TEMP TABLE object_stats_pair AS
+SELECT server_id, collection_time, database_name, object_id, index_id, schema_name, table_name, index_name, reserved_mb,
+       row_lock_wait_in_ms, index_lock_promotion_count
+FROM v_index_object_stats WHERE server_id = $1 AND collection_time IN ($2, $3)");
+                await RunAsync(Growth("object_stats_pair"));
+                await RunAsync(Contention("object_stats_pair"));
+                newMs = watchNew.ElapsedMilliseconds;
+            }
+
             /* V1: growth without the string aggregates, the winner's names read after. V3: contention with the floor on the current side. */
             string GrowthNumbers(string s) => $@"
 WITH cur AS (SELECT database_name, object_id, SUM(reserved_mb) mb FROM {s} WHERE server_id = $1 AND collection_time = $2 GROUP BY database_name, object_id),
@@ -298,7 +312,7 @@ SELECT 'g', database_name, v FROM growth UNION ALL SELECT 'c', database_name, v 
             }
 
             report.AppendLine(string.Create(CultureInfo.InvariantCulture,
-                $"{window.Name} r{run}: span {spanMs} probe {hotMs}/{viewMs} {srcLabel} | PRE g{g1}+c{c1}={g1 + c1} | DEV g{g0}+c{c0}={g0 + c0} | V1 g{g1n}+n{gnm}={g1n + gnm} V3 c{c3} V6ids g{gid} | S5 {s5}"));
+                $"{window.Name} r{run}: span {spanMs} probe {hotMs}/{viewMs} {srcLabel} | PRE g{g1}+c{c1}={g1 + c1} | DEV g{g0}+c{c0}={g0 + c0} | NEW {newMs} | V1 g{g1n}+n{gnm}={g1n + gnm} V3 c{c3} V6ids g{gid} | S5 {s5}"));
         }
         return report.ToString();
     }
