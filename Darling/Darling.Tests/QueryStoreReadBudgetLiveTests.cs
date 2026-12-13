@@ -954,13 +954,17 @@ public sealed class QueryStoreReadBudgetLiveTests
         target.Rows[Alpha] = Enumerable.Range(1, 60).Select(id => Row(id, now.AddMinutes(-8))).ToList();
         target.GonePlanIds.UnionWith([1L, 2L, 3L]);
 
-        for (var pass = 0; pass < 12 && (pass == 0 || rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector).Any()); pass++)
+        /* The backlog (60 plans, about a dozen per pass) outlasts the passes run here, as the field one does: the end-of-pass cleanup of an uncut final pass
+           would drop the gone ids once the backlog drained, which hides the defect. */
+        for (var pass = 0; pass < 2; pass++)
         {
             await PassAsync(rig, target, token, Alpha);
+            var owed = rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector);
+            Assert.True(owed.Length > 0, $"pass {pass}: the backlog is still being drained");
+            Assert.True(!owed.Intersect([1L, 2L, 3L]).Any(), $"pass {pass}: carried [{string.Join(",", owed)}]");
         }
 
-        Assert.Empty(rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
-        Assert.Equal(Enumerable.Range(4, 57).Select(static id => (long)id), await StoredPlansAsync(rig, Alpha, token));
+        Assert.True((await StoredPlansAsync(rig, Alpha, token)).Count > 10, "plans behind the gone ids were stored");
     }
 
     /// <summary>#7187: the statement-text fetch's twin of the plan fetch's keep-on-throw.</summary>
