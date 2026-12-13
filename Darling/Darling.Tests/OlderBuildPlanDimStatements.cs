@@ -11,7 +11,7 @@ using System.Globalization;
 namespace Darling.Tests;
 
 /// <summary>
-/// The plan dimension statements of the build before V361 (#11516), kept as that build wrote them (dev's PayloadDimensions.UpsertSql,
+/// The plan dimension statements of the build before V362 (#11516), kept as that build wrote them (dev's PayloadDimensions.UpsertSql,
 /// TouchSql and CursoredDeleteSql, the plan map's touch arms in QueryStorePlanMap, PgTableTuning's query_plan_dim ALTER and its
 /// UntunedHypertablesSql sweep, and PlanDimRecompression's UPDATE). An older build rolled back onto a converted store still runs them, so
 /// <see cref="PlanContentOlderBuildWritesLiveTests"/> runs each against a store with routed stamps. They are frozen on purpose: a change to

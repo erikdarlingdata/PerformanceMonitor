@@ -696,6 +696,139 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
     }
 
     /// <summary>
+    /// One row of an interval of query 1's costly plan that has no first_execution_time, last run at <paramref name="last"/> and collected
+    /// at <paramref name="collected"/>: no bucket holds it, so it is in the edge of the window it falls in.
+    /// </summary>
+    private string RowWithNoFirstExecution(DateTime last, DateTime collected) =>
+        $@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
+     execution_type_desc, first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_cpu_time_us,
+     avg_duration_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, interval_start_time_utc, avg_rowcount, replica_role)
+VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', 'Db1', 1, 12, 'Regular', NULL, {Ts(last)},
+     'SELECT 1 FROM dbo.t1', '0xQ1', 45, 900000, 920000, '0xCOSTLY12', false, 0, {_nextInterval++}, {Ts(last)}, 10, NULL)";
+
+    /// <summary>
+    /// The read of the two windows when each window's edge is the three intervals of its end day's hour 2, and with
+    /// <paramref name="noFirstExecution"/> an interval with no first_execution_time as well, priced so the final read fits one hold.
+    /// Returns the statements that read each window's edge from the store and the read's rows, after checking them against the keyed read's.
+    /// </summary>
+    private async Task<int[]> EdgeStatementsOfAOneHoldReadAsync(bool noFirstExecution)
+    {
+        SeedAll();
+        _statements.Add(LateRowInHour(At(3, 14, 2), At(3, 14, 12)));
+        _statements.Add(LateRowInHour(At(3, 15, 2), At(3, 15, 12)));
+        (DateTime Last, DateTime Collected)[] noFirstRows = noFirstExecution
+            ? [(At(3, 14, 8), At(3, 14, 8).AddMinutes(5)), (At(3, 15, 8), At(3, 15, 8).AddMinutes(5))]
+            : [];
+        foreach (var (last, collected) in noFirstRows) _statements.Add(RowWithNoFirstExecution(last, collected));
+
+        Flush();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        await BuildAsync(c);
+        var server = Server();
+        lock (server)
+        {
+            server.FitFixedMicros = 1.0;
+            server.FitMicrosPerInterval = 0.001;
+        }
+
+        var statements = new int[2];
+        _collector.BucketEdgeStatementForTests = win => Interlocked.Increment(ref statements[win]);
+        _holds = 0;
+        List<DuckDbFactCollector.WindowedPlanRegression> viaBuckets;
+        try
+        {
+            viaBuckets = await ThroughBucketsAsync(c);
+        }
+        finally
+        {
+            _collector.BucketEdgeStatementForTests = null;
+        }
+
+        var keyed = await KeyedAsync(c);
+        AssertAnswerIsNotVacuous(keyed);
+        Assert.Equal(keyed, viaBuckets);
+        /* Each window's edge is its end day's three hour-2 intervals and every interval with no first_execution_time its scan takes. */
+        long EdgeOf(DuckDbFactCollector.PlanRegressionCostWindow scan) =>
+            3 + noFirstRows.Count(r => r.Last >= scan.ScanStart && r.Collected <= scan.ScanEnd);
+        if (noFirstExecution) Assert.All(new[] { c.FirstScan, c.SecondScan }, scan => Assert.True(EdgeOf(scan) > 3, "the window's edge holds an interval with no first_execution_time"));
+        Assert.Equal(new[] { EdgeOf(c.FirstScan), EdgeOf(c.SecondScan) }, LastExactEdge());
+        Assert.Equal(1, _holds);
+        return statements;
+    }
+
+    [Fact]
+    public async Task AnEdgeThatFitsOneHold_IsReadInOneStatementAWindow_WithNoSeparateCount_AndReturnsTheKeyedReadsRows()
+    {
+        /* The read that counts a window's edge is the read that takes its rows, so the store is read once a window. */
+        Assert.Equal(new[] { 1, 1 }, await EdgeStatementsOfAOneHoldReadAsync(noFirstExecution: false));
+    }
+
+    [Fact]
+    public async Task AnEdgeWithAnIntervalThatHasNoFirstExecutionTime_IsReadInOneStatementAWindow_AndReturnsTheKeyedReadsRows()
+    {
+        Assert.Equal(new[] { 1, 1 }, await EdgeStatementsOfAOneHoldReadAsync(noFirstExecution: true));
+    }
+
+    [Fact]
+    public async Task AnEdgePastTheCap_StopsItsOneReadAtTheCap_AndTheCompareAnswersThroughTheKeyedReadWithItsRows()
+    {
+        SeedAll();
+        /* The second window's edge gains 300 intervals of query 1's costly plan: 600 raw rows, past the 500-row floor of the edge's cap. */
+        for (var i = 0; i < 300; i++) _statements.AddRange(Interval("Db1", 1, 12, "0xCOSTLY12", At(3, 15, 6), 410_000));
+        _statements.Add(LateRowInHour(At(3, 15, 6), At(3, 15, 12)));
+        Flush();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        await BuildAsync(c);
+        var server = Server();
+        lock (server)
+        {
+            server.FitFixedMicros = 1.0;
+            server.FitMicrosPerInterval = FinalReadLimitMicros / 100;
+        }
+
+        var counts = new List<(long Read, long Limit)>();
+        var statements = new int[2];
+        _collector.BucketCappedCountForTests = (read, limit) => counts.Add((read, limit));
+        _collector.BucketEdgeStatementForTests = win => Interlocked.Increment(ref statements[win]);
+        /* No floor leaves the cap to the 500-row floor and the measured price. */
+        _collector.BucketCompareBudgetFloorRowsForTests = 0;
+        try
+        {
+            _holds = 0;
+            PinBuildPrice(0.001);
+            var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
+
+            var capped = Assert.Single(counts, x => x.Read >= x.Limit);
+            Assert.Equal(capped.Limit, capped.Read);
+            Assert.True(time.BuildTooLarge, "a capped edge read is a floor, so the compare is answered through the keyed read");
+            Assert.Empty(rows);
+            Assert.Equal(1, _holds);
+            Assert.Equal(new[] { 1, 1 }, statements);
+
+            /* The compare itself: the keyed read answers it, and the rows it keeps are the keyed read's. */
+            Assert.True(await _collector.ReadPlanRegressionCostForBothAsync(c.First, c.Second));
+            Assert.True(_collector.KeyPassReadsForTests > 0, "the keyed read answered the compare");
+            var kept = new List<DuckDbFactCollector.WindowedPlanRegression>();
+            foreach (var (window, scan) in new[] { (0, c.FirstScan), (1, c.SecondScan) })
+            {
+                var windowRows = _collector.CostKeep.TryGet(new PlanRegressionCostKeep.Key(ServerId, scan.ScanStart, scan.ScanEnd, ""));
+                Assert.NotNull(windowRows);
+                kept.AddRange(windowRows.Select(r => new DuckDbFactCollector.WindowedPlanRegression(window, r)));
+            }
+
+            var keyed = await KeyedAsync(c);
+            AssertAnswerIsNotVacuous(keyed);
+            Assert.Equal(keyed, InOrder(kept));
+        }
+        finally
+        {
+            _collector.BucketCappedCountForTests = null;
+            _collector.BucketEdgeStatementForTests = null;
+            _collector.BucketCompareBudgetFloorRowsForTests = null;
+        }
+    }
+
+    /// <summary>
     /// A build of both windows in the background that is held at the start of its sixth hold (the budget below gives it a day bucket built
     /// by then), by the hook between holds. The hook ends
     /// when the build's token is cancelled (so only the hold's own check of the token stops the build), or, with

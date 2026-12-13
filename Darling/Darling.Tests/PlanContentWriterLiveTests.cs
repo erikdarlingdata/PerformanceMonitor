@@ -22,7 +22,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #11516 part 4: the plan dimension's writers (the two-step insert, the touch), both stamp GCs and the stamp-only existence probe, on a
-/// store at V361. Every statement runs against the store's own tables, with the collection timestamp passed in, so no test reads a clock.
+/// store at V362. Every statement runs against the store's own tables, with the collection timestamp passed in, so no test reads a clock.
 /// </summary>
 /* #1776 own-store: every test works inside its own ScratchPostgres database. */
 public sealed class PlanContentWriterLiveTests

@@ -265,7 +265,7 @@ public sealed class DeltaFamilyIntervalCompletionRungTests
             }
         }
 
-        /* Two offsets × the six resolving definers (V38, V51, V54, V121, V128 and V361): a scan that skipped
+        /* Two offsets × the six resolving definers (V38, V51, V54, V121, V128 and V362): a scan that skipped
            everything would pass while asserting nothing. */
         Assert.Equal(12, resolvingDefiners);
     }

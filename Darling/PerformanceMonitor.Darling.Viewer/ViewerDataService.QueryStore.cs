@@ -1845,7 +1845,7 @@ public sealed partial class ViewerDataService
             + dev[topAt..];
     }
 
-    private static string ComparisonWideWindowCte(string name, string lo, string hi, TimeSpan edgeMargin)
+    private static string ComparisonWideWindowCte(string name, string lo, string hi, TimeSpan edgeMargin, IReadOnlyList<string>? firstArmTimes = null)
     {
         var margin = QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin);
         var upperSlack = QueryStoreIntervalWide.FirstExecUpperSlackSql;
@@ -1862,17 +1862,30 @@ public sealed partial class ViewerDataService
            Without it the window loses its last interval while the current window, whose raw still reaches its end, keeps its own, and
            every row's delta leans one way. The reach test gates both arms, so they never both answer for one interval. */
         var reach = PerformanceMonitor.Darling.Analysis.QueryStoreAsOfSplit.ReachesTheEnd("query_store_stats", "$1", hi);
+
+        /* #11493: the first arm is one SELECT over (lo, hi] by collection_time, or, when the hourly rollup answers whole hours of the window
+           (QueryStoreComparisonHourlySql), one SELECT per range the rollup leaves. Every one keeps the WINDOW's first_execution_time bounds
+           (lo - margin, hi + slack), never a range's own. The rollup admits rows with first_execution_time >= hour - PurgeEdgeMargin and no
+           upper bound (QueryStoreComposeStamp.BuildCmpHourSql), and the read trusts an hour only when the ledger's cmp_fe_min and cmp_fe_max
+           lie inside the window's own first-execution bounds, so every row the rollup kept for that hour also passes the window's two bounds.
+           No row below hour - PurgeEdgeMargin exists (#11207, QueryStoreIntervalWide.PurgeEdgeMargin), so none is lost to the rollup's floor.
+           A range that took tighter bounds would read a row the rollup hour, and the unsegmented window, would not drop (#11493). */
+        string FirstArm(string time) => $"""
+            SELECT {select}
+                FROM query_store_interval_wide AS query_store_stats
+                WHERE server_id = $1
+                AND   {time}
+                AND   first_execution_time >= {lo} - {margin}
+                AND   first_execution_time <= {hi} + {upperSlack}
+                AND   ($6::text[] IS NULL OR database_name = ANY($6))
+                /*SELFKEY:stats*/
+            """;
+        var times = firstArmTimes ?? [$"collection_time > {lo} AND collection_time <= {hi}"];
+        var firstArms = string.Join("\n                UNION ALL\n                (\n                    ", times.Select((t, i) => i == 0 ? FirstArm(t) : FirstArm(t) + "\n                )"));
         return $$"""
             {{name}}_reach AS MATERIALIZED (SELECT {{reach}} AS ok),
             {{name}} AS (
-                SELECT {{select}}
-                FROM query_store_interval_wide AS query_store_stats
-                WHERE server_id = $1
-                AND   collection_time > {{lo}} AND collection_time <= {{hi}}
-                AND   first_execution_time >= {{lo}} - {{margin}}
-                AND   first_execution_time <= {{hi}} + {{upperSlack}}
-                AND   ($6::text[] IS NULL OR database_name = ANY($6))
-                /*SELFKEY:stats*/
+                {{firstArms}}
                 UNION ALL
                 (
                     SELECT {{select}}
@@ -1995,7 +2008,36 @@ public sealed partial class ViewerDataService
                 return null;
             }
 
-            var sql = QueryStoreComparisonTableSql(current.Wide, current.Margin, baseline.Wide, baseline.Margin);
+            /* #11493: on a store with the V361 rollup, each wide window reads its whole valid hours from collect.query_store_comparison_hourly
+               and the rest from the wide table, in this same snapshot. A window with no valid hour, and a store without the rollup, read the
+               statement below as it was. */
+            QueryStoreComparisonHourlyEdges.Plan? currentHourly = null;
+            QueryStoreComparisonHourlyEdges.Plan? baselineHourly = null;
+            if (await ComparisonHourlyRollupAvailableAsync(cancellationToken))
+            {
+                if (current.Wide)
+                {
+                    currentHourly = await ReadComparisonHourlyPlanAsync(connection, transaction, serverId, current.ReadStart, currentEnd, current.Margin, cancellationToken);
+                }
+
+                if (baseline.Wide)
+                {
+                    baselineHourly = await ReadComparisonHourlyPlanAsync(connection, transaction, serverId, baseline.ReadStart, baselineEnd, baseline.Margin, cancellationToken);
+                }
+            }
+
+            string sql;
+            var hourlyParameters = new List<Npgsql.NpgsqlParameter>();
+            if (currentHourly is null && baselineHourly is null)
+            {
+                sql = QueryStoreComparisonTableSql(current.Wide, current.Margin, baseline.Wide, baseline.Margin);
+            }
+            else
+            {
+                (sql, hourlyParameters) = QueryStoreComparisonHourlySql(
+                    current.Wide, current.Margin, currentHourly, baseline.Wide, baseline.Margin, baselineHourly);
+            }
+
             if (keyTestReady)
             {
                 sql = QueryStoreSelfStatement.WithComparisonKeyTest(sql);
@@ -2007,6 +2049,11 @@ public sealed partial class ViewerDataService
             };
             AddComparisonParameters(command, serverId, current.ReadStart, currentEnd, baseline.ReadStart, baselineEnd);
             command.Parameters.Add(DatabaseFilterParameter(databaseNames));
+            foreach (var parameter in hourlyParameters)
+            {
+                command.Parameters.Add(parameter);
+            }
+
             var items = await ReadComparisonRowsAsync(command, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             return items;
@@ -2018,7 +2065,7 @@ public sealed partial class ViewerDataService
         }
     }
 
-    private static async Task<List<QueryStatsComparisonItem>> ReadComparisonRowsAsync(Npgsql.NpgsqlCommand command, CancellationToken cancellationToken)
+    internal static async Task<List<QueryStatsComparisonItem>> ReadComparisonRowsAsync(Npgsql.NpgsqlCommand command, CancellationToken cancellationToken)
     {
         var items = new List<QueryStatsComparisonItem>();
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));

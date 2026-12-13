@@ -19,7 +19,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #11516: the build before V361 rolled back onto a converted store. Every plan dimension statement it runs
+/// #11516: the build before V362 rolled back onto a converted store. Every plan dimension statement it runs
 /// (<see cref="OlderBuildPlanDimStatements"/>) executes against a store holding routed stamps and content in a day partition. None may fail,
 /// none may delete a fresh routed stamp or change a routed stamp's <c>content_day</c>, and a stamp its trigger writes lands with a NULL
 /// <c>content_day</c>, which the current build reads as legacy-routed.

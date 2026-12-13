@@ -22,7 +22,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #11516 part 1: the V361 rung (the stamp's <c>content_day</c>, the day-partitioned <c>collect.plan_content</c>, its DEFAULT and day
+/// #11516 part 1: the V362 rung (the stamp's <c>content_day</c>, the day-partitioned <c>collect.plan_content</c>, its DEFAULT and day
 /// partitions) on a store that holds plan content in <c>collect.query_plan_dim</c>, and the routed read
 /// (<see cref="PayloadDimensions.RoutedPlanContentLateral"/>) through the re-emitted resolving view. Rows are seeded in SQL, so the reads
 /// are tested without any writer.
@@ -110,9 +110,9 @@ public sealed class PlanContentRoutingLiveTests
         {
             await using var connection = await OpenAsync(scratch, ct);
 
-            /* The store as V360 leaves it: the rung's objects removed, the rows of a store that holds its plans in query_plan_dim. */
-            await RungRewindArtifacts.DropSentinelsAboveAsync(connection, PlanRegressionDailyPartitions.Version, ct);
-            Assert.Equal(PlanRegressionDailyPartitions.Version, await ProbedVersionAsync(connection, ct));
+            /* The store as V361 leaves it: the rung's objects removed, the rows of a store that holds its plans in query_plan_dim. */
+            await RungRewindArtifacts.DropSentinelsAboveAsync(connection, QueryStoreComparisonHourly.Version, ct);
+            Assert.Equal(QueryStoreComparisonHourly.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(string.Empty, await TextAsync(connection, "SELECT coalesce(to_regclass('collect.plan_content')::text, '')", ct));
             Assert.Equal(string.Empty, await TextAsync(connection, "SELECT coalesce((SELECT a.attname::text FROM pg_attribute AS a WHERE a.attrelid = to_regclass('collect.query_plan_dim_seen') AND a.attname = 'content_day' AND NOT a.attisdropped), '')", ct));
             await SeedLegacyAsync(connection, ct);

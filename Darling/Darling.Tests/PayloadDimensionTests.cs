@@ -749,11 +749,11 @@ public sealed class PayloadDimensionTests
            query_plan_xml_bytes, by the same DROP-then-re-emit route and for the same reason. V128
            (#3540) re-defines it a fourth time for statement_start_offset / statement_end_offset — the
            delta key's two halves — again DROP-then-re-emit, because the offsets land ahead of the digest
-           columns. V361 (#11516) re-emits it a fifth time with CREATE OR REPLACE, the same columns and the plan
+           columns. V362 (#11516) re-emits it a fifth time with CREATE OR REPLACE, the same columns and the plan
            dimension joined through the routed read (PayloadDimensions.RoutedPlanContentLateral). The literal is
            deliberate: a rung that redefines this view has to change this line, which is what brings a human to
            the paragraph above. */
-        Assert.Equal(361, definers[^1].Version);
+        Assert.Equal(362, definers[^1].Version);
         Assert.Contains(
             "COALESCE(f.query_text, qtd.query_text) AS query_text",
             definers[^1].Sql,

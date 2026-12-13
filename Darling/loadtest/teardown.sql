@@ -107,6 +107,7 @@ BEGIN
         'collect.query_store_top_daily',
         'collect.query_store_top_daily_built',
         'collect.query_store_top_hourly',
+        'collect.query_store_comparison_hourly',
         'collect.query_store_grid_daily',
         'collect.query_store_slicer_hourly',
         'collect.query_store_slicer_hour_rollup',

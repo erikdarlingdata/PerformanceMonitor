@@ -109,7 +109,7 @@ A function that was dropped and re-created loses the grant, so grant it again.
 
 ### Plan content
 
-A store that keeps plan content in the routed layout (schema 361 and later) holds it in `collect.plan_content`, with each plan's stamp in `collect.query_plan_dim_seen`. The `plan_shape` and procedure plan content read takes the plan's stamp from `collect.query_plan_dim_seen` and the content from `collect.plan_content`, or from `collect.query_plan_dim` where the stamp has no content day yet. The export login needs SELECT on both of the first two tables:
+A store that keeps plan content in the routed layout (schema 362 and later) holds it in `collect.plan_content`, with each plan's stamp in `collect.query_plan_dim_seen`. The `plan_shape` and procedure plan content read takes the plan's stamp from `collect.query_plan_dim_seen` and the content from `collect.plan_content`, or from `collect.query_plan_dim` where the stamp has no content day yet. The export login needs SELECT on both of the first two tables:
 
 ```sql
 GRANT SELECT ON collect.query_plan_dim_seen, collect.plan_content TO <export_login>;

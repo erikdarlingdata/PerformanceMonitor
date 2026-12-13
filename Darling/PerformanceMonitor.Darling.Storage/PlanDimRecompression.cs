@@ -44,7 +44,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// lz4-TOAST); handing the freed space back to the volume is a separate one-time
 /// <c>VACUUM FULL</c>/repack an operator may choose to run afterwards. Disclosed, not papered over.</para>
 ///
-/// <para><b>Scope.</b> Every statement here names <c>collect.query_plan_dim</c> alone. Plan content stored since V361 (#11516) lives in
+/// <para><b>Scope.</b> Every statement here names <c>collect.query_plan_dim</c> alone. Plan content stored since V362 (#11516) lives in
 /// <c>collect.plan_content</c>, is written gzip already and is not touched; once the legacy drain truncates <c>query_plan_dim</c> the verb has
 /// nothing to convert.</para>
 /// </summary>

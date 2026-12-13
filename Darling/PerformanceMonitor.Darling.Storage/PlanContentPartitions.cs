@@ -19,7 +19,7 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V361 (#11516): plan content is stored in <c>collect.plan_content</c>, a table partitioned by day, and each plan's stamp
+/// V362 (#11516): plan content is stored in <c>collect.plan_content</c>, a table partitioned by day, and each plan's stamp
 /// (<c>collect.query_plan_dim_seen</c>) records the day its content sits in (<c>content_day</c>). A NULL <c>content_day</c> means the
 /// content is still in <c>collect.query_plan_dim</c>, the plain table every store holds until its plans age out of it.
 ///
@@ -44,7 +44,7 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class PlanContentPartitions
 {
     /// <summary>The ladder number of the rung.</summary>
-    public const int Version = 361;
+    public const int Version = 362;
 
     /// <summary>The partitioned parent, schema-qualified.</summary>
     public const string ParentTable = "collect.plan_content";

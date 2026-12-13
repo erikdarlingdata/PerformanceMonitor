@@ -22,7 +22,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #11516: the plan content partition lifecycle on a store at V361: create-ahead with the DEFAULT drain, the gated expiry (the copy-forward and
+/// #11516: the plan content partition lifecycle on a store at V362: create-ahead with the DEFAULT drain, the gated expiry (the copy-forward and
 /// the DROP), and the dangling-stamp sweep. Every test passes its own clock, so none reads one.
 /// </summary>
 /* #1776 own-store: every test works inside its own ScratchPostgres database. */

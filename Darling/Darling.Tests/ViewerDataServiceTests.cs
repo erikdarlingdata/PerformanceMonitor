@@ -741,13 +741,20 @@ public sealed class ViewerSchemaVersionGateTests
         var allTrue = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, allTrue)!);
 
-        /* #11516: a store that has every sentinel but V361's (collect.plan_content and the stamp table's content_day) is a V360 store and maps to
-           360, not 361. */
-        var allButV361 = AllTrueExcept(map, "hasRoutedPlanContent");
+        /* #11516: a store that has every sentinel but V362's (collect.plan_content and the stamp table's content_day) is a V361 store and maps to
+           361, not 362. */
+        var allButV362 = AllTrueExcept(map, "hasRoutedPlanContent");
+        Assert.Equal(361, (int)map.Invoke(null, allButV362)!);
+
+        /* #11493: the V361 sentinel (collect.query_store_comparison_hourly and the ledger's comparison columns) maps a store that has every sentinel but that one to 360, not 361. */
+        var allButV361 = AllTrueExcept(map, "hasQueryStoreComparisonHourly");
         Assert.Equal(360, (int)map.Invoke(null, allButV361)!);
 
-        /* #11220: a store that has every sentinel but V360's (collect.plan_regression_daily is a partitioned table) is a V359 store and maps to
-           359, not 360, and not 361: the V361 arm needs V360's mark. */
+        /* #11493: the V361 arm needs V360's mark too, so a store that has the comparison table but a plan_regression_daily that is not partitioned maps to 359. */
+        var v361WithoutV360 = AllTrueExcept(map, "hasPlanRegressionDailyPartitioned");
+        Assert.Equal(359, (int)map.Invoke(null, v361WithoutV360)!);
+
+        /* #11220: a store that has every sentinel but the V360 one (collect.plan_regression_daily is a partitioned table) is a V359 store and maps to 359, not 360. */
         var allButV360 = AllTrueExcept(map, "hasPlanRegressionDailyPartitioned");
         Assert.Equal(359, (int)map.Invoke(null, allButV360)!);
 

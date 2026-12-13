@@ -175,74 +175,6 @@ ORDER BY r.total_worker_time DESC, r.query_hash";
     public const int GrantSpanHours = 24;
 
     /// <summary>
-    /// The hourly route of the high-impact read (#10095): <see cref="RelationSql"/> is the FROM item of the hourly rollup that keeps logical
-    /// reads and writes (<see cref="RollupCoverage.StitchedRelationSql"/> over <see cref="TimescaleSupport.QueryStatsIoHourlyView"/>), read for
-    /// the whole hours in <c>[HourlyStartUtc, HourlyEndUtc)</c>. Raw rows answer the part of the window before the start and everything from
-    /// the end on. The end is the rollup's measured ceiling, so a bucket the rollup has not finished is never read.
-    /// </summary>
-    public sealed record HighImpactRoute(string RelationSql, DateTime HourlyStartUtc, DateTime HourlyEndUtc);
-
-    /// <summary>
-    /// The hourly route for a window that starts at <paramref name="cutoffUtc"/>, or null when the raw statement
-    /// (<see cref="HighImpactQueriesSql"/>) must answer: the store has no <see cref="TimescaleSupport.QueryStatsIoHourlyView"/>, the rollup has no
-    /// measured floor or ceiling, or it holds no whole hour of the window. The rollup is read from the later of the window's first whole hour and
-    /// its own oldest bucket, so a rollup younger than the window still answers the hours it holds and raw answers the rest.
-    /// </summary>
-    public static HighImpactRoute? ResolveRoute(RollupAvailability rollups, RollupCoverage coverage, DateTime cutoffUtc)
-    {
-        ArgumentNullException.ThrowIfNull(coverage);
-        const string view = TimescaleSupport.QueryStatsIoHourlyView;
-        if (!rollups.Has(view)
-            || coverage.FloorOf(view) is not DateTime floor
-            || coverage.HourlyEndCeiling(view, cutoffUtc) is not DateTime ceiling)
-        {
-            return null;
-        }
-
-        var firstWholeHour = CeilingHour(cutoffUtc);
-        var start = CeilingHour(floor) > firstWholeHour ? CeilingHour(floor) : firstWholeHour;
-        var end = FloorHour(ceiling);
-
-        /* #10226: the relation is built for the hours the route reads, from start, which is at or after the rollup's floor. A window that starts
-           before the floor would stitch the frozen interval hourly below it, and that relation carries no logical reads or writes. */
-        return end > start
-            ? new HighImpactRoute(coverage.StitchedRelationSql(view, "f", start, RollupCoverage.StitchTier.Hourly), start, end)
-            : null;
-    }
-
-    /// <summary>
-    /// <see cref="ResolveRoute"/> over the store's cached rollup probe, then the hole check: null (the raw statement answers) when the rollup
-    /// lacks an hour of <c>[HourlyStartUtc, HourlyEndUtc)</c> that the raw rows of <paramref name="serverId"/> still hold
-    /// (<see cref="RouteHasNoHoleAsync"/>).
-    /// </summary>
-    public static async Task<HighImpactRoute?> ResolveRouteAsync(NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, CancellationToken cancellationToken)
-    {
-        var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(dataSource, cancellationToken);
-        var route = ResolveRoute(rollups, coverage, cutoffUtc);
-        return route is not null && await RouteHasNoHoleAsync(dataSource, serverId, route, cancellationToken) ? route : null;
-    }
-
-    /// <summary>
-    /// True when every whole hour of <paramref name="route"/>'s rollup range that the raw rows of server <paramref name="serverId"/> hold has a
-    /// bucket of that server in the rollup: the repair pass's hole scan bound to the one server the read ranks, one range probe per hour
-    /// (<see cref="TimescaleSupport.RollupServerHoleFreeAsync"/>). A measured ceiling says the
-    /// rollup was refreshed up to an hour, not that every hour below it was built, so a refresh outage inside raw retention leaves hours the
-    /// rollup lacks and the raw rows still answer exactly. Only the hours at or after the oldest raw row are probed: older hours have no raw
-    /// rows to fall back to, so the rollup answers them as it holds them.
-    ///
-    /// <para>#11213: the store-wide scan (<see cref="TimescaleSupport.RollupHoleFreeAsync"/>) read every server's index pages of each hour
-    /// of a 168 hour window to rank one server, so a cold first call on a busy store took several times the 5 second bar. This read ranks
-    /// one server, so the scan is bound to it, the way #10563 bound top procedures. Another server's missing bucket no longer sends this
-    /// server to raw, and a bucket the rollup lost for this server alone still does.</para>
-    /// </summary>
-    public static Task<bool> RouteHasNoHoleAsync(NpgsqlDataSource dataSource, int serverId, HighImpactRoute route, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(route);
-        return TimescaleSupport.RollupServerHoleFreeAsync(
-            dataSource, TimescaleSupport.QueryStatsIoHourlyView, serverId, route.HourlyStartUtc, route.HourlyEndUtc, fromRawFloor: true, cancellationToken);
-    }
-
-    /// <summary>
     /// #11213: the ceiling the hourly statement's grant pass reads <c>collect.query_stats_grant_hourly</c> up to, or null when the pass must read
     /// raw for the whole span (<see cref="HighImpactQueriesSqlFor"/> answers). The ceiling is the smaller of the rollup's own materialized ceiling and
     /// <paramref name="route"/>'s (the io hourly's), in whole hours: the rollup has its own refresh job, which can lag the io hourly's, and the raw pass
@@ -251,12 +183,12 @@ ORDER BY r.total_worker_time DESC, r.query_hash";
     /// <c>query_stats</c> that is not a hypertable). A rollup is read for its watermark only where the view is a registered continuous aggregate,
     /// so a store without it never reads the view.
     ///
-    /// <para>The rollup needs no hole check like <see cref="RouteHasNoHoleAsync"/>. Its refresh policy re-materializes the whole last day every hour,
+    /// <para>The rollup needs no hole check like <see cref="FinOpsIoHourlyRoute.HasNoHoleAsync"/>. Its refresh policy re-materializes the whole last day every hour,
     /// and the span is at most <see cref="GrantSpanHours"/> hours, so the hours the pass reads from it were each refreshed after they closed. An hour
     /// the policy has not reached is above the ceiling, and the ceiling is where the raw pass starts.</para>
     /// </summary>
     public static async Task<DateTime?> ResolveGrantRollupCeilingAsync(
-        NpgsqlDataSource dataSource, HighImpactRoute route, DateTime spanStartUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlDataSource dataSource, FinOpsIoHourlyRoute.Route route, DateTime spanStartUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(route);
@@ -279,22 +211,13 @@ ORDER BY r.total_worker_time DESC, r.query_hash";
             return null;
         }
 
-        var ceiling = FloorHour(materialized);
+        var ceiling = FinOpsIoHourlyRoute.FloorHour(materialized);
         if (route.HourlyEndUtc < ceiling)
         {
             ceiling = route.HourlyEndUtc;
         }
 
-        return ceiling >= FloorHour(spanStartUtc) ? ceiling : null;
-    }
-
-    private static DateTime FloorHour(DateTime instant) =>
-        new(instant.Year, instant.Month, instant.Day, instant.Hour, 0, 0, instant.Kind);
-
-    private static DateTime CeilingHour(DateTime instant)
-    {
-        var floor = FloorHour(instant);
-        return floor == instant ? instant : floor.AddHours(1);
+        return ceiling >= FinOpsIoHourlyRoute.FloorHour(spanStartUtc) ? ceiling : null;
     }
 
     /// <summary>
@@ -321,7 +244,7 @@ ORDER BY r.total_worker_time DESC, r.query_hash";
     /// <para><b>What is the same.</b> A picked row that carries no grant reads NULL on both statements and ranks on memory as 0. The kept
     /// set is the union of the top $3 hashes on each of the six measures, taken here as six top-$3 sorts over one materialized set.</para>
     /// </summary>
-    public static string HighImpactQueriesSqlFor(HighImpactRoute route) => BuildHourlySql(route, grantRollup: false);
+    public static string HighImpactQueriesSqlFor(FinOpsIoHourlyRoute.Route route) => BuildHourlySql(route, grantRollup: false);
 
     /// <summary>
     /// <see cref="HighImpactQueriesSqlFor"/> with the grant span's whole hours below the grant rollup's ceiling read from
@@ -333,9 +256,9 @@ ORDER BY r.total_worker_time DESC, r.query_hash";
     /// collection time leads it, so the pick reaches $6 exactly when one of the hour's rows does. The caller gates the statement on
     /// <see cref="ResolveGrantRollupCeilingAsync"/>.
     /// </summary>
-    public static string HighImpactQueriesSqlForGrantRollup(HighImpactRoute route) => BuildHourlySql(route, grantRollup: true);
+    public static string HighImpactQueriesSqlForGrantRollup(FinOpsIoHourlyRoute.Route route) => BuildHourlySql(route, grantRollup: true);
 
-    private static string BuildHourlySql(HighImpactRoute route, bool grantRollup)
+    private static string BuildHourlySql(FinOpsIoHourlyRoute.Route route, bool grantRollup)
     {
         ArgumentNullException.ThrowIfNull(route);
 
@@ -764,7 +687,7 @@ ORDER BY d.position";
     /// rung not yet applied) has no watermark and gets null. A missing hour never drops a pick: every hour at or past the ceiling is read from raw.
     /// </summary>
     public static async Task<DateTime?> ResolvePickRollupCeilingAsync(
-        NpgsqlDataSource dataSource, HighImpactRoute? route, DateTime spanStartUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlDataSource dataSource, FinOpsIoHourlyRoute.Route? route, DateTime spanStartUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
 
@@ -786,13 +709,13 @@ ORDER BY d.position";
             return null;
         }
 
-        var ceiling = FloorHour(materialized);
+        var ceiling = FinOpsIoHourlyRoute.FloorHour(materialized);
         if (route is not null && route.HourlyEndUtc < ceiling)
         {
             ceiling = route.HourlyEndUtc;
         }
 
-        return ceiling >= FloorHour(spanStartUtc).AddHours(1) ? ceiling : null;
+        return ceiling >= FinOpsIoHourlyRoute.FloorHour(spanStartUtc).AddHours(1) ? ceiling : null;
     }
 
     /// <summary>The sample lookup that answers when the pick rollup's ceiling is <paramref name="pickCeilingUtc"/>: the rollup statement when it has one, else <see cref="HighImpactSampleLookupSql"/>.</summary>
@@ -838,21 +761,21 @@ ORDER BY d.position";
 
     /// <summary>
     /// <see cref="ReadAsync"/> with the route that answered (#10095): the hourly rollup for the whole hours it has built when the store has one
-    /// with a measured floor and ceiling (<see cref="ResolveRouteAsync"/>), raw otherwise. A null route is the raw statement. The caller's
+    /// with a measured floor and ceiling (<see cref="FinOpsIoHourlyRoute.ResolveAsync"/>), raw otherwise. A null route is the raw statement. The caller's
     /// window notice needs it: a window the rollup answers reaches further back than raw does.
     /// </summary>
-    public static async Task<(List<HighImpactQuery> Rows, HighImpactRoute? Route)> ReadRoutedAsync(
+    public static async Task<(List<HighImpactQuery> Rows, FinOpsIoHourlyRoute.Route? Route)> ReadRoutedAsync(
         NpgsqlDataSource dataSource, int serverId, int hoursBack, int commandTimeoutSeconds, CancellationToken cancellationToken, int topN = 10)
     {
         var now = DateTime.UtcNow;
         var cutoff = now.AddHours(-hoursBack);
-        var route = await ResolveRouteAsync(dataSource, serverId, cutoff, cancellationToken);
+        var route = await FinOpsIoHourlyRoute.ResolveAsync(dataSource, serverId, cutoff, cancellationToken);
         return (await ReadWithRouteAsync(dataSource, serverId, cutoff, now, route, commandTimeoutSeconds, cancellationToken, topN), route);
     }
 
     /// <summary>The scored high-impact set for the window that starts at <paramref name="cutoffUtc"/>, over <paramref name="route"/> (null reads raw).</summary>
     public static async Task<List<HighImpactQuery>> ReadWithRouteAsync(
-        NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, DateTime nowUtc, HighImpactRoute? route, int commandTimeoutSeconds,
+        NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, DateTime nowUtc, FinOpsIoHourlyRoute.Route? route, int commandTimeoutSeconds,
         CancellationToken cancellationToken, int topN = 10)
     {
         var cutoff = cutoffUtc;
@@ -899,7 +822,7 @@ ORDER BY d.position";
     /// instant passes its own (#11322).</para>
     /// </summary>
     public static async Task<List<HighImpactQuery>> ReadRoutedCandidatesAsync(
-        NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, int topN, int commandTimeoutSeconds, HighImpactRoute? route, DateTime nowUtc,
+        NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, int topN, int commandTimeoutSeconds, FinOpsIoHourlyRoute.Route? route, DateTime nowUtc,
         CancellationToken cancellationToken)
     {
         var spanStart = SpanStart(cutoffUtc, nowUtc);

@@ -32,7 +32,7 @@ public sealed class PlanContentLegacyDrainLiveTests
 
     private const int RetentionDays = 30;
 
-    /// <summary>The instant V361 is recorded as applied; the move is due at this plus the retention window, a day and the grace days.</summary>
+    /// <summary>The instant V362 is recorded as applied; the move is due at this plus the retention window, a day and the grace days.</summary>
     private static readonly DateTime AppliedAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
 
     private static readonly DateTime DueAt = AppliedAt.AddDays(RetentionDays + 1 + PlanContentLegacyDrain.GraceDays);
