@@ -1218,13 +1218,46 @@ OPTION(RECOMPILE);',
         string connectionString, IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget,
         CancellationToken cancellationToken)
     {
-        using var connection = new SqlConnection(connectionString);
-        await connection.OpenAsync(cancellationToken);
+        /* #11245: the databases were read one after another on one connection, two round trips each (the name check and the plan query), so
+           the fetch took as long as the databases the page's rows span, one by one. Up to LivePlanFetchConnections workers each read their
+           own database at once, each on its own connection. The first connection decides whether the server can be reached, as the single
+           connection did, and its worker starts reading the moment it is open. Every other worker opens its own connection and joins the
+           reads when that open ends, so a slow extra login (an empty pool, Azure SQL, a server short of worker threads) costs the first
+           worker nothing. An extra whose open fails or is cancelled ends its worker and nothing else, so the fetch never fails for the sake of
+           speed. */
+        var width = Math.Max(1, Math.Min(LivePlanFetchConnections, planIdsByDatabase.Count));
+        var first = new SqlConnection(connectionString);
+        var extras = Enumerable.Range(1, width - 1).Select(_ => new SqlConnection(connectionString)).ToList();
+        try
+        {
+            await first.OpenAsync(cancellationToken);
 
-        return await ReadQueryStorePlansAsync(
-            planIdsByDatabase, budget, (databaseName, planIds, seconds, token) => ReadDatabasePlansAsync(connection, databaseName, planIds, seconds, token),
-            cancellationToken);
+            static QueryStoreDatabasePlanRead ReadOn(SqlConnection connection) =>
+                (databaseName, planIds, seconds, token) => ReadDatabasePlansAsync(connection, databaseName, planIds, seconds, token);
+
+            return await ReadQueryStorePlansAsync(
+                planIdsByDatabase, budget,
+                async (worker, token) =>
+                {
+                    if (worker == 0)
+                        return ReadOn(first);
+
+                    var extra = extras[worker - 1];
+                    await extra.OpenAsync(token);
+                    return ReadOn(extra);
+                },
+                cancellationToken, width);
+        }
+        finally
+        {
+            first.Dispose();
+            foreach (var extra in extras)
+                extra.Dispose();
+        }
     }
+
+    /// <summary>#11245: the most connections one live plan fetch opens, one database in flight on each.</summary>
+    internal const int LivePlanFetchConnections = 4;
 
     /// <summary>
     /// #10842: reads one database's plans for <see cref="ReadQueryStorePlansAsync"/> (the seam a test replaces: the loop otherwise needs a
@@ -1240,51 +1273,103 @@ OPTION(RECOMPILE);',
     /// and every one not yet read are named in Problems as reached by the budget, and the plans already read from earlier databases are returned,
     /// not thrown away.
     /// </summary>
-    internal static async Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> ReadQueryStorePlansAsync(
+    internal static Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> ReadQueryStorePlansAsync(
         IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget, QueryStoreDatabasePlanRead read,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, int concurrency = 1) =>
+        ReadQueryStorePlansAsync(planIdsByDatabase, budget, (_, _) => Task.FromResult(read), cancellationToken, concurrency);
+
+    /// <summary>
+    /// #11245: gives worker number <paramref name="worker"/> (0 to width - 1) the read bound to its own connection, opening that connection first.
+    /// Worker 0 is the one whose connection is already open. The token is cancelled once every database has been taken, so an open still in
+    /// flight then ends. A start that throws, for any reason, ends that worker only.
+    /// </summary>
+    internal delegate Task<QueryStoreDatabasePlanRead> QueryStorePlanWorkerStart(int worker, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// #11245: the loop with a connection per worker. Worker 0 starts taking databases at once and each other worker joins when its own start
+    /// returns, so a slow extra open never delays the reads the first connection can already make.
+    /// </summary>
+    internal static async Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> ReadQueryStorePlansAsync(
+        IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget, QueryStorePlanWorkerStart start,
+        CancellationToken cancellationToken, int concurrency = 1)
     {
         var started = System.Diagnostics.Stopwatch.StartNew();
         var plans = new Dictionary<(string DatabaseName, long PlanId), string>();
         var problems = new Dictionary<string, string>(StringComparer.Ordinal);
+        var gate = new object();
 
         int SecondsLeft() => Math.Max(1, (int)Math.Ceiling((budget - started.Elapsed).TotalSeconds));
 
+        /* #11245: up to <concurrency> databases are read at once, each worker taking the next one not yet taken. */
         var databases = planIdsByDatabase.ToList();
-        for (var i = 0; i < databases.Count; i++)
-        {
-            var (databaseName, planIds) = (databases[i].Key, databases[i].Value);
-            if (started.Elapsed >= budget)
-            {
-                problems[databaseName] = "the budget ran out before this database was read";
-                continue;
-            }
+        var taken = -1;
 
+        /* Cancelled when every database has been taken: an extra connection still opening then has nothing left to read. */
+        using var allTaken = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        async Task WorkAsync(int worker)
+        {
+            QueryStoreDatabasePlanRead read;
             try
             {
-                var found = await read(databaseName, planIds, SecondsLeft(), cancellationToken);
-                if (found == null)
+                read = await start(worker, allTaken.Token);
+            }
+            catch (Exception)
+            {
+                /* The open failed or was cancelled: this worker takes no database, and the others carry on. */
+                return;
+            }
+
+            while (true)
+            {
+                var i = Interlocked.Increment(ref taken);
+                if (i >= databases.Count)
                 {
-                    problems[databaseName] = "the database was not found on the monitored instance";
+                    allTaken.Cancel();
+                    return;
+                }
+
+                var (databaseName, planIds) = (databases[i].Key, databases[i].Value);
+                if (started.Elapsed >= budget || cancellationToken.IsCancellationRequested)
+                {
+                    lock (gate) problems[databaseName] = "the budget ran out before this database was read";
                     continue;
                 }
 
-                foreach (var (planId, planXml) in found)
-                    plans[(databaseName, planId)] = planXml;
-            }
-            catch (Exception ex) when ((ex is OperationCanceledException || ex is SqlException) && cancellationToken.IsCancellationRequested)
-            {
-                /* A cancel or timeout SqlClient raises as a SqlException while the deadline is spent is the budget too. */
-                problems[databaseName] = "the budget ran out while this database was being read";
-                for (var j = i + 1; j < databases.Count; j++)
-                    problems[databases[j].Key] = "the budget ran out before this database was read";
-                break;
-            }
-            catch (SqlException ex)
-            {
-                problems[databaseName] = "the database could not be read (" + PerformanceMonitorLite.Mcp.McpQueryStoreLivePlans.Short(ex.Message) + ")";
+                try
+                {
+                    var found = await read(databaseName, planIds, SecondsLeft(), cancellationToken);
+                    lock (gate)
+                    {
+                        if (found == null)
+                        {
+                            problems[databaseName] = "the database was not found on the monitored instance";
+                            continue;
+                        }
+
+                        foreach (var (planId, planXml) in found)
+                            plans[(databaseName, planId)] = planXml;
+                    }
+                }
+                catch (Exception ex) when ((ex is OperationCanceledException || ex is SqlException) && cancellationToken.IsCancellationRequested)
+                {
+                    /* A cancel or timeout SqlClient raises as a SqlException while the deadline is spent is the budget too. The databases
+                       not yet taken are named by the caller below. */
+                    lock (gate) problems[databaseName] = "the budget ran out while this database was being read";
+                    return;
+                }
+                catch (SqlException ex)
+                {
+                    lock (gate) problems[databaseName] = "the database could not be read (" + PerformanceMonitorLite.Mcp.McpQueryStoreLivePlans.Short(ex.Message) + ")";
+                }
             }
         }
+
+        await Task.WhenAll(Enumerable.Range(0, Math.Max(1, Math.Min(concurrency, databases.Count))).Select(WorkAsync));
+
+        /* A worker that met the deadline stopped, and the databases it would have taken were never read. */
+        for (var j = taken + 1; j < databases.Count; j++)
+            problems[databases[j].Key] = "the budget ran out before this database was read";
 
         return new PerformanceMonitorLite.Mcp.LiveQueryStorePlans(plans, problems);
     }

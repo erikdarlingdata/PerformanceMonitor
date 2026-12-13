@@ -40,6 +40,29 @@ public partial class LocalDataService
         LockedConnection connection, int serverId, IEnumerable<(long CollectionId, DateTime CollectionTime)> rows,
         string relation = "v_query_store_stats")
     {
+        /* #11245: the rows a read asks for are usually in the hot table (the newest row of each query), and a statement over the archive view
+           opens every archive file's footer for it, ~0.2 s of a 5 s call on a store with a week of files, to find nothing. The hot table is
+           read first, and only the rows it does not hold with a text go to the relation. A row the hot table holds with no text is asked
+           of the relation too, as it was. */
+        var wanted = rows.Distinct().ToList();
+        var hotRelation = LiteTextDimensions.HotSource("query_store_stats");
+        if (relation == hotRelation || wanted.Count == 0)
+            return await ReadQueryStoreTextByRowFromAsync(connection, serverId, wanted, relation);
+
+        var result = await ReadQueryStoreTextByRowFromAsync(connection, serverId, wanted, hotRelation);
+        var rest = wanted.Where(r => !result.TryGetValue(r, out var text) || text is null).ToList();
+        if (rest.Count > 0)
+        {
+            foreach (var (key, text) in await ReadQueryStoreTextByRowFromAsync(connection, serverId, rest, relation))
+                result[key] = text;
+        }
+
+        return result;
+    }
+
+    private static async Task<Dictionary<(long CollectionId, DateTime CollectionTime), string?>> ReadQueryStoreTextByRowFromAsync(
+        LockedConnection connection, int serverId, IEnumerable<(long CollectionId, DateTime CollectionTime)> rows, string relation)
+    {
         var result = new Dictionary<(long, DateTime), string?>();
         foreach (var day in rows.Distinct().GroupBy(r => r.CollectionTime.Date).OrderBy(g => g.Key))
         {
@@ -56,7 +79,10 @@ public partial class LocalDataService
                 using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-text-by-row");
                 while (await reader.ReadAsync())
                 {
-                    result[(reader.GetInt64(0), reader.GetDateTime(1))] = reader.IsDBNull(2) ? null : reader.GetString(2);
+                    /* A row held twice (a hot row with no text and the same row archived with its text) keeps the text. */
+                    var key = (reader.GetInt64(0), reader.GetDateTime(1));
+                    if (!reader.IsDBNull(2) || !result.ContainsKey(key))
+                        result[key] = reader.IsDBNull(2) ? null : reader.GetString(2);
                 }
             }
         }
