@@ -584,7 +584,12 @@ internal static class ComposePanelRunner
 
         await using var snapshot = hourlyEdgesSnapshot;
 
-        var runContext = new ComposeRunContext(serverScope, start, end, values, rollups, now, coverage, queryStoreWideEligible, wideResolution.WideStart, HourlyEdges: snapshot?.Verdict, ModuleMapThrough: snapshot?.ModuleMapThrough ?? moduleMap.Through, UnregisteredServers: unregisteredServers, QueryStoreGroupMembers: wideResolution.GroupMembers, QueryStoreStampThrough: stampThrough, ModuleMapMissing: moduleMap.Missing, QueryStoreRawServerIds: rawServerIds, QueryStoreFleetReady: wideResolution.FleetReady, AuthorizedServerIds: authorizedServerIds, ScopeByResolvedIds: true);
+        /* #11583: a procedure_stats panel with an object_name eq or like filter reads the procedure name catalog where the store has it and the name
+           index. Asked only for such a panel, on a pooled connection of its own, as the module map probe is. */
+        var procedureNameCatalogReady = ComposeCompiler.UsesProcedureNameCatalog(plan!)
+            && await ProcedureNameCatalogReadiness.IsReadyAsync(postgres, cancellationToken);
+
+        var runContext = new ComposeRunContext(serverScope, start, end, values, rollups, now, coverage, queryStoreWideEligible, wideResolution.WideStart, HourlyEdges: snapshot?.Verdict, ModuleMapThrough: snapshot?.ModuleMapThrough ?? moduleMap.Through, UnregisteredServers: unregisteredServers, QueryStoreGroupMembers: wideResolution.GroupMembers, QueryStoreStampThrough: stampThrough, ModuleMapMissing: moduleMap.Missing, QueryStoreRawServerIds: rawServerIds, QueryStoreFleetReady: wideResolution.FleetReady, AuthorizedServerIds: authorizedServerIds, ScopeByResolvedIds: true, ProcedureNameCatalogReady: procedureNameCatalogReady);
         var (compiled, compileError) = ComposeCompiler.Compile(plan!, runContext);
         if (compileError is not null)
         {
