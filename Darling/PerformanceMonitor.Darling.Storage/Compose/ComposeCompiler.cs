@@ -682,7 +682,12 @@ public static class ComposeCompiler
             + $"        SELECT f.* FROM {table} AS f\n"
             + "        WHERE f.server_id = cv.server_id AND f.database_name = ANY(ks.dbs)\n"
             + $"          AND {FullName("f")} = ANY(ks.names)\n"
-            + $"          AND f.{timeColumn} >= {startParam} AND f.{timeColumn} <= LEAST({endParam}, cv.covered_through){factWhere}\n"
+            /* The plain `<= end` beside the LEAST is implied by it and changes no row (#11583). A bound that holds a lateral column
+               (cv.covered_through) is not a constant, so TimescaleDB's compressed scan cannot turn it into a batch filter on _ts_meta, and on
+               the chunk that holds the window it decompresses every batch of the server after the window start, for each server loop. The plain
+               parameter bound gives the batch filter a constant upper edge. A compressed 4-hour window measured 363 of 369 ms in this arm,
+               35 server loops of about 10 ms with 158,982 rows removed per loop, and 29.6 ms with the plain bound (0.68 ms a loop, 12,696 rows removed). */
+            + $"          AND f.{timeColumn} >= {startParam} AND f.{timeColumn} <= {endParam} AND f.{timeColumn} <= LEAST({endParam}, cv.covered_through){factWhere}\n"
             + "        OFFSET 0\n"
             + "    ) AS f\n"
             + $"    WHERE cv.covered_from <= {startParam} AND cv.covered_through >= {startParam}{tail}\n"
@@ -692,7 +697,9 @@ public static class ComposeCompiler
             + "    CROSS JOIN LATERAL (\n"
             + $"        SELECT f.* FROM {table} AS f\n"
             + "        WHERE f.server_id = cv.server_id\n"
-            + $"          AND f.{timeColumn} >= GREATEST(cv.covered_through + interval '1 microsecond', {startParam}) AND f.{timeColumn} <= {endParam}{factWhere}\n"
+            /* The plain `>= start` beside the GREATEST is implied by it and changes no row (#11583): the same constant-edge reason as arm (a),
+               here for the lower edge, since the GREATEST holds a lateral column too. */
+            + $"          AND f.{timeColumn} >= {startParam} AND f.{timeColumn} >= GREATEST(cv.covered_through + interval '1 microsecond', {startParam}) AND f.{timeColumn} <= {endParam}{factWhere}\n"
             + "        OFFSET 0\n"
             + "    ) AS f\n"
             + $"    WHERE cv.covered_from <= {startParam}{tail}\n"
