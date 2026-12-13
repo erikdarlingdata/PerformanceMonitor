@@ -2149,7 +2149,7 @@ AND   xmin = $3::xid";
     /// </summary>
     public static async Task RunAsync(
         NpgsqlConnection connection, RemaskProgress progress, PgLogHashKey? key, ILogger logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string? applicationName = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(progress);
@@ -2227,6 +2227,12 @@ AND   xmin = $3::xid";
                         /* A Broken connection must be closed before it can open again. */
                         await connection.CloseAsync();
                         await connection.OpenAsync(cancellationToken);
+
+                        /* #11529: the reopen starts from the pool's name, so a connection the caller named is named again. */
+                        if (applicationName is not null)
+                        {
+                            await StoreSessionNames.NameAsync(connection, applicationName, cancellationToken);
+                        }
                     }
 
                     (bool End, int Examined) page;
@@ -2338,7 +2344,8 @@ AND   xmin = $3::xid";
     /// the store never runs the stages again.
     /// </summary>
     public static async Task RunRepairAsync(
-        NpgsqlConnection connection, RemaskProgress progress, ILogger logger, CancellationToken cancellationToken)
+        NpgsqlConnection connection, RemaskProgress progress, ILogger logger, CancellationToken cancellationToken,
+        string? applicationName = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(progress);
@@ -2403,6 +2410,12 @@ AND   xmin = $3::xid";
                     {
                         await connection.CloseAsync();
                         await connection.OpenAsync(cancellationToken);
+
+                        /* #11529: the reopen starts from the pool's name, so a connection the caller named is named again. */
+                        if (applicationName is not null)
+                        {
+                            await StoreSessionNames.NameAsync(connection, applicationName, cancellationToken);
+                        }
                     }
 
                     (bool End, int Examined) page;
