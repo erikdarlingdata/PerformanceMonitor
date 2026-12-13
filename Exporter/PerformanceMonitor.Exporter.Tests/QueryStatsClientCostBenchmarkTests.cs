@@ -293,7 +293,7 @@ public sealed class QueryStatsClientCostBenchmarkTests : IClassFixture<RawWindow
     {
         using var duck = DuckDbSession.Open(path);
         using var command = duck.CreateCommand();
-        command.CommandText = "SELECT sum(memory_usage_bytes) FROM duckdb_memory()";
+        command.CommandText = "SELECT CAST(sum(memory_usage_bytes) AS BIGINT) FROM duckdb_memory()";
         return Convert.ToDouble(command.ExecuteScalar(), CultureInfo.InvariantCulture) / 1048576.0;
     }
 
