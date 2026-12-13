@@ -74,7 +74,7 @@ internal sealed class FakeSlackApi : IDisposable
                     await stream.WriteAsync(bytes, _stop.Token);
                     await stream.FlushAsync(_stop.Token);
                 }
-                catch (IOException)
+                catch (System.IO.IOException)
                 {
                     /* #11537: one client that resets or closes mid-exchange is that client's loss. The loop goes on to the next
                        accept, as a real receiver does, so a later post to this endpoint is still answered. */
