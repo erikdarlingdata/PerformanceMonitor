@@ -214,16 +214,52 @@ public sealed class QueryStoreSourceReport
     public long? CompareOnlyWide { get; set; }
     public long? CompareDiffRows { get; set; }
 
+    /// <summary>Wall time of the local and store steps of the window build that <c>wide_read_ms</c> and <c>raw_read_ms</c> do not cover, by manifest field name (<see cref="QueryStoreSourcePhases"/>).</summary>
+    public Dictionary<string, double> PhaseMs { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Adds <paramref name="ms"/> to the phase <paramref name="name"/>.</summary>
+    public void AddPhase(string name, double ms) => PhaseMs[name] = PhaseMs.GetValueOrDefault(name) + ms;
+
     /// <summary>The first differing keys (at most 5), as printed to stdout. Never written to the manifest.</summary>
     public List<string> CompareSampleKeys { get; } = [];
 
     /// <summary>The manifest block for this report.</summary>
     public QueryStoreSourceStats ToStats() => new(
         QueryStoreSourceModes.Name(Mode), Source, FallbackReason, FallbackServerId, WideReadMs, RawReadMs,
-        CompareOnlyRaw, CompareOnlyWide, CompareDiffRows, FallbackDetail);
+        CompareOnlyRaw, CompareOnlyWide, CompareDiffRows, FallbackDetail, PhaseMs.Count == 0 ? null : new Dictionary<string, double>(PhaseMs));
+}
+
+/// <summary>
+/// Manifest field names of the window build's phases, on the `query_store_stats` entry next to `wide_read_ms` (the
+/// wide stage load) and `raw_read_ms` (the raw load after a fallback or in compare mode). `window_build_ms` is the
+/// whole build and contains the others; the rest of it is the build's untimed glue.
+/// </summary>
+public static class QueryStoreSourcePhases
+{
+    /// <summary>Opening the store connection, the C-collation check and the DuckDB window file.</summary>
+    public const string WindowOpenMs = "window_open_ms";
+
+    /// <summary>The wide gate: pre-check, tables-exist, coverage and pending reads, and the decision.</summary>
+    public const string WideGateMs = "wide_gate_ms";
+
+    /// <summary>Checking the loaded wide stage in DuckDB.</summary>
+    public const string WideValidateMs = "wide_validate_ms";
+
+    /// <summary>Reading server names from the store for the wide stage.</summary>
+    public const string WideServerNamesMs = "wide_server_names_ms";
+
+    /// <summary>Filling server_name into the wide table in DuckDB.</summary>
+    public const string WideNameMs = "wide_name_ms";
+
+    /// <summary>Comparing the wide and raw rows (compare mode).</summary>
+    public const string CompareMs = "compare_ms";
+
+    /// <summary>The whole window build, from opening the connection to the file being ready.</summary>
+    public const string WindowBuildMs = "window_build_ms";
 }
 
 /// <summary>The `query_store_stats` manifest entry's source fields.</summary>
 public sealed record QueryStoreSourceStats(
     string Mode, string Source, string? FallbackReason, int? FallbackServerId, double? WideReadMs, double? RawReadMs,
-    long? CompareOnlyRaw, long? CompareOnlyWide, long? CompareDiffRows, string? FallbackDetail = null);
+    long? CompareOnlyRaw, long? CompareOnlyWide, long? CompareDiffRows, string? FallbackDetail = null,
+    IReadOnlyDictionary<string, double>? PhaseMs = null);

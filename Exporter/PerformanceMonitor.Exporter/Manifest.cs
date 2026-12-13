@@ -20,6 +20,12 @@ public sealed class ManifestTableEntry
     public ExportTimingSnapshot? Timings { get; init; }
 
     /// <summary>
+    /// Wall time to upload this entry's file to the destination, set by <see cref="Upload.RunUpload"/> after the file
+    /// is uploaded and before the manifest is uploaded. Null when the run does not upload, or the entry was not uploaded.
+    /// </summary>
+    public double? UploadMs { get; set; }
+
+    /// <summary>
     /// Count of keys whose content (plan XML or query text) was NULL in the output because
     /// the dimension row had already been purged or was never written. Zero for every table
     /// other than the two content dimension tables.

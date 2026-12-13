@@ -159,6 +159,22 @@ public sealed class McpToolSearchTests
         Assert.Equal(McpToolSearch.Render(tools, string.Empty, "names", null), answer);
     }
 
+    /// <summary>#11467: over Lite's real tools, the query equal to a tool's whole name lists that tool first, even where other tool names
+    /// start with it. The rule is the shared rank in Darling.Tests.McpToolSearchTests.</summary>
+    [Fact]
+    public void EveryToolNameAsTheQuery_ListsThatToolFirst()
+    {
+        var tools = McpToolsListBudgetTests.BuildServedTools().Tools;
+        var names = tools.Select(t => t.ProtocolTool.Name).Where(n => n != McpToolSearch.ToolName).ToArray();
+        Assert.True(names.Length > 80, "the registered tool set should be the full Lite surface");
+
+        foreach (var name in names)
+        {
+            var answer = NamesOf(McpToolSearch.Render(tools, name, "names", 1));
+            Assert.True(answer.SequenceEqual(new[] { name }), $"query {name} at limit 1 answered {string.Join(", ", answer)}");
+        }
+    }
+
     [Fact]
     public async Task WithWritesOn_TheWriteToolsAreNamed()
     {

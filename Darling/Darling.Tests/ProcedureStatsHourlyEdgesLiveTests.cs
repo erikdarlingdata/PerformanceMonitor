@@ -28,6 +28,7 @@ namespace PerformanceMonitor.Darling.Tests;
 /// reads raw for a window edge, an hour the rollup has not built and an hour the guard fails. The proof that the middle came from the rollup is
 /// that its raw rows are deleted and the fact still returns the full sums. A row with CPU and no completed execution counts.
 /// </summary>
+[Collection("timing")] /* #11356: a test here compares the guard's time with the call's, a clock the census keeps out of the parallel classes. */
 public sealed class ProcedureStatsHourlyEdgesLiveTests
 {
     private const int ServerId = -1135601;
@@ -89,6 +90,77 @@ public sealed class ProcedureStatsHourlyEdgesLiveTests
             Assert.True(rawNow.Cpu < expected.Cpu);
             Assert.Equal(expected, await FactAsync(c, From, to, ct));
         });
+
+    /// <summary>
+    /// #11356: the call's timeline names the route the procedure read took, the time the guard took when it ran, and why a read that could have used the
+    /// rollup took raw. The reasons run on one store, each change kept for the next: a window with no whole-hour span, a guard that found a mismatch,
+    /// a store without the sample-count child and a store below the rollup's rung.
+    /// </summary>
+    [Fact]
+    public Task TheRouteTheReadTook_IsOnTheTimeline_WithItsReason() =>
+        WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, edgeRows: true, ct);
+            var to = WindowStart.AddHours(3).AddMinutes(30);
+
+            var (rollup, rollupCallMs) = await RouteTimedAsync(c, From, to, ct);
+            Assert.Equal((ReadRoute.Rollup, (string?)null), (rollup.Route, rollup.RawReason));
+            AssertGuardTimeWithin(rollup, rollupCallMs);
+
+            var tooShort = await RouteAsync(c, From, WindowStart.AddHours(2).AddMinutes(30), ct);
+            Assert.Equal((ReadRoute.Raw, ReadRoute.NoWholeHourSpan), (tooShort.Route, tooShort.RawReason));
+            Assert.Null(tooShort.GuardMs);
+
+            await InsertAsync(c, "usp_Late", WindowStart.AddHours(1).AddMinutes(40), 1, 4_000, 8_000, 100, ct);
+            await RecountAsync(c, ct);
+            var (mismatch, mismatchCallMs) = await RouteTimedAsync(c, From, to, ct);
+            Assert.Equal((ReadRoute.Raw, ReadRoute.GuardFailed), (mismatch.Route, mismatch.RawReason));
+            AssertGuardTimeWithin(mismatch, mismatchCallMs);
+
+            await using (var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{IoHourlySampleCounts.ChildOf(TimescaleSupport.ProcedureStatsIoHourlyView)}", c))
+            {
+                await drop.ExecuteNonQueryAsync(ct);
+            }
+
+            var noChild = await RouteAsync(c, From, to, ct);
+            Assert.Equal((ReadRoute.Raw, ReadRoute.ChildMissing), (noChild.Route, noChild.RawReason));
+
+            await using (var oldStore = new NpgsqlCommand("DELETE FROM darling_schema_version", c))
+            {
+                await oldStore.ExecuteNonQueryAsync(ct);
+            }
+
+            var oldRung = await RouteAsync(c, From, to, ct);
+            Assert.Equal((ReadRoute.Raw, ReadRoute.RungTooOld), (oldRung.Route, oldRung.RawReason));
+        });
+
+    private static async Task<RouteNote> RouteAsync(NpgsqlConnection c, DateTime from, DateTime to, CancellationToken ct) =>
+        (await RouteTimedAsync(c, from, to, ct)).Note;
+
+    /// <summary>#11356: the guard's time counts from the guard's own start, so it can never exceed the whole call that held it.</summary>
+    private static void AssertGuardTimeWithin(RouteNote note, long callMs)
+    {
+        Assert.NotNull(note.GuardMs);
+        Assert.InRange(note.GuardMs.Value, 0, callMs);
+    }
+
+    private static async Task<(RouteNote Note, long CallMs)> RouteTimedAsync(NpgsqlConnection c, DateTime from, DateTime to, CancellationToken ct)
+    {
+        var callStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        await using var postgres = NpgsqlDataSource.Create(c.ConnectionString);
+        var timeline = new ReadTimeline(AnalysisPassClock.Start().StartTimestamp);
+        await new PgFactCollector(postgres).CollectFactsAsync(new AnalysisContext
+        {
+            ServerId = ServerId,
+            ServerName = ServerName,
+            TimeRangeStart = DateTime.SpecifyKind(from, DateTimeKind.Utc),
+            TimeRangeEnd = DateTime.SpecifyKind(to, DateTimeKind.Utc),
+            ServerUtcOffset = TimeSpan.Zero,
+            ReadTimeline = timeline
+        });
+        var callMs = (long)System.Diagnostics.Stopwatch.GetElapsedTime(callStart).TotalMilliseconds;
+        return (Assert.Single(timeline.Snapshot().Single(t => t.Stage == ReadTimeline.FamilyStage && t.Name == "procedure_stats").Routes!), callMs);
+    }
 
     /// <summary>The raw read of the same window without the late row, by name.</summary>
     private static async Task<Totals> RawBeforeLateAsync(NpgsqlConnection c, DateTime from, DateTime to, CancellationToken ct)
