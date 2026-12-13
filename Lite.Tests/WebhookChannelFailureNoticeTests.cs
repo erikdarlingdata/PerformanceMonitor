@@ -437,7 +437,8 @@ public sealed class WebhookChannelFailureNoticeTests
         {
             var server = "SQL" + Interlocked.Increment(ref s_serverSequence);
             Assert.Equal(AlertChannelOutcome.Failed, (await webhooks.TrySendWebhookAlertsAsync("High CPU", server, "97%", "90%", serverId: server)).Outcome);
-            Assert.Equal(AlertChannelOutcome.Delivered, (await webhooks.TrySendWebhookAlertsAsync("Spare Metric", server, "1", "0", serverId: server)).Outcome);
+            var delivered = await webhooks.TrySendWebhookAlertsAsync("Spare Metric", server, "1", "0", serverId: server);
+            Assert.True(delivered.Outcome == AlertChannelOutcome.Delivered, $"post {i + 1}: {delivered.Outcome}: {delivered.SendError}");
         }
 
         var slack = webhooks.GetChannelFailureCounts().Where(c => c.Channel == NotificationRouter.SlackChannel).ToList();
@@ -446,6 +447,28 @@ public sealed class WebhookChannelFailureNoticeTests
         Assert.True(broken.Configured);
         Assert.Contains(slack, c => c.ConsecutiveFailures == 0 && c.Configured);
         Assert.Equal(WebhookChannelNotice.Failing, WebhookChannelFailurePolicy.Decide(false, broken.ConsecutiveFailures, broken.Configured));
+    }
+
+    /// <summary>
+    /// #11537: a client that resets its connection halfway through a request used to throw out of the endpoint's accept loop
+    /// and end it, so the next post to the endpoint was accepted by the operating system and never answered. The endpoint drops
+    /// that one client and answers the next.
+    /// </summary>
+    [Fact]
+    public async Task AnEndpoint_StillAnswersThePostThatFollowsAClientResetMidRequest()
+    {
+        using var healthy = new OkEndpoint();
+        using (var rude = new TcpClient { LingerState = new LingerOption(true, 0) })
+        {
+            await rude.ConnectAsync(IPAddress.Loopback, healthy.Port);
+            await rude.GetStream().WriteAsync(Encoding.ASCII.GetBytes("POST /hook HTTP/1.1\r\nContent-Le"));
+        }
+
+        var webhooks = Service(new SlackSettings { SlackWebhookUrl = healthy.Url });
+        var server = "SQL" + Interlocked.Increment(ref s_serverSequence);
+        var sent = await webhooks.TrySendWebhookAlertsAsync("High CPU", server, "97%", "90%", serverId: server);
+
+        Assert.True(sent.Outcome == AlertChannelOutcome.Delivered, $"{sent.Outcome}: {sent.SendError}");
     }
 
     /// <summary>A loopback endpoint that answers every post with 200, so a route pointed at it delivers.</summary>
@@ -463,6 +486,8 @@ public sealed class WebhookChannelFailureNoticeTests
 
         public string Url { get; }
 
+        public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
+
         private async Task AcceptLoopAsync()
         {
             try
@@ -470,15 +495,24 @@ public sealed class WebhookChannelFailureNoticeTests
                 while (!_stop.IsCancellationRequested)
                 {
                     using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
-                    using var stream = client.GetStream();
-                    await DrainRequestAsync(stream);
-                    await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), _stop.Token);
-                    await stream.FlushAsync(_stop.Token);
+                    try
+                    {
+                        using var stream = client.GetStream();
+                        await DrainRequestAsync(stream);
+                        await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), _stop.Token);
+                        await stream.FlushAsync(_stop.Token);
+                    }
+                    catch (IOException)
+                    {
+                        /* #11537: one client that resets or closes mid-exchange is that client's loss. The loop goes on to the next
+                           accept, as a real receiver does, so a later post to this endpoint is still answered. */
+                    }
                 }
             }
             catch (OperationCanceledException) { /* Dispose */ }
             catch (SocketException) { /* listener stopped */ }
             catch (ObjectDisposedException) { /* listener stopped */ }
+            catch (InvalidOperationException) { /* Stop() landed between two accepts (#9950) */ }
         }
 
         /// <summary>Reads the headers and the Content-Length body, so the whole request is accepted before the reply.</summary>
