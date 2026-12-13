@@ -157,7 +157,8 @@ internal readonly record struct HostSettingProfile(
     string? SourceFile = null,
     int SourceLine = 0,
     SettingProvenance? Provenance = null,
-    string? ProvenanceUnreadable = null);
+    string? ProvenanceUnreadable = null,
+    bool LineOutsideManagedBlocks = false);
 
 /// <summary>One row of <c>collect.managed_conf_verdicts</c> (#4215 V146): a managed store's owner-computed
 /// verdict for one owned key, stored once per start and read back by every later caller —
@@ -930,6 +931,18 @@ WHERE NOT is_compressed";
                     matches ? HostSettingVerdict.Matches : HostSettingVerdict.StaleAfterHardwareChange);
 
             case ConfSettingOrigin.OperatorOverride:
+                if (IsManagedValueFromOutsideBlocks(attribution, currentValueNormalized, derivedValueNormalized))
+                {
+                    /* #11613: the winning line sits outside the managed blocks, but the value in force is the one the
+                       service renders. Nothing was overridden: a store the v3-to-v5 migration moved the product's own
+                       shared_buffers lines on keeps them below the include line, with the managed value. The row
+                       still names the line, so it stays truthful. A later RAM change leaves the line pinning a
+                       different value, and that reads as an override again. */
+                    return (
+                        FormattableString.Invariant($"line outside the managed blocks, same value as managed ({attribution.File}:{attribution.Line})"),
+                        HostSettingVerdict.Matches);
+                }
+
                 var where = attribution.File is null
                     ? "operator override"
                     : FormattableString.Invariant($"operator override ({attribution.File}:{attribution.Line})");
@@ -939,6 +952,19 @@ WHERE NOT is_compressed";
                 return ("no managed block or override found; PostgreSQL default in force", HostSettingVerdict.OperatorOverride);
         }
     }
+
+    /// <summary>Whether a winning line outside the managed blocks carries the value the service renders for the key
+    /// (#11613). Both figures are the file's normalized ones (whole MB, or a bare count), so a <c>kB</c>
+    /// pg_settings reading and an <c>MB</c> line compare as the same number. Only a line in postgresql.conf itself
+    /// qualifies, the file the product's own blocks live in: an ALTER SYSTEM value or a line in an operator's include
+    /// is a deliberate pin and stays an override, and an unset key (PostgreSQL's own default) is not a line anyone
+    /// wrote.</summary>
+    internal static bool IsManagedValueFromOutsideBlocks(
+        ConfSettingAttribution attribution, long currentValueNormalized, long derivedValueNormalized)
+        => attribution.Origin == ConfSettingOrigin.OperatorOverride
+            && attribution.File is not null
+            && string.Equals(Path.GetFileName(attribution.File), "postgresql.conf", StringComparison.OrdinalIgnoreCase)
+            && currentValueNormalized == derivedValueNormalized;
 
     /// <summary>The string-valued twin of <see cref="ClassifyVerdict"/>, for <see cref="ValueOnlyKeys"/>
     /// (#4215): <c>timezone</c>/<c>log_timezone</c> are not numeric, so the
@@ -984,9 +1010,11 @@ WHERE NOT is_compressed";
             return setting.SourceDescription;
         }
 
-        var kind = setting.Verdict is HostSettingVerdict.Matches or HostSettingVerdict.StaleAfterHardwareChange
-            ? "managed block"
-            : "operator override";
+        var kind = setting.LineOutsideManagedBlocks
+            ? "line outside the managed blocks, same value as managed"
+            : setting.Verdict is HostSettingVerdict.Matches or HostSettingVerdict.StaleAfterHardwareChange
+                ? "managed block"
+                : "operator override";
 
         return FormattableString.Invariant($"{kind} ({SanitizeSourcePathForMcp(setting.SourceFile, dataDirectory)}:{setting.SourceLine})");
     }
@@ -1216,7 +1244,8 @@ WHERE NOT is_compressed";
             results.Add(new HostSettingProfile(
                 name, currentDisplay, currentValue ?? 0, sourceDescription, derivedDisplay, derivedValue, verdict,
                 attribution.File, attribution.Line,
-                provenance.ByName.GetValueOrDefault(name), unreadable));
+                provenance.ByName.GetValueOrDefault(name), unreadable,
+                IsManagedValueFromOutsideBlocks(attribution, currentValue ?? long.MinValue, derivedValue)));
         }
 
         return results;
