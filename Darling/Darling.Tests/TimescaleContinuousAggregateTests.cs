@@ -124,9 +124,15 @@ public sealed class TimescaleContinuousAggregateTests
         var sql = TimescaleSupport.AddHourlyRefreshPolicySql(TimescaleSupport.QueryStatsIoHourlyView);
 
         Assert.Contains("add_continuous_aggregate_policy('collect.query_stats_io_hourly'", sql, StringComparison.Ordinal);
-        Assert.Contains("end_offset => INTERVAL '1 hour'", sql, StringComparison.Ordinal);
+        /* #11477: the io hourly's end offset is its own and is shorter than its cadence; every other hourly's is its cadence. */
+        Assert.Contains($"end_offset => INTERVAL '{TimescaleSupport.HourlyRefreshEndOffsetFor(TimescaleSupport.QueryStatsIoHourlyView)}'", sql, StringComparison.Ordinal);
+        Assert.True(TimescaleSupport.HourlyRefreshEndSpanFor(TimescaleSupport.QueryStatsIoHourlyView) < TimescaleSupport.HourlyRefreshScheduleSpan);
         Assert.Contains("schedule_interval => INTERVAL '1 hour'", sql, StringComparison.Ordinal);
         Assert.Contains("if_not_exists => true", sql, StringComparison.Ordinal);
+
+        var other = TimescaleSupport.AddHourlyRefreshPolicySql(TimescaleSupport.ProcedureStatsIoHourlyView);
+        Assert.Contains($"end_offset => INTERVAL '{TimescaleSupport.HourlyRefreshScheduleInterval}'", other, StringComparison.Ordinal);
+        Assert.Contains($"schedule_interval => INTERVAL '{TimescaleSupport.HourlyRefreshScheduleInterval}'", other, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -242,6 +248,14 @@ public sealed class TimescaleContinuousAggregateTests
                     phase,
                     TimescaleSupport.HeaviestRefreshStartMinute + TimescaleSupport.HeaviestRefreshWindowMinutes + TimescaleSupport.CompressionPhaseBandMinutes,
                     TimescaleSupport.MinutesInHourlyCadence - 1);
+            }
+            else if (TimescaleSupport.HasOwnRefreshEndOffset(view))
+            {
+                /* #11477: the view whose end offset is 15 minutes refreshes inside the heaviest refresh's window, past that refresh's recorded run. */
+                Assert.InRange(
+                    phase,
+                    TimescaleSupport.HeaviestRefreshStartMinute,
+                    TimescaleSupport.HeaviestRefreshStartMinute + TimescaleSupport.HeaviestRefreshWindowMinutes - 1);
             }
             else
             {
@@ -550,47 +564,68 @@ public sealed class TimescaleContinuousAggregateTests
     public void TheLightBand_SeparatesEveryUnboundedCardinalityRefresh_WithoutWidening()
     {
         /* #8053: an hourly built from another hourly is on the hour's tail, not in the light band. */
-        var lightViews = TimescaleSupport.HourlyRefreshPhaseOrder
+        var offHeaviestViews = TimescaleSupport.HourlyRefreshPhaseOrder
             .Where(view => !string.Equals(
                 view, TimescaleSupport.HeaviestHourlyRefreshView, StringComparison.Ordinal))
             .Where(view => !HourlyRefreshLineage.IsHierarchical(view))
             .ToArray();
 
-        /* THE BAND DID NOT WIDEN: the light minutes are exactly the band's own positions, so nothing was
+        /* #11477: the query_stats io hourly refreshes after the heaviest refresh's recorded run, not in the band, so it leaves the band's
+           positions open (the hole) and is checked against the heaviest run below. */
+        var lightViews = offHeaviestViews
+            .Where(view => TimescaleSupport.RefreshPhaseMinutesFor(view) < TimescaleSupport.HeaviestRefreshStartMinute)
+            .ToArray();
+
+        /* THE BAND DID NOT WIDEN: the light minutes are exactly the band's own positions less the hole, so nothing was
            taken from the guard or from the heaviest refresh's window to pay for the separation. */
         Assert.Equal(
             Enumerable
                 .Range(0, TimescaleSupport.LightHourlyRefreshCount)
                 .Select(index => index * TimescaleSupport.LightRefreshStepMinutes)
+                .Except(TimescaleSupport.LightBandHoleMinutes)
                 .ToArray(),
             lightViews.Select(TimescaleSupport.RefreshPhaseMinutesFor).OrderBy(minute => minute).ToArray());
 
-        var unbounded = lightViews
+        var unboundedAll = offHeaviestViews
             .Where(TimescaleSupport.IsUnboundedCardinalityRefresh)
             .Select(view => (View: view, Minute: TimescaleSupport.RefreshPhaseMinutesFor(view)))
             .OrderBy(placed => placed.Minute)
             .ToArray();
+        var unbounded = unboundedAll
+            .Where(placed => placed.Minute < TimescaleSupport.HeaviestRefreshStartMinute)
+            .ToArray();
+
+        /* The unbounded member outside the band starts once the heaviest refresh's recorded run has ended and before the compression band. */
+        foreach (var outside in unboundedAll.Except(unbounded))
+        {
+            Assert.True(
+                outside.Minute * 60 >= (TimescaleSupport.HeaviestRefreshStartMinute * 60) + TimescaleSupport.HeaviestHourlyRefreshObservedCeilingSeconds,
+                $"{outside.View} starts at :{outside.Minute.ToString("00", CultureInfo.InvariantCulture)}, inside the heaviest refresh's recorded run");
+            Assert.True(
+                outside.Minute < TimescaleSupport.CompressionPhaseMinutes.Min(),
+                $"{outside.View} starts at :{outside.Minute.ToString("00", CultureInfo.InvariantCulture)}, inside the compression band");
+        }
 
         /* POSITIVE CONTROL, and it is also the one thing that catches a mis-declared static initializer:
            UnboundedCardinalityRefreshViews is a field built from HourlyRefreshDefinitions, and a version of
            it that ran empty would classify every view deployment-bounded and pass every gap assertion below
            for having no gaps to check. */
         Assert.True(
-            unbounded.Length > 1,
+            unboundedAll.Length > 1,
             "fewer than two light refreshes classify unbounded-cardinality, so the separation this case "
             + "exists for has nothing to separate and every assertion below is vacuous — either the "
             + "registry changed or TimescaleSupport.IsUnboundedCardinalityRefresh has stopped recovering "
             + "GROUP BY terms from the shipped CREATE text (#3185)");
 
         /* THE REQUIREMENT: consecutive unbounded members cannot overlap at the recorded ceiling. */
-        for (var index = 1; index < unbounded.Length; index++)
+        for (var index = 1; index < unboundedAll.Length; index++)
         {
-            var gapSeconds = (unbounded[index].Minute - unbounded[index - 1].Minute) * 60;
+            var gapSeconds = (unboundedAll[index].Minute - unboundedAll[index - 1].Minute) * 60;
 
             Assert.True(
                 gapSeconds >= TimescaleSupport.OtherHourlyRefreshObservedCeilingSeconds,
-                $"{unbounded[index - 1].View} starts at :{unbounded[index - 1].Minute.ToString("00", CultureInfo.InvariantCulture)} "
-                + $"and {unbounded[index].View} at :{unbounded[index].Minute.ToString("00", CultureInfo.InvariantCulture)}, "
+                $"{unboundedAll[index - 1].View} starts at :{unboundedAll[index - 1].Minute.ToString("00", CultureInfo.InvariantCulture)} "
+                + $"and {unboundedAll[index].View} at :{unboundedAll[index].Minute.ToString("00", CultureInfo.InvariantCulture)}, "
                 + $"a gap of {gapSeconds.ToString(CultureInfo.InvariantCulture)}s against a recorded light-refresh ceiling of "
                 + $"{TimescaleSupport.OtherHourlyRefreshObservedCeilingSeconds.ToString(CultureInfo.InvariantCulture)}s — so the two can overlap for "
                 + "the difference, which is the #3185 regression");
@@ -628,7 +663,7 @@ public sealed class TimescaleContinuousAggregateTests
             count => !TimescaleSupport.LightBandHoldsUnboundedRefreshCount(count));
 
         /* AND THE DEGRADED CASE, which is what the map does instead of refusing. Reached through the
-           order-taking seam at the registry's unbounded members ALONE: duplicating the whole registry
+           order-taking seam at the band's unbounded members ALONE: duplicating the whole registry
            cannot reach it, because one light member in four is unbounded today and that is exactly the
            density the separation admits — a doubled list doubles the positions as fast as the members. A
            band that is all unbounded is the shape that does not fit, and it is the shape a run of heavy
@@ -639,10 +674,10 @@ public sealed class TimescaleContinuousAggregateTests
            life of the process. Measured, not assumed: mutating the GROUP BY recovery to return nothing
            makes every view classify unbounded, and with a throwing map that took 72 tests red across four
            unrelated files. */
-        var allUnbounded = TimescaleSupport.HourlyRefreshPhaseOrder
-            .Where(view => !string.Equals(
-                view, TimescaleSupport.HeaviestHourlyRefreshView, StringComparison.Ordinal))
-            .Where(view => !HourlyRefreshLineage.IsHierarchical(view))
+        /* #11477: the band's unbounded members are the unbounded views the shipped map places in the band (lightViews). A view the map
+           answers by identity past the band, the query_stats io hourly, is not one of them: handed to the order-taking seam it keeps
+           its own minute whatever the band does, so it would be a member the degradation cannot move. */
+        var allUnbounded = lightViews
             .Where(TimescaleSupport.IsUnboundedCardinalityRefresh)
             .ToArray();
 
@@ -677,11 +712,17 @@ public sealed class TimescaleContinuousAggregateTests
            measures the smallest distance between two of a class's minutes on the shipped map and holds the
            member to it, so a layout change that stopped delivering the gap that member names is red here
            rather than reported against a figure the band never honoured. */
+        /* #11477: the band lays the query_stats io hourly out as one of its members and the map answers it past the band, so the position
+           it would have taken stays in the band as the hole. That position belongs to the io hourly's class and keeps the gap the band
+           gives that class, which is measured with the band's own members. */
+        var holeIsUnbounded = TimescaleSupport.IsUnboundedCardinalityRefresh(TimescaleSupport.QueryStatsIoHourlyView);
+
         foreach (var isUnbounded in new[] { true, false })
         {
             var minutes = lightViews
                 .Where(view => TimescaleSupport.IsUnboundedCardinalityRefresh(view) == isUnbounded)
                 .Select(TimescaleSupport.RefreshPhaseMinutesFor)
+                .Concat(holeIsUnbounded == isUnbounded ? TimescaleSupport.LightBandHoleMinutes : Array.Empty<int>())
                 .OrderBy(minute => minute)
                 .ToArray();
 

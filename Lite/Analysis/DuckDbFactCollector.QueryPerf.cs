@@ -688,6 +688,12 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             /* #11246: the kept rows, the drill-down's reply. A pass that kept none hands over none: its drill-down reads, as it always did. */
             if (kept.Count > 0) PlanRegressionHandover.SetKept(context, kept);
 
+            /* #11561: a scheduled pass's own reads have ended without a fault or a cancel, and a pass that raised no fact is as clean as one
+               that did: the buckets of the compare of its window against the day before are built or refreshed on a thread of their own,
+               one group of days for each hold, so the pass never waits for them and no hold of theirs passes the one-hold ceiling. A window
+               of a compare, an on-demand read and a pass that faulted or was cancelled start none (PlanRegressionBuckets). */
+            if (!_compareOverlaps.TryGetValue(context, out _)) StartPlanRegressionBucketBuildAfterPass(context);
+
             if (offenderCount == 0 && failures.Count == 0) return;
 
             var fact = new Fact
@@ -744,12 +750,6 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             }
 
             facts.Add(fact);
-
-            /* A scheduled pass's own reads have ended without a fault or a cancel: the buckets of the compare of its window against the day
-               before are built or refreshed on a thread of their own, one group of days for each hold, so the pass never waits for them and
-               no hold of theirs passes the one-hold ceiling. A window of a compare, an on-demand read and a pass that faulted or was
-               cancelled start none (PlanRegressionBuckets). */
-            if (!_compareOverlaps.TryGetValue(context, out _)) StartPlanRegressionBucketBuildAfterPass(context);
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
         {

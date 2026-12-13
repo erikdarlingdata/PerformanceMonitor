@@ -87,7 +87,8 @@ public partial class DrillDownCollector
 
         // Look up plan_handle and the statement's offsets from DuckDB for this query_hash in the finding's database
         // (#8317). The offsets come from the same newest row as the handle, so the pair names one statement of one
-        // plan (#9195). Byte-identical to Darling's PlanHandleLookupSql.
+        // plan (#9195). The same as Darling's PlanHandleLookupSql, which sorts the two text keys with COLLATE "C" to match DuckDB's binary order. A tie on time takes the
+        // same row as the pass's batch read (#11246).
         string? planHandle = null;
         int? statementStartOffset = null;
         int? statementEndOffset = null;
@@ -225,7 +226,7 @@ AND   query_hash = $2
 AND   ($3 = '' OR database_name = $3)
 AND   plan_handle IS NOT NULL AND plan_handle != ''
 {(windowed ? "AND   collection_time >= $4" : string.Empty)}
-ORDER BY collection_time DESC
+ORDER BY collection_time DESC, database_name NULLS FIRST, plan_handle, statement_start_offset NULLS LAST
 LIMIT 1";
 
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });

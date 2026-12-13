@@ -45,7 +45,8 @@ internal static class DarlingMcpDatabaseNames
     /// The names on a SQL Server's newest database list that equal <c>$3</c> ignoring case: no row when the server has no list newer
     /// than <c>$2</c>, one row with a NULL name when the list holds no such name. <c>$1</c> server_id. The newest stamp and the rows
     /// at it both read <c>idx_database_states_server_time_cover (server_id, collection_time) INCLUDE (database_name)</c>; only the matching names leave the store,
-    /// each with the time the list was taken.
+    /// each with the time the list was taken. The join side carries the same floor as the newest stamp: <c>d.collection_time = n.t</c> already
+    /// implies it, and stated on <c>d</c> it lets the planner leave every chunk below the floor out of the plan instead of opening them all (#11556).
     /// </summary>
     public const string CandidatesSql = @"
 SELECT d.database_name, n.t
@@ -55,6 +56,7 @@ FROM (SELECT MAX(collection_time) AS t
       AND   collection_time > $2) n
 LEFT JOIN database_states d
        ON d.server_id = $1
+      AND d.collection_time > $2
       AND d.collection_time = n.t
       AND lower(d.database_name) = lower($3)
 WHERE n.t IS NOT NULL";
@@ -72,6 +74,7 @@ FROM (SELECT MAX(collection_time) AS t
       AND   collection_time > $2) n
 LEFT JOIN pg_database_stats d
        ON d.server_id = $1
+      AND d.collection_time > $2
       AND d.collection_time = n.t
       AND lower(d.database_name) = lower($3)
 WHERE n.t IS NOT NULL";

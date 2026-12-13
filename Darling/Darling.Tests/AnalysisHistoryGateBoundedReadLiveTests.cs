@@ -397,8 +397,9 @@ FROM generate_series($1::timestamp, $2::timestamp, make_interval(mins => $5)) AS
 
         batch.BatchCommands.Add(explain);
         await using var reader = await batch.ExecuteReaderAsync(ct);
-        if (reader.FieldCount == 0)
+        if (bind)
         {
+            /* The plan-mode statement's one row comes first. */
             await reader.NextResultAsync(ct);
         }
 

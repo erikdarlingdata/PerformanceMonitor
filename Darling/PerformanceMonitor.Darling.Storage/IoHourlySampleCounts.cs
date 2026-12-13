@@ -27,12 +27,19 @@ namespace PerformanceMonitor.Darling.Storage;
 /// and the ensure sweep that runs after the ladder creates the children after their parents (<see cref="TimescaleSupport.OffGridAggregates"/>).
 /// The child's refresh policy (<see cref="AddQueryStatsRefreshPolicySql"/>) fills it over its parent's own refresh window.</para>
 ///
-/// <para><b>Refresh slot.</b> Both children refresh at :11, the first minute no grid refresh and no compression policy takes once each
-/// parent's run can end by its recorded ceiling (<see cref="TimescaleSupport.OtherHourlyRefreshObservedCeilingSeconds"/>, four minutes): the
-/// query io hourly runs at :07, so its child can start from :11, and the procedure io hourly runs at :01, and :05 to :10 are the grid's. :11 to
-/// :13 are free between the light band (:00 to :10) and the heaviest refresh (:14), since the interval sample-count children that held :13 and
-/// :14 are frozen (<see cref="TimescaleSupport.FrozenRollupAggregates"/>) and refresh no more. The grid keeps apart the policies that contend
-/// for one relation, and the two io children read and write different relations, so they share the minute.</para>
+/// <para><b>Refresh slot.</b> Each child refreshes after its parent's run can end by the recorded ceiling
+/// (<see cref="TimescaleSupport.OtherHourlyRefreshObservedCeilingSeconds"/>, four minutes). The procedure io hourly runs at :01, so its child
+/// refreshes at :11, the first minute no grid refresh and no compression policy takes after :05 to :10, which are the grid's; :11 to :13 are
+/// free between the light band (:00 to :10) and the heaviest refresh (:14), since the interval sample-count children that held :13 and
+/// :14 are frozen (<see cref="TimescaleSupport.FrozenRollupAggregates"/>) and refresh no more. The query io hourly runs at
+/// <see cref="TimescaleSupport.QueryStatsIoHourlyRefreshMinute"/> (#11477), so its child refreshes four minutes after it
+/// (<see cref="QueryStatsRefreshMinute"/>), inside the heaviest refresh's window, which the compression grid already excludes whole, and before
+/// the compression band. The grid keeps apart the policies that contend for one relation, and the two io children read and write different
+/// relations.</para>
+///
+/// <para><b>End offset.</b> The query_stats child takes its parent's <see cref="TimescaleSupport.QueryStatsIoHourlyEndOffset"/>, so the
+/// hour that lands in the parent also lands in the child on the child's next run, and the count guard reads the child for that hour. The
+/// procedure_stats child keeps the one-hour offset of its parent.</para>
 ///
 /// <para><b>Retention.</b> <see cref="TimescaleSupport.HourlyRetentionInterval"/>, its parent's. Each child is a leaf: nothing is built from it
 /// and its one reader is the guard, whose window starts inside raw's retention.</para>
@@ -48,10 +55,16 @@ public static class IoHourlySampleCounts
     /// <summary>The procedure_stats child.</summary>
     public const string ProcedureStatsView = "procedure_stats_io_hour_counts";
 
-    /// <summary>The minute of the hour the query_stats child's refresh starts on.</summary>
-    public const int QueryStatsRefreshMinute = 11;
+    /// <summary>
+    /// The minute of the hour the query_stats child's refresh starts on (#11477): the first minute after its parent's run can end by the
+    /// recorded ceiling of a non-heaviest refresh (<see cref="TimescaleSupport.OtherHourlyRefreshObservedCeilingSeconds"/>, rounded up to
+    /// whole minutes), counted from <see cref="TimescaleSupport.QueryStatsIoHourlyRefreshMinute"/>. The child refreshes after the parent
+    /// has materialized the hour, or it would materialize that hour from nothing and take it only on its next run.
+    /// </summary>
+    public static int QueryStatsRefreshMinute =>
+        TimescaleSupport.QueryStatsIoHourlyRefreshMinute + (int)Math.Ceiling(TimescaleSupport.OtherHourlyRefreshObservedCeilingSeconds / 60.0);
 
-    /// <summary>The minute of the hour the procedure_stats child's refresh starts on: the query_stats child's, since the two read different relations.</summary>
+    /// <summary>The minute of the hour the procedure_stats child's refresh starts on.</summary>
     public const int ProcedureStatsRefreshMinute = 11;
 
     /// <summary>The query_stats child's CREATE.</summary>
@@ -78,12 +91,12 @@ FROM collect.procedure_stats_io_hourly
 GROUP BY server_id, server_name, time_bucket('1 hour', bucket)
 WITH NO DATA";
 
-    /// <summary>The query_stats child's refresh policy: its parent's window, cadence and end offset, started on <see cref="QueryStatsRefreshMinute"/>.</summary>
+    /// <summary>The query_stats child's refresh policy: its parent's window, cadence and end offset (<see cref="TimescaleSupport.QueryStatsIoHourlyEndOffset"/>), started on <see cref="QueryStatsRefreshMinute"/>.</summary>
     public static string AddQueryStatsRefreshPolicySql()
         => TimescaleSupport.AddContinuousAggregatePolicySql(
             QueryStatsView,
             TimescaleSupport.HourlyRefreshStartOffset,
-            TimescaleSupport.HourlyRefreshScheduleInterval,
+            TimescaleSupport.HourlyRefreshEndOffsetFor(QueryStatsView),
             TimescaleSupport.HourlyRefreshScheduleInterval,
             QueryStatsRefreshMinute);
 
