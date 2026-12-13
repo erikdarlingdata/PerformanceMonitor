@@ -2389,9 +2389,10 @@ def _rung_viewer(base: str, head: str, resolve, added: "list[int]") -> None:
     for k, a in enumerate(ah[len(ab):]):
         if a.replace(" ", "") != f"reader.GetBoolean({len(ab) + k})":
             raise _NoRung("the probe call gains an argument that is not the next reader column")
-    names = {re.sub(r"^bool\s+", "", p) for p in pb}
+    # a parameter is `bool hasX = false`: the default keeps every older caller compiling.
+    names = {re.sub(r"\s*=.*$", "", re.sub(r"^bool\s+", "", p)) for p in pb}
     for p in ph[len(pb):]:
-        m = re.fullmatch(r"bool\s+(has\w+)", p)
+        m = re.fullmatch(r"bool\s+(has\w+)(?:\s*=\s*false)?", p)
         if not m or m.group(1) in names:
             raise _NoRung("the probe signature gains something other than a new bool hasX")
         names.add(m.group(1))
