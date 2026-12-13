@@ -500,7 +500,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
            primary stay in the window, so the read skips those databases. */
         cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 4);
         if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
-        cmd.CommandText = plan.Apply(cmd.CommandText).Replace("/*DB*/", DatabaseFilter(databases), StringComparison.Ordinal);
+        cmd.CommandText = plan.Apply(cmd.CommandText, scan.ScanStart).Replace("/*DB*/", DatabaseFilter(databases), StringComparison.Ordinal);
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-cost", context.CancellationToken);
         while (await reader.ReadAsync(context.CancellationToken))
         {
@@ -586,7 +586,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         cmd.Parameters.Add(new DuckDBParameter { Value = second.ScanEnd });
         cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 8);
         if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
-        cmd.CommandText = WriteDatabasesAndKeys(plan.Apply(cmd.CommandText), filter, keysSql);
+        cmd.CommandText = WriteDatabasesAndKeys(plan.Apply(cmd.CommandText, both.ScanStart), filter, keysSql);
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-cost", context.CancellationToken);
         var windowColumn = reader.FieldCount - 1;
         while (await reader.ReadAsync(context.CancellationToken))
@@ -739,7 +739,7 @@ HAVING bool_or(two_plans)";
             cmd.Parameters.Add(new DuckDBParameter { Value = _second.ScanEnd });
             cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 8);
             if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
-            cmd.CommandText = plan.Apply(cmd.CommandText).Replace("/*DB*/", "", StringComparison.Ordinal);
+            cmd.CommandText = plan.Apply(cmd.CommandText, both.ScanStart).Replace("/*DB*/", "", StringComparison.Ordinal);
             using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-keys", context.CancellationToken);
             while (await reader.ReadAsync(context.CancellationToken))
             {
@@ -2351,7 +2351,7 @@ HAVING bool_or(two_plans)";
                 firstScan.ScanStart < secondScan.ScanStart ? firstScan.ScanStart : secondScan.ScanStart,
                 firstScan.ScanEnd > secondScan.ScanEnd ? firstScan.ScanEnd : secondScan.ScanEnd);
             ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.ArchiveReadStarted);
-            var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", both.ScanStart, first.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(first.CancellationToken, new ArchiveWindow("query_store_stats", "last_execution_time", both.ScanStart, PruneFiles: true));
             ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.ArchiveReadEnded);
 
             /* One compare's read at a time on the store, with no store lock held while it waits; the call's token ends the wait. */
@@ -2599,7 +2599,7 @@ ORDER BY database_name";
         cmd.Parameters.Add(new DuckDBParameter { Value = scan.ScanEnd });
         if (priceableCpu is double floor) cmd.Parameters.Add(new DuckDBParameter { Value = floor });
         if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
-        cmd.CommandText = plan.Apply(cmd.CommandText);
+        cmd.CommandText = plan.Apply(cmd.CommandText, scan.ScanStart);
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-databases", context.CancellationToken);
         while (await reader.ReadAsync(context.CancellationToken))
         {

@@ -581,7 +581,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             var costWindow = await ResolvePlanRegressionCostWindowAsync(context);
             /* #11246: the drill-down of this pass reads the window the fact is scored on, from here on. */
             PlanRegressionHandover.SetWindow(context, costWindow);
-            var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", costWindow.ScanStart, context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("query_store_stats", "last_execution_time", costWindow.ScanStart, PruneFiles: true));
             var archivePlanTime = Stopwatch.GetElapsedTime(passStarted);
 
             /* #9994: a window of a compare takes its failures from the compare's one read of both windows, which runs beside the
