@@ -1,0 +1,196 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor Lite.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using PerformanceMonitor.Analysis;
+using PerformanceMonitorLite.Analysis;
+using PerformanceMonitorLite.Database;
+using Xunit;
+
+namespace PerformanceMonitorLite.Tests;
+
+/// <summary>
+/// #11430: the bucket cache's memory and time at field shape. Two busy servers each hold about 12 thousand (query, plan) keys an hour
+/// and about 46 thousand a day (a key runs six hours in a day), 18 days of history. For each server it warms the cache the way the scheduled
+/// pass does (the build of the compare of a window against the same window a day earlier), then reads the compare through the buckets.
+/// Every figure is a KEEP: line. No assertion reads a time. It runs only when <c>PM_TIMING_HARNESS</c> is <c>1</c>.
+/// <c>PM_FOLD_KEYS</c> is the keys a day (default 46600).
+/// </summary>
+[Collection("timing")]
+public sealed class PlanRegressionBucketFoldTimingTests : IDisposable
+{
+    private static readonly int[] ServerIds = [99471, 99472];
+    private const string ServerName = "FoldServer";
+    private const int Rounds = 7;
+
+    private static readonly DateTime Anchor = new(2026, 3, 15, 9, 0, 0, DateTimeKind.Unspecified);
+    private static readonly DateTime SeedFrom = new(2026, 2, 26, 0, 0, 0, DateTimeKind.Unspecified);
+
+    private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "LiteTests_11430_fold_" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly DuckDbInitializer _duckDb;
+    private readonly DuckDbFactCollector _collector;
+
+    public PlanRegressionBucketFoldTimingTests()
+    {
+        Directory.CreateDirectory(Path.Combine(_tempDir, "archive"));
+        _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "test.duckdb"));
+        _duckDb.InitializeFromTemplateAsync().GetAwaiter().GetResult();
+        global::Lite.Tests.RawQueryStoreReads.Mark(_duckDb);
+        DuckDbFactCollector.SetBucketBuildsStartForTests(_duckDb, false);
+        _collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+    }
+
+    public void Dispose()
+    {
+        _duckDb.Dispose();
+        try { Directory.Delete(_tempDir, recursive: true); } catch { /* best effort */ }
+    }
+
+    /* The build machine's runner shows only lines that start with "KEEP: ", so the lines are also appended to PM_TIMING_OUT. */
+    private static void Keep(string line)
+    {
+        Console.WriteLine("KEEP: " + line);
+        var path = Environment.GetEnvironmentVariable("PM_TIMING_OUT");
+        if (!string.IsNullOrEmpty(path)) File.AppendAllText(path, "KEEP: " + line + "\n");
+    }
+
+    private static int EnvInt(string name, int fallback) =>
+        int.TryParse(Environment.GetEnvironmentVariable(name), out var n) && n > 0 ? n : fallback;
+
+    private static string Median(List<double> ms) => string.Create(CultureInfo.InvariantCulture, $"median {ms.OrderBy(x => x).ElementAt(ms.Count / 2):F0} ms, range {ms.Min():F0} to {ms.Max():F0}");
+
+    private static AnalysisContext Window(int serverId, DateTime end) => new()
+    {
+        ServerId = serverId,
+        ServerName = ServerName,
+        TimeRangeStart = end.AddHours(-4),
+        TimeRangeEnd = end,
+        WindowEndsAtClock = false,
+    };
+
+    private void Seed(int keysPerDay)
+    {
+        var from = SeedFrom.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        var hours = (int)(Anchor.AddHours(1) - SeedFrom).TotalHours;
+        foreach (var serverId in ServerIds)
+        {
+            using var readLock = _duckDb.AcquireReadLock();
+            using var connection = _duckDb.CreateConnection();
+            connection.Open();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandTimeout = 0;
+            cmd.CommandText = string.Create(CultureInfo.InvariantCulture, $@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
+     execution_type_desc, first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_cpu_time_us,
+     avg_duration_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, interval_start_time_utc, avg_rowcount, replica_role)
+SELECT {serverId}::BIGINT * 100000000 + h * 100000 + k, ts + INTERVAL 21 MINUTE, {serverId}, '{ServerName}', 'Db' || (k % 4), k, k,
+     'Regular', ts + to_minutes(k % 30), ts + to_minutes(k % 30 + 20), 'SELECT ' || k, '0xQ' || k, 10 + k % 7, 1000 + (k % 97) * 100 + (h % 5) * 10 + {serverId % 10},
+     21000 + (k % 97) * 100, '0xP' || k, false, 0, h, ts, 10, NULL
+FROM (SELECT h, TIMESTAMP '{from}' + to_hours(h) AS ts FROM range(0, {hours}) AS hh(h)) AS t
+CROSS JOIN range(0, {keysPerDay}) AS kk(k)
+WHERE ((k % 24) + (h % 24)) % 24 < 6 AND ts + to_minutes(50) <= TIMESTAMP '{Anchor:yyyy-MM-dd HH:mm:ss}' + INTERVAL 1 MINUTE");
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    private async Task<(AnalysisContext First, AnalysisContext Second, DuckDbFactCollector.PlanRegressionCostWindow FirstScan, DuckDbFactCollector.PlanRegressionCostWindow SecondScan, DuckDbFactCollector.PlanRegressionCostWindow Both, ArchiveReadPlan Plan)> CompareOfAsync(int serverId, TimeSpan shift)
+    {
+        var second = Window(serverId, Anchor + shift);
+        var first = Window(serverId, Anchor + shift - TimeSpan.FromHours(24));
+        var firstScan = await _collector.ResolvePlanRegressionCostWindowAsync(first);
+        var secondScan = await _collector.ResolvePlanRegressionCostWindowAsync(second);
+        var both = new DuckDbFactCollector.PlanRegressionCostWindow(
+            firstScan.ScanStart < secondScan.ScanStart ? firstScan.ScanStart : secondScan.ScanStart,
+            firstScan.ScanEnd > secondScan.ScanEnd ? firstScan.ScanEnd : secondScan.ScanEnd);
+        var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", both.ScanStart, TestContext.Current.CancellationToken);
+        return (first, second, firstScan, secondScan, both, plan);
+    }
+
+    private static string Checksum(IEnumerable<DuckDbFactCollector.WindowedPlanRegression> rows)
+    {
+        var ordered = rows
+            .OrderBy(r => r.Window)
+            .ThenBy(r => r.Row.Candidate.DatabaseName, StringComparer.Ordinal)
+            .ThenBy(r => r.Row.Candidate.QueryId)
+            .ThenBy(r => r.Row.Candidate.QueryHash, StringComparer.Ordinal)
+            .ThenBy(r => r.Row.ReplicaRole, StringComparer.Ordinal)
+            .Select(r => r.Window.ToString(CultureInfo.InvariantCulture) + "|" + r.Row.ToString())
+            .ToList();
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", ordered))))[..12];
+        return $"{ordered.Count} rows, hash {hash}";
+    }
+
+    private (long DayRows, long HourRows, int Days, int Hours) Kept(int serverId)
+    {
+        var server = DuckDbFactCollector.BucketCache.Server(_duckDb, serverId, "");
+        lock (server)
+        {
+            return (server.Buckets.Values.Sum(e => (long)e.Rows.Count), server.HourBuckets.Values.Sum(e => (long)e.Rows.Count), server.Buckets.Count, server.HourBuckets.Count);
+        }
+    }
+
+    [Fact]
+    public async Task TheCacheOfTwoBusyServers_RowsBytesWarmAndCompare()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
+        var keys = EnvInt("PM_FOLD_KEYS", 46_600);
+        var seeding = Stopwatch.StartNew();
+        Seed(keys);
+        Keep($"seed: {ServerIds.Length} servers, {keys} keys a day, {seeding.Elapsed.TotalSeconds:F0} s, cap {DuckDbFactCollector.BucketMaxRows} rows");
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        var memoryBefore = GC.GetTotalMemory(true);
+        long keptSoFar = 0;
+        foreach (var serverId in ServerIds)
+        {
+            var c = await CompareOfAsync(serverId, TimeSpan.Zero);
+            var warm = Stopwatch.StartNew();
+            await _collector.BuildPlanRegressionBucketsAsync(c.First, c.Second);
+            var warmMs = warm.Elapsed.TotalMilliseconds;
+            var storeRows = DuckDbFactCollector.KeptRowsForTests(_duckDb);
+            var (dayRows, hourRows, days, hours) = Kept(serverId);
+            Keep(string.Create(CultureInfo.InvariantCulture, $"server {serverId}: warm {warmMs:F0} ms, kept rows {dayRows + hourRows} (day buckets {days} with {dayRows} rows, hour buckets {hours} with {hourRows} rows), store rows now {storeRows} (grew {storeRows - keptSoFar})"));
+            keptSoFar = storeRows;
+        }
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        var bytes = GC.GetTotalMemory(true) - memoryBefore;
+        Keep(string.Create(CultureInfo.InvariantCulture, $"cache after both warms: {keptSoFar} rows, managed growth {bytes / 1024 / 1024} MiB ({(keptSoFar == 0 ? 0 : bytes / keptSoFar)} bytes a row)"));
+
+        foreach (var (label, shift) in new[] { ("compare as built", TimeSpan.Zero), ("compare one hour on", TimeSpan.FromHours(1)) })
+        {
+            foreach (var serverId in ServerIds)
+            {
+                var c = await CompareOfAsync(serverId, shift);
+                var times = new List<double>();
+                var sums = new HashSet<string>();
+                var inline = false;
+                for (var i = 0; i < Rounds; i++)
+                {
+                    var t = Stopwatch.StartNew();
+                    var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
+                    times.Add(t.Elapsed.TotalMilliseconds);
+                    inline |= time.BuildTooLarge;
+                    sums.Add(Checksum(rows));
+                }
+
+                Keep($"server {serverId}: {label}: {Median(times)}, answered through the keyed read {(inline ? "yes" : "no")}, answer {string.Join(" / ", sums)}, store rows after {DuckDbFactCollector.KeptRowsForTests(_duckDb)}");
+            }
+        }
+    }
+}
