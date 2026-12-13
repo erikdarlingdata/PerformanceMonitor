@@ -458,10 +458,14 @@ public sealed class WebhookChannelFailureNoticeTests
     public async Task AnEndpoint_StillAnswersThePostThatFollowsAClientResetMidRequest()
     {
         using var healthy = new OkEndpoint();
-        using (var rude = new TcpClient { LingerState = new LingerOption(true, 0) })
+        using (var rude = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
         {
-            await rude.ConnectAsync(IPAddress.Loopback, healthy.Port);
-            await rude.GetStream().WriteAsync(Encoding.ASCII.GetBytes("POST /hook HTTP/1.1\r\nContent-Le"));
+            await rude.ConnectAsync(new IPEndPoint(IPAddress.Loopback, healthy.Port));
+            await rude.SendAsync(Encoding.ASCII.GetBytes("POST /hook HTTP/1.1\r\nContent-Length: 100\r\n\r\nx"));
+
+            /* A zero linger closes with a reset, not a graceful close: the endpoint's read of this request fails with an IOException. */
+            rude.LingerState = new LingerOption(true, 0);
+            rude.Close(0);
         }
 
         var webhooks = Service(new SlackSettings { SlackWebhookUrl = healthy.Url });
