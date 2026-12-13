@@ -29,6 +29,8 @@ namespace Darling.Tests;
 /// after the window's end, and only the edge arm of <see cref="ViewerDataService.QueryStoreComparisonTableSql"/> brings back the snapshot
 /// the old statement kept.
 /// </summary>
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. The test reaches DARLING_TEST_PG only to CREATE and DROP its own database
+   through ScratchPostgres and works entirely inside it, so it cannot race live collection. */
 public sealed class QueryStoreComparisonTableLiveTests
 {
     private const int ServerId = -11493;
