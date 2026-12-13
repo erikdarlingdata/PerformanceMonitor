@@ -192,6 +192,13 @@ public static class McpPlanAnalysisFormatter
                 var stmtWarnings = s.PlanWarnings;
                 var allWarnings = stmtWarnings.Concat(nodeWarnings).ToList();
 
+                /* #4546: ordered by max_benefit_percent descending, nulls (unscored findings) last —
+                   same ordering PerformanceStudio's viewer and advice builder apply, so the highest-payoff
+                   finding for this statement is always first regardless of parse order. #11486: copies of one
+                   finding (same type, severity, message and origin nodes) are one group carrying a count, in
+                   the order of the group's first copy. */
+                var warningGroups = GroupWarnings(allWarnings.OrderByDescending(w => w.MaxBenefitPercent ?? -1).ToList());
+
                 var hasActuals = allNodes.Any(n => n.HasActualStats);
                 /* #3653 A15/A16: the cut and the basis are published, not silent — see TopOperatorCap and
                    RankedBySelfElapsed. truncated is OBSERVED against the whole population (every node is in
@@ -307,24 +314,28 @@ public static class McpPlanAnalysisFormatter
                     query_hash = s.QueryHash,
                     query_plan_hash = s.QueryPlanHash,
                     has_actual_stats = hasActuals,
-                    /* #4546: ordered by max_benefit_percent descending, nulls (unscored findings) last —
-                       same ordering PerformanceStudio's viewer and advice builder apply, so the highest-payoff
-                       finding for this statement is always first regardless of parse order. */
-                    warnings = allWarnings
-                        .OrderByDescending(w => w.MaxBenefitPercent ?? -1)
-                        .Select(w => new
+                    /* #11486: one entry per group of copies. count is the number of copies, always present (1 for a
+                       finding that occurs once), because this payload keeps its keys rather than omitting them.
+                       source, max_benefit_percent and is_legacy are the first copy's. warning_count is the number
+                       of groups and warning_occurrences the number of copies; critical_count stays a count of
+                       copies. */
+                    warnings = warningGroups
+                        .Select(g => new
                         {
-                            severity = w.Severity.ToString(),
-                            type = w.WarningType,
-                            message = w.Message,
-                            source = w.Source.ToString(),
-                            origin_node_ids = w.OriginNodeIds,
-                            max_benefit_percent = w.MaxBenefitPercent,
+                            severity = g.First.Severity.ToString(),
+                            type = g.First.WarningType,
+                            message = g.First.Message,
+                            source = g.First.Source.ToString(),
+                            origin_node_ids = g.First.OriginNodeIds,
+                            max_benefit_percent = g.First.MaxBenefitPercent,
                             // #4566: PerformanceStudio dev (85492a1) src/PlanViewer.Core/Output/ResultMapper.cs:255,
                             // JSON name "is_legacy".
-                            is_legacy = w.IsLegacy
-                        }),
-                    warning_count = allWarnings.Count,
+                            is_legacy = g.First.IsLegacy,
+                            count = g.Count
+                        })
+                        .ToList(),
+                    warning_count = warningGroups.Count,
+                    warning_occurrences = allWarnings.Count,
                     critical_count = allWarnings.Count(w => w.Severity == PlanWarningSeverity.Critical),
                     /* #3653 A15/A16: impact is labelled for what it is (MissingIndexImpactBasis). #3805: the
                        parser's CREATE INDEX rides along as create_statement again — #3696 dropped it here on a
@@ -397,6 +408,7 @@ public static class McpPlanAnalysisFormatter
             .ToList();
 
         var totalWarnings = statements.Sum(s => s.warning_count);
+        var totalWarningOccurrences = statements.Sum(s => s.warning_occurrences);
         var totalCritical = statements.Sum(s => s.critical_count);
         var totalMissing = statements.Sum(s => s.missing_indexes.Count());
 
@@ -411,13 +423,130 @@ public static class McpPlanAnalysisFormatter
             parse_error = plan.ParseError,
             statement_count = statements.Count,
             total_warnings = totalWarnings,
+            total_warning_occurrences = totalWarningOccurrences,
             total_critical = totalCritical,
             total_missing_indexes = totalMissing,
+            /* #11486: the reply is held to the 32 KB response budget every list read uses. false and null
+               unless FitWarningsToBudget left warning groups (or, last, statements) off. */
+            budget_truncated = false,
+            budget_note = (string?)null,
             statements
         };
 
-        return OmitUnsetCostKeys(JsonSerializer.SerializeToNode(result, McpHelpers.JsonOptions)!)
-            .ToJsonString(McpHelpers.JsonOptions);
+        return FitWarningsToBudget((JsonObject)OmitUnsetCostKeys(JsonSerializer.SerializeToNode(result, McpHelpers.JsonOptions)!));
+    }
+
+    /// <summary>
+    /// One group of copies of the same finding in a statement's warnings (#11486): the first copy, which supplies
+    /// the entry's fields, and how many copies there are.
+    /// </summary>
+    private sealed record WarningGroup(PlanWarning First, int Count);
+
+    /// <summary>
+    /// Groups copies of one finding: the same type, severity, message and set of origin nodes (#11486). A finding that
+    /// matches on type, severity and message but comes from other nodes is its own group. The groups keep the order of
+    /// each group's first copy in <paramref name="ordered"/>.
+    /// </summary>
+    private static List<WarningGroup> GroupWarnings(IReadOnlyList<PlanWarning> ordered)
+    {
+        var groups = new List<WarningGroup>();
+        var at = new Dictionary<(PlanWarningSeverity Severity, string Type, string Message, string Nodes), int>();
+        foreach (var w in ordered)
+        {
+            var key = (w.Severity, w.WarningType, w.Message, string.Join(",", w.OriginNodeIds.Distinct().OrderBy(id => id)));
+            if (at.TryGetValue(key, out var index))
+            {
+                groups[index] = groups[index] with { Count = groups[index].Count + 1 };
+            }
+            else
+            {
+                at[key] = groups.Count;
+                groups.Add(new WarningGroup(w, 1));
+            }
+        }
+
+        return groups;
+    }
+
+    /// <summary>
+    /// Holds the reply to <see cref="McpResponseBudget.DefaultBytes"/> (#11486). A reply that fits is returned as built.
+    /// Otherwise warning groups are left off until it fits, lowest severity first (within a severity the lowest benefit
+    /// and the latest statement first), found by bisection because the size only falls as more are left off.
+    /// <c>top_operators</c> and <c>statement_text</c> are never cut for the warnings. Only when every warning group is
+    /// off and the reply is still over are trailing statements left off, down to one. <c>budget_truncated</c> and
+    /// <c>budget_note</c> say what was left off; <c>warning_count</c>, <c>warning_occurrences</c> and the totals keep
+    /// counting the whole plan.
+    /// </summary>
+    private static string FitWarningsToBudget(JsonObject root, int budgetBytes = McpResponseBudget.DefaultBytes)
+    {
+        var whole = root.ToJsonString(McpHelpers.JsonOptions);
+        if (Bytes(whole) <= budgetBytes || root["statements"] is not JsonArray statements)
+            return whole;
+
+        var cuts = new List<(int Statement, int Group, int Rank)>();
+        for (var s = 0; s < statements.Count; s++)
+        {
+            if (statements[s]?["warnings"] is not JsonArray warnings)
+                continue;
+            for (var g = 0; g < warnings.Count; g++)
+                cuts.Add((s, g, Enum.TryParse<PlanWarningSeverity>(warnings[g]?["severity"]?.GetValue<string>(), out var severity) ? (int)severity : 0));
+        }
+
+        cuts = cuts.OrderBy(c => c.Rank).ThenByDescending(c => c.Statement).ThenByDescending(c => c.Group).ToList();
+        var statementTotal = statements.Count;
+
+        string Render(int groupsOff, int statementsKept)
+        {
+            var clone = (JsonObject)root.DeepClone();
+            var cloneStatements = (JsonArray)clone["statements"]!;
+            foreach (var byStatement in cuts.Take(groupsOff).GroupBy(c => c.Statement))
+            {
+                var warnings = (JsonArray)cloneStatements[byStatement.Key]!["warnings"]!;
+                foreach (var group in byStatement.Select(c => c.Group).OrderByDescending(g => g))
+                    warnings.RemoveAt(group);
+            }
+
+            while (cloneStatements.Count > statementsKept)
+                cloneStatements.RemoveAt(cloneStatements.Count - 1);
+
+            clone["budget_truncated"] = groupsOff > 0 || statementsKept < statementTotal;
+            clone["budget_note"] = WarningBudgetNote(groupsOff, statementTotal - statementsKept, statementTotal);
+            return clone.ToJsonString(McpHelpers.JsonOptions);
+        }
+
+        var lo = 0;
+        var hi = cuts.Count;
+        while (lo < hi)
+        {
+            var mid = lo + ((hi - lo) / 2);
+            if (Bytes(Render(mid, statementTotal)) <= budgetBytes)
+                hi = mid;
+            else
+                lo = mid + 1;
+        }
+
+        if (lo < cuts.Count || Bytes(Render(cuts.Count, statementTotal)) <= budgetBytes)
+            return Render(lo, statementTotal);
+
+        var kept = McpResponseBudget.RowsThatFit(statementTotal, n => Bytes(Render(cuts.Count, n)), budgetBytes);
+        return Render(cuts.Count, kept);
+    }
+
+    private static int Bytes(string json) => System.Text.Encoding.UTF8.GetByteCount(json);
+
+    private static string? WarningBudgetNote(int groupsOff, int statementsOff, int statementTotal)
+    {
+        if (groupsOff == 0 && statementsOff == 0)
+            return null;
+
+        var parts = new List<string>();
+        if (groupsOff > 0)
+            parts.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{groupsOff:#,0} warning groups were left off, lowest severity first"));
+        if (statementsOff > 0)
+            parts.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{statementsOff:#,0} of {statementTotal:#,0} statements were left off the end of statements (statement_count and the total_ fields still count them)"));
+
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"TRUNCATED: to fit the {McpResponseBudget.DefaultBytes:#,0}-byte response budget, {string.Join(" and ", parts)}. warning_count and warning_occurrences still count every group and copy. top_operators and statement_text are not cut. Analyze a smaller plan, or the statement of interest, to see the rest.");
     }
 
     /// <summary>
