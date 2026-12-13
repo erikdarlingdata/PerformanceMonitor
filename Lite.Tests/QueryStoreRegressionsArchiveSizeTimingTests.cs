@@ -595,11 +595,11 @@ FROM ({source}) s";
         using var readLock = _duckDb.AcquireReadLock();
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(token);
-        var parquet = DuckDbInitializer.ParquetSourceSql(_duckDb.ArchiveParquetGlobs("query_store_stats"));
-        var day = DateTime.UtcNow.Date.AddDays(-3);
         var keys = new List<(long Id, DateTime Time)>();
-        using (var cmd = connection.CreateCommand())
+        foreach (var back in new[] { 9, 6, 3, 1 })
         {
+            var day = DateTime.UtcNow.Date.AddDays(-back);
+            using var cmd = connection.CreateCommand();
             cmd.CommandText = "SELECT collection_id, collection_time FROM v_query_store_stats WHERE collection_time >= $1 AND collection_time < $2 AND query_id = 5 ORDER BY collection_id LIMIT 8";
             cmd.Parameters.Add(new DuckDBParameter { Value = day });
             cmd.Parameters.Add(new DuckDBParameter { Value = day.AddDays(1) });
@@ -607,84 +607,74 @@ FROM ({source}) s";
             while (await reader.ReadAsync(token)) keys.Add((reader.GetInt64(0), reader.GetDateTime(1)));
         }
 
-        var ids = string.Join(",", keys.Select(k => k.Id));
-        var lo = keys.Min(k => k.Time).ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
-        var hi = keys.Max(k => k.Time).ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
-        Note($"day {day:yyyy-MM-dd}, keys {keys.Count}, {lo} to {hi}, files {Directory.GetFiles(_archiveDir, "*.parquet").Length}, {report.ToString().Trim().Replace('\n', ' ')}");
-        var variants = new (string Name, string Sql, bool Params)[]
+        static string Ts(DateTime t) => "TIMESTAMP '" + t.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture) + "'";
+        var byDay = keys.GroupBy(k => k.Time.Date).OrderBy(g => g.Key).ToList();
+        var allIds = string.Join(",", keys.Select(k => k.Id));
+        var head = "SELECT collection_id, collection_time, query_text FROM v_query_store_stats WHERE server_id = " + serverId;
+        Note($"keys {keys.Count} over {byDay.Count} days, files {Directory.GetFiles(_archiveDir, "*.parquet").Length}, {report.ToString().Trim().Replace('\n', ' ')}");
+        var variants = new (string Name, List<string> Sql)[]
         {
-            ("A view, parameters (the read)", LocalDataService.TextByRowSql(keys.Select(k => k.Id)), true),
-            ("B view, literals", $"SELECT collection_id, collection_time, query_text FROM v_query_store_stats WHERE server_id = {serverId} AND collection_time >= TIMESTAMP '{lo}' AND collection_time <= TIMESTAMP '{hi}' AND collection_id IN ({ids})", false),
-            ("C parquet union_by_name, literals", $"SELECT collection_id, collection_time, query_text FROM read_parquet({parquet}, union_by_name=true) WHERE server_id = {serverId} AND collection_time >= TIMESTAMP '{lo}' AND collection_time <= TIMESTAMP '{hi}' AND collection_id IN ({ids})", false),
-            ("D parquet plain, literals", $"SELECT collection_id, collection_time, query_text FROM read_parquet({parquet}) WHERE server_id = {serverId} AND collection_time >= TIMESTAMP '{lo}' AND collection_time <= TIMESTAMP '{hi}' AND collection_id IN ({ids})", false),
-            ("E view, time bounds only", $"SELECT collection_id, collection_time, query_text FROM v_query_store_stats WHERE collection_time >= TIMESTAMP '{lo}' AND collection_time <= TIMESTAMP '{hi}'", false),
-            ("F view, ids only", $"SELECT collection_id, collection_time, query_text FROM v_query_store_stats WHERE collection_id IN ({ids})", false),
-            ("G view, one statement for all keys' ids and bounds", $"SELECT collection_id, collection_time, query_text FROM v_query_store_stats WHERE server_id = {serverId} AND (collection_id, collection_time) IN ({string.Join(",", keys.Select(k => $"({k.Id}, TIMESTAMP '{k.Time:yyyy-MM-dd HH:mm:ss.ffffff}')"))})", false),
+            ("P per-day statements (today)", byDay.Select(g => $"{head} AND collection_time >= {Ts(g.Min(k => k.Time))} AND collection_time <= {Ts(g.Max(k => k.Time))} AND collection_id IN ({string.Join(",", g.Select(k => k.Id))})").ToList()),
+            ("Q one statement, one time span", [$"{head} AND collection_time >= {Ts(keys.Min(k => k.Time))} AND collection_time <= {Ts(keys.Max(k => k.Time))} AND collection_id IN ({allIds})"]),
+            ("R one statement, a time range per day", [$"{head} AND ({string.Join(" OR ", byDay.Select(g => $"(collection_time >= {Ts(g.Min(k => k.Time))} AND collection_time <= {Ts(g.Max(k => k.Time))})"))}) AND collection_id IN ({allIds})"]),
+            ("S one statement, ids only", [$"{head} AND collection_id IN ({allIds})"]),
+            ("T one statement, key tuples", [$"{head} AND (collection_id, collection_time) IN ({string.Join(",", keys.Select(k => $"({k.Id}, {Ts(k.Time)})"))})"]),
         };
-        foreach (var (name, sql, withParams) in variants)
+        string? expected = null;
+        foreach (var (name, statements) in variants)
         {
             var ms = new List<long>();
+            string answer = "";
             for (var rep = 0; rep < 3; rep++)
                 ms.Add(await TimeAsync(async () =>
                 {
-                    using var cmd = connection.CreateCommand();
+                    var found = new SortedDictionary<long, string?>();
+                    foreach (var sql in statements)
+                    {
+                        using var cmd = connection.CreateCommand();
+                        cmd.CommandText = sql;
+                        using var reader = await cmd.ExecuteReaderAsync(token);
+                        while (await reader.ReadAsync(token)) found[reader.GetInt64(0)] = reader.IsDBNull(2) ? null : reader.GetString(2);
+                    }
+
+                    answer = found.Count + "|" + string.Join(",", found.Select(f => f.Key + ":" + (f.Value?.Length ?? -1)));
+                }));
+            expected ??= answer;
+            Note($"== {name}: {string.Join(", ", ms)} ms, {statements.Count} statement(s), same answer as P: {answer == expected}");
+            var profilePath = Path.Combine(_tempDir, "pushdown.json").Replace('\\', '/');
+            foreach (var sql in statements)
+            {
+                await ExecuteAsync(connection, "PRAGMA enable_profiling = 'json'");
+                await ExecuteAsync(connection, $"PRAGMA profiling_output = '{profilePath}'");
+                using (var cmd = connection.CreateCommand())
+                {
                     cmd.CommandText = sql;
-                    if (withParams) AddTextParams(cmd, serverId, keys);
                     using var reader = await cmd.ExecuteReaderAsync(token);
                     while (await reader.ReadAsync(token)) { }
-                }));
-            Note($"== {name}: {string.Join(", ", ms)} ms");
-            var profilePath = Path.Combine(_tempDir, "pushdown.json").Replace('\\', '/');
-            await ExecuteAsync(connection, "PRAGMA enable_profiling = 'json'");
-            await ExecuteAsync(connection, $"PRAGMA profiling_output = '{profilePath}'");
-            using (var cmd = connection.CreateCommand())
-            {
-                cmd.CommandText = sql;
-                if (withParams) AddTextParams(cmd, serverId, keys);
-                using var reader = await cmd.ExecuteReaderAsync(token);
-                while (await reader.ReadAsync(token)) { }
-            }
+                }
 
-            await ExecuteAsync(connection, "PRAGMA disable_profiling");
-            using var profile = JsonDocument.Parse(File.ReadAllText(profilePath));
-            DescribeNodes(profile.RootElement, 0);
+                await ExecuteAsync(connection, "PRAGMA disable_profiling");
+                using var profile = JsonDocument.Parse(File.ReadAllText(profilePath));
+                DescribeNodes(profile.RootElement, 0);
+            }
         }
     }
 
     private static void DescribeNodes(JsonElement node, int depth)
     {
-        if (node.TryGetProperty("operator_type", out var type))
+        if (node.TryGetProperty("operator_type", out var type) && type.GetString() == "TABLE_SCAN"
+            && node.TryGetProperty("extra_info", out var info) && info.ValueKind == JsonValueKind.Object && info.TryGetProperty("Function", out _))
         {
-            var scanned = node.TryGetProperty("operator_rows_scanned", out var s) ? s.GetInt64() : -1;
             var rows = node.TryGetProperty("operator_cardinality", out var r) ? r.GetInt64() : -1;
+            var scanned = node.TryGetProperty("operator_rows_scanned", out var sc) ? sc.GetInt64() : -1;
             var seconds = node.TryGetProperty("operator_timing", out var t) ? t.GetDouble() : -1;
-            var files = "";
-            var table = "";
-            if (node.TryGetProperty("extra_info", out var info) && info.ValueKind == JsonValueKind.Object)
-            {
-                if (info.TryGetProperty("Total Files Read", out var f)) files = " files " + f.ToString();
-                if (info.TryGetProperty("Function", out var fn)) table = " " + fn;
-                if (info.TryGetProperty("Table", out var tb)) table = " " + tb;
-            }
-
-            if (type.GetString() is not ("PROJECTION" or "EXPLAIN_ANALYZE" or "COLUMN_DATA_SCAN"))
-            {
-                if (type.GetString()!.Contains("SCAN", StringComparison.Ordinal))
-                    Note("  " + new string(' ', depth) + "metrics " + string.Join(",", node.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.Number).Select(p => p.Name + "=" + p.Value)));
-                Note(string.Create(CultureInfo.InvariantCulture, $"  {new string(' ', depth)}{type.GetString()}{table}: out {rows}, scanned {scanned}, {seconds:F3} s{files}"));
-            }
+            var peak = node.TryGetProperty("system_peak_buffer_memory", out var pk) ? pk.GetInt64() : -1;
+            Note(string.Create(CultureInfo.InvariantCulture, $"    scan out {rows}, scanned {scanned}, {seconds:F3} s cpu, peak buffer {peak}"));
         }
 
         if (node.TryGetProperty("children", out var children))
             foreach (var child in children.EnumerateArray())
                 DescribeNodes(child, depth + 1);
-    }
-
-    private static void AddTextParams(DuckDBCommand cmd, int serverId, List<(long Id, DateTime Time)> keys)
-    {
-        cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
-        cmd.Parameters.Add(new DuckDBParameter { Value = keys.Min(k => k.Time) });
-        cmd.Parameters.Add(new DuckDBParameter { Value = keys.Max(k => k.Time) });
     }
 
     /// <summary>#11245: ways to rank the newest snapshot per interval over the regressions source, alternating, on the seeded store.</summary>
