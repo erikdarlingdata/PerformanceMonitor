@@ -208,6 +208,76 @@ public sealed class QueryStorePlanFetchBudgetTests
         Assert.False(result.Problems.ContainsKey("SecondDb"));
     }
 
+    /// <summary>
+    /// #11245: an extra connection's open is slow. The first connection is open already, so its worker reads every database and the fetch
+    /// answers while the extra open is still pending. The open here never completes on its own: only the end of the fetch cancels it, as a
+    /// real open is cancelled. A fetch that waited for the extra opens before it read would never get to the first read.
+    /// </summary>
+    [Fact]
+    public async Task AnExtraConnectionThatIsStillOpening_DoesNotDelayTheReadsOnTheFirstConnection()
+    {
+        var planIdsByDatabase = new Dictionary<string, IReadOnlyList<long>>(StringComparer.Ordinal)
+        {
+            ["Db1"] = new long[] { 1 },
+            ["Db2"] = new long[] { 2 },
+            ["Db3"] = new long[] { 3 },
+        };
+        var extraOpens = 0;
+
+        Task<IReadOnlyDictionary<long, string>?> Read(string database, IReadOnlyList<long> planIds, int secondsLeft, CancellationToken token) =>
+            Task.FromResult<IReadOnlyDictionary<long, string>?>(planIds.ToDictionary(id => id, id => "<plan " + id + "/>"));
+
+        async Task<LocalDataService.QueryStoreDatabasePlanRead> Start(int worker, CancellationToken token)
+        {
+            if (worker == 0)
+                return Read;
+            Interlocked.Increment(ref extraOpens);
+            await Task.Delay(Timeout.Infinite, token);
+            return Read;
+        }
+
+        var result = await LocalDataService.ReadQueryStorePlansAsync(planIdsByDatabase, TimeSpan.FromMinutes(1), Start, CancellationToken.None, 3)
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(2, extraOpens);
+        Assert.Equal(3, result.Plans.Count);
+        Assert.Equal("<plan 2/>", result.Plans[("Db2", 2)]);
+        Assert.Empty(result.Problems);
+    }
+
+    /// <summary>
+    /// #11245: an extra connection whose open is cancelled, or fails for any reason, ends that worker only. The fetch is not faulted, and no
+    /// database is named as out of budget, because the budget did not run out.
+    /// </summary>
+    [Fact]
+    public async Task AnExtraConnectionWhoseOpenFails_EndsThatWorkerOnly_AndNoDatabaseIsOutOfBudget()
+    {
+        var planIdsByDatabase = new Dictionary<string, IReadOnlyList<long>>(StringComparer.Ordinal)
+        {
+            ["Db1"] = new long[] { 1 },
+            ["Db2"] = new long[] { 2 },
+            ["Db3"] = new long[] { 3 },
+            ["Db4"] = new long[] { 4 },
+        };
+
+        Task<IReadOnlyDictionary<long, string>?> Read(string database, IReadOnlyList<long> planIds, int secondsLeft, CancellationToken token) =>
+            Task.FromResult<IReadOnlyDictionary<long, string>?>(planIds.ToDictionary(id => id, id => "<plan " + id + "/>"));
+
+        Task<LocalDataService.QueryStoreDatabasePlanRead> Start(int worker, CancellationToken token) =>
+            worker switch
+            {
+                0 => Task.FromResult<LocalDataService.QueryStoreDatabasePlanRead>(Read),
+                1 => Task.FromException<LocalDataService.QueryStoreDatabasePlanRead>(new OperationCanceledException()),
+                2 => Task.FromException<LocalDataService.QueryStoreDatabasePlanRead>(SqlExceptionWith("Login timeout expired.")),
+                _ => Task.FromException<LocalDataService.QueryStoreDatabasePlanRead>(new InvalidOperationException("the pool is exhausted")),
+            };
+
+        var result = await LocalDataService.ReadQueryStorePlansAsync(planIdsByDatabase, TimeSpan.FromMinutes(1), Start, CancellationToken.None, 4);
+
+        Assert.Equal(4, result.Plans.Count);
+        Assert.Empty(result.Problems);
+    }
+
     /// <summary>SqlException has no public constructor: an instance without one, carrying the message a server would send.</summary>
     private static SqlException SqlExceptionWith(string message)
     {
