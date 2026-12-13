@@ -160,7 +160,12 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         };
 
         var rows = new List<QueryStoreCollector.Row>();
-        for (var t = rig.Now.AddDays(-19).AddHours(3); t < rig.Now.AddHours(-1); t = t.AddHours(6))
+        /* #11620: the first row starts 20 days back. A block-aligned rig's baseline starts as far back as 17 days (its window start is up to ten days
+           back, its baseline seven more), and the read takes the baseline's built days only when the earliest first execution in the table lies
+           QueryStoreIntervalWide.PurgeEdgeMargin (27 hours 10 minutes) before that start, at 20:50 on the day 19 days back. A first row at 19 days plus
+           the clock's time of day has its first execution 2 hours 10 minutes after that time of day, so from 18:41 UTC on a day whose window start is ten
+           days back it fell inside the margin: the read took no baseline block and the tests found none. The grid is the same six hour grid as before. */
+        for (var t = rig.Now.AddDays(-20).AddHours(3); t < rig.Now.AddHours(-1); t = t.AddHours(6))
         {
             /* Nothing within three hours of the end: the late interval below is the only one stored around it. */
             if (Math.Abs((t - rig.AsOf).TotalHours) < 3)
