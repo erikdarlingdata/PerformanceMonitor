@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -25,15 +26,44 @@ public sealed partial class PgFactCollector
     /// repeatable-read transaction and run the read's statement on the same one, so a build or a late row between the two cannot change what this answered.
     /// </summary>
     private static async Task<(DateTime MidStart, DateTime MidEnd)?> UsableHostHourlyMidAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, AnalysisContext context)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, AnalysisContext context, string family, string? read)
     {
+        var checkStart = Stopwatch.GetTimestamp();
         if (QueryStatsHostHourly.PlanMid(AsNaive(context.TimeRangeStart), AsNaive(context.TimeRangeEnd), DateTime.UtcNow) is not var (midStart, planned))
         {
+            NoteRoute(context, family, read, ReadRoute.Raw, ReadRoute.NoWholeHourSpan, checkStart);
             return null;
         }
 
-        return await QueryStatsHostHourly.UsableMidAsync(
+        var choice = await QueryStatsHostHourly.ChooseMidAsync(
             connection, transaction, context.ServerId, midStart, planned, FactCommandTimeoutSeconds, context.CancellationToken);
+        if (choice.Mid is null)
+        {
+            NoteRoute(context, family, read, ReadRoute.Raw, choice.Reason switch
+            {
+                QueryStatsHostHourly.NoMidReason.RollupMissing => ReadRoute.RollupMissing,
+                QueryStatsHostHourly.NoMidReason.HoleInSpan => ReadRoute.HoleInSpan,
+                _ => ReadRoute.Unbuilt
+            }, checkStart);
+        }
+        else
+        {
+            NoteRoute(context, family, read, ReadRoute.Rollup, null, checkStart);
+        }
+
+        return choice.Mid;
+    }
+
+    /// <summary>
+    /// #11356: records the route a family's read took on the call's timeline, with the time the route decision took counted from
+    /// <paramref name="checkStartTimestamp"/>. A pass with no timeline (the scheduled pass) records nothing.
+    /// </summary>
+    private static void NoteRoute(
+        AnalysisContext context, string family, string? read, string route, string? rawReason, long checkStartTimestamp, long? guardMs = null)
+    {
+        context.ReadTimeline?.NoteRoute(
+            ReadTimeline.FamilyStage, family,
+            new RouteNote(read, route, rawReason, (long)Stopwatch.GetElapsedTime(checkStartTimestamp).TotalMilliseconds, guardMs));
     }
 
     /// <summary>
