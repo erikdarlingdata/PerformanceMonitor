@@ -94,7 +94,7 @@ public sealed class PlanContentOlderBuildWritesLiveTests
         await connection.OpenAsync(ct);
         await ExecAsync(connection, PlanContentPartitions.CreateDaySql(Today), ct);
 
-        const int fresh = 1, stale = 2, legacy = 3, newGz = 4, newText = 5;
+        const int fresh = 1, stale = 2, legacy = 3, newGz = 4, newText = 5, idle = 6;
         var day = new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Date, Value = Today };
 
         /* Two routed stamps with content in today's partition: one fresh, one behind every cutoff the statements below use. */
@@ -106,6 +106,16 @@ public sealed class PlanContentOlderBuildWritesLiveTests
             connection,
             "INSERT INTO collect.plan_content (digest, query_plan_gz, day) VALUES ($1, '\\x1f8b'::bytea, $3), ($2, '\\x1f8b'::bytea, $3)",
             ct, Bytea(Dg(fresh)), Bytea(Dg(stale)), day);
+
+        /* A third routed stamp with content that no older-build statement refreshes. */
+        await ExecAsync(
+            connection,
+            "INSERT INTO collect.query_plan_dim_seen (digest, last_seen, content_day) VALUES ($1, $2, $3)",
+            ct, Bytea(Dg(idle)), Ts(T.AddDays(-10)), new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Date, Value = Today });
+        await ExecAsync(
+            connection,
+            "INSERT INTO collect.plan_content (digest, query_plan_gz, day) VALUES ($1, '\\x1f8b'::bytea, $2)",
+            ct, Bytea(Dg(idle)), new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Date, Value = Today });
 
         /* A legacy row with its NULL-routed stamp (the trigger writes it). */
         await ExecAsync(
@@ -150,12 +160,13 @@ public sealed class PlanContentOlderBuildWritesLiveTests
         Assert.Equal(Today, await StampDayAsync(connection, fresh, ct));
         Assert.Equal(Today, await StampDayAsync(connection, stale, ct));
 
-        /* The dimension GC: the stale routed stamp has no legacy row and is behind the cutoff, so it is retired as an orphan. Every stamp
+        /* The dimension GC: the idle routed stamp has no legacy row and is behind the cutoff, so it is retired as an orphan. Every stamp
            the touches above refreshed is ahead of it and stays. */
         await DrainRowsAsync(connection, OlderBuildPlanDimStatements.CursoredDelete(1000, hasCursor: false), ct, Ts(T.AddDays(-5)));
         Assert.Equal(1L, await StampCountAsync(connection, fresh, ct));
         Assert.Equal(Today, await StampDayAsync(connection, fresh, ct));
-        Assert.Equal(0L, await StampCountAsync(connection, stale, ct));
+        Assert.Equal(1L, await StampCountAsync(connection, stale, ct));
+        Assert.Equal(0L, await StampCountAsync(connection, idle, ct));
         Assert.Equal(1L, await StampCountAsync(connection, legacy, ct));
         Assert.Equal(1L, await StampCountAsync(connection, newGz, ct));
         Assert.Equal(1L, await StampCountAsync(connection, newText, ct));
@@ -178,10 +189,10 @@ public sealed class PlanContentOlderBuildWritesLiveTests
         Assert.Equal(1L, await CountAsync(connection, "SELECT count(*) FROM collect.query_plan_dim WHERE digest = $1 AND query_plan_xml IS NULL AND query_plan_gz IS NOT NULL", ct, Bytea(Dg(newText))));
 
         /* The content of the routed digests is where it was: the older build never names plan_content. */
-        Assert.Equal(2L, await CountAsync(connection, "SELECT count(*) FROM collect.plan_content", ct));
+        Assert.Equal(3L, await CountAsync(connection, "SELECT count(*) FROM collect.plan_content", ct));
         Assert.Equal(0L, await CountAsync(
             connection,
-            "SELECT count(*) FROM collect.query_plan_dim_seen WHERE content_day IS NOT NULL AND digest <> $1 AND digest <> $2",
+            "SELECT count(*) FROM collect.query_plan_dim_seen WHERE content_day IS NOT NULL AND digest NOT IN ($1, $2)",
             ct, Bytea(Dg(fresh)), Bytea(Dg(stale))));
     }
 }
