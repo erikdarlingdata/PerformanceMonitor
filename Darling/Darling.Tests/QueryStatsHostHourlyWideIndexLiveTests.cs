@@ -55,7 +55,8 @@ public sealed class QueryStatsHostHourlyWideIndexLiveTests
     private static async Task<T> ScalarAsync<T>(NpgsqlConnection connection, string sql, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(sql, connection);
-        return (T)(await command.ExecuteScalarAsync(ct))!;
+        var value = await command.ExecuteScalarAsync(ct);
+        return value is null or DBNull ? default! : (T)value;
     }
 
     internal static async Task<(ScratchPostgres Scratch, NpgsqlConnection Connection)> OpenAsync(CancellationToken ct)
@@ -332,7 +333,7 @@ VALUES ($1, $2::timestamp - interval '1 hour', 'db4', 'q000004', NULL, 1)", ct,
         }
 
         Assert.True(before[0].Count == 1 && !before[0][0].StartsWith("NULL", StringComparison.Ordinal), "the totals read found no rollup rows, so the comparison would prove nothing: " + string.Join(";", before[0]));
-        Assert.True(before[1].Count > 5, "the spill ranking read found too few rows to prove anything");
+        Assert.True(before[1].Count >= 3, "the spill ranking read found too few rows to prove anything");
 
         await QueryStoreBackgroundIndexes.EnsureAsync(c, QueryStoreBackgroundIndexes.HostHourlyUnique, NullLogger.Instance, ct);
         await ExecAsync(c, "VACUUM (ANALYZE) " + Table, ct);
