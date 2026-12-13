@@ -7,96 +7,111 @@
  */
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using DuckDB.NET.Data;
 using PerformanceMonitorLite.Services;
 
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
 /// The relation one per-day Query Store text statement reads (#11245). <c>v_query_store_stats</c> is the hot table unioned with a
-/// glob over every archive file, so each statement opens every file's footer, ~0.2 s a statement on a store with a few weeks of
+/// glob over every archive file, so each statement binds every archive file, ~0.2 s a statement on a store with a few weeks of
 /// files, to return a few rows. The by-key text reads run one statement per UTC day, so a call paid that fixed cost four times
-/// or more, on every call. This builds the same union over only the archive files whose <c>collection_time</c> range can hold the
-/// day: the view's own definition (<c>SELECT * FROM hot UNION ALL BY NAME SELECT * FROM read_parquet(files, union_by_name=true)</c>,
-/// no dedupe and no filter for this table), so a row it names is a row the view has. The per-day split stays, because it is what
-/// bounds the memory of the wide text column (#5396).
+/// or more, on every call. This finds which archive files hold the rows asked for with ONE statement over narrow columns
+/// (<c>collection_id</c>, <c>collection_time</c> and the file name: the row groups the keys cannot be in are skipped by their
+/// statistics, and no text is decoded), then each day's statement reads the hot table unioned with only the files that hold its
+/// rows, the view's own shape (<c>SELECT * FROM hot UNION ALL BY NAME SELECT * FROM read_parquet(files, union_by_name=true)</c>,
+/// no dedupe and no filter for this table). The per-day split stays, because it is what bounds the memory of the wide text column (#5396).
 ///
-/// <para>A file's name is no bound (a file can hold rows from a day before the one its name carries), so the bounds are the
-/// file's own, read from its row-group statistics and kept for the process by path, length and write time: a rewritten file reads
-/// fresh bounds, and a deleted file is not in the directory listing, so it is not read.</para>
+/// <para>A file's name is no bound (a file can hold rows from a day before the one its name carries), and a file's time range
+/// is not cheap to read (DuckDB scans the column for a MIN and MAX, which costs more than the statements it would save on a store
+/// with large files), so the files are located by the keys themselves, with the text statement's own filters. A file the keys are
+/// not in could not have added a row to the day's statement, so the rows are the view's rows. Nothing is kept between calls, so a
+/// rewritten or deleted file is seen by the next call.</para>
 /// </summary>
 internal static class QueryStoreTextFiles
 {
     internal const string Table = "query_store_stats";
 
-    /// <summary>One archive file and the range of its collection_time. A file with no row holds no range and no day.</summary>
-    internal readonly record struct FileRange(string Path, DateTime? Min, DateTime? Max);
-
-    private static readonly ConcurrentDictionary<string, (long Length, long Written, DateTime? Min, DateTime? Max)> s_bounds = new(StringComparer.OrdinalIgnoreCase);
-
-    private const int MaxKeptBounds = 4096;
-
-    /// <summary>Most files one bounds statement reads.</summary>
-    private const int BoundsChunk = 64;
-
     /// <summary>Timing seam: false makes the text reads use the view as they did before #11245, so a harness times both in one process. True in the shipped app.</summary>
     internal static volatile bool Enabled = true;
 
-    /// <summary>Timing seam: forgets the kept ranges, as a fresh process has none.</summary>
-    internal static void ClearRanges() => s_bounds.Clear();
-
-    /// <summary>Test seam: when set, every text statement of the by-key and window reads adds its SQL here. Null in the shipped app.</summary>
+    /// <summary>Test seam: when set, every text statement of the by-key read adds its SQL here. Null in the shipped app.</summary>
     internal static readonly AsyncLocal<List<string>?> Recorder = new();
 
-    /// <summary>The raw archive files the view reads right now with their collection_time ranges. Throws when a bounds read fails: the caller reads the view.</summary>
-    internal static async Task<List<FileRange>> RangesAsync(LockedConnection connection, DuckDbInitializer store)
-    {
-        var result = new List<FileRange>();
-        var missing = new List<ArchiveFileStamp>();
-        foreach (var file in store.ArchiveParquetFiles(Table))
-        {
-            if (s_bounds.TryGetValue(file.Path, out var kept) && kept.Length == file.Length && kept.Written == file.LastWriteTicks)
-                result.Add(new FileRange(file.Path, kept.Min, kept.Max));
-            else
-                missing.Add(file);
-        }
+    /// <summary>Most keys one locate statement carries.</summary>
+    private const int LocateKeys = 2000;
 
-        for (var i = 0; i < missing.Count; i += BoundsChunk)
+    /// <summary>
+    /// For each slice of keys (a time range and the collection ids asked for in it), the archive files that hold at least one of its
+    /// rows, by the statement the text read itself runs: <c>server_id</c>, the ids and the time range. Files are returned as the
+    /// directory listing names them. A slice no file holds is an empty list.
+    /// </summary>
+    internal static async Task<List<List<string>>> LocateAsync(
+        LockedConnection connection, DuckDbInitializer store, int serverId, IReadOnlyList<(DateTime Min, DateTime Max, IReadOnlyList<long> Ids)> slices)
+    {
+        var located = slices.Select(_ => new HashSet<string>(StringComparer.OrdinalIgnoreCase)).ToList();
+        var files = store.ArchiveParquetFiles(Table).Select(f => f.Path).ToList();
+        if (files.Count == 0)
+            return located.Select(_ => new List<string>()).ToList();
+
+        for (var i = 0; i < slices.Count;)
         {
-            var slice = missing.Skip(i).Take(BoundsChunk).ToList();
+            var batch = new List<int>();
+            var keys = 0;
+            while (i < slices.Count && (batch.Count == 0 || keys + slices[i].Ids.Count <= LocateKeys))
+            {
+                batch.Add(i);
+                keys += slices[i].Ids.Count;
+                i++;
+            }
+
             using var command = connection.CreateCommand();
-            /* Footer statistics answer a bare MIN and MAX of one column, so no row is decoded. */
-            command.CommandText = string.Join("\nUNION ALL\n", slice.Select((f, n) =>
-                $"SELECT {n} AS n, CAST(min(collection_time) AS TIMESTAMP), CAST(max(collection_time) AS TIMESTAMP) FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(f.Path)}')"));
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            var branches = new List<string>();
+            foreach (var n in batch)
+            {
+                command.Parameters.Add(new DuckDBParameter { Value = slices[n].Min });
+                var min = "$" + command.Parameters.Count;
+                command.Parameters.Add(new DuckDBParameter { Value = slices[n].Max });
+                var max = "$" + command.Parameters.Count;
+                branches.Add($"(collection_time >= {min} AND collection_time <= {max} AND collection_id IN ({string.Join(",", slices[n].Ids.Select(id => id.ToString(CultureInfo.InvariantCulture)))}))");
+            }
+
+            command.CommandText = $@"
+SELECT DISTINCT filename, collection_id, collection_time
+FROM read_parquet([{string.Join(", ", files.Select(p => $"'{DuckDbInitializer.EscapeSqlPath(p)}'"))}], union_by_name=true, filename=true)
+WHERE server_id = $1
+AND   ({string.Join(" OR ", branches)})";
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
-                var file = slice[reader.GetInt32(0)];
-                var min = reader.IsDBNull(1) ? (DateTime?)null : reader.GetDateTime(1);
-                var max = reader.IsDBNull(2) ? (DateTime?)null : reader.GetDateTime(2);
-                if (s_bounds.Count >= MaxKeptBounds) s_bounds.Clear();
-                s_bounds[file.Path] = (file.Length, file.LastWriteTicks, min, max);
-                result.Add(new FileRange(file.Path, min, max));
+                var file = reader.GetString(0).Replace('\\', '/');
+                var id = reader.GetInt64(1);
+                var time = reader.GetDateTime(2);
+                foreach (var n in batch)
+                {
+                    if (time >= slices[n].Min && time <= slices[n].Max && slices[n].Ids.Contains(id))
+                        located[n].Add(file);
+                }
             }
         }
 
-        return result;
+        return located.Select(l => l.ToList()).ToList();
     }
 
     /// <summary>
-    /// What a statement reads in place of <c>v_query_store_stats</c> for rows collected in [<paramref name="from"/>, <paramref name="to"/>]
-    /// (both inclusive, so a caller whose own bound is exclusive still gets every file that can hold a row): the hot source alone when no
-    /// file can hold one, else the hot source unioned with the files that can, the view's own shape.
+    /// What a statement reads in place of <c>v_query_store_stats</c> for rows only <paramref name="files"/> hold: the hot source alone
+    /// when there are none, else the hot source unioned with them, the view's own shape.
     /// </summary>
-    internal static string SourceFor(string hot, IReadOnlyList<FileRange> files, DateTime from, DateTime to)
+    internal static string SourceFor(string hot, IReadOnlyList<string> files)
     {
-        var overlapping = files.Where(f => f.Min is { } min && f.Max is { } max && min <= to && max >= from).Select(f => f.Path).ToList();
-        if (overlapping.Count == 0) return hot;
-        var list = "[" + string.Join(", ", overlapping.Select(p => $"'{DuckDbInitializer.EscapeSqlPath(p)}'")) + "]";
+        if (files.Count == 0) return hot;
+        var list = "[" + string.Join(", ", files.Select(p => $"'{DuckDbInitializer.EscapeSqlPath(p)}'")) + "]";
         return $"(SELECT * FROM {hot} UNION ALL BY NAME SELECT * FROM read_parquet({list}, union_by_name=true))";
     }
 }

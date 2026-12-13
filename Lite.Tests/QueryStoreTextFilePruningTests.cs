@@ -19,8 +19,7 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #11245: each per-day text statement of the Query Store reads names only the archive files whose collection_time range can hold the
-/// day, in place of <c>v_query_store_stats</c>, which opens every archive file's footer for every statement. The rows must be the
+/// #11245: each per-day text statement of the Query Store reads names only the archive files that hold the day's rows, in place of <c>v_query_store_stats</c>, which binds every archive file for every statement. The rows must be the
 /// view's rows, and a rewritten or deleted file must change the next read.
 /// </summary>
 public sealed class QueryStoreTextFilePruningTests : IDisposable
@@ -109,7 +108,7 @@ public sealed class QueryStoreTextFilePruningTests : IDisposable
         texts.OrderBy(kv => kv.Key.CollectionId).Select(kv => KeyValuePair.Create((kv.Key.CollectionId, kv.Key.CollectionTime), kv.Value)).ToList();
 
     [Fact]
-    public async Task ByKeyAndWindowReads_ReturnTheViewsRows_PerFileList()
+    public async Task ByKeyReads_ReturnTheViewsRows_FromTheLocatedFiles()
     {
         await SeedAsync();
         using var connection = await new LocalDataService(_duckDb!).OpenConnectionAsync();
@@ -121,24 +120,10 @@ public sealed class QueryStoreTextFilePruningTests : IDisposable
         Assert.Equal("text six, archived", viaView[(6, Day21.AddHours(1))]);
         Assert.Null(viaView[(7, Day23)]);
         Assert.Equal(Sorted(viaView), Sorted(viaFiles));
-
-        /* The window read: a text in the file named for the 20th that was collected on the 19th, one only the hot table has, a key with none. */
-        foreach (var queryId in new long[] { 1, 2, 3, 4, 5, 6, 7, 8, 99 })
-        {
-            var start = new DateTime(2026, 11, 17, 0, 0, 0, DateTimeKind.Utc);
-            var end = new DateTime(2026, 11, 26, 0, 0, 0, DateTimeKind.Utc);
-            Assert.Equal(
-                await LocalDataService.ReadQueryStoreWindowTextAsync(connection, ServerId, "Db1", queryId, start, end),
-                await LocalDataService.ReadQueryStoreWindowTextAsync(connection, ServerId, "Db1", queryId, start, end, _duckDb));
-        }
-
-        /* A window that starts at the exact instant a row was collected leaves it out (the start is exclusive), in both. */
-        Assert.Null(await LocalDataService.ReadQueryStoreWindowTextAsync(connection, ServerId, "Db1", 2, Day19, Day22, _duckDb));
-        Assert.Null(await LocalDataService.ReadQueryStoreWindowTextAsync(connection, ServerId, "Db1", 2, Day19, Day22));
     }
 
     [Fact]
-    public async Task ADaysStatement_NamesOnlyTheFilesThatCanHoldTheDay()
+    public async Task ADaysStatement_NamesOnlyTheFilesThatHoldItsRows()
     {
         await SeedAsync();
         using var connection = await new LocalDataService(_duckDb!).OpenConnectionAsync();
@@ -162,20 +147,10 @@ public sealed class QueryStoreTextFilePruningTests : IDisposable
         Assert.Null(Assert.Single(hotOnly).Value);
         Assert.DoesNotContain(seen, s => s.Contains("read_parquet", StringComparison.Ordinal));
         Assert.Contains(seen, s => s.Contains("vh_query_store_stats", StringComparison.Ordinal));
-
-        /* The window read's day statements: the 21st names the file of the 21st and no other. */
-        seen.Clear();
-        var window = await LocalDataService.ReadQueryStoreWindowTextAsync(
-            connection, ServerId, "Db1", 4, Day21.AddHours(-2), Day21.AddHours(2), _duckDb);
-        Assert.Equal("text four", window);
-        var windowStatement = Assert.Single(seen, s => s.Contains("read_parquet", StringComparison.Ordinal));
-        Assert.Contains("20261121_2300_query_store_stats.parquet", windowStatement);
-        Assert.DoesNotContain("20261120_2300", windowStatement);
-        Assert.DoesNotContain("20261125_2300", windowStatement);
     }
 
     [Fact]
-    public async Task ARewrittenFile_IsReadWithItsNewRange_AndADeletedFileIsNotRead()
+    public async Task ARewrittenFile_IsSeenByTheNextRead_AndADeletedFileIsNotRead()
     {
         await SeedAsync();
         using var connection = await new LocalDataService(_duckDb!).OpenConnectionAsync();
@@ -184,7 +159,7 @@ public sealed class QueryStoreTextFilePruningTests : IDisposable
         var before = await LocalDataService.ReadQueryStoreTextByRowAsync(connection, ServerId, [(9L, Day26)], View, _duckDb);
         Assert.Empty(before);
 
-        /* The same file, rewritten with a row of the 26th. The next read reads its range afresh, not the one it kept. */
+        /* The same file, rewritten with a row of the 26th: the next read locates the row in it. */
         WriteFile("20261125_2300", Row(8, Day25, "text eight"), Row(9, Day26, "text nine, a new day"));
         File.SetLastWriteTimeUtc(FilePath("20261125_2300"), DateTime.UtcNow.AddMinutes(1));
         var seen = new List<string>();

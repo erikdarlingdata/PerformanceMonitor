@@ -36,7 +36,7 @@ public partial class LocalDataService
     /// collection_time), one statement per UTC day of collection_time and per <see cref="QueryStoreTextKeyChunk"/> ids.
     /// A row that is not found is absent from the result; a row found with no text maps to null.
     /// <para>#11245: given the <paramref name="store"/>, each day's statement reads the hot table and only the archive files whose
-    /// collection_time range can hold the day's rows (<see cref="QueryStoreTextFiles"/>), in place of the view over every file.</para>
+    /// holds the day's rows (<see cref="QueryStoreTextFiles"/>), in place of the view over every file.</para>
     /// </summary>
     internal static async Task<Dictionary<(long CollectionId, DateTime CollectionTime), string?>> ReadQueryStoreTextByRowAsync(
         LockedConnection connection, int serverId, IEnumerable<(long CollectionId, DateTime CollectionTime)> rows,
@@ -66,22 +66,31 @@ public partial class LocalDataService
         LockedConnection connection, int serverId, IEnumerable<(long CollectionId, DateTime CollectionTime)> rows, string relation, DuckDbInitializer? store)
     {
         var result = new Dictionary<(long, DateTime), string?>();
-        var days = rows.Distinct().GroupBy(r => r.CollectionTime.Date).OrderBy(g => g.Key).ToList();
-        var files = days.Count == 0 ? null : await TextFileRangesAsync(connection, store, relation);
-        foreach (var day in days)
+        /* One slice per UTC day and per key chunk, each its own statement: a single day's text is in memory at a time. */
+        var slices = new List<(DateTime Min, DateTime Max, IReadOnlyList<long> Ids)>();
+        foreach (var day in rows.Distinct().GroupBy(r => r.CollectionTime.Date).OrderBy(g => g.Key))
         {
             var ordered = day.OrderBy(r => r.CollectionId).ToList();
             for (var i = 0; i < ordered.Count; i += QueryStoreTextKeyChunk)
             {
                 var slice = ordered.Skip(i).Take(QueryStoreTextKeyChunk).ToList();
+                slices.Add((slice.Min(r => r.CollectionTime), slice.Max(r => r.CollectionTime), slice.Select(r => r.CollectionId).ToList()));
+            }
+        }
+
+        var files = slices.Count == 0 ? null : await LocateTextFilesAsync(connection, serverId, store, relation, slices);
+        for (var n = 0; n < slices.Count; n++)
+        {
+            {
+                var slice = slices[n];
                 using var command = connection.CreateCommand();
                 /* #7256: the rows were found in the window's relation, so their text is read from it too. */
-                var source = files is null ? relation : QueryStoreTextFiles.SourceFor(LiteTextDimensions.HotSource("query_store_stats"), files, slice.Min(r => r.CollectionTime), slice.Max(r => r.CollectionTime));
-                command.CommandText = SwapArchiveView(TextByRowSql(slice.Select(r => r.CollectionId)), "query_store_stats", source);
+                var source = files is null ? relation : QueryStoreTextFiles.SourceFor(LiteTextDimensions.HotSource("query_store_stats"), files[n]);
+                command.CommandText = SwapArchiveView(TextByRowSql(slice.Ids), "query_store_stats", source);
                 QueryStoreTextFiles.Recorder.Value?.Add(command.CommandText);
                 command.Parameters.Add(new DuckDBParameter { Value = serverId });
-                command.Parameters.Add(new DuckDBParameter { Value = slice.Min(r => r.CollectionTime) });
-                command.Parameters.Add(new DuckDBParameter { Value = slice.Max(r => r.CollectionTime) });
+                command.Parameters.Add(new DuckDBParameter { Value = slice.Min });
+                command.Parameters.Add(new DuckDBParameter { Value = slice.Max });
                 using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-text-by-row");
                 while (await reader.ReadAsync())
                 {
@@ -97,21 +106,22 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// The archive files' collection_time ranges for a per-day text read, or null when the read takes the relation as it is: no store
-    /// was given, the relation is not the archive view (the hot table has no files), or the ranges could not be read (a file left
-    /// between the listing and the read), where the view, which globs at run time, is the safe answer.
+    /// The archive files that hold each slice's rows (#11245), or null when the read takes the relation as it is: no store was given, the
+    /// relation is not the archive view (the hot table has no files), or the files could not be located (one left between the listing and
+    /// the read), where the view, which globs at run time, is the safe answer.
     /// </summary>
-    private static async Task<List<QueryStoreTextFiles.FileRange>?> TextFileRangesAsync(LockedConnection connection, DuckDbInitializer? store, string relation)
+    private static async Task<List<List<string>>?> LocateTextFilesAsync(
+        LockedConnection connection, int serverId, DuckDbInitializer? store, string relation, List<(DateTime Min, DateTime Max, IReadOnlyList<long> Ids)> slices)
     {
         if (!QueryStoreTextFiles.Enabled || store is null || relation != "v_query_store_stats")
             return null;
         try
         {
-            return await QueryStoreTextFiles.RangesAsync(connection, store);
+            return await QueryStoreTextFiles.LocateAsync(connection, store, serverId, slices);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            AppLogger.Warn("QueryStoreText", $"Could not read the archive files' ranges ({ex.GetType().Name}: {ex.Message}); reading the archive view instead");
+            AppLogger.Warn("QueryStoreText", $"Could not locate the archive files of the text rows ({ex.GetType().Name}: {ex.Message}); reading the archive view instead");
             return null;
         }
     }
@@ -238,10 +248,8 @@ LIMIT 1", "query_store_stats", relation);
     /// and a query that has text anywhere recent never touches the older days (the review of #5396).
     /// </summary>
     internal static async Task<string?> ReadQueryStoreWindowTextAsync(
-        LockedConnection connection, int serverId, string databaseName, long queryId, DateTime windowStart, DateTime windowEnd,
-        DuckDbInitializer? store = null)
+        LockedConnection connection, int serverId, string databaseName, long queryId, DateTime windowStart, DateTime windowEnd)
     {
-        var files = windowEnd.Date < windowStart.Date ? null : await TextFileRangesAsync(connection, store, "v_query_store_stats");
         for (var day = windowEnd.Date; day >= windowStart.Date; day = day.AddDays(-1))
         {
             /* DuckDB's TIMESTAMP has microsecond precision: a tick-sized step back from midnight would round up to it.
@@ -251,10 +259,7 @@ LIMIT 1", "query_store_stats", relation);
             var dayEnd = day.AddDays(1).AddTicks(-10);
             var to = dayEnd < windowEnd ? dayEnd : windowEnd;
             using var command = connection.CreateCommand();
-            command.CommandText = files is null
-                ? WindowTextSql
-                : SwapArchiveView(WindowTextSql, "query_store_stats", QueryStoreTextFiles.SourceFor(LiteTextDimensions.HotSource("query_store_stats"), files, from, to));
-            QueryStoreTextFiles.Recorder.Value?.Add(command.CommandText);
+            command.CommandText = WindowTextSql;
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
             command.Parameters.Add(new DuckDBParameter { Value = queryId });

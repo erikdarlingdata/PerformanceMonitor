@@ -238,7 +238,7 @@ public partial class LocalDataService
             {
                 texts.TryGetValue((textKeys[i].Id!.Value, textKeys[i].Time!.Value), out text);
                 /* The latest row carried no text: the old MAX skipped NULLs, so take any text the query has in the window. */
-                text ??= await ReadQueryStoreWindowTextAsync(connection, serverId, rows[i].DatabaseName, rows[i].QueryId, startTime, endTime, _duckDb);
+                text ??= await ReadQueryStoreWindowTextAsync(connection, serverId, rows[i].DatabaseName, rows[i].QueryId, startTime, endTime);
             }
 
             rows[i].QueryTextSample = text ?? "";
