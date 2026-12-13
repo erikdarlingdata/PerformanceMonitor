@@ -504,6 +504,77 @@ FROM ({source}) s";
             Keep($"{name}: {Spread(times[name])}; runs {string.Join(",", times[name])}");
     }
 
+    /// <summary>#11245: the by-key text statement of the regressions read, as the read runs it and over the hot view alone, and its profile.</summary>
+    [Fact]
+    public async Task ArchivedQueryStore_TextStatementProfile()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
+        var token = TestContext.Current.CancellationToken;
+        var report = new StringBuilder();
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(new ServerConnection { Id = "x", ServerName = ServerName }));
+        await SeedArchiveAsync(serverId, EnvInt("PM_QS_DAYS", 10), EnvInt("PM_QS_ROWS", 3000), report);
+        await QueryStoreDerivedFiles.ReconcileAsync(_duckDb!.ArchivePath, logger: null, token);
+        var service = new LocalDataService(_duckDb!);
+        var end = DateTime.UtcNow;
+        var start = end.AddHours(-168);
+        var baselineStart = start.AddDays(-LocalDataService.BaselineLookbackDays);
+        var (rows, _, _) = await service.GetQueryStoreRegressionsWithCoverageAsync(serverId, 168, 31, null, asOfUtc: end, dataStartUtc: baselineStart);
+        var plan = await service.PlanArchiveReadAsync(token, new ArchiveWindow("query_store_stats", "collection_time", baselineStart));
+        var relation = plan.SourceFor("query_store_stats");
+        Keep("relation: " + relation.Replace('\n', ' ')[..Math.Min(300, relation.Length)]);
+
+        /* The winner keys, as the statement hands them to the text read. */
+        using var held = await service.OpenConnectionAsync();
+        var keys = new List<(long, DateTime)>();
+        using (var cmd = held.CreateCommand())
+        {
+            cmd.CommandText = LocalDataService.RegressionsSql("", 4, "", "168", "168", "FALSE", "CAST($5 AS INTEGER)");
+            cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = start });
+            cmd.Parameters.Add(new DuckDBParameter { Value = end });
+            cmd.Parameters.Add(new DuckDBParameter { Value = baselineStart });
+            cmd.Parameters.Add(new DuckDBParameter { Value = 31 });
+            await QueryStoreReducedSource.RunAsync(held.Connection, _duckDb, plan, serverId, [new QueryStoreReducedSource.Window(baselineStart, end)],
+                async source =>
+                {
+                    cmd.CommandText = source.Apply(cmd, cmd.CommandText);
+                    using var reader = await cmd.ExecuteReaderAsync(token);
+                    while (await reader.ReadAsync(token))
+                        if (!reader.IsDBNull(39) && !reader.IsDBNull(14) && !reader.IsDBNull(16))
+                            keys.Add((reader.GetInt64(14), reader.GetDateTime(16)));
+                    return 0;
+                }, token, QueryStoreReducedSource.Kind.Regressions);
+        }
+
+        Keep($"keys {keys.Count}, collection_time {keys.Min(k => k.Item2):HH:mm:ss} to {keys.Max(k => k.Item2):HH:mm:ss}, hot rows {HotRows()}");
+        foreach (var (name, rel) in new[] { ("as the read runs it", relation), ("hot view only", LiteTextDimensions.HotSource("query_store_stats")) })
+        {
+            var ms = new List<long>();
+            var found = 0;
+            for (var rep = 0; rep < 5; rep++)
+                ms.Add(await TimeAsync(async () => found = (await LocalDataService.ReadQueryStoreTextByRowAsync(held, serverId, keys, rel)).Count));
+            Keep($"text {name}: {Spread(ms)}; found {found}");
+        }
+
+        var profilePath = Path.Combine(_tempDir, "profile3.json").Replace('\\', '/');
+        await ExecuteAsync(held.Connection, "PRAGMA enable_profiling = 'json'");
+        await ExecuteAsync(held.Connection, $"PRAGMA profiling_output = '{profilePath}'");
+        await LocalDataService.ReadQueryStoreTextByRowAsync(held, serverId, keys, relation);
+        await ExecuteAsync(held.Connection, "PRAGMA disable_profiling");
+        var operators = new List<(string Name, long Rows, double Seconds)>();
+        using (var profile = JsonDocument.Parse(File.ReadAllText(profilePath)))
+            CollectOperators(profile.RootElement, operators);
+        foreach (var op in operators.OrderByDescending(o => o.Seconds).Take(8))
+            Keep(string.Create(CultureInfo.InvariantCulture, $"  {op.Name} | {op.Rows} rows | {op.Seconds:F3} s"));
+
+        long HotRows()
+        {
+            using var count = held.CreateCommand();
+            count.CommandText = "SELECT count(*) FROM query_store_stats";
+            return Convert.ToInt64(count.ExecuteScalar(), CultureInfo.InvariantCulture);
+        }
+    }
+
     /// <summary>#11245: ways to rank the newest snapshot per interval over the regressions source, alternating, on the seeded store.</summary>
     [Fact]
     public async Task ArchivedQueryStore_DedupeVariants()
