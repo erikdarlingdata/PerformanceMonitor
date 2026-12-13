@@ -40,7 +40,7 @@ public sealed class NewerStoreWarningTests
         Assert.Contains(
             $"The store is at V{BuildTop + 3}; this build knows up to V{BuildTop}, so V{BuildTop + 1}-V{BuildTop + 3} are unknown to it.",
             line, StringComparison.Ordinal);
-        Assert.Contains("\"Rolling back to an older build\" in Darling/README.md", line, StringComparison.Ordinal);
+        Assert.Contains("\"Rolling back to an older build\" in docs/darling/admin.md", line, StringComparison.Ordinal);
     }
 
     [Fact]
