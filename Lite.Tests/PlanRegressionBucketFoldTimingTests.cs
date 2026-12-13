@@ -197,6 +197,38 @@ WHERE ((k % 24) + (h % 24)) % 24 < 6 AND ts + to_minutes(50) <= TIMESTAMP '{Anch
             }
         }
 
+        foreach (var g in new[] { 2, 3, 4, 6, 8 })
+        {
+            /* A grid fold: the hours of an aligned g-hour block that every window takes alike merge into one block, except the blocks a cut
+               or an end sits in (the cut moves through them) and the block the second window's cut falls in a day on (the lookahead day). */
+            var s2Hour = (long)Math.Floor((c.SecondScan.ScanStart - new DateTime(1970, 1, 1)).TotalHours);
+            var cutHours = new[] { c.FirstScan.ScanStart, c.SecondScan.ScanStart, c.FirstScan.ScanEnd, c.SecondScan.ScanEnd }
+                .Select(t => (long)Math.Floor((t - new DateTime(1970, 1, 1)).TotalHours)).Append(s2Hour + 24).ToHashSet();
+            var cutBlocks = cutHours.Select(h => h / g).ToHashSet();
+            long gridRows = 0, gridBlocks = 0, gridHours = 0;
+            lock (server)
+            {
+                foreach (var blockGroup in server.HourBuckets.GroupBy(x => x.Key / g))
+                {
+                    var sets = blockGroup.Select(x => (x.Value.ClosedFor(windows[0].ScanStart, windows[0].ScanEnd) ? 1 : 0) | (x.Value.ClosedFor(windows[1].ScanStart, windows[1].ScanEnd) ? 2 : 0)).Distinct().ToList();
+                    if (cutBlocks.Contains(blockGroup.Key) || sets.Count != 1 || sets[0] == 0 || blockGroup.Count() < 2)
+                    {
+                        gridRows += blockGroup.Sum(x => x.Value.Rows.Count);
+                        gridHours += blockGroup.Count();
+                        continue;
+                    }
+
+                    gridBlocks++;
+                    gridRows += blockGroup.SelectMany(x => x.Value.Rows).Select(p => (p.Db, p.QueryId, p.QueryHash, p.PlanId, p.Role, p.PlanHash)).Distinct().Count();
+                }
+            }
+
+            var total = Kept(serverId);
+            var before = total.DayRows + total.HourRows;
+            var after = total.DayRows + gridRows;
+            Keep(string.Create(CultureInfo.InvariantCulture, $"grid fold of {g}-hour blocks, server {serverId}: {before} rows to {after} ({100.0 * (before - after) / before:F1}% fewer), {gridBlocks} blocks and {gridHours} hours kept per hour"));
+        }
+
         var dayRows = Kept(serverId).DayRows;
         var now = dayRows + hourRows;
         Keep(string.Create(CultureInfo.InvariantCulture,
