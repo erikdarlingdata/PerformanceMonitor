@@ -86,7 +86,8 @@ SELECT COALESCE((SELECT MAX(version) FROM darling_schema_version), 0),
     /// #11356: the middle whole hours of the window that <c>procedure_stats_io_hourly</c> may answer, or null to read raw alone.
     /// The mid runs from the first whole hour at or after the window's start to the last whole hour at or before its end, and stops at
     /// the rollup's materialization watermark, so an hour the rollup has not built reads raw with the edge after it. It is trusted only
-    /// when the count guard dashboards run (<see cref="IntervalRollupCountGuard.SqlFor(string, bool, bool, string, bool)"/> over the io hourly
+    /// when the count guard dashboards run (<see cref="IntervalRollupCountGuard.SqlForBound"/>, the bound form of
+    /// <see cref="IntervalRollupCountGuard.SqlFor(string, bool, bool, string, bool)"/>, over the io hourly
     /// and its sample-count child, one row per hour, <see cref="IoHourlySampleCounts"/>) proves that the rollup holds every raw row the hour
     /// ledger counted, hour by hour, in the same snapshot as the read. The plain form of the guard sums every rollup row of the window, which
     /// costs more than the raw read it would protect, so a store without the child (below its rung, or not yet created) reads raw. A guard
