@@ -860,6 +860,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
     private static long SplitDayBudget =>
         (long)((DuckDbFactCollector.PlanRegressionComparePairHoldTarget.TotalMicroseconds - 1.0) / 130_000);
 
+    /// <summary>The price of a count hold the split-day builds set (#11442): the grouped hour count's limit is the fit over the count holds, so it is priced here and not read off the timer.</summary>
+    private static readonly (double MicrosPerRow, double FixedMicros) SplitDayCountPrice = (2_000, 1_000);
+
     /// <summary>Mar 5 holds 16 raw rows, past the budget of nine and within two budgets, so a build splits it into its hours.</summary>
     private async Task<Compare> SeedASplitDayAsync()
     {
@@ -884,6 +887,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         _collector.BucketBuildMicrosPerRowForTests = microsPerRow;
         _collector.BucketGroupedHourCountOffForTests = groupedOff;
         _collector.BucketGroupedHourCountLimitRowsForTests = limitRows;
+        _collector.BucketCountPriceForTests = SplitDayCountPrice;
         _collector.BucketCappedCountForTests = (read, limit) => run.Counts.Add((read, limit));
         _collector.BucketBuildHoldPlannedForTests = (width, buckets, rows, budget) => run.Planned.Add((width, [.. buckets], rows, budget));
         _collector.BucketGroupedCountFellBackForTests = line => run.Fallbacks.Add(line);
@@ -896,6 +900,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
             _collector.BucketBuildMicrosPerRowForTests = null;
             _collector.BucketGroupedHourCountOffForTests = false;
             _collector.BucketGroupedHourCountLimitRowsForTests = null;
+            _collector.BucketCountPriceForTests = null;
             _collector.BucketCappedCountForTests = null;
             _collector.BucketBuildHoldPlannedForTests = null;
             _collector.BucketGroupedCountFellBackForTests = null;
@@ -945,6 +950,21 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
 
         AssertAnswerIsNotVacuous(keyed);
         Assert.Equal(keyed, viaBuckets);
+    }
+
+    /// <summary>#11442: the limit of a split day's grouped hour count is the one-sample ceiling over the fit of the count holds, and the count holds' price a test sets is that fit's input.</summary>
+    [Fact]
+    public async Task ASplitDaysGroupedHourCount_TakesTheLimitTheCountHoldsFitGivesAtTheTestsCountPrice()
+    {
+        var c = await SeedASplitDayAsync();
+        var grouped = await BuildSplitDayStoreAsync(c);
+
+        var (microsPerRow, fixedMicros) = SplitDayCountPrice;
+        var expected = (long)((FinalReadLimitMicros - fixedMicros) / microsPerRow);
+        Assert.True(expected > 16, "the priced limit leaves the split day's 16 rows under it");
+        var groupedCounts = grouped.Counts.Where(x => x.Limit != SplitDayBudget + 1).ToList();
+        Assert.Contains(groupedCounts, x => Math.Abs(x.Limit - 1 - expected) <= 1);
+        Assert.Empty(grouped.Fallbacks);
     }
 
     [Fact]
@@ -1221,10 +1241,13 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
 
         var counts = new List<(long Read, long Limit)>();
         _collector.BucketCappedCountForTests = (read, limit) => counts.Add((read, limit));
+        /* No go/no-go floor: the cap is the limit's own interval count and the 500-row floor. */
+        _collector.BucketCompareBudgetFloorRowsForTests = 0;
         _holds = 0;
         PinBuildPrice(0.001);
         var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
         _collector.BucketCappedCountForTests = null;
+        _collector.BucketCompareBudgetFloorRowsForTests = null;
 
         var capped = Assert.Single(counts, x => x.Read >= x.Limit);
         Assert.Equal(capped.Limit, capped.Read);
@@ -1242,6 +1265,40 @@ VALUES ({_nextId++}, {Ts(collected)}, {_active}, '{ServerName}', '{database}', {
         Assert.True(_collector.KeyPassReadsForTests > 0, "the keyed read answered the compare");
         await DuckDbFactCollector.BucketBuildsEndedForTests(_duckDb).WaitAsync(HangGuard);
         Assert.True(Volatile.Read(ref _buildHolds) > 0, "the compare started a build");
+    }
+
+    /// <summary>
+    /// #11449: the edge count's cap follows the measured time per interval, so an edge near it fell to the keyed read on a run whose
+    /// holds measured slow. The edge here (600 raw rows) is past that cap at the measured price, and under the compare's go/no-go budget
+    /// the missing buckets are held to, so the compare answers from the buckets, in the keyed read's rows.
+    /// </summary>
+    [Fact]
+    public async Task AnEdgeOfMoreRawRowsThanTheMeasuredCap_ButUnderTheCompareBudget_AnswersFromTheBuckets_AndReturnsTheKeyedReadsRows()
+    {
+        SeedAll();
+        for (var i = 0; i < 300; i++) _statements.AddRange(Interval("Db1", 1, 12, "0xCOSTLY12", At(3, 15, 6), 410_000));
+        _statements.Add(LateRowInHour(At(3, 15, 6), At(3, 15, 12)));
+        Flush();
+        var c = await CompareOfAsync(TimeSpan.Zero);
+        await BuildAsync(c);
+        var server = Server();
+        lock (server)
+        {
+            server.FitFixedMicros = 1.0;
+            server.FitMicrosPerInterval = FinalReadLimitMicros / 100;
+        }
+
+        var counts = new List<(long Read, long Limit)>();
+        _collector.BucketCappedCountForTests = (read, limit) => counts.Add((read, limit));
+        PinBuildPrice(0.001);
+        var (rows, time) = await _collector.ReadPlanRegressionPairByBucketsAsync(c.First, c.Plan, c.Both, c.FirstScan, c.SecondScan);
+        _collector.BucketCappedCountForTests = null;
+
+        Assert.False(time.BuildTooLarge, $"the compare answers from the buckets, not through the keyed read: {time.BucketLeftReason}");
+        Assert.DoesNotContain(counts, x => x.Read >= x.Limit);
+        var keyed = await KeyedAsync(c);
+        AssertAnswerIsNotVacuous(keyed);
+        Assert.Equal(keyed, InOrder(rows));
     }
 
     [Fact]
