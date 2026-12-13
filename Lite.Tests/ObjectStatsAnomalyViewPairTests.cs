@@ -130,6 +130,9 @@ FROM range(0, 48) AS hh(h)");
     /// <paramref name="relation"/>.</summary>
     private async Task<string> ReferenceFingerprintAsync(string relation, DateTime latest, DateTime prior)
     {
+        /* The detector binds the times it read back from the store, which carry no kind. */
+        latest = DateTime.SpecifyKind(latest, DateTimeKind.Unspecified);
+        prior = DateTime.SpecifyKind(prior, DateTimeKind.Unspecified);
         var ct = TestContext.Current.CancellationToken;
         using var readLock = _duckDb.AcquireReadLock(ct);
         using var connection = _duckDb.CreateConnection();
