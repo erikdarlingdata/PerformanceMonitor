@@ -72,11 +72,12 @@ public sealed class ObjectStatsAnomalyTimingTests : IDisposable
         var t0 = baseTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
         return $@"INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, sqlserver_start_time, database_name, database_id,
     schema_name, object_id, table_name, index_id, index_name, index_type_desc, reserved_mb, used_mb, total_rows, user_seeks, user_scans,
-    user_lookups, user_updates, row_lock_wait_in_ms, index_lock_promotion_count)
+    user_lookups, user_updates, row_lock_wait_in_ms, index_lock_promotion_count, key_columns, included_columns)
 SELECT -3000000000 - k * 1000000 - (d * {objects} + o) * {indexes} - i, TIMESTAMP '{t0}' - to_days(k), {ServerId}, '{ServerName}', TIMESTAMP '{t0}' - to_days(60),
        'Db' || d, d + 5, 'dbo', 1000 + o, 'Table' || o, i + 1, 'IX' || i, 'NONCLUSTERED',
-       100.0 + o + (35 - k) * (CASE WHEN d = 3 AND o = 7 THEN 300 ELSE 0.5 END), 90.0, 1000000 + o, 100, 10, 5, 200,
-       (35 - k) * (CASE WHEN d = 2 AND o = 3 AND i = 0 THEN 50000 ELSE 10 END), (35 - k)
+       100.0 + o + (35 - k) * 0.5 + CASE WHEN d = 3 AND o = 7 AND k % 7 = 0 THEN 5000 ELSE 0 END, 90.0, 1000000 + o, 100, 10, 5, 200,
+       (35 - k) * 10 + CASE WHEN d = 2 AND o = 3 AND i = 0 AND k % 7 = 0 THEN 90000 ELSE 0 END, (35 - k),
+       'KeyColumnOne, KeyColumnTwo, KeyColumnThree' || o, 'IncludedColumnOne, IncludedColumnTwo, IncludedColumnThree, IncludedColumnFour' || o
 FROM range({fromK}, {toK}) AS kk(k) CROSS JOIN range(0, {dbs}) AS dd(d) CROSS JOIN range(0, {objects}) AS oo(o) CROSS JOIN range(0, {indexes}) AS ii(i)";
     }
 
