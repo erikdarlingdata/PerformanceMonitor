@@ -142,20 +142,46 @@ internal static class DarlingWhoDroveItReader
             """;
     }
 
-    /// <summary>The newest raw text of each statement on the page, by hash (the window's range scan on <c>idx_query_stats_time</c>). $1 server_id, $2/$3 window, $4 hashes.</summary>
+    /// <summary>
+    /// The newest raw text of each statement on the page, by hash (#11470). $1 server_id, $2/$3 window, $4 hashes. <c>narrow</c> reads the window's raw rows of
+    /// the page's hashes as key columns and the text digest only, keeping a row that has inline text or whose digest has text in <c>query_text_dim</c> (a
+    /// one-column presence set read from the index), so the <c>DISTINCT ON</c> sort carries no text. <c>winners</c> keeps the newest row of each
+    /// (database, hash) by <c>collection_time DESC, collection_id DESC</c>. The final select then fetches the inline text of each winner with one probe by
+    /// (server, hash, time, id, database) and falls back to the dimension text of its digest. The final <c>ORDER BY</c> is kept: the reader stores rows
+    /// into a dictionary keyed by the COALESCEd database, so a NULL and an empty database name share a key and the later row (NULL sorts last) wins.
+    /// </summary>
     internal const string StatementTextSql = """
-        SELECT DISTINCT ON (q.database_name, q.query_hash)
-               COALESCE(q.database_name, '') AS database_name,
-               q.query_hash AS query_hash,
-               COALESCE(q.query_text, d.query_text) AS query_text
-        FROM collect.query_stats AS q
-        LEFT JOIN query_text_dim AS d ON d.digest = q.query_text_digest
-        WHERE q.server_id = $1
-        AND   q.query_hash = ANY($4)
-        AND   q.collection_time > $2
-        AND   q.collection_time <= $3
-        AND   (q.query_text IS NOT NULL OR d.query_text IS NOT NULL)
-        ORDER BY q.database_name, q.query_hash, q.collection_time DESC, q.collection_id DESC
+        WITH narrow AS MATERIALIZED (
+            SELECT q.database_name, q.query_hash, q.collection_time, q.collection_id, q.query_text_digest
+            FROM collect.query_stats AS q
+            LEFT JOIN (SELECT digest FROM query_text_dim WHERE query_text IS NOT NULL) AS dn ON dn.digest = q.query_text_digest
+            WHERE q.server_id = $1
+            AND   q.query_hash = ANY($4)
+            AND   q.collection_time > $2
+            AND   q.collection_time <= $3
+            AND   (q.query_text IS NOT NULL OR dn.digest IS NOT NULL)
+        ),
+        winners AS (
+            SELECT DISTINCT ON (database_name, query_hash) database_name, query_hash, collection_time, collection_id, query_text_digest
+            FROM narrow
+            ORDER BY database_name, query_hash, collection_time DESC, collection_id DESC
+        )
+        SELECT COALESCE(w.database_name, '') AS database_name,
+               w.query_hash AS query_hash,
+               COALESCE(t.query_text, d.query_text) AS query_text
+        FROM winners AS w
+        LEFT JOIN LATERAL (
+            SELECT q.query_text
+            FROM collect.query_stats AS q
+            WHERE q.server_id = $1
+            AND   q.query_hash = w.query_hash
+            AND   q.collection_time = w.collection_time
+            AND   q.collection_id = w.collection_id
+            AND   q.database_name IS NOT DISTINCT FROM w.database_name
+            LIMIT 1
+        ) AS t ON TRUE
+        LEFT JOIN query_text_dim AS d ON d.digest = w.query_text_digest
+        ORDER BY w.database_name, w.query_hash
         """;
 
     private static NpgsqlCommand WindowCommand(NpgsqlDataSource postgres, string sql, int serverId, DateTime startUtc, DateTime endUtc)
