@@ -184,7 +184,8 @@ public sealed class AnalysisShutdownResidueTests
            retention-boundary probe (#8910) must not convert shutdown residue into a bogus answer. */
         var service = ReadSource(Path.Combine("Darling", "PerformanceMonitor.Darling.Analysis", "DarlingAnalysisService.cs"));
         Assert.Equal(1, Count(service, "AnalysisShutdown.Classify(ex, context.ShutdownToken, context.CancellationToken)"));
-        Assert.Equal(2, Count(service, "when (!AnalysisShutdown.IsExpectedAbandon(ex, cancellationToken))"));
+        /* Three since #11356: the bounded recent-range probe of the history gate is a third probe that must not read shutdown residue as 0 hours. */
+        Assert.Equal(3, Count(service, "when (!AnalysisShutdown.IsExpectedAbandon(ex, cancellationToken))"));
         Assert.Contains("Analysis abandoned at shutdown", service, StringComparison.Ordinal);
 
         /* The worker: the pass must RECEIVE the stopping token (an uncancellable pass makes every filter

@@ -35,7 +35,7 @@ public sealed class CompareWindowsConcurrentTests
     };
 
     private static DarlingAnalysisService.AnalysisEngineSet EngineWith(IFactCollector collector) =>
-        new(collector, null!, null!, null!, null!, string.Empty);
+        new(collector, null!, null!, null!, null!, string.Empty, string.Empty);
 
     private static List<Fact> FactsFor(string key) => [new Fact { Source = "test", Key = key }];
 
