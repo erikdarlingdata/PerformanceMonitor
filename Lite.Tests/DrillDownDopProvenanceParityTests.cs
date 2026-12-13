@@ -90,7 +90,12 @@ public sealed class DrillDownDopProvenanceParityTests : IClassFixture<SharedDuck
 
         Assert.True(executed is not null, $"{drillDown} did not run");
         var plan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", WindowStart, CancellationToken.None);
-        Assert.Equal(plan.Apply(CommonText(constant)), executed);
+        /* #11246: a bad actor's detail is read for the pass's hashes at once, from the same shared text with its single hash and LIMIT swapped for a hash
+           list (BadActorBatchSql derives it, and throws when the shared text drifts from what it swaps), plus the handle columns. */
+        var expected = constant == nameof(DrillDownSql.BadActorDetail)
+            ? BadActorBatchSql.DetailWithHandles(BadActorBatchSql.HashList([Hash]))
+            : CommonText(constant);
+        Assert.Equal(plan.Apply(expected), executed);
     }
 
     [Theory]

@@ -112,10 +112,14 @@ public sealed class DrillDownPassReadsTests : IDisposable
         /* The pass read the metadata once, not once per bad actor. */
         Assert.Equal(1, statements.Count(s => s.Key == "server_metadata"));
 
-        /* Four lookups answered from the window's rows on the hot table, and B's, which has none in the window, widened to the history. */
+        /* One read of the window's rows, on the hot table, answers every bad actor's detail and handle. B, which has no row in the window, is widened
+           to the history in one more read, the only one over the archive view. */
+        var detail = statements.Where(s => s.Key == "bad_actor_query").ToList();
+        Assert.Single(detail);
+        Assert.DoesNotContain("v_query_stats", detail[0].Sql, StringComparison.Ordinal);
         var lookups = statements.Where(s => s.Key == "plan_handle_lookup").ToList();
-        Assert.Equal(6, lookups.Count);
-        Assert.Single(lookups, l => l.Sql.Contains("v_query_stats", StringComparison.Ordinal));
+        Assert.Single(lookups);
+        Assert.Contains("v_query_stats", lookups[0].Sql, StringComparison.Ordinal);
     }
 
     private async Task SeedQueryStatsAsync(string hash, string planHandle, int statementStart, int statementEnd, DateTime collectionTime)

@@ -1119,6 +1119,43 @@ CROSS JOIN svr";
         var queryHash = finding.RootFactKey.Replace("BAD_ACTOR_", "");
         if (string.IsNullOrEmpty(queryHash)) return;
 
+        /* #11246: the pass reads every bad actor's detail in one scan of the window (BadActorBatchSql, the shared text without its single
+           hash and its LIMIT), and each finding takes its own row from it: its database's, or the database with the most CPU when it has none.
+           A hash the pass did not read, or a batch that failed, reads for itself below. */
+        var batch = await BadActorBatchOncePerPassAsync(context);
+        var row = batch is not null && batch.Requested.Contains(queryHash)
+            ? batch.DetailFor(queryHash, finding.DatabaseName ?? "")
+            : await ReadOneBadActorDetailAsync(finding, context, queryHash);
+        if (row is null) return;
+
+        var maxDop = row[10] is null ? (int?)null : Convert.ToInt32(row[10]);
+        var planCount = row[11] is null ? 0L : Convert.ToInt64(row[11]);
+        var maxDopAnyPlan = row[12] is null ? (int?)null : Convert.ToInt32(row[12]);
+        var maxDopAnyPlanLastSeen = row[13] is null ? (DateTime?)null : Convert.ToDateTime(row[13]);
+        finding.DrillDown!["bad_actor_query"] = new
+        {
+            database = row[0] is null ? "" : (string)row[0]!,
+            query_hash = row[1] is null ? "" : (string)row[1]!,
+            query_text = row[2] is null ? "" : McpHelpers.StatementPreview((string)row[2]!, 500),
+            execution_count = row[3] is null ? 0L : Convert.ToInt64(row[3]),
+            avg_cpu_ms = row[4] is null ? 0.0 : Math.Round(Convert.ToDouble(row[4]), 2),
+            avg_elapsed_ms = row[5] is null ? 0.0 : Math.Round(Convert.ToDouble(row[5]), 2),
+            avg_reads = row[6] is null ? 0.0 : Math.Round(Convert.ToDouble(row[6]), 0),
+            total_cpu_ms = row[7] is null ? 0.0 : Convert.ToDouble(row[7]) / 1000.0,
+            total_reads = row[8] is null ? 0L : Convert.ToInt64(row[8]),
+            total_spills = row[9] is null ? 0L : Convert.ToInt64(row[9]),
+            /* #3648: newest plan's reading, null when unknown — never 0. History fields follow. */
+            max_dop = maxDop,
+            plan_count = planCount,
+            max_dop_any_plan = maxDopAnyPlan,
+            max_dop_any_plan_last_seen = maxDopAnyPlanLastSeen?.ToString("o"),
+            dop_note = QueryDopProvenance.Note(maxDop, maxDopAnyPlan, maxDopAnyPlanLastSeen, planCount)
+        };
+    }
+
+    /// <summary>One hash's <see cref="DrillDownSql.BadActorDetail"/> row (the 14 columns), or null when it has none in the window.</summary>
+    private async Task<object?[]?> ReadOneBadActorDetailAsync(AnalysisFinding finding, AnalysisContext context, string queryHash)
+    {
         var plan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();
@@ -1144,32 +1181,7 @@ CROSS JOIN svr";
         cmd.CommandText = plan.Apply(cmd.CommandText);
         StatementObserver?.Invoke("bad_actor_query", cmd.CommandText);
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
-        if (await reader.ReadAsync(context.CancellationToken))
-        {
-            var maxDop = reader.IsDBNull(10) ? (int?)null : Convert.ToInt32(reader.GetValue(10));
-            var planCount = reader.IsDBNull(11) ? 0L : Convert.ToInt64(reader.GetValue(11));
-            var maxDopAnyPlan = reader.IsDBNull(12) ? (int?)null : Convert.ToInt32(reader.GetValue(12));
-            var maxDopAnyPlanLastSeen = reader.IsDBNull(13) ? (DateTime?)null : reader.GetDateTime(13);
-            finding.DrillDown!["bad_actor_query"] = new
-            {
-                database = reader.IsDBNull(0) ? "" : reader.GetString(0),
-                query_hash = reader.IsDBNull(1) ? "" : reader.GetString(1),
-                query_text = reader.IsDBNull(2) ? "" : McpHelpers.StatementPreview(reader.GetString(2), 500),
-                execution_count = reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3)),
-                avg_cpu_ms = reader.IsDBNull(4) ? 0.0 : Math.Round(Convert.ToDouble(reader.GetValue(4)), 2),
-                avg_elapsed_ms = reader.IsDBNull(5) ? 0.0 : Math.Round(Convert.ToDouble(reader.GetValue(5)), 2),
-                avg_reads = reader.IsDBNull(6) ? 0.0 : Math.Round(Convert.ToDouble(reader.GetValue(6)), 0),
-                total_cpu_ms = reader.IsDBNull(7) ? 0.0 : Convert.ToDouble(reader.GetValue(7)) / 1000.0,
-                total_reads = reader.IsDBNull(8) ? 0L : Convert.ToInt64(reader.GetValue(8)),
-                total_spills = reader.IsDBNull(9) ? 0L : Convert.ToInt64(reader.GetValue(9)),
-                /* #3648: newest plan's reading, null when unknown — never 0. History fields follow. */
-                max_dop = maxDop,
-                plan_count = planCount,
-                max_dop_any_plan = maxDopAnyPlan,
-                max_dop_any_plan_last_seen = maxDopAnyPlanLastSeen?.ToString("o"),
-                dop_note = QueryDopProvenance.Note(maxDop, maxDopAnyPlan, maxDopAnyPlanLastSeen, planCount)
-            };
-        }
+        return await reader.ReadAsync(context.CancellationToken) ? BadActorBatchRows.DetailColumns(reader) : null;
     }
 
     private async Task CollectPendingGrants(AnalysisFinding finding, AnalysisContext context)

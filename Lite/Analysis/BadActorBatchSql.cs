@@ -111,6 +111,8 @@ internal readonly record struct BatchHandle(string? Database, string Hash, strin
 /// <summary>What the batched reads of a pass returned: the detail rows (columns 0 to 13 of the shared text) and the newest handle row of each (database, hash).</summary>
 internal sealed class BadActorBatchRows
 {
+    /// <summary>The hashes the batch read, so a finding whose hash is not among them reads for itself.</summary>
+    internal HashSet<string> Requested { get; } = new(StringComparer.Ordinal);
     internal List<object?[]> Detail { get; } = [];
     internal List<BatchHandle> Handles { get; } = [];
 
