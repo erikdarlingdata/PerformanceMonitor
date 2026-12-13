@@ -1188,6 +1188,9 @@ DO $$ BEGIN IF to_regclass('collect.collection_log') IS NOT NULL THEN CREATE OR 
         new(358, "hasQueryStatsIoDailyCount", "DROP TABLE IF EXISTS collect.query_stats_io_daily_cnt;"),
         // V359 (#11247): the stored per-day collection log counts table, the probe's sentinel. The rewind drops it, so a re-run of V359 creates it empty again.
         new(359, "hasCollectionLogDaily", "DROP TABLE IF EXISTS collect.collection_log_daily;"),
+        // V360 (#11220): collect.plan_regression_daily becomes a table partitioned by day, the probe's sentinel (relkind p). No DropSql, as V172's: no rewind through this helper
+        // targets 357 or above, and the V360 arm needs V359's mark, so a store rewound below it maps to the lower rung. The rung skips a table that is already partitioned, so a re-run is a no-op.
+        new(360, "hasPlanRegressionDailyPartitioned"),
     ];
 
     /// <summary>

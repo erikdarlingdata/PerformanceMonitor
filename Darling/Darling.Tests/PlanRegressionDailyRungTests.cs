@@ -384,9 +384,9 @@ public sealed class PlanRegressionDailyRungTests
             Assert.Equal(StorageVersion.SchemaVersion, Convert.ToInt32(await ScalarAsync(connection, "SELECT MAX(version) FROM darling_schema_version", ct), CultureInfo.InvariantCulture));
             Assert.True(await ScalarAsync(connection, "SELECT to_regclass('collect.plan_regression_daily') IS NOT NULL AND to_regclass('collect.plan_regression_daily_built') IS NOT NULL", ct) is true);
 
-            /* Plain relations (relkind 'r'). */
+            /* The built table is a plain relation (relkind 'r'). The totals table is partitioned by day from V360 (#11220), so a migrated store holds it as relkind 'p'. */
             Assert.Equal(2L, await ScalarAsync(connection,
-                "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'collect' AND c.relname IN ('plan_regression_daily', 'plan_regression_daily_built') AND c.relkind = 'r'", ct));
+                "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'collect' AND ((c.relname = 'plan_regression_daily' AND c.relkind = 'p') OR (c.relname = 'plan_regression_daily_built' AND c.relkind = 'r'))", ct));
 
             /* The unique index is unique, NULLS NOT DISTINCT, on the key. */
             var indexDef = (string?)await ScalarAsync(connection,
