@@ -328,8 +328,12 @@ public sealed class ReadAdmission
     /// ends. A light read, a nested read, or a limit of 0 passes at once. A heavy read takes a slot, waits for one, or is
     /// refused (<see cref="ReadAdmissionTicket.Refusal"/>); a caller that leaves while it waits gets
     /// <see cref="ReadAdmissionTicket.CallerLeft"/>. Never throws for a refusal or a cancellation.
+    /// <para><paramref name="background"/> (#11710) marks a read the service makes for itself, not one a visitor asked for
+    /// (the daily summary warmer, the metrics refresher). It takes a slot, queues and is refused exactly as a visitor's read
+    /// does. Only the route's count differs: a granted background read is counted in <c>BackgroundAdmitted</c>, never in
+    /// <c>Admitted</c>, so a route shows no admitted read that no visitor made.</para>
     /// </summary>
-    internal Task<ReadAdmissionTicket> AdmitAsync(ReadSurface surface, string route, string? band, CancellationToken cancellationToken)
+    internal Task<ReadAdmissionTicket> AdmitAsync(ReadSurface surface, string route, string? band, CancellationToken cancellationToken, bool background = false)
     {
         var state = _state;
         if (state.Limiter is null || string.IsNullOrEmpty(route))
@@ -356,11 +360,11 @@ public sealed class ReadAdmission
             s_marker.Value = marker;
         }
 
-        return AdmitHeavyAsync(state, surface, route, expectedMs, marker, cancellationToken);
+        return AdmitHeavyAsync(state, surface, route, expectedMs, marker, background, cancellationToken);
     }
 
     private async Task<ReadAdmissionTicket> AdmitHeavyAsync(
-        LimiterState state, ReadSurface surface, string route, long expectedMs, Marker marker, CancellationToken cancellationToken)
+        LimiterState state, ReadSurface surface, string route, long expectedMs, Marker marker, bool background, CancellationToken cancellationToken)
     {
         var counters = _routes.GetOrAdd((surface, route), static _ => new RouteCounters());
         var id = Interlocked.Increment(ref _nextId);
@@ -368,7 +372,7 @@ public sealed class ReadAdmission
         var immediate = state.Limiter!.AttemptAcquire(1);
         if (immediate.IsAcquired)
         {
-            return Grant(immediate, id, expectedMs, marker, counters, queueMs: null);
+            return Grant(immediate, id, expectedMs, marker, counters, background, queueMs: null);
         }
 
         immediate.Dispose();
@@ -418,14 +422,22 @@ public sealed class ReadAdmission
         }
 
         Interlocked.Increment(ref counters.Queued);
-        return Grant(lease, id, expectedMs, marker, counters, queueMs);
+        return Grant(lease, id, expectedMs, marker, counters, background, queueMs);
     }
 
-    private ReadAdmissionTicket Grant(RateLimitLease lease, long id, long expectedMs, Marker marker, RouteCounters counters, long? queueMs)
+    private ReadAdmissionTicket Grant(RateLimitLease lease, long id, long expectedMs, Marker marker, RouteCounters counters, bool background, long? queueMs)
     {
         _expectedMs[id] = expectedMs;
         Interlocked.Increment(ref _running);
-        Interlocked.Increment(ref counters.Admitted);
+        if (background)
+        {
+            Interlocked.Increment(ref counters.BackgroundAdmitted);
+        }
+        else
+        {
+            Interlocked.Increment(ref counters.Admitted);
+        }
+
         marker.Held = true;
         return ReadAdmissionTicket.Granted(queueMs, () =>
         {
@@ -470,13 +482,15 @@ public sealed class ReadAdmission
         Interlocked.Increment(ref _routes.GetOrAdd((surface, route), static _ => new RouteCounters()).CacheMisses);
 
     /// <summary>This process's live admission counts since it started: the limit, the reads running and waiting now,
-    /// and per route the heavy reads admitted, queued and refused (and the cache hits and misses).</summary>
+    /// and per route the heavy reads admitted (visitors' reads and the service's own background reads apart), queued and
+    /// refused (and the cache hits and misses).</summary>
     public ReadAdmissionStats Stats()
     {
         var routes = _routes
             .Select(pair => new ReadAdmissionRouteStats(
                 pair.Key.Surface.ToString().ToLowerInvariant(), pair.Key.Route,
-                Interlocked.Read(ref pair.Value.Admitted), Interlocked.Read(ref pair.Value.Queued),
+                Interlocked.Read(ref pair.Value.Admitted), Interlocked.Read(ref pair.Value.BackgroundAdmitted),
+                Interlocked.Read(ref pair.Value.Queued),
                 Interlocked.Read(ref pair.Value.Rejected), Interlocked.Read(ref pair.Value.CacheHits),
                 Interlocked.Read(ref pair.Value.CacheMisses)))
             .OrderBy(r => r.Surface, StringComparer.Ordinal)
@@ -625,6 +639,7 @@ AND   outcome = ANY($2)";
     private sealed class RouteCounters
     {
         public long Admitted;
+        public long BackgroundAdmitted;
         public long Queued;
         public long Rejected;
         public long CacheHits;
@@ -696,5 +711,7 @@ internal sealed class ReadAdmissionTicket : IDisposable
 public sealed record ReadAdmissionStats(int Limit, int Running, int Queued, IReadOnlyList<ReadAdmissionRouteStats> Routes);
 
 /// <summary>One route's live admission counts: heavy reads admitted (with or without a wait), queued, and refused, and
-/// the cache's hits and misses (zero until the read cache exists).</summary>
-public sealed record ReadAdmissionRouteStats(string Surface, string Route, long Admitted, long Queued, long Rejected, long CacheHits, long CacheMisses);
+/// the cache's hits and misses (zero until the read cache exists). <c>Admitted</c> counts the reads visitors asked for;
+/// <c>BackgroundAdmitted</c> counts the service's own reads that took a slot (#11710). <c>Queued</c> and <c>Rejected</c>
+/// count every read that waited or was refused, background reads included.</summary>
+public sealed record ReadAdmissionRouteStats(string Surface, string Route, long Admitted, long BackgroundAdmitted, long Queued, long Rejected, long CacheHits, long CacheMisses);
