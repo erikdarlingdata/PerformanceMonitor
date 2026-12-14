@@ -5044,7 +5044,7 @@ function Get-CimInstance {
     {
         var script = ReadRepoFile(Path.Combine("Darling", "tools", "upgrade-darling.ps1"));
         var probe = new StringBuilder();
-        foreach (var name in new[] { "Get-DarlingCanonicalPath", "Test-DarlingSamePath", "Convert-ExtendedLengthPath", "Get-DarlingOrdinaryPath" })
+        foreach (var name in new[] { "Get-DarlingCanonicalPath", "Test-DarlingSamePath", "Convert-ExtendedLengthPath", "Get-DarlingOrdinaryPath", "Resolve-DarlingUserPath" })
         {
             probe.AppendLine(ExtractFunction(script, name));
         }
