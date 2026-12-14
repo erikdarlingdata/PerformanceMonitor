@@ -22,10 +22,10 @@ namespace PerformanceMonitorLite.Database;
 /// <summary>
 /// #9195: DuckDB's own operator profile of the slow reads, for an install where nobody can run EXPLAIN ANALYZE against the store's
 /// file. Off by default (settings.json <see cref="SettingsKey"/>). When it is on, a read that goes through
-/// <see cref="ExecuteProfiledReaderAsync"/> or <see cref="ExecuteProfiledScalarAsync"/> runs with profiling on, on its own
-/// connection, written as JSON to <c>duckdb-profiles</c> under the logs folder, one file per statement. Profiling is turned off again on
-/// that connection straight after the statement, so a connection that goes back to the pool never carries it. Off, the two methods run
-/// the statement and nothing else: no extra statement, no folder.
+/// <see cref="ExecuteProfiledReaderAsync"/>, <see cref="ExecuteProfiledScalarAsync"/> or <see cref="ExecuteProfiledNonQueryAsync"/> runs
+/// with profiling on, on its own connection, written as JSON to <c>duckdb-profiles</c> under the logs folder, one file per statement.
+/// Profiling is turned off again on that connection straight after the statement, so a connection that goes back to the pool never
+/// carries it. Off, the three methods run the statement and nothing else: no extra statement, no folder.
 ///
 /// <para>A profile is a diagnostic, so it never fails a read: a folder that cannot be written or a setting DuckDB refuses is logged
 /// once at Warning and the statement runs plain.</para>
@@ -98,6 +98,22 @@ internal static class DuckDbReadProfile
         try
         {
             return await command.ExecuteScalarAsync(cancellationToken);
+        }
+        finally
+        {
+            scope?.End();
+        }
+    }
+
+    /// <summary>Runs <paramref name="command"/> as a statement with no result set, profiled under <paramref name="readName"/> when the switch is on.</summary>
+    internal static async Task<int> ExecuteProfiledNonQueryAsync(this DbCommand command, string readName, CancellationToken cancellationToken = default)
+    {
+        if (!IsOn) return await command.ExecuteNonQueryAsync(cancellationToken);
+
+        var scope = Begin(command.Connection, readName);
+        try
+        {
+            return await command.ExecuteNonQueryAsync(cancellationToken);
         }
         finally
         {
