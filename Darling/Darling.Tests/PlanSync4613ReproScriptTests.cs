@@ -111,7 +111,7 @@ public class PlanSync4613ReproScriptTests
         Assert.Contains("different data type in different statements (left out): @1.", sql);
         Assert.Contains("SELECT t.v FROM dbo.T AS t WHERE t.id = 11", sql);
         Assert.DoesNotContain("omitted", sql);
-        Assert.DoesNotContain("No parameters found in plan cache", sql);
+        Assert.DoesNotContain("No parameter values found in the plan", sql);
         Assert.Contains("/* No parameters declared: see the warnings above */", sql);
     }
 
