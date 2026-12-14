@@ -443,6 +443,122 @@ public sealed class QueryStoreRegressionCompiledParametersTests : IClassFixture<
         Assert.Equal(3, cache.Count);
     }
 
+    /// <summary>#11245: a stand-in for the first live connection, which records when it is disposed.</summary>
+    private sealed class FakeLiveConnection : IDisposable
+    {
+        public TaskCompletionSource Disposed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public void Dispose() => Disposed.TrySetResult();
+    }
+
+    /// <summary>
+    /// #11245: runs the tool with no test fetch, the early connection from <paramref name="open"/>, and a recent-plan read that is
+    /// <paramref name="storeRead"/> (the store read the open must overlap), answering the plans with the early connection's fetch.
+    /// </summary>
+    private Task<string> ReadWithEarlyOpenAsync(
+        Func<Task<FakeLiveConnection>> open, Func<Task>? storeRead = null, McpDataDetail mode = McpDataDetail.Full,
+        Action<EarlyLivePlanFetch>? started = null) =>
+        McpQueryTools.GetQueryStoreRegressionsAsync(
+            new LocalDataService(_duckDb), _serverManager, ServerName, 24, null, 30, false, null, mode, fetch: null, TimeSpan.FromSeconds(3),
+            readRecentPlans: storeRead is null
+                ? null
+                : async () =>
+                {
+                    await storeRead();
+                    return await new LocalDataService(_duckDb).GetQueryStoreRecentPlansAsync(
+                        _serverId, new List<(string, long)> { (Db, 14) }, 24, DateTime.UtcNow);
+                },
+            livePlanCache: new LivePlanValueCache(LivePlanValueCache.MaxBytes),
+            startEarlyFetch: () =>
+            {
+                var early = EarlyLivePlanFetch.Start(
+                    open,
+                    (_, _, _, _) => Task.FromResult(new LiveQueryStorePlans(
+                        new Dictionary<(string DatabaseName, long PlanId), string> { [(Db, 51)] = PlanWith(("@p1", "(42)")) },
+                        new Dictionary<string, string>())));
+                started?.Invoke(early);
+                return early;
+            });
+
+    [Fact]
+    public async Task TheSlowReadLine_SaysTheFetchWaitedForTheConnection_OnlyWhenAFetchRan()
+    {
+        /* Plan 51 has no stored text, so the call fetches: the line reports the open and the wait. */
+        await SeedRegressedAsync(14, (51, 1, null));
+        EarlyLivePlanFetch? fetched = null;
+        await ReadWithEarlyOpenAsync(open: () => Task.FromResult(new FakeLiveConnection()), started: e => fetched = e);
+        var fetchedLine = fetched!.Describe();
+        Assert.Contains("first connection open", fetchedLine, StringComparison.Ordinal);
+        Assert.Contains("waited", fetchedLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("no fetch used it", fetchedLine, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheSlowReadLine_SaysNoFetchUsedTheConnection_WhenTheCallNeededNone()
+    {
+        /* The recent plan's text is stored, so the call makes no fetch and nothing waited on the connection. */
+        await SeedRegressedAsync(14, (51, 1, PlanWith(("@p1", "(7)"))));
+        EarlyLivePlanFetch? idle = null;
+        await ReadWithEarlyOpenAsync(open: () => Task.FromResult(new FakeLiveConnection()), started: e => idle = e);
+        var idleLine = idle!.Describe();
+        Assert.Contains("first connection open", idleLine, StringComparison.Ordinal);
+        Assert.Contains("no fetch used it", idleLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("waited", idleLine, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheFirstLiveConnection_StartsOpening_WhileTheStoreRead_IsStillRunning_AndIsDisposedAfterTheFetch()
+    {
+        await SeedRegressedAsync(14, (51, 1, null));
+        var openStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connection = new FakeLiveConnection();
+        var openedBeforeReadEnded = false;
+
+        var json = await ReadWithEarlyOpenAsync(
+            open: async () =>
+            {
+                openStarted.TrySetResult();
+                await Task.Delay(100);
+                return connection;
+            },
+            storeRead: async () =>
+            {
+                /* The store read gives the open up to 2 s to start. A call that opens only after its reads never does. */
+                await Task.WhenAny(openStarted.Task, Task.Delay(TimeSpan.FromSeconds(2)));
+                openedBeforeReadEnded = openStarted.Task.IsCompleted;
+            });
+
+        Assert.True(openedBeforeReadEnded);
+        Assert.Equal("(42)", Row(Rows(json), 14).GetProperty("compiled_parameters").GetProperty("@p1").GetString());
+        await connection.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task AnEarlyConnection_ACallNeverFetchedWith_IsDisposedUnused()
+    {
+        /* The recent plan's text is stored, so every plan is known and the call makes no live fetch. */
+        await SeedRegressedAsync(14, (51, 1, PlanWith(("@p1", "(7)"))));
+        var connection = new FakeLiveConnection();
+
+        var json = await ReadWithEarlyOpenAsync(open: () => Task.FromResult(connection));
+
+        Assert.Equal("(7)", Row(Rows(json), 14).GetProperty("compiled_parameters").GetProperty("@p1").GetString());
+        await connection.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task AnEarlyConnection_ThatCannotOpen_FailsTheFetchWithTheNote_AndKeepsTheRows()
+    {
+        await SeedRegressedAsync(14, (51, 1, null));
+
+        var json = await ReadWithEarlyOpenAsync(open: () => throw new InvalidOperationException("no route to the monitored instance"));
+
+        var row = Row(Rows(json), 14);
+        Assert.Equal(JsonValueKind.Null, row.GetProperty("compiled_parameters").ValueKind);
+        Assert.Equal(51, row.GetProperty("compiled_parameters_plan_id").GetInt64());
+        var note = JsonDocument.Parse(json).RootElement.GetProperty("compiled_parameters_note").GetString();
+        Assert.Contains("the monitored instance could not be read (no route to the monitored instance)", note, StringComparison.Ordinal);
+    }
+
     private Task<string> ReadAsync(McpDataDetail mode, LiveQueryStorePlanFetch fetch, TimeSpan? budget = null, LivePlanValueCache? cache = null) =>
         McpQueryTools.GetQueryStoreRegressionsAsync(
             new LocalDataService(_duckDb), _serverManager, ServerName, 24, null, 30, false, null, mode, fetch, budget ?? TimeSpan.FromSeconds(3),

@@ -7,6 +7,7 @@
  */
 
 using System.Globalization;
+using Microsoft.Data.SqlClient;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Services;
@@ -31,6 +32,101 @@ internal delegate Task<LiveQueryStorePlans> LiveQueryStorePlanFetch(
     IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget, CancellationToken cancellationToken);
 
 /// <summary>
+/// #11245: the first connection of a live fetch, opened on a worker thread from the moment <see cref="Start"/> returns, so that the
+/// open overlaps whatever the caller does next. <see cref="Fetch"/> waits for that open (inside the fetch's own deadline) and reads on it.
+/// An open that fails fails <see cref="Fetch"/> with the same exception a direct open gives. <see cref="Dispose"/> releases the
+/// connection whether or not it was used, also when the open ends after the dispose. Never throws.
+/// </summary>
+internal sealed class EarlyLivePlanFetch : IDisposable
+{
+    private readonly Task _opening;
+    private readonly long _startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+    private Action _release = static () => { };
+    private long _openTicks = -1;
+    private long _waitTicks;
+    private int _disposed;
+    private int _fetched;
+
+    private EarlyLivePlanFetch(Task opening, Func<EarlyLivePlanFetch, LiveQueryStorePlanFetch> fetch)
+    {
+        _opening = opening;
+        Fetch = fetch(this);
+
+        /* Reading Exception observes a failed open, so a call that never fetches leaves no unobserved task exception behind. */
+        _ = opening.ContinueWith(
+            t =>
+            {
+                _ = t.Exception;
+                Interlocked.Exchange(ref _openTicks, System.Diagnostics.Stopwatch.GetTimestamp() - _startedAt);
+            },
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    /// <summary>The fetch that reads on the early connection. Hand it to <c>FillMissingAsync</c> as any other.</summary>
+    internal LiveQueryStorePlanFetch Fetch { get; }
+
+    /// <summary>
+    /// Starts <paramref name="open"/> on a worker thread and returns at once. <paramref name="fetchOn"/> reads on what it opened.
+    /// </summary>
+    internal static EarlyLivePlanFetch Start<TConnection>(
+        Func<Task<TConnection>> open,
+        Func<TConnection, IReadOnlyDictionary<string, IReadOnlyList<long>>, TimeSpan, CancellationToken, Task<LiveQueryStorePlans>> fetchOn)
+        where TConnection : IDisposable
+    {
+        var opening = Task.Run(open);
+        var early = new EarlyLivePlanFetch(opening, self => async (planIds, budget, cancellationToken) =>
+        {
+            Interlocked.Exchange(ref self._fetched, 1);
+            var waitStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            TConnection opened;
+            try
+            {
+                opened = await opening.WaitAsync(cancellationToken);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref self._waitTicks, System.Diagnostics.Stopwatch.GetTimestamp() - waitStart);
+            }
+            return await fetchOn(opened, planIds, budget, cancellationToken);
+        });
+
+        /* The connection is released whether the open ends before or after the dispose. */
+        early._release = () => _ = opening.ContinueWith(
+            t =>
+            {
+                if (t.IsCompletedSuccessfully)
+                    t.Result.Dispose();
+            },
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return early;
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            _release();
+    }
+
+    /// <summary>
+    /// For the slow-read line: how long the first connection took to open, and how long the fetch waited for it (the rest of the fetch
+    /// phase is the reads). The open runs beside the store reads, so its time is not a phase of the call.
+    /// </summary>
+    internal string Describe()
+    {
+        var open = Interlocked.Read(ref _openTicks);
+        var openText = open < 0
+            ? "open unfinished, still opening when the call ended"
+            : string.Create(CultureInfo.InvariantCulture, $"open {(long)System.Diagnostics.Stopwatch.GetElapsedTime(0, open).TotalMilliseconds} ms{(_opening.IsCompletedSuccessfully ? "" : " and failed")}");
+        var wait = (long)System.Diagnostics.Stopwatch.GetElapsedTime(0, Interlocked.Read(ref _waitTicks)).TotalMilliseconds;
+        /* A call that made no fetch (no rows, or every plan known) waited on nothing, so it does not say it waited 0 ms. */
+        var waitText = Volatile.Read(ref _fetched) == 0
+            ? "no fetch used it"
+            : string.Create(CultureInfo.InvariantCulture, $"and the fetch waited {wait} ms for it");
+        return $"live fetch first connection {openText}, started with the store reads, {waitText}";
+    }
+}
+
+/// <summary>
 /// #10842: Lite's store holds no Query Store plan text, so the compiled parameters of a regression row's recent plan come from the
 /// monitored instance, live, as <c>analyze_query_store_plan</c> reads a plan. One budget covers the whole call.
 /// </summary>
@@ -46,6 +142,41 @@ internal static class McpQueryStoreLivePlans
     internal static LiveQueryStorePlanFetch ForServer(ServerManager serverManager, string storageName) =>
         Override ?? ((planIds, budget, cancellationToken) =>
             McpPlanTools.FetchLiveQueryStorePlansAsync(serverManager, storageName, planIds, budget, cancellationToken));
+
+    /// <summary>
+    /// #11245: opens the first connection of the live fetch now, for the call that is about to read its store, so the cold login (an
+    /// empty pool on the first call after start) runs beside the store reads and not after them. Null when a test host's override
+    /// answers the fetch. The caller disposes it, used or not. A server that cannot be resolved or reached fails the fetch later, with
+    /// the same note it always had, never here.
+    /// </summary>
+    internal static EarlyLivePlanFetch? StartForServer(ServerManager serverManager, string storageName) =>
+        Override is not null
+            ? null
+            : EarlyLivePlanFetch.Start(
+                async () =>
+                {
+                    var connectionString = McpPlanTools.LiveQueryStoreConnectionString(serverManager, storageName);
+                    var connection = new SqlConnection(connectionString);
+                    try
+                    {
+                        await connection.OpenAsync();
+                    }
+                    catch
+                    {
+                        connection.Dispose();
+                        throw;
+                    }
+                    return new OpenedLiveConnection(connectionString, connection);
+                },
+                (opened, planIds, budget, cancellationToken) =>
+                    McpPlanTools.FetchLiveQueryStorePlansOnAsync(opened.ConnectionString, opened.Connection, planIds, budget, cancellationToken));
+
+    private sealed class OpenedLiveConnection(string connectionString, SqlConnection connection) : IDisposable
+    {
+        internal string ConnectionString { get; } = connectionString;
+        internal SqlConnection Connection { get; } = connection;
+        public void Dispose() => Connection.Dispose();
+    }
 
     /// <summary>
     /// Fills in the compiled values of every entry that has no plan text, first from <paramref name="cache"/> (#11245, keyed by

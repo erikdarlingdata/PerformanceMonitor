@@ -785,7 +785,7 @@ public sealed class McpQueryTools
         LocalDataService dataService, ServerManager serverManager, string? server_name, int hours_back, string? database_name, int limit,
         bool full_text, string? as_of, McpDataDetail dataDetail, LiveQueryStorePlanFetch? fetch, TimeSpan liveBudget,
         Func<Task<Dictionary<(string DatabaseName, long QueryId), LocalDataService.RecentQueryStorePlan>>>? readRecentPlans = null,
-        LivePlanValueCache? livePlanCache = null)
+        LivePlanValueCache? livePlanCache = null, Func<EarlyLivePlanFetch?>? startEarlyFetch = null)
     {
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
         if (error != null) return error;
@@ -793,10 +793,19 @@ public sealed class McpQueryTools
         /* #11245: the call's read lock wait and phases, for the slow-read line the finally block writes, as get_query_store_top keeps them. */
         using var lockWaits = ReadLockWaitTally.Begin();
         var phases = new ReadPhaseSplit();
+        EarlyLivePlanFetch? earlyFetch = null;
         try
         {
             var validation = McpHelpers.ValidateWindow(hours_back, as_of, out var windowEnd) ?? McpHelpers.ValidateTop(limit);
             if (validation != null) return validation;
+
+            /* #11245: the live fetch's first connection opens now, beside the store reads below, so its cold login (an empty pool on the
+               first call after start) is not added to the call after them. The field's cold live plan fetch phase took 1,774 ms,
+               and the open is part of it. Not for metadataOnly, which makes no
+               fetch, and not when a test's own fetch answers it. A call that needs no fetch (no rows, or every plan cached) disposes it
+               unused in the finally block, and a connection that cannot open fails the fetch later, as it always did. */
+            if (dataDetail != McpDataDetail.MetadataOnly && fetch is null)
+                earlyFetch = startEarlyFetch is not null ? startEarlyFetch() : McpQueryStoreLivePlans.StartForServer(serverManager, resolved.ServerName);
 
             /*
                 Over-fetch by one. Comparing the row count to the cap reports truncation for a server that
@@ -869,7 +878,7 @@ public sealed class McpQueryTools
                 else
                 {
                     compiledParametersNote = await phases.TimeAsync("live plan fetch", () => McpQueryStoreLivePlans.FillMissingAsync(
-                        recentPlans, fetch ?? McpQueryStoreLivePlans.ForServer(serverManager, resolved.ServerName), liveBudget,
+                        recentPlans, fetch ?? earlyFetch?.Fetch ?? McpQueryStoreLivePlans.ForServer(serverManager, resolved.ServerName), liveBudget,
                         livePlanCache ?? (fetch is null ? LivePlanValueCache.Shared : new LivePlanValueCache(LivePlanValueCache.MaxBytes)), resolved.ServerName));
                 }
             }
@@ -910,7 +919,8 @@ public sealed class McpQueryTools
         }
         finally
         {
-            ReportSlowQueryStoreRegressionsRead(resolved.DisplayName, resolved.ServerId, hours_back, phases, lockWaits);
+            earlyFetch?.Dispose();
+            ReportSlowQueryStoreRegressionsRead(resolved.DisplayName, resolved.ServerId, hours_back, phases, lockWaits, earlyFetch);
         }
     }
 
@@ -918,16 +928,17 @@ public sealed class McpQueryTools
     /// #11245: one Information line when a <c>get_query_store_regressions</c> call took over <see cref="ReadLockWaitTally.SlowReadThreshold"/>,
     /// the way <c>get_query_store_top</c> writes its own: the time of each phase in the order it ran (the dropped-database and window
     /// floor probes, the regressions read with its per-query compare and text, the window notice, the recent-plan lookup of the page's
-    /// rows and the live plan fetch) and the store's read lock wait added up over the call. "other" is what no phase accounts for.
+    /// rows and the live plan fetch) and the store's read lock wait added up over the call. When the live fetch's first connection was opened
+    /// early, the line ends with how long that open took and how long the fetch waited for it, so the open is seen apart from the reads. "other" is what no phase accounts for.
     /// </summary>
-    private static void ReportSlowQueryStoreRegressionsRead(string serverName, int serverId, int hoursBack, ReadPhaseSplit phases, ReadLockWaitTally lockWaits)
+    private static void ReportSlowQueryStoreRegressionsRead(string serverName, int serverId, int hoursBack, ReadPhaseSplit phases, ReadLockWaitTally lockWaits, EarlyLivePlanFetch? earlyFetch)
     {
         var total = phases.Total;
         if (total <= ReadLockWaitTally.SlowReadThreshold) return;
 
         AppLogger.Info("McpQueryTools",
             $"Query Store regressions read took {(long)total.TotalMilliseconds} ms for {serverName} (server {serverId}, {hoursBack} hours): " +
-            $"{lockWaits.DescribeLockWait()}, {phases.Describe(total)}");
+            $"{lockWaits.DescribeLockWait()}, {phases.Describe(total)}{(earlyFetch is null ? "" : ", " + earlyFetch.Describe())}");
     }
 
     /// <summary>
