@@ -54,7 +54,7 @@ public sealed class ChangeStateStore : IDisposable
             DuckDBConnection? probe = null;
             try
             {
-                probe = new DuckDBConnection($"Data Source={path};storage_compatibility_version={StateStore.StorageCompatibilityVersion}");
+                probe = new DuckDBConnection($"Data Source={path}");
                 probe.Open();
                 EnsureSchema(probe);
                 return (probe, wasRecreated);
@@ -82,7 +82,7 @@ public sealed class ChangeStateStore : IDisposable
             }
         }
 
-        var connection = new DuckDBConnection($"Data Source={path};storage_compatibility_version={StateStore.StorageCompatibilityVersion}");
+        var connection = new DuckDBConnection($"Data Source={path}");
         connection.Open();
         EnsureSchema(connection);
         return (connection, wasRecreated);

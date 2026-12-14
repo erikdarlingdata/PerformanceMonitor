@@ -171,16 +171,19 @@ FROM range(0, {(ArchivedDays + HotDays) * 24}) AS hh(h)");
         await SetAsync("PRAGMA disable_profiling");
         var text = new StringBuilder($"profile {label}:");
         using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
-        foreach (var node in DuckDbProfileJson.Operators(doc.RootElement))
+        void Walk(System.Text.Json.JsonElement node)
         {
-            /* #6523: DuckDbProfileJson reads the 1.x and the 2.0 profile shapes. */
-            var name = DuckDbProfileJson.Type(node);
-            var opMs = DuckDbProfileJson.Seconds(node) * 1000 ?? -1;
+            string Str(string name) => node.TryGetProperty(name, out var p) ? p.ToString() : "";
+            var name = Str("operator_type") is { Length: > 0 } t ? t : Str("operator_name");
+            var opMs = double.TryParse(Str("operator_timing"), NumberStyles.Float, CultureInfo.InvariantCulture, out var opSec) ? opSec * 1000 : -1;
             if (name.Length > 0 && name != "EXPLAIN_ANALYZE" && opMs >= 5)
             {
-                text.Append(string.Create(CultureInfo.InvariantCulture, $" [{name} rows={DuckDbProfileJson.RowsOut(node)} ms={opMs:F0}]"));
+                text.Append(string.Create(CultureInfo.InvariantCulture, $" [{name} rows={Str("operator_cardinality")} ms={opMs:F0}]"));
             }
+            if (node.TryGetProperty("children", out var kids))
+                foreach (var kid in kids.EnumerateArray()) Walk(kid);
         }
+        Walk(doc.RootElement);
         return text.ToString();
     }
 

@@ -89,8 +89,8 @@
       },
       "DuckDB.NET.Bindings": {
         "type": "Transitive",
-        "resolved": "2.0.1",
-        "contentHash": "vA1urs/tLQQXFs0vSlIPviBkVGwU6rsdm/HDZO/gAeAamzxTgkwJOMYB+1Z+OqIrdtmScbiZgI+QVwgZtAbnYg=="
+        "resolved": "1.5.6.1",
+        "contentHash": "aaDbLAfmnClaZ+VDoUYMVxNO5OuTdNn4byrKrxIl1vavZJknyTgL9XqJVTeJtGoV/wny9OhEQnemfwHbcHTx3w=="
       },
       "Microsoft.Bcl.AsyncInterfaces": {
         "type": "Transitive",
@@ -366,8 +366,8 @@
           "AWSSDK.S3": "[4.1.4.3, )",
           "Azure.Identity": "[1.21.0, )",
           "Azure.Storage.Blobs": "[12.30.2, )",
-          "DuckDB.NET.Bindings.Full": "[2.0.1, )",
-          "DuckDB.NET.Data": "[2.0.1, )",
+          "DuckDB.NET.Bindings.Full": "[1.5.6.1, )",
+          "DuckDB.NET.Data": "[1.5.6.1, )",
           "Npgsql": "[11.0.0, )",
           "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
@@ -464,18 +464,18 @@
       },
       "DuckDB.NET.Bindings.Full": {
         "type": "CentralTransitive",
-        "requested": "[2.0.1, )",
-        "resolved": "2.0.1",
-        "contentHash": "Wuo8j9EzeMapULYGdIwLPXg3Qhu/neY/luqAfjykQ9cqtH9wEn3ukBimY7OjgVaJP9PHBHlJcnrW/RraFM0bjw=="
+        "requested": "[1.5.6.1, )",
+        "resolved": "1.5.6.1",
+        "contentHash": "Lk/w0DHTr2MjhTFnSkO0+al6FpdZBfxXESDzULKuNVrIOI6r+nUaFE4rlOo0L+ZgBSTVd6qqHriGL7gu4OSJDA=="
       },
       "DuckDB.NET.Data": {
         "type": "CentralTransitive",
-        "requested": "[2.0.1, )",
-        "resolved": "2.0.1",
-        "contentHash": "RdFfL5mnSmXnE+bKt53QJOjNBBwIrMQVI2xIhGmJjRFhNWdthoZrUWDzbHwwHWzQdZLCQ3iQBM+zOulAQZQGdg==",
+        "requested": "[1.5.6.1, )",
+        "resolved": "1.5.6.1",
+        "contentHash": "fz5jYe/NGufgjdYL5Trr+LtZB5PXj2kjcygpeu4fULaimX8T6o1zzRoLXdGXD8GuF103jwLD5xmWcgfX1XRrPg==",
         "dependencies": {
           "Apache.Arrow": "23.0.0",
-          "DuckDB.NET.Bindings": "[2.0.1, 3.0.0)"
+          "DuckDB.NET.Bindings": "1.5.6.1"
         }
       },
       "Microsoft.Bcl.Cryptography": {

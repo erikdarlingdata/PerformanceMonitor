@@ -789,22 +789,26 @@ FROM ({source}) s";
 
                 await ExecuteAsync(connection, "PRAGMA disable_profiling");
                 using var profile = JsonDocument.Parse(File.ReadAllText(profilePath));
-                DescribeNodes(profile.RootElement);
+                DescribeNodes(profile.RootElement, 0);
             }
         }
     }
 
-    private static void DescribeNodes(JsonElement profile)
+    private static void DescribeNodes(JsonElement node, int depth)
     {
-        /* #6523: DuckDbProfileJson reads the 1.x and the 2.0 profile shapes. */
-        foreach (var node in DuckDbProfileJson.Operators(profile))
+        if (node.TryGetProperty("operator_type", out var type) && type.GetString() == "TABLE_SCAN"
+            && node.TryGetProperty("extra_info", out var info) && info.ValueKind == JsonValueKind.Object && info.TryGetProperty("Function", out _))
         {
-            if (DuckDbProfileJson.Type(node) == "TABLE_SCAN" && DuckDbProfileJson.Source(node).Length > 0 && node.GetProperty("extra_info").TryGetProperty("Function", out _))
-            {
-                var peak = node.TryGetProperty("system_peak_buffer_memory", out var pk) ? pk.GetInt64() : -1;
-                Note(string.Create(CultureInfo.InvariantCulture, $"    scan out {DuckDbProfileJson.RowsOut(node) ?? -1}, scanned {DuckDbProfileJson.RowsScanned(node) ?? -1}, {DuckDbProfileJson.Seconds(node) ?? -1:F3} s cpu, peak buffer {peak}"));
-            }
+            var rows = node.TryGetProperty("operator_cardinality", out var r) ? r.GetInt64() : -1;
+            var scanned = node.TryGetProperty("operator_rows_scanned", out var sc) ? sc.GetInt64() : -1;
+            var seconds = node.TryGetProperty("operator_timing", out var t) ? t.GetDouble() : -1;
+            var peak = node.TryGetProperty("system_peak_buffer_memory", out var pk) ? pk.GetInt64() : -1;
+            Note(string.Create(CultureInfo.InvariantCulture, $"    scan out {rows}, scanned {scanned}, {seconds:F3} s cpu, peak buffer {peak}"));
         }
+
+        if (node.TryGetProperty("children", out var children))
+            foreach (var child in children.EnumerateArray())
+                DescribeNodes(child, depth + 1);
     }
 
     /// <summary>#11245: ways to rank the newest snapshot per interval over the regressions source, alternating, on the seeded store.</summary>
@@ -1425,17 +1429,23 @@ latest AS (
         return ms;
     }
 
-    private static void CollectOperators(JsonElement profile, List<(string Name, long Rows, double Seconds)> into)
+    private static void CollectOperators(JsonElement node, List<(string Name, long Rows, double Seconds)> into)
     {
-        /* #6523: DuckDbProfileJson reads the 1.x and the 2.0 profile shapes. */
-        foreach (var node in DuckDbProfileJson.Operators(profile))
+        if (node.TryGetProperty("operator_timing", out var timing) && node.TryGetProperty("operator_type", out var type))
         {
-            if (DuckDbProfileJson.Seconds(node) is { } seconds && DuckDbProfileJson.Type(node) is { Length: > 0 } type)
+            var name = type.GetString() ?? "?";
+            if (node.TryGetProperty("extra_info", out var info) && info.ValueKind == JsonValueKind.Object)
             {
-                var name = DuckDbProfileJson.Source(node) is { Length: > 0 } source ? type + " " + source : type;
-                into.Add((name, DuckDbProfileJson.RowsOut(node) ?? 0, seconds));
+                if (info.TryGetProperty("Function", out var function)) name += " " + function;
+                else if (info.TryGetProperty("Table", out var table)) name += " " + table;
             }
+
+            into.Add((name, node.TryGetProperty("operator_cardinality", out var rows) ? rows.GetInt64() : 0, timing.GetDouble()));
         }
+
+        if (node.TryGetProperty("children", out var children))
+            foreach (var child in children.EnumerateArray())
+                CollectOperators(child, into);
     }
 
     /// <summary>The count and the shown rows of one answer as one string, so two answers compare in one assert.</summary>

@@ -181,19 +181,25 @@ CROSS JOIN generate_series(0, $5::BIGINT - 1) AS h(k)";
         {
             using var profile = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken));
             _output.WriteLine($"  connection {Path.GetFileName(file)}: total {profile.RootElement.GetProperty("latency").GetDouble() * 1000:F0} ms");
-            PrintOperators(profile.RootElement);
+            PrintOperators(profile.RootElement, 2);
         }
     }
 
-    private void PrintOperators(System.Text.Json.JsonElement profile)
+    private void PrintOperators(System.Text.Json.JsonElement node, int depth)
     {
-        /* #6523: DuckDbProfileJson reads the 1.x and the 2.0 profile shapes. */
-        foreach (var node in DuckDbProfileJson.Operators(profile))
+        if (node.TryGetProperty("operator_type", out var type) && type.GetString() is { Length: > 0 } name)
         {
-            if (DuckDbProfileJson.Type(node) is { Length: > 0 } name)
+            var time = node.TryGetProperty("operator_timing", out var t) ? t.GetDouble() * 1000 : 0;
+            var rows = node.TryGetProperty("operator_cardinality", out var c) ? c.GetInt64() : 0;
+            var scanned = node.TryGetProperty("operator_rows_scanned", out var s) ? s.GetInt64() : 0;
+            _output.WriteLine($"{new string(' ', depth * 2)}{name}: {time:F0} ms, {rows:N0} rows out, {scanned:N0} scanned");
+        }
+
+        if (node.TryGetProperty("children", out var children))
+        {
+            foreach (var child in children.EnumerateArray())
             {
-                var time = (DuckDbProfileJson.Seconds(node) ?? 0) * 1000;
-                _output.WriteLine($"  {name}: {time:F0} ms, {DuckDbProfileJson.RowsOut(node) ?? 0:N0} rows out, {DuckDbProfileJson.RowsScanned(node) ?? 0:N0} scanned");
+                PrintOperators(child, depth + 1);
             }
         }
     }
