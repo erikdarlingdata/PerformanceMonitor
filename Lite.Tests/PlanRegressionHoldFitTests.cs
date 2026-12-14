@@ -215,8 +215,8 @@ VALUES ({_nextId++}, {Ts(collected)}, {_seedServerId}, '{ServerName}', '{databas
     /// <summary>
     /// A compare's keyed read sizes its holds as it does with no fit of its own, whatever fit the store holds for another read or
     /// another server (#11345): seven databases of eight rows, a row price of
-    /// <see cref="DuckDbFactCollector.PlanRegressionStatementRowMicroseconds"/>, and a target that prices two databases and four rows
-    /// more, which the keyed sizing turns into five holds (#9994, #10689). A fit applied to the compare would size its first hold at
+    /// <see cref="DuckDbFactCollector.PlanRegressionStatementRowMicroseconds"/>, and a target whose room prices two databases at the keyed sizer's
+    /// fit, which the keyed sizing turns into five holds (#9994, #10689). A fit applied to the compare would size its first hold at
     /// the one-hold ceiling and read the seven databases in one or two holds. The fit is one this server's own one-window cost read
     /// measured, or one another server's cost read or compare measured. The compare takes the five holds and leaves that fit as it
     /// was measured.
@@ -237,7 +237,10 @@ VALUES ({_nextId++}, {Ts(collected)}, {_seedServerId}, '{ServerName}', '{databas
         Execute(statements);
         var taught = new DuckDbFactCollector.PlanRegressionHoldFit(Floor.TotalMicroseconds, 0.1);
         DuckDbFactCollector.PlanRegressionHoldFit.Learn(_duckDb, ServerId + serverOffset, taughtRead, taught);
-        var target = TimeSpan.FromMicroseconds(DuckDbFactCollector.PlanRegressionStatementRowMicroseconds * (8 * DatabasesAHold + 4));
+        /* The sizer prices a database of eight rows and one query at the prior of a row and a key, and holds a database whose first
+           piece is read to two thirds of the room, so a room of 1.5 times 2.5 prices fits two of them. */
+        var databasePrice = PlanRegressionKeyedHoldSizer.PriorMicrosPerDatabaseRow * 8 + PlanRegressionKeyedHoldSizer.PriorMicrosPerKey;
+        var target = TimeSpan.FromMicroseconds(databasePrice * 1.5 * (DatabasesAHold + 0.5));
         var holds = 0;
         var price = PlanRegressionHoldPrice.ReplaceForTests(_duckDb, new global::Lite.Tests.PlanRegressionHoldPriceTests.ManualTime());
         var paired = new DuckDbFactCollector(_duckDb)

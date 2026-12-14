@@ -310,6 +310,23 @@ internal static class QueryStoreDerivedFiles
             }
         }
 
+        /* #11484: a read that asks before its holds opens finds every file's bounds kept in the common case, and opens no connection. */
+        files.RemoveAll(path =>
+        {
+            try
+            {
+                return QueryStoreReducedSource.BoundsAreKept(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        });
+        if (files.Count == 0)
+        {
+            return 0;
+        }
+
         var read = 0;
         using var con = new DuckDBConnection("DataSource=:memory:");
         con.Open();

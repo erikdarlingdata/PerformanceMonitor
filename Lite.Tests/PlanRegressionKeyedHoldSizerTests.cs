@@ -1,0 +1,135 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor Lite.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using PerformanceMonitorLite.Analysis;
+using Xunit;
+
+namespace PerformanceMonitorLite.Tests;
+
+/// <summary>
+/// #11484: the sizer of a compare read's holds after its key pass (<see cref="PlanRegressionKeyedHoldSizer"/>) is a pure step: the
+/// numbers of the databases and of the holds measured go in, the pieces of the next hold come out. Nothing here reads a clock or a store.
+/// Every hold below is fed back at exactly the price the prior rates give it, so the fitted rates stay at the priors and the sizes are
+/// the ones the arithmetic in each test's comment gives.
+/// </summary>
+public sealed class PlanRegressionKeyedHoldSizerTests
+{
+    private const double A = PlanRegressionKeyedHoldSizer.PriorMicrosPerDatabaseRow;
+    private const double C = PlanRegressionKeyedHoldSizer.PriorMicrosPerKey;
+
+    private static PlanRegressionKeyedHoldSizer Sizer(TimeSpan target, TimeSpan fixedCost, params PlanRegressionKeyedHoldSizer.Database[] databases) =>
+        new(databases, target, fixedCost, TimeSpan.Zero);
+
+    /// <summary>A hold's time at the prior rates, which refits to the same rates.</summary>
+    private static TimeSpan PricedAtThePriors(long databaseRows, int keys) => TimeSpan.FromMicroseconds(A * databaseRows + C * keys);
+
+    /// <summary>
+    /// The first piece of a database no hold has read is priced against two thirds of the room, so a database whose rows cost 5,350 us
+    /// and whose keys cost 300 us each, in a room of 30 ms, takes the 48 keys that fit 20 ms (the whole room would take 82), and a room
+    /// of 6 ms that fits none of its keys takes the twelfth of its 120 keys, 10, in place of one.
+    /// </summary>
+    [Fact]
+    public void TheFirstPieceOfANewDatabase_IsPricedAgainstTwoThirdsOfTheRoom_AndTakesAtLeastATwelfthOfItsKeys()
+    {
+        var database = new PlanRegressionKeyedHoldSizer.Database("Sales", 5_000, 120);
+
+        var roomy = Sizer(TimeSpan.FromMilliseconds(30), TimeSpan.Zero, database).TakeNext();
+        var piece = Assert.Single(roomy.Pieces);
+        Assert.Equal(("Sales", 0, 48, false), (piece.Database, piece.FirstKey, piece.KeyCount, piece.Whole));
+        Assert.Equal(5_000L, roomy.DatabaseRows);
+
+        var tight = Sizer(TimeSpan.FromMilliseconds(6), TimeSpan.Zero, database).TakeNext();
+        piece = Assert.Single(tight.Pieces);
+        Assert.Equal(("Sales", 0, 10, false), (piece.Database, piece.FirstKey, piece.KeyCount, piece.Whole));
+    }
+
+    /// <summary>
+    /// A later piece of a cut database is priced against the whole room and never takes under a sixth of the database's keys, and
+    /// every key is read in exactly one hold: 120 keys at a room of 6 ms go 10 (a first piece), then 20 at a time, then the 10 left, in
+    /// key order with no key twice.
+    /// </summary>
+    [Fact]
+    public void ALaterPiece_TakesAtLeastASixthOfItsDatabasesKeys_AndEveryKeyIsReadInOneHold()
+    {
+        var sizer = Sizer(TimeSpan.FromMilliseconds(6), TimeSpan.Zero, new PlanRegressionKeyedHoldSizer.Database("Sales", 5_000, 120));
+        var pieces = new List<PlanRegressionKeyedHoldSizer.Piece>();
+        while (sizer.HasPending)
+        {
+            var batch = sizer.TakeNext();
+            var piece = Assert.Single(batch.Pieces);
+            pieces.Add(piece);
+            sizer.Measured(PricedAtThePriors(batch.DatabaseRows, batch.Keys), TimeSpan.Zero);
+            Assert.True(pieces.Count < 20, "the read does not end");
+        }
+
+        Assert.Equal(new[] { 10, 20, 20, 20, 20, 20, 10 }, pieces.Select(p => p.KeyCount));
+        Assert.Equal(new[] { 0, 10, 30, 50, 70, 90, 110 }, pieces.Select(p => p.FirstKey));
+        Assert.Equal(120, pieces.Sum(p => p.KeyCount));
+        Assert.All(pieces, p => Assert.False(p.Whole));
+    }
+
+    /// <summary>
+    /// After a hold that ran fast the room of the next hold is the target less the fixed cost of a hold and no more. A database of
+    /// 50,000 rows and 60 keys, whose 55 keys left after a first piece of 5 are priced at 70,000 us, is over the 60 ms room (target
+    /// 100 ms, fixed cost 40 ms), so its second piece is the 21 keys that fit the room past its rows, where a room lifted by the fast
+    /// hold would have read it whole.
+    /// </summary>
+    [Fact]
+    public void TheRoomOfTheNextHold_IsTheTargetLessTheFixedCost_AfterAFastHold_AndADatabasePricedOverItIsCut()
+    {
+        var sizer = Sizer(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(40), new PlanRegressionKeyedHoldSizer.Database("Sales", 50_000, 60));
+        Assert.Equal(TimeSpan.FromMilliseconds(60), sizer.Room);
+
+        /* A hold that took its key pass alone, fast, measures no statement. */
+        sizer.Measured(TimeSpan.FromMilliseconds(3), TimeSpan.FromMilliseconds(2));
+        Assert.Equal(TimeSpan.FromMilliseconds(60), sizer.Room);
+
+        var first = Assert.Single(sizer.TakeNext().Pieces);
+        Assert.Equal((0, 5, false), (first.FirstKey, first.KeyCount, first.Whole));
+        sizer.Measured(TimeSpan.FromMilliseconds(40) + PricedAtThePriors(50_000, 5), TimeSpan.FromMilliseconds(40));
+        Assert.Equal(TimeSpan.FromMilliseconds(60), sizer.Room);
+
+        var second = Assert.Single(sizer.TakeNext().Pieces);
+        Assert.Equal((5, 21, false), (second.FirstKey, second.KeyCount, second.Whole));
+    }
+
+    /// <summary>
+    /// The two rates follow the holds measured: holds that cost 2 us a database row and 500 us a key fit those rates, a hold that took
+    /// no time cannot take a rate under a tenth of its prior, and the hold the sizer is fed back is priced at the time of its
+    /// statement, the hold less its setup.
+    /// </summary>
+    [Fact]
+    public void TheFit_FollowsTheRowAndKeyPricesOfTheHoldsMeasured_FromTheHoldLessItsSetup()
+    {
+        (double Rows, double Keys, double Micros)[] holds =
+        [
+            (4_000_000, 20_000, 2.0 * 4_000_000 + 500.0 * 20_000),
+            (1_000_000, 60_000, 2.0 * 1_000_000 + 500.0 * 60_000),
+            (2_500_000, 40_000, 2.0 * 2_500_000 + 500.0 * 40_000),
+        ];
+        var (a, c) = PlanRegressionKeyedHoldSizer.Fit(holds);
+        Assert.InRange(a, 1.9, 2.1);
+        Assert.InRange(c, 490, 510);
+
+        var (zeroA, zeroC) = PlanRegressionKeyedHoldSizer.Fit([(1_000_000, 1_000, 0)]);
+        Assert.Equal(PlanRegressionKeyedHoldSizer.PriorMicrosPerDatabaseRow * PlanRegressionKeyedHoldSizer.FitFloorShare, zeroA, 6);
+        Assert.True(zeroC >= PlanRegressionKeyedHoldSizer.PriorMicrosPerKey * PlanRegressionKeyedHoldSizer.FitFloorShare);
+
+        var sizer = Sizer(TimeSpan.FromSeconds(10), TimeSpan.Zero, new PlanRegressionKeyedHoldSizer.Database("Sales", 4_000_000, 20_000));
+        var batch = sizer.TakeFirst(long.MaxValue);
+        Assert.Equal((4_000_000L, 20_000), (batch.DatabaseRows, batch.Keys));
+        var held = TimeSpan.FromMicroseconds(2.0 * 4_000_000 + 500.0 * 20_000 + 3_000_000);
+        sizer.Measured(held, TimeSpan.FromSeconds(3));
+        var expected = PlanRegressionKeyedHoldSizer.Fit([(4_000_000, 20_000, 2.0 * 4_000_000 + 500.0 * 20_000)]);
+        Assert.Equal(expected.A, sizer.A, 6);
+        Assert.Equal(expected.C, sizer.C, 6);
+    }
+}
