@@ -329,7 +329,13 @@ public partial class DuckDbInitializer : IDisposable
         finally
         {
             Interlocked.Decrement(ref _waitingReaders);
-            tally?.RecordAcquire(Stopwatch.GetTimestamp() - waitStarted);
+            if (tally is not null)
+            {
+                var waitEnded = Stopwatch.GetTimestamp();
+                tally.RecordAcquire(waitEnded - waitStarted);
+                /* #11654: a wait past the floor is split among the writers that held or queued for the lock while it ran. */
+                tally.RecordHolders(StoreLockWaitHistory.Attribute(waitStarted, waitEnded));
+            }
         }
     }
 
@@ -471,7 +477,10 @@ public partial class DuckDbInitializer : IDisposable
             return held;
         }
 
+        /* #11654: a writer queued here keeps new readers out, so its wait is a span a read's wait can be attributed to. */
+        var queuedAt = Stopwatch.GetTimestamp();
         s_dbLock.EnterWriteLock();
+        StoreLockWaitHistory.RecordQueued(holderMember, holderFile, queuedAt, Stopwatch.GetTimestamp());
         return new LockReleaser(s_dbLock, write: true, StoreLockHolders.Register(holderMember, holderFile, write: true), WriteHoldWarnAfter);
     }
 
@@ -538,6 +547,7 @@ public partial class DuckDbInitializer : IDisposable
         }
 
         Interlocked.Increment(ref _parkedWriters);
+        var parkedAt = Stopwatch.GetTimestamp();
         try
         {
             var remaining = Stopwatch.GetElapsedTime(clock.NowTicks(), deadline);
@@ -554,6 +564,8 @@ public partial class DuckDbInitializer : IDisposable
         }
         finally
         {
+            /* #11654: parked, the writer holds new readers out whether it got the lock or ran out of budget. */
+            StoreLockWaitHistory.RecordQueued(holderMember, holderFile, parkedAt, Stopwatch.GetTimestamp());
             Interlocked.Decrement(ref _parkedWriters);
             /* #10673: the writer stops being counted on every exit of the park, holding the lock, timed out or thrown, and a read waiting in
                its yield is woken to see it. */
@@ -602,7 +614,7 @@ public partial class DuckDbInitializer : IDisposable
                 StoreLockHolders.Name(holderMember, holderFile));
         }
 
-        return new LockReleaser(s_dbLock, write: false, StoreLockHolders.Register(holderMember, holderFile, write: true), upgradeable: true);
+        return new LockReleaser(s_dbLock, write: false, StoreLockHolders.Register(holderMember, holderFile, write: true, upgradeable: true), upgradeable: true);
     }
 
     private static long ToTimestampTicks(TimeSpan duration) => (long)(duration.TotalSeconds * Stopwatch.Frequency);
