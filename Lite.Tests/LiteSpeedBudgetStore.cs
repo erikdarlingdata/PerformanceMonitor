@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -169,7 +168,7 @@ internal static class LiteSpeedBudgetStore
         using var duckDb = new DuckDbInitializer(storePath);
         await duckDb.InitializeFromTemplateAsync();
 
-        var clock = Stopwatch.StartNew();
+        var insertOpened = DateTime.UtcNow;
         var rows = new Dictionary<string, long>(StringComparer.Ordinal);
         var schedules = ScheduleManager.GetDefaultSchedules()
             .ToDictionary(s => s.Name, s => s.FrequencyMinutes, StringComparer.OrdinalIgnoreCase);
@@ -212,13 +211,13 @@ internal static class LiteSpeedBudgetStore
             rows["collection_log"] = logRows;
         }
 
-        var insertSeconds = clock.Elapsed.TotalSeconds;
-        clock.Restart();
+        var insertSeconds = (DateTime.UtcNow - insertOpened).TotalSeconds;
+        var archiveOpened = DateTime.UtcNow;
 
         var archiveService = new ArchiveService(duckDb, duckDb.ArchivePath);
         var hotHours = (int)Math.Max(1, Math.Floor((DateTime.UtcNow - end.AddDays(-(Days - 1))).TotalHours));
         await archiveService.ArchiveOldDataAsync(hotDataHours: hotHours, cancellationToken: cancellationToken);
-        var archiveSeconds = clock.Elapsed.TotalSeconds;
+        var archiveSeconds = (DateTime.UtcNow - archiveOpened).TotalSeconds;
 
         var archiveFiles = Directory.Exists(duckDb.ArchivePath) ? Directory.GetFiles(duckDb.ArchivePath, "*.parquet").Length : 0;
         return new Seeded(storageName, serverId, storePath, start, end)
