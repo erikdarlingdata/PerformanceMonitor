@@ -84,7 +84,7 @@ public sealed class LiteSpeedBudgetStoreTests : IClassFixture<LiteSpeedBudgetSto
         var empty = Read(connection => ArchiveService.ArchivableTables
             .Where(t => Count(connection,
                 $"SELECT count(*) FROM {t.Table} WHERE {t.TimeColumn} > {Ts(seeded.WindowEndUtc.AddHours(-1))} AND {t.TimeColumn} <= {Ts(seeded.WindowEndUtc)}" +
-                $" AND {(t.Table == "collection_log" ? "server_id" : "server_id")} = {seeded.ServerId}") == 0)
+                $" AND server_id = {seeded.ServerId}") == 0)
             .Select(t => t.Table)
             .ToList());
 
