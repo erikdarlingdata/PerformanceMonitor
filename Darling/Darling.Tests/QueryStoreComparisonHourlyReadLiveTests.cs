@@ -112,6 +112,13 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
                 while (await jr.ReadAsync()) { System.IO.File.AppendAllText("C:/runner/labout/timing.txt", "JOB " + jr.GetString(0) + "\n"); }
             }
             catch (Exception ex) { System.IO.File.AppendAllText("C:/runner/labout/timing.txt", "JOBERR " + ex.Message + "\n"); }
+            try
+            {
+                await using var ac = new NpgsqlCommand("SELECT relname || ' autoanalyze=' || coalesce(last_autoanalyze::text,'-') || ' analyze=' || coalesce(last_analyze::text,'-') || ' autovac=' || coalesce(last_autovacuum::text,'-') || ' live=' || n_live_tup FROM pg_stat_user_tables WHERE schemaname = 'collect' AND relname IN ('query_store_stats','query_store_interval_wide','query_store_comparison_hourly')", Connection);
+                await using var ar = await ac.ExecuteReaderAsync();
+                while (await ar.ReadAsync()) { System.IO.File.AppendAllText("C:/runner/labout/timing.txt", "STATS " + ar.GetString(0) + "\n"); }
+            }
+            catch (Exception ex) { System.IO.File.AppendAllText("C:/runner/labout/timing.txt", "STATSERR " + ex.Message + "\n"); }
             System.IO.File.AppendAllText("C:/runner/labout/timing.txt", "DISPOSE\n");
             await Viewer.DisposeAsync();
             await Postgres.DisposeAsync();
@@ -150,6 +157,16 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
             command.Parameters.Add(parameter);
         }
 
+        {
+            await using var ex = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + command.CommandText, connection, transaction);
+            foreach (NpgsqlParameter prm in command.Parameters) { ex.Parameters.Add(prm.Clone()); }
+            var lines = new List<string>();
+            var esw = System.Diagnostics.Stopwatch.StartNew();
+            await using (var er = await ex.ExecuteReaderAsync(ct)) { while (await er.ReadAsync(ct)) { lines.Add(er.GetString(0)); } }
+            var keep = lines.Where(l => l.Contains("Execution Time") || l.Contains("Planning Time") || l.Contains("JIT") || l.Contains("Timing:")).ToList();
+            System.IO.File.AppendAllText("C:/runner/labout/timing.txt", $"EXPLAIN {command.CommandText.Length} {esw.ElapsedMilliseconds}ms {string.Join(" | ", keep.Select(k => k.Trim()))}\n");
+            if (esw.ElapsedMilliseconds > 2000) { System.IO.File.AppendAllText("C:/runner/labout/plans.txt", $"PLAN {command.CommandText.Length} {esw.ElapsedMilliseconds}ms\n" + string.Join("\n", lines) + "\n"); }
+        }
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var res = Canonical(await ViewerDataService.ReadComparisonRowsAsync(command, ct));
         System.IO.File.AppendAllText("C:/runner/labout/timing.txt", $"READ {sql.Length} {sw.ElapsedMilliseconds}ms\n");
