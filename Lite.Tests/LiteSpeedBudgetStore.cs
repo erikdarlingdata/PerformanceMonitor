@@ -292,7 +292,14 @@ internal static class LiteSpeedBudgetStore
 
         using var insert = connection.CreateCommand();
         insert.CommandText = sb.ToString();
-        return insert.ExecuteNonQuery();
+        try
+        {
+            return insert.ExecuteNonQuery();
+        }
+        catch (DuckDBException ex)
+        {
+            throw new InvalidOperationException($"Seeding {table} failed: {ex.Message}", ex);
+        }
     }
 
     /// <summary>The expression for one column. <c>i</c> is the row number, <c>q</c> the query it belongs to (a rotating slice of the
@@ -348,6 +355,8 @@ internal static class LiteSpeedBudgetStore
             return "'" + name + "_' || (" + h + " % 25)";
         }
 
+        if (upper == "BLOB") return "unhex(substr(md5(q::VARCHAR || '" + name + "'), 1, 16))";
+        if (upper == "TINYINT") return "(" + h + " % 100)::TINYINT";
         if (upper == "BOOLEAN") return "(" + h + " % 5 = 0)";
         if (upper == "UUID") return "md5(i::VARCHAR || '" + ordinal + "')::UUID";
         if (upper.StartsWith("TIMESTAMP", StringComparison.Ordinal) || upper == "DATE")
