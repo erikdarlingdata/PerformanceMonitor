@@ -10,9 +10,9 @@
       },
       "DuckDB.NET.Bindings.Full": {
         "type": "Direct",
-        "requested": "[1.5.6.1, )",
-        "resolved": "1.5.6.1",
-        "contentHash": "Lk/w0DHTr2MjhTFnSkO0+al6FpdZBfxXESDzULKuNVrIOI6r+nUaFE4rlOo0L+ZgBSTVd6qqHriGL7gu4OSJDA=="
+        "requested": "[2.0.1, )",
+        "resolved": "2.0.1",
+        "contentHash": "Wuo8j9EzeMapULYGdIwLPXg3Qhu/neY/luqAfjykQ9cqtH9wEn3ukBimY7OjgVaJP9PHBHlJcnrW/RraFM0bjw=="
       },
       "DuckDB.NET.Data": {
         "type": "Direct",
@@ -869,9 +869,9 @@
     "net10.0-windows7.0/win-x64": {
       "DuckDB.NET.Bindings.Full": {
         "type": "Direct",
-        "requested": "[1.5.6.1, )",
-        "resolved": "1.5.6.1",
-        "contentHash": "Lk/w0DHTr2MjhTFnSkO0+al6FpdZBfxXESDzULKuNVrIOI6r+nUaFE4rlOo0L+ZgBSTVd6qqHriGL7gu4OSJDA=="
+        "requested": "[2.0.1, )",
+        "resolved": "2.0.1",
+        "contentHash": "Wuo8j9EzeMapULYGdIwLPXg3Qhu/neY/luqAfjykQ9cqtH9wEn3ukBimY7OjgVaJP9PHBHlJcnrW/RraFM0bjw=="
       },
       "HarfBuzzSharp.NativeAssets.Linux": {
         "type": "Transitive",
