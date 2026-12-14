@@ -65,13 +65,13 @@ public sealed partial class ViewerDataService
     /// <summary>One row per store table, behind on autovacuum first (the reader's own order), with the time the store answered.</summary>
     public Task<StoreHealthRead<IReadOnlyList<DarlingStoreTableHealthReader.StoreTableHealthRow>>> GetStoreTableHealthAsync(
         bool fresh = false, CancellationToken cancellationToken = default) =>
-        HeldStoreHealth().GetTablesAsync(_dataSource, fresh, cancellationToken);
+        HeldStoreHealth().GetTablesAsync(_dataSource, fresh, cancellationToken: cancellationToken);
 
     /// <summary>The store's autovacuum settings, the workers running and the cancels the store log holds in the last day, held like the
     /// tables read. A read past its limit throws <see cref="StoreTableHealthTimeoutException"/>.</summary>
     public Task<StoreHealthRead<DarlingStoreTableHealthReader.StoreAutovacuumSettings>> GetStoreAutovacuumSettingsAsync(
         bool fresh = false, CancellationToken cancellationToken = default) =>
-        HeldStoreHealth().GetAutovacuumSettingsAsync(_dataSource, fresh, cancellationToken);
+        HeldStoreHealth().GetAutovacuumSettingsAsync(_dataSource, fresh, cancellationToken: cancellationToken);
 
     /// <summary>One row per store index, and the leaf index coverage of each partitioned parent.</summary>
     public Task<StoreIndexHealth> GetStoreIndexHealthAsync(bool fresh = false, CancellationToken cancellationToken = default) =>
@@ -82,10 +82,10 @@ public sealed partial class ViewerDataService
     internal static async Task<StoreIndexHealth> ReadStoreIndexHealthAsync(
         DarlingStoreTableHealthCache held, NpgsqlDataSource store, bool fresh, CancellationToken cancellationToken)
     {
-        var indexes = await held.GetIndexesAsync(store, fresh, cancellationToken);
+        var indexes = await held.GetIndexesAsync(store, fresh, cancellationToken: cancellationToken);
         try
         {
-            var coverage = await held.GetIndexCoverageAsync(store, fresh, cancellationToken);
+            var coverage = await held.GetIndexCoverageAsync(store, fresh, cancellationToken: cancellationToken);
             var older = coverage.ReadAtUtc < indexes.ReadAtUtc ? coverage.ReadAtUtc : indexes.ReadAtUtc;
             return new StoreIndexHealth(indexes.Rows, coverage.Rows, ReadAtUtc: older);
         }

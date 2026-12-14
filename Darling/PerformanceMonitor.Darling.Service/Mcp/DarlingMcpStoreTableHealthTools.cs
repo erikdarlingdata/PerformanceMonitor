@@ -200,7 +200,7 @@ public sealed class DarlingMcpStoreTableHealthTools
                 try
                 {
                     var held = cache ?? DarlingStoreTableHealthCache.For(postgres);
-                    var read = await held.GetTablesAsync(postgres, cancellationToken: cancellationToken, waitWhenOverCap: true);
+                    var read = await held.GetTablesAsync(postgres, waitWhenOverCap: true, cancellationToken: cancellationToken);
                     all = read.Rows;
                     result["tables_as_of"] = read.ReadAtUtc;
                     result["tables_age_seconds"] = read.AgeSeconds(held.UtcNow());
@@ -249,7 +249,7 @@ public sealed class DarlingMcpStoreTableHealthTools
                     try
                     {
                         var held = cache ?? DarlingStoreTableHealthCache.For(postgres);
-                        var settings = await held.GetAutovacuumSettingsAsync(postgres, cancellationToken: cancellationToken, waitWhenOverCap: true);
+                        var settings = await held.GetAutovacuumSettingsAsync(postgres, waitWhenOverCap: true, cancellationToken: cancellationToken);
                         result["autovacuum_settings"] = Settings(settings, held.UtcNow());
                         AddStaleNote(result, "autovacuum_settings", settings.AgeSeconds(held.UtcNow()));
                     }
@@ -272,7 +272,7 @@ public sealed class DarlingMcpStoreTableHealthTools
                 {
                     var source = indexSource ?? postgres;
                     var held = cache ?? DarlingStoreTableHealthCache.For(source);
-                    var read = await held.GetIndexesAsync(source, cancellationToken: cancellationToken, waitWhenOverCap: true);
+                    var read = await held.GetIndexesAsync(source, waitWhenOverCap: true, cancellationToken: cancellationToken);
                     indexRows = read.Rows;
                     result["indexes_as_of"] = read.ReadAtUtc;
                     result["indexes_age_seconds"] = read.AgeSeconds(held.UtcNow());
@@ -290,7 +290,7 @@ public sealed class DarlingMcpStoreTableHealthTools
                     {
                         var source = coverageSource ?? indexSource ?? postgres;
                         var held = cache ?? DarlingStoreTableHealthCache.For(source);
-                        var read = await held.GetIndexCoverageAsync(source, cancellationToken: cancellationToken, waitWhenOverCap: true);
+                        var read = await held.GetIndexCoverageAsync(source, waitWhenOverCap: true, cancellationToken: cancellationToken);
                         coverageRows = read.Rows;
                         result["partition_index_coverage_as_of"] = read.ReadAtUtc;
                         result["partition_index_coverage_age_seconds"] = read.AgeSeconds(held.UtcNow());

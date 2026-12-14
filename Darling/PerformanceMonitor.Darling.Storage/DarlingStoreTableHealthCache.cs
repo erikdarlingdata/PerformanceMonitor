@@ -153,24 +153,24 @@ public sealed class DarlingStoreTableHealthCache
     /// <summary>Every store table's health in the reader's order (<see cref="DarlingStoreTableHealthReader.GetAsync"/>), from the held read when one is
     /// inside <see cref="Lifetime"/>. <paramref name="fresh"/> drops the held read first, for a caller that asked for a new one.</summary>
     public Task<StoreHealthRead<IReadOnlyList<StoreTableHealthRow>>> GetTablesAsync(
-        NpgsqlDataSource postgres, bool fresh = false, CancellationToken cancellationToken = default, bool waitWhenOverCap = false) =>
-        ReadAsync(ref _tables, "tables", NoticingSizes(_readTables), postgres, fresh, cancellationToken, waitWhenOverCap);
+        NpgsqlDataSource postgres, bool fresh = false, bool waitWhenOverCap = false, CancellationToken cancellationToken = default) =>
+        ReadAsync(ref _tables, "tables", NoticingSizes(_readTables), postgres, fresh, waitWhenOverCap, cancellationToken);
 
     /// <summary>Every store index (<see cref="DarlingStoreTableHealthReader.GetIndexesAsync"/>), held the same way.</summary>
     public Task<StoreHealthRead<IReadOnlyList<StoreIndexHealthRow>>> GetIndexesAsync(
-        NpgsqlDataSource postgres, bool fresh = false, CancellationToken cancellationToken = default, bool waitWhenOverCap = false) =>
-        ReadAsync(ref _indexes, "indexes", NoticingSizes(_readIndexes), postgres, fresh, cancellationToken, waitWhenOverCap);
+        NpgsqlDataSource postgres, bool fresh = false, bool waitWhenOverCap = false, CancellationToken cancellationToken = default) =>
+        ReadAsync(ref _indexes, "indexes", NoticingSizes(_readIndexes), postgres, fresh, waitWhenOverCap, cancellationToken);
 
     /// <summary>The leaf index coverage of every partitioned parent (<see cref="DarlingStoreTableHealthReader.GetIndexCoverageAsync"/>), held the same way.</summary>
     public Task<StoreHealthRead<IReadOnlyList<StoreIndexCoverageRow>>> GetIndexCoverageAsync(
-        NpgsqlDataSource postgres, bool fresh = false, CancellationToken cancellationToken = default, bool waitWhenOverCap = false) =>
-        ReadAsync(ref _coverage, "partition index coverage", _readCoverage, postgres, fresh, cancellationToken, waitWhenOverCap);
+        NpgsqlDataSource postgres, bool fresh = false, bool waitWhenOverCap = false, CancellationToken cancellationToken = default) =>
+        ReadAsync(ref _coverage, "partition index coverage", _readCoverage, postgres, fresh, waitWhenOverCap, cancellationToken);
 
     /// <summary>The store's autovacuum settings, workers running and cancels in the window
     /// (<see cref="DarlingStoreTableHealthReader.GetAutovacuumSettingsAsync"/>), held the same way.</summary>
     public Task<StoreHealthRead<StoreAutovacuumSettings>> GetAutovacuumSettingsAsync(
-        NpgsqlDataSource postgres, bool fresh = false, CancellationToken cancellationToken = default, bool waitWhenOverCap = false) =>
-        ReadOneAsync(ref _autovacuumSettings, "autovacuum settings", _readAutovacuumSettings, postgres, fresh, cancellationToken, waitWhenOverCap);
+        NpgsqlDataSource postgres, bool fresh = false, bool waitWhenOverCap = false, CancellationToken cancellationToken = default) =>
+        ReadOneAsync(ref _autovacuumSettings, "autovacuum settings", _readAutovacuumSettings, postgres, fresh, waitWhenOverCap, cancellationToken);
 
     /// <summary>The first pass of every part, one after another (the tables read's size pass is held for the indexes read), for a service
     /// that has just started: a call after it finds every part held. A part a caller is already reading is joined, never read twice. A part
@@ -302,16 +302,16 @@ public sealed class DarlingStoreTableHealthCache
         Func<NpgsqlDataSource, CancellationToken, Task<List<TRow>>> read,
         NpgsqlDataSource postgres,
         bool fresh,
-        CancellationToken cancellationToken,
-        bool waitWhenOverCap) =>
+        bool waitWhenOverCap,
+        CancellationToken cancellationToken) =>
         ReadOneAsync(
             ref slot,
             name,
             async (store, ct) => (IReadOnlyList<TRow>)await read(store, ct).ConfigureAwait(false),
             postgres,
             fresh,
-            cancellationToken,
-            waitWhenOverCap);
+            waitWhenOverCap,
+            cancellationToken);
 
     private Task<StoreHealthRead<T>> ReadOneAsync<T>(
         ref HeldPart<T> slot,
@@ -319,8 +319,8 @@ public sealed class DarlingStoreTableHealthCache
         Func<NpgsqlDataSource, CancellationToken, Task<T>> read,
         NpgsqlDataSource postgres,
         bool fresh,
-        CancellationToken cancellationToken,
-        bool waitWhenOverCap)
+        bool waitWhenOverCap,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
 
