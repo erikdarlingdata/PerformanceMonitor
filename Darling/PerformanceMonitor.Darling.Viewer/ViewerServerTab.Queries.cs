@@ -137,6 +137,8 @@ public partial class ViewerServerTab
             return;
         }
 
+        var pickedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+
         /* Comparison applies only to the three grid sub-tabs; disable the Compare combo elsewhere. */
         UpdateCompareDropdownState();
 
@@ -148,6 +150,8 @@ public partial class ViewerServerTab
             return;
         }
 
+        /* #11683: the pick is when the reader's wait starts, so the clock of the load it starts counts from here. */
+        _subTabPickedAt = pickedAt;
         await RefreshAfterSubTabPickAsync();
     }
 
@@ -674,6 +678,22 @@ public partial class ViewerServerTab
             literalEndUtc: IsCustomRange ? endUtc : null, /* #5809: the interval table gate's clause 4, as the grid passes it (#3953). */
             dataStartProbe: floorTask), /* #6750: the rates divide from the data start the banner names. */
             regressions => regressions.Rows.Count);
+        try
+        {
+            /* #11683: a first open builds the grid's template, its 37 columns and their headers, which is seconds of UI-thread work when it runs
+               unnamed behind the bind. Both reads are in flight, so the build runs beside the store's share, and the line names it. */
+            if (!_queryStoreRegressionsGridBuilt)
+            {
+                ClientStep(timer, "build regressions grid", BuildQueryStoreRegressionsGrid);
+            }
+        }
+        catch
+        {
+            _ = ViewerDataService.ObserveAsync(floorReadTask);
+            _ = ViewerDataService.ObserveAsync(floorTask);
+            throw;
+        }
+
         await AwaitReadWatchingProbeAsync(floorReadTask, floorTask, "Query Store Regressions");
         var read = floorReadTask.Result;
         ShowQueryStoreRegressionsRows(read);
@@ -683,6 +703,24 @@ public partial class ViewerServerTab
         await ShowQueryStoreRegressionsDataStartAsync(QueryStoreRegressionsTruncationBanner, floorTask, startUtc);
         AddQueryStoreRegressionsEmptyBaselineNote(QueryStoreRegressionsTruncationBanner, floorTask, startUtc);
         SetQueryStoreRegressionsDefaultSort();
+    }
+
+    private bool _queryStoreRegressionsGridBuilt;
+
+    /// <summary>
+    /// #11683: applies the Query Store Regressions grid's template and lays it out once, on the first open, so the work of building its
+    /// columns and headers is a named step of the load and runs while the store reads are in flight. A later load finds it built.
+    /// </summary>
+    internal void BuildQueryStoreRegressionsGrid()
+    {
+        if (_queryStoreRegressionsGridBuilt)
+        {
+            return;
+        }
+
+        _queryStoreRegressionsGridBuilt = true;
+        QueryStoreRegressionsGrid.ApplyTemplate();
+        QueryStoreRegressionsGrid.UpdateLayout();
     }
 
     /// <summary>The rows of one read, the databases it left out and the note that it stopped at its row cap (#9889).</summary>

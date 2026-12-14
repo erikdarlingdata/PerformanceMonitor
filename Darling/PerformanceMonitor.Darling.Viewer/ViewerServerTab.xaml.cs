@@ -325,6 +325,27 @@ public partial class ViewerServerTab : UserControl
         return timer;
     }
 
+    /// <summary>#11683: the time of the Queries sub-tab pick that asks for the refresh now starting, or 0 when no pick is waiting.</summary>
+    private long _subTabPickedAt;
+
+    /// <summary>#11683: the clock of a refresh a Queries sub-tab pick started. It starts at the pick, and the stretch between the pick and the
+    /// refresh is booked as the step "sub-tab selection", so a load's line counts the work the pick did before the refresh began. Null when
+    /// no pick is waiting. A pick is used once.</summary>
+    private ViewerLoadTimer? PickedSubTabTimer()
+    {
+        var pickedAt = _subTabPickedAt;
+        if (pickedAt == 0)
+        {
+            return null;
+        }
+
+        _subTabPickedAt = 0;
+        var waitedMs = (long)System.Diagnostics.Stopwatch.GetElapsedTime(pickedAt).TotalMilliseconds;
+        var timer = new ViewerLoadTimer(ViewerLoadTimer.SlowLoadThresholdMs, waitedMs);
+        timer.BookStep("sub-tab selection", waitedMs);
+        return timer;
+    }
+
     /// <summary>The first open's clock for the load now starting, or null when this is not the tab's first load. Handed out once.</summary>
     private ViewerLoadTimer? TakeFirstOpenTimer()
     {
@@ -440,6 +461,8 @@ public partial class ViewerServerTab : UserControl
     {
         if (_refreshInFlight)
         {
+            /* The pick is served by the load queued below, which has its own clock. */
+            _subTabPickedAt = 0;
             if (!_refreshRequested)
             {
                 _refreshQueuedAt = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -455,7 +478,7 @@ public partial class ViewerServerTab : UserControl
         var open = TakeFirstOpenTimer();
         /* The clock of the load this refresh starts. A later refresh (a sub-tab pick, a range change, the auto-refresh tick) runs the same
            reads, so its clock starts here too: its slow-load line names them and its total counts the ones its sub-tab's load waits for. */
-        var timer = open ?? new ViewerLoadTimer();
+        var timer = open ?? PickedSubTabTimer() ?? new ViewerLoadTimer();
         try
         {
             /* The time from the tab's activation to this point: the shell's refresh slot was taken by another tab's refresh, or its own
