@@ -890,8 +890,37 @@ HAVING bool_or(two_plans)";
 
             databases.Sort((a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
             _databases = databases.ConvertAll(d => d.Name);
+            /* #11484: a database's keys are in key order (query id, then replica role with NULL first), so a piece of a database that a
+               hold cuts is a run of this order and every key is in exactly one piece. */
+            foreach (var keys in _keys.Values) keys.Sort(CompareKeys);
+            _selected = null;
             return databases;
         }
+
+        /// <summary>The order a database's keys are read in: query id, then replica role, NULL first and the rest ordinal.</summary>
+        private static int CompareKeys(PlanRegressionKey a, PlanRegressionKey b)
+        {
+            var byQuery = a.QueryId.CompareTo(b.QueryId);
+            if (byQuery != 0) return byQuery;
+            if (a.ReplicaRole is null || b.ReplicaRole is null) return (a.ReplicaRole is null ? 0 : 1) - (b.ReplicaRole is null ? 0 : 1);
+            return StringComparer.Ordinal.Compare(a.ReplicaRole, b.ReplicaRole);
+        }
+
+        private Dictionary<string, (int FirstKey, int KeyCount)>? _selected;
+
+        /// <summary>How many keys the pass kept for <paramref name="database"/>.</summary>
+        internal int KeyCount(string database) => _keys.TryGetValue(database, out var keys) ? keys.Count : 0;
+
+        /// <summary>
+        /// Limits the next statement to the keys of the pieces a hold cuts (#11484): each piece names a database, the number of its first
+        /// key in key order and how many keys it takes. <see cref="KeysSql"/> and <see cref="QueryIdFilter"/> then give those keys for
+        /// those databases and every key of any other. Null reads every key of every database again.
+        /// </summary>
+        internal void SelectKeys(IEnumerable<(string Database, int FirstKey, int KeyCount)>? pieces) =>
+            _selected = pieces?.ToDictionary(p => p.Database, p => (p.FirstKey, p.KeyCount), StringComparer.Ordinal);
+
+        private IEnumerable<PlanRegressionKey> KeysToRead(string database, List<PlanRegressionKey> keys) =>
+            _selected is not null && _selected.TryGetValue(database, out var piece) ? keys.Skip(piece.FirstKey).Take(piece.KeyCount) : keys;
 
         /// <summary><c>AND query_id IN (...)</c> over the distinct query ids of <paramref name="databases"/>' keys, or nothing when they hold none.</summary>
         internal string QueryIdFilter(IReadOnlyList<string> databases)
@@ -899,7 +928,7 @@ HAVING bool_or(two_plans)";
             var ids = new SortedSet<long>();
             foreach (var database in databases)
             {
-                if (_keys.TryGetValue(database, out var keys)) foreach (var key in keys) ids.Add(key.QueryId);
+                if (_keys.TryGetValue(database, out var keys)) foreach (var key in KeysToRead(database, keys)) ids.Add(key.QueryId);
             }
 
             return ids.Count == 0 ? "" : "AND query_id IN (" + string.Join(", ", ids.Select(i => i.ToString(System.Globalization.CultureInfo.InvariantCulture))) + ")";
@@ -916,7 +945,7 @@ HAVING bool_or(two_plans)";
             {
                 if (!_keys.TryGetValue(database, out var keys)) continue;
                 var name = SqlStringConstant(database);
-                foreach (var key in keys)
+                foreach (var key in KeysToRead(database, keys))
                 {
                     var role = key.ReplicaRole is null ? "NULL::VARCHAR" : SqlStringConstant(key.ReplicaRole) + "::VARCHAR";
                     rows.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"({name}::VARCHAR, {key.QueryId}::BIGINT, {role})"));
@@ -1646,23 +1675,20 @@ HAVING bool_or(two_plans)";
     /// <para>
     /// With <paramref name="keyPass"/> (#9994, a compare's read) the first hold runs the key pass in place of the list
     /// (<see cref="PlanRegressionKeyPass"/>): it lists only the databases that hold a query with two plans, so a database with none
-    /// takes no hold, and the statements read their queries from its keys. A read of batches on a server that holds a fit of its own
-    /// compare read (<see cref="PlanRegressionHoldFit.Learned"/>, <see cref="PlanRegressionFitRead.Compare"/>, #11345) ends that hold
-    /// with the key pass, which holds the lock alone, and the statements' first hold is sized after it from the key pass's time per
-    /// row times <see cref="PlanRegressionStatementReadsPerKeyPassRow"/>, never above the rows that fit says fit the one-hold ceiling.
-    /// The read learns that fit from its own statement holds, and forgets it when its first statement hold runs past the estimate it
-    /// gave. On a server with no fit of its own the key pass and the first batch share the first hold, the batch priced from the time
-    /// the hold has spent (<see cref="FirstBatchRows"/>). Every keyed statement of either read filters on the keyed query ids of its
-    /// databases.
-    /// Each later hold takes the more rows of what the rate the
-    /// hold before it measured allows and of the row price (<see cref="PricedHoldRows"/>), never below the next database (#10689): the
-    /// row price lifts the second hold no further than the first hold's rate fits inside <see cref="PlanRegressionOneSampleHoldCeiling"/>,
-    /// and each hold from the third on, its rest folded into one final hold included, takes no more than the ceiling at the slower of the
-    /// last two holds' rates fits (<see cref="CeilingHoldRows(long, TimeSpan, TimeSpan)"/>). The key
-    /// pass is timed apart and taken out of the first hold's time before that rate is made from it (#10673), and what each hold spent
-    /// before its statement, the first hold's key pass left out, is a fixed cost the hold after it is sized with, never below the path's,
-    /// and stays out of the rate's floor (#9994). The first
-    /// hold's pricing, the one-hold limit, and the rule that sets the rest against the writers' configured park tail are the same.
+    /// takes no hold, and the statements read their queries from its keys. A read of more than one database ends that first hold with
+    /// the key pass, which holds the lock alone (#11484), and the holds after it are sized by <see cref="PlanRegressionKeyedHoldSizer"/>.
+    /// The second hold takes the databases whose rows fit the first batch's price (<see cref="FirstBatchRows"/>) and, when the server
+    /// holds a fit of its own compare read (<see cref="PlanRegressionHoldFit.Learned"/>, <see cref="PlanRegressionFitRead.Compare"/>,
+    /// #11345), no more than that fit says fit the one-hold ceiling. Each hold after it takes whole databases, largest first, while
+    /// their price at the two-part fit of the holds so far fits the hold's room, its target less the path's fixed cost a hold, and
+    /// otherwise the head database's keys in key order (a piece). The room is never lifted, a piece takes at least a sixth of its
+    /// database's keys (a twelfth for its first piece, priced against two thirds of the room), and a key is read in exactly one hold.
+    /// The caps stay: a hold of more than one database takes no more rows than the ceiling at the rate of the holds before it fits
+    /// (<see cref="CeilingHoldRows(long, TimeSpan, TimeSpan)"/>, <see cref="PlanRegressionOneSampleHoldCeiling"/>), and the rest goes
+    /// in one final hold when it is estimated inside the writers' configured park tail. What each hold spent before its statement is
+    /// taken out of its time before the fit is made from it (#9994, #10673). The read learns the stored fit from its own statement
+    /// holds, and forgets it when its first statement hold runs past the estimate it gave. A read of one database is one hold with the
+    /// key pass inside it. Every keyed statement filters on the keyed query ids of its databases.
     /// </para>
     /// <para>
     /// With <paramref name="listPriceableCpu"/> (#11174, the one-window cost read) the list names only the databases that hold a query the
@@ -1700,6 +1726,13 @@ HAVING bool_or(two_plans)";
         var lowestHoldFixedCost = TimeSpan.Zero;
         var foldBudget = 0L;
         long? previousCeilingRows = null;
+        /* #11484: a compare's keyed read that reads in batches sizes its statement holds with this sizer, from the hold after the key pass
+           on. It is made when the key pass ends, so the first batch is chosen from the rows the key pass listed. */
+        PlanRegressionKeyedHoldSizer? sizer = null;
+        PlanRegressionKeyedHoldSizer.Batch? keyedBatch = null;
+        long? holdRowsCap = null;
+        var keyedFixedMicros = 0.0;
+        var keyedRateMicrosPerRow = 0.0;
         /* #11484: the slowest time per row any hold of this read has measured, the statement's own (StatementMicrosPerRow) at the lower
            end of the path's fixed cost, and whether a hold's rate ever rose past the slowest before it by PlanRegressionRateRiseMargin. */
         var slowestMicrosPerRow = 0.0;
@@ -1790,6 +1823,12 @@ HAVING bool_or(two_plans)";
                stays in, so the rate is the statement's on this host. */
             var keyPassLeftOut = keyPassTime < held ? keyPassTime : held;
             held -= keyPassLeftOut;
+            if (sizer is not null)
+            {
+                SizeKeyedHold(rowsRead, held, setupTime);
+                return;
+            }
+
             /* #11174: the first hold of a cost read lists the databases once, and a later hold lists none, so the list's time (listTime,
                measured apart) is taken out of the hold's time before its point is fitted, as the keyed read takes out its key pass. The
                fit's slope and floor then describe a hold that lists nothing, the later holds the fit sizes. */
@@ -1887,6 +1926,77 @@ HAVING bool_or(two_plans)";
             }
         }
 
+        /* #11484: a keyed hold's measure goes to the sizer, which refits its price and sets the next hold's room to the target less the
+           path's fixed cost, never lifted past it. The hold's rows and time still feed the fit the server keeps. The one-hold ceiling at
+           the rate the hold measured still bounds the database rows of a hold of several databases and of the rest folded into one final
+           hold: the second hold by the one-sample ceiling, each hold after it by the slower of the last two holds' ceilings (#10689). A
+           hold takes at least one key. */
+        void SizeKeyedHold(long rowsRead, TimeSpan held, TimeSpan setupTime)
+        {
+            fitHolds.Add((rowsRead, held));
+            var setup = setupTime < held ? setupTime : held;
+            var fixedCost = setup > holdFixedCost ? setup : holdFixedCost;
+            var lowest = lowestHoldFixedCost < holdFixedCost ? lowestHoldFixedCost : holdFixedCost;
+            if (setup > lowest) lowest = setup;
+            /* The key pass hold reads no statement row, so it says nothing of the rate and sets no cap. */
+            if (rowsRead > 0)
+            {
+                var ceilingRows = Math.Min(
+                    CeilingHoldRows(rowsRead, held, fixedCost, PlanRegressionOneHoldCeiling, setup),
+                    CeilingHoldRows(rowsRead, held, lowest, PlanRegressionOneHoldCeiling, setup));
+                var oneSample = PlanRegressionOneSampleHoldCeiling(target);
+                var capRows = previousCeilingRows is long previous
+                    ? Math.Min(ceilingRows, previous)
+                    : Math.Min(CeilingHoldRows(rowsRead, held, fixedCost, oneSample, setup), CeilingHoldRows(rowsRead, held, lowest, oneSample, setup));
+                previousCeilingRows = ceilingRows;
+                /* #11484: a hold whose rows cost more than the slowest hold before it by PlanRegressionRateRiseMargin ran slow, and the
+                   rate of the hold before it cannot be trusted to hold for the next. From the hold after such a rise, every hold of more
+                   than one database, and the rest folded into one final hold, takes no more rows than the slowest rate so far fits
+                   inside the target less the fixed cost. A hold still takes at least the next database. */
+                var measuredRate = Math.Max(StatementMicrosPerRow(rowsRead, held, fixedCost, setup), StatementMicrosPerRow(rowsRead, held, lowest, setup));
+                if (slowestMicrosPerRow > 0 && measuredRate > slowestMicrosPerRow * PlanRegressionRateRiseMargin) rateRose = true;
+                slowestMicrosPerRow = Math.Max(slowestMicrosPerRow, measuredRate);
+                keyedRateMicrosPerRow = rateRose ? slowestMicrosPerRow : measuredRate;
+                if (rateRose && slowestMicrosPerRow > 0)
+                {
+                    var targetRows = Math.Max(0, (target - fixedCost).TotalMicroseconds) / slowestMicrosPerRow;
+                    capRows = Math.Min(capRows, targetRows >= long.MaxValue ? long.MaxValue : (long)targetRows);
+                }
+
+                holdRowsCap = capRows;
+            }
+
+            keyedFixedMicros = fixedCost.TotalMicroseconds;
+            /* The rest folds into one final hold only when the sizer's price and the rate this hold measured both put it inside the
+               writers' configured park tail (RemainderEstimate), as every read of batches has. The hold's fixed cost, its setup when
+               that is past the path's (#9994), is what the sizer takes from the target for the next hold's room. */
+            var ceiling = s_remainderCeiling.Value ?? RemainderCeiling(duckDb);
+            var remainder = sizer!.PendingRows;
+            var measuredEstimate = rowsRead > 0 && remainder > 0 ? RemainderEstimate(remainder, rowsRead, held, fixedCost, lowest, setup) : default;
+            var measuredInside = rowsRead <= 0 || remainder <= 0 || RemainderTakesOneHold(measuredEstimate.Estimate, ceiling);
+            sizer.Measured(held, setup, holdRowsCap, measuredInside, fixedCost);
+            /* When the sizer's price puts the rest inside the park tail and the rate this hold measured puts it past, the price is
+               off for this host: the next hold of more than one database takes no more rows than the more of what that rate fits
+               inside the target less the fixed cost (NextBatchRows, at both ends of the path's fixed cost) and what the row price fits
+               inside it (PricedHoldRows), as a split read's later hold has (#9994, #10330). The ceiling caps above still bound it, so
+               each hold from the third takes no more than the ceiling at the slower of the last two holds' rates fits (#10689). */
+            if (rowsRead > 0 && !measuredInside && sizer.HasPending && RemainderTakesOneHold(sizer.RemainderEstimate, ceiling))
+            {
+                var splitRows = Math.Max(
+                    NextBatchRows(rowsRead, held, target, fixedCost, lowest, 0, setup), PricedHoldRows(target, fixedCost, firstPriceFactor, listedRows));
+                holdRowsCap = Math.Min(holdRowsCap ?? long.MaxValue, splitRows);
+            }
+
+            if (!sizer.HasPending) return;
+
+            if (sizer.Folds || holds == 1)
+            {
+                overrunLines.Add(DescribeRemainder(
+                    context.ServerName, context.ServerId, holds, rowsRead, held, measuredEstimate.FixedCost, measuredEstimate.MicrosPerRow, remainder,
+                    sizer.PendingDatabases, measuredEstimate.Estimate, ceiling));
+            }
+        }
+
         void Listed(List<PlanRegressionDatabase> databases)
         {
             if (onlyDatabases is not null) databases = databases.Where(d => onlyDatabases.Contains(d.Name)).ToList();
@@ -1903,6 +2013,25 @@ HAVING bool_or(two_plans)";
         (List<string>? Databases, long Rows) NextBatch()
         {
             if (!readBatches) return (null, 0);
+            if (sizer is not null)
+            {
+                /* #11484: the first batch is the databases the first-batch price fits, whole, and every later one is the sizer's: whole
+                   databases while they fit the hold's room, else the keys of the head database in key order. The key pass keeps only
+                   the keys of a piece a hold cuts, so the statement reads them and no other key of that database. */
+                var next = first ? sizer.TakeFirst(budget) : sizer.TakeNext(holdRowsCap);
+                keyedBatch = next;
+                keyPass!.SelectKeys(next.Pieces.Where(p => !p.Whole).Select(p => (p.Database, p.FirstKey, p.KeyCount)).ToList() is { Count: > 0 } cut ? cut : null);
+                if (!first)
+                {
+                    /* What the hold is priced at for the far-past line: the hold's fixed cost and the larger of the sizer's price a row
+                       and the rate its rows were capped at (the last hold's, or the slowest after a rise). */
+                    pricedFixedMicros = keyedFixedMicros;
+                    pricedMicrosPerRow = Math.Max(next.DatabaseRows > 0 ? next.PricedMicros / next.DatabaseRows : 0.0, keyedRateMicrosPerRow);
+                }
+
+                return (next.Names.ToList(), next.DatabaseRows);
+            }
+
             /* #9994: what is left of a compare's read goes in one final hold when it nearly fits the budget, and the compare's priced
                first batch takes only the databases that fit, or the smallest alone when none does. */
             return TakeBatch(pending, budget, foldRemainder: firstBatchInListHold && !first, onlyWhatFits: firstBatchInListHold && first,
@@ -2021,27 +2150,35 @@ HAVING bool_or(two_plans)";
                                build, which the holds after this one are sized with as a fixed cost a hold (SizeNextHold). */
                             firstSetupTime = s_firstHoldSetup.Value
                                 ?? (s_holdTime.Value is null ? Stopwatch.GetElapsedTime(heldFrom) - firstKeyPassTime : TimeSpan.Zero);
-                            /* #9994: a read of batches whose server holds a fit of this read ends its first hold with the key pass, which is a
-                               hold of its own. The statement's first hold is the loop's, sized against the one-hold ceiling from the key
-                               pass's time per row times the statement's reads of a row (about two, and the join), after what a hold spends
-                               before its statement, and never more rows than the stored fit says fit the ceiling (FitCeilingRows), because a
-                               statement can cost more a row than the key pass's rate says. The fit also prices that hold, which is
-                               checked against it once it ends (firstHoldSizedBy). With no stored fit nothing bounds that first
-                               hold's rows, so the key pass stays in the first hold with the statement's first batch, priced from the
-                               list (FirstBatchRows) from the time the hold has spent: a hold of its own for the key pass costs one more
-                               hold floor, which the rows it frees repay only when the stored fit sizes the statement's hold. */
-                            if (readBatches && StoredFit() is { } storedFit)
+                            /* #11484: a read of batches ends its first hold with the key pass, which is a hold of its own, so the key pass
+                               and the statement's first batch never stack in one hold. The statement's first hold is the loop's. Its batch
+                               is priced from the list (FirstBatchRows) from the time the key pass hold has spent, and a server that holds a
+                               fit of this read (#9994) bounds it further: never more rows than the key pass's time per row times the
+                               statement's reads of a row (about two, and the join) fits inside the one-hold ceiling after what a hold
+                               spends before its statement, and never more than the stored fit says fit the ceiling (FitCeilingRows),
+                               because a statement can cost more a row than the key pass's rate says. The stored fit's hold is checked
+                               against it once it ends (firstHoldSizedBy). Every hold after the first is sized by the keyed sizer. */
+                            if (readBatches)
                             {
-                                var fitCeilingRows = FitCeilingRows(storedFit);
-                                firstHoldSizedBy = storedFit;
                                 holdFixedCost = HoldFixedCost(source);
                                 lowestHoldFixedCost = LowestHoldFixedCost(source);
                                 firstPriceFactor = holdPrice!.Factor;
-                                var statementMicrosPerRow = firstKeyPassTime.TotalMicroseconds / Math.Max(1, listedRows) * PlanRegressionStatementReadsPerKeyPassRow;
-                                var roomMicros = PlanRegressionOneHoldCeiling.TotalMicroseconds - firstSetupTime.TotalMicroseconds * PlanRegressionFirstHoldSetupMargin;
-                                var fitsRows = roomMicros > 0 && statementMicrosPerRow > 0 ? roomMicros / statementMicrosPerRow : 0;
-                                var keyPassRows = fitsRows >= long.MaxValue ? long.MaxValue : (long)fitsRows;
-                                budget = Math.Min(keyPassRows, fitCeilingRows);
+                                var spentAtKeyPassEnd = s_firstHeldBefore.Value ?? Stopwatch.GetElapsedTime(heldFrom);
+                                budget = FirstBatchRows(listedRows, spentAtKeyPassEnd, target, firstPriceFactor);
+                                if (StoredFit() is { } storedFit)
+                                {
+                                    var fitCeilingRows = FitCeilingRows(storedFit);
+                                    firstHoldSizedBy = storedFit;
+                                    var statementMicrosPerRow = firstKeyPassTime.TotalMicroseconds / Math.Max(1, listedRows) * PlanRegressionStatementReadsPerKeyPassRow;
+                                    var roomMicros = PlanRegressionOneHoldCeiling.TotalMicroseconds - firstSetupTime.TotalMicroseconds * PlanRegressionFirstHoldSetupMargin;
+                                    var fitsRows = roomMicros > 0 && statementMicrosPerRow > 0 ? roomMicros / statementMicrosPerRow : 0;
+                                    var keyPassRows = fitsRows >= long.MaxValue ? long.MaxValue : (long)fitsRows;
+                                    budget = Math.Min(budget, Math.Min(keyPassRows, fitCeilingRows));
+                                }
+
+                                sizer = new PlanRegressionKeyedHoldSizer(
+                                    pending.Select(d => new PlanRegressionKeyedHoldSizer.Database(d.Name, d.Rows, keyPass.KeyCount(d.Name))),
+                                    target, holdFixedCost, s_remainderCeiling.Value ?? RemainderCeiling(duckDb));
                                 keyPassOnly = true;
                                 return new List<T>();
                             }
@@ -2131,7 +2268,7 @@ HAVING bool_or(two_plans)";
         /* #11174: a list of only the databases that can return a row, with none in it, leaves no statement to run. */
         if (first && listPriceableCpu is not null && pending.Count == 0) first = false;
 
-        while (first || pending.Count > 0)
+        while (first || (sizer?.HasPending ?? pending.Count > 0))
         {
             /* With a hold of its own for the list, the first batch is the largest database alone: nothing is known yet of how fast a
                row reads. */
@@ -2533,6 +2670,11 @@ HAVING bool_or(two_plans)";
                 await ArchiveIdBounds.ReadMissingAsync(_duckDb, textFiles, first.CancellationToken);
             }
 
+            /* #11484: the derived files' bounds, which every hold's source build reads once for each file stamp, are read here too, on a
+               connection of their own and under no store lock, so no hold pays a cold bounds read. A file whose bounds cannot be read is
+               read by the hold that needs it. */
+            await WarmDerivedBoundsBeforeHoldsAsync(plan, first.CancellationToken);
+
             ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.ArchiveReadEnded);
 
             /* One compare's read at a time on the store, with no store lock held while it waits; the call's token ends the wait. */
@@ -2662,6 +2804,24 @@ HAVING bool_or(two_plans)";
                     }
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Keeps the bounds of every derived file the plan's source build will read (#11484), before the compare's first hold opens. The
+    /// bounds are kept for each file's path, length and write time, so a build whose files are unchanged reads none. A hot-only plan
+    /// reads no derived file. A failure other than the call's cancellation is logged and leaves the bounds to the hold.
+    /// </summary>
+    private async Task WarmDerivedBoundsBeforeHoldsAsync(ArchiveReadPlan plan, CancellationToken cancellationToken)
+    {
+        if (plan.IsHot("query_store_stats") || string.IsNullOrEmpty(_duckDb.ArchivePath)) return;
+        try
+        {
+            await QueryStoreDerivedFiles.WarmBoundsAsync(_duckDb.ArchivePath, logger: null, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            AppLogger.Warn("DuckDbFactCollector", $"Could not read the derived files' bounds before the holds ({ex.GetType().Name}: {ex.Message}); each hold reads the bounds it needs");
         }
     }
 
