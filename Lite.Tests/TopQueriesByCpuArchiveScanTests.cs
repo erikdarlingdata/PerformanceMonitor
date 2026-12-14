@@ -150,14 +150,25 @@ FROM range({SnapshotsEach}) b(s);";
         await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
-    private static void CollectWindowCardinalities(JsonElement profile, List<long> into)
+    private static void CollectWindowCardinalities(JsonElement node, List<long> into)
     {
-        /* #6523: DuckDbProfileJson reads the 1.x and the 2.0 profile shapes. */
-        foreach (var node in DuckDbProfileJson.Operators(profile))
+        if (node.ValueKind == JsonValueKind.Object)
         {
-            if (DuckDbProfileJson.Type(node).Contains("WINDOW", StringComparison.OrdinalIgnoreCase)
-                && DuckDbProfileJson.RowsOut(node) is { } rows)
-                into.Add(rows);
+            if (node.TryGetProperty("operator_type", out var type)
+                && type.GetString() is { } name
+                && name.Contains("WINDOW", StringComparison.OrdinalIgnoreCase)
+                && node.TryGetProperty("operator_cardinality", out var cardinality))
+            {
+                into.Add(cardinality.GetInt64());
+            }
+
+            foreach (var property in node.EnumerateObject())
+                CollectWindowCardinalities(property.Value, into);
+        }
+        else if (node.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in node.EnumerateArray())
+                CollectWindowCardinalities(item, into);
         }
     }
 }

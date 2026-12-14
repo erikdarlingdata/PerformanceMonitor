@@ -1522,14 +1522,6 @@ public partial class DuckDbInitializer : IDisposable
     private static readonly HashSet<string> ArchiveViewDedupKeepsEarliest = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// The oldest DuckDB release whose files the main store must stay readable by (#6523). Without it, DuckDB 2.0 writes a new store
-    /// with storage version 999, which DuckDB 1.5.6.1 refuses to open ("we can only read versions between 64 and 68"). With it, 2.0
-    /// writes storage version 68, and 1.5.6.1 opens the file read-write and read-only, so rolling back to an earlier Lite keeps the
-    /// history. DuckDB 1.5 accepts the setting too. Drop it a release or two after the first release on DuckDB 2.0 ships.
-    /// </summary>
-    internal const string StorageCompatibilityVersion = "v1.5.0";
-
-    /// <summary>
     /// Gets the connection string for the DuckDB database.
     /// - checkpoint_threshold=1GB: disables automatic WAL checkpoints to prevent
     ///   2-3s stop-the-world stalls during collector writes. Manual CHECKPOINT
@@ -1557,11 +1549,9 @@ public partial class DuckDbInitializer : IDisposable
     ///   with <c>SET</c> right after every open instead. Only this main connection takes it: the archive service and compaction
     ///   open their own in-memory connections, and the memory limit still bounds what a read may hold (the #5381 memory tests run
     ///   through this connection string).
-    /// - storage_compatibility_version=<see cref="StorageCompatibilityVersion"/>: a store that DuckDB 2.0 creates stays readable by DuckDB 1.5, so a user who rolls
-    ///   back to an earlier Lite keeps their history (#6523).
     /// </summary>
     public string ConnectionString =>
-        $"Data Source={_databasePath};memory_limit={MainConnectionMemoryLimit};threads={MainConnectionThreads};checkpoint_threshold=1GB;storage_compatibility_version={StorageCompatibilityVersion}";
+        $"Data Source={_databasePath};memory_limit={MainConnectionMemoryLimit};threads={MainConnectionThreads};checkpoint_threshold=1GB";
 
     /// <summary>
     /// The main connection's resting <c>memory_limit</c> (#5381, owner ruling 2026-10-06). It was 1 GB, which

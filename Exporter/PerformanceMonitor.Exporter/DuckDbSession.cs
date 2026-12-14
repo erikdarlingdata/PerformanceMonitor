@@ -113,18 +113,12 @@ public static partial class DuckDbSession
     /// <summary>
     /// Opens the DuckDB database at <paramref name="databasePath"/> with the configured limits. When the path names a live
     /// window database (<see cref="CreateWindowDatabase(string)"/>), this is a new connection to that in-memory database; its
-    /// limits are the instance's, set when it was created. <paramref name="storageCompatibilityVersion"/> is for a file that
-    /// outlives the run (the state store, #6523): DuckDB 2.0 writes a new file in a format 1.5 cannot read unless it is told which
-    /// release the file must stay readable by.
+    /// limits are the instance's, set when it was created.
     /// </summary>
-    public static DuckDBConnection Open(string databasePath, string? storageCompatibilityVersion = null) =>
+    public static DuckDBConnection Open(string databasePath) =>
         WindowDatabases.TryGetValue(databasePath, out var window)
             ? Connect(window)
-            : OpenWithSpillDirectory(
-                storageCompatibilityVersion is null
-                    ? $"Data Source={databasePath}"
-                    : $"Data Source={databasePath};storage_compatibility_version={storageCompatibilityVersion}",
-                SpillDirectoryFor(databasePath));
+            : OpenWithSpillDirectory($"Data Source={databasePath}", SpillDirectoryFor(databasePath));
 
     /// <summary>A new connection to <paramref name="window"/>'s database. DuckDB.NET returns a duplicate closed; opening it attaches it to the same instance.</summary>
     private static DuckDBConnection Connect(DuckDBConnection window)

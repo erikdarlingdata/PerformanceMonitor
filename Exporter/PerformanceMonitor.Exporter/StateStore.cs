@@ -44,14 +44,6 @@ public sealed class StateStore : IDisposable
     private readonly DuckDBConnection _connection;
     private int _tempTableSeq;
 
-    /// <summary>
-    /// The oldest DuckDB release whose files the exporter's own state files must stay readable by (#6523). DuckDB 2.0 writes a new file
-    /// with storage version 999 unless told otherwise, and DuckDB 1.5.6.1 refuses that, so an older exporter could not read its state.
-    /// DuckDB 1.5 accepts the setting too. Drop it a release or two after the first release on DuckDB 2.0 ships. Shared with
-    /// <see cref="ChangeStateStore"/>.
-    /// </summary>
-    internal const string StorageCompatibilityVersion = "v1.5.0";
-
     private StateStore(DuckDBConnection connection)
     {
         _connection = connection;
@@ -67,7 +59,7 @@ public sealed class StateStore : IDisposable
         DuckDBConnection? connection = null;
         try
         {
-            connection = DuckDbSession.Open(path, StorageCompatibilityVersion);
+            connection = DuckDbSession.Open(path);
             EnsureSchema(connection);
             return new StateStore(connection);
         }
@@ -85,7 +77,7 @@ public sealed class StateStore : IDisposable
                 File.Move(path + ".wal", corruptPath + ".wal");
             }
 
-            connection = DuckDbSession.Open(path, StorageCompatibilityVersion);
+            connection = DuckDbSession.Open(path);
             try
             {
                 EnsureSchema(connection);
