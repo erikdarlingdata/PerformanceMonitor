@@ -156,23 +156,8 @@ VALUES
     private static PlanRegressionFailureRule.Failure Of(List<PlanRegressionFailureRule.Failure> rows, long query) =>
         Assert.Single(rows, f => f.QueryId == query);
 
-    /// <summary>
-    /// Every shape of interval the slices can cut through. A target of zero makes every slice after the first one day wide, and an
-    /// hour lets a slice reach its widest. Each query below is a failure only if the read keeps the right snapshot of its interval:
-    /// <list type="bullet">
-    /// <item>901: an interval with a baseline snapshot three days back and a recent one in the second window alone, which supersedes it.</item>
-    /// <item>902: an interval with two snapshots in the first window, the later one the winner there and the baseline of the second.</item>
-    /// <item>903: two snapshots with one collection time, the larger count wins though its id is the lower.</item>
-    /// <item>904: two snapshots with one collection time and count, the later id wins and its last execution is the recent one.</item>
-    /// <item>905: two snapshots with one collection time, the one with no count has the later id and loses to the one with a count.</item>
-    /// <item>906: a timeout interval with no count and an error interval with one.</item>
-    /// <item>907: timeouts that did not rise and errors that did. 908: a rise that is not a high one.</item>
-    /// </list>
-    /// </summary>
-    [Theory]
-    [InlineData(0)]
-    [InlineData(60)]
-    public async Task TheSlicedRead_ReturnsTheRowsOfTheOneStatement_WhereverASliceCutsThroughAnInterval(int targetMinutes)
+    /// <summary>The interval shapes the slices can cut through, queries 901 to 909 (the list below names each).</summary>
+    private void SeedIntervalShapes()
     {
         var firstExecution = Now.AddHours(-100);
 
@@ -208,6 +193,27 @@ VALUES
 
         /* Regular runs and a secondary store of no failure: neither is a row of either read. */
         Snapshot("Regular", "Sales", 909, Now.AddHours(-4), Now.AddHours(-5), 500);
+    }
+
+    /// <summary>
+    /// Every shape of interval the slices can cut through. A target of zero makes every slice after the first one day wide, and an
+    /// hour lets a slice reach its widest. Each query below is a failure only if the read keeps the right snapshot of its interval:
+    /// <list type="bullet">
+    /// <item>901: an interval with a baseline snapshot three days back and a recent one in the second window alone, which supersedes it.</item>
+    /// <item>902: an interval with two snapshots in the first window, the later one the winner there and the baseline of the second.</item>
+    /// <item>903: two snapshots with one collection time, the larger count wins though its id is the lower.</item>
+    /// <item>904: two snapshots with one collection time and count, the later id wins and its last execution is the recent one.</item>
+    /// <item>905: two snapshots with one collection time, the one with no count has the later id and loses to the one with a count.</item>
+    /// <item>906: a timeout interval with no count and an error interval with one.</item>
+    /// <item>907: timeouts that did not rise and errors that did. 908: a rise that is not a high one.</item>
+    /// </list>
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(60)]
+    public async Task TheSlicedRead_ReturnsTheRowsOfTheOneStatement_WhereverASliceCutsThroughAnInterval(int targetMinutes)
+    {
+        SeedIntervalShapes();
 
         var (reference, sliced) = await ReadAsync(TimeSpan.FromMinutes(targetMinutes));
 
@@ -332,5 +338,165 @@ VALUES
         Assert.Empty(sliced.First);
         Assert.Empty(sliced.Second);
         Assert.True(sliced.Holds >= 1, "no statement ran");
+    }
+
+    /// <summary>
+    /// A window's own rows from the read by database (the reference), from the one statement, and from the read in slices of collection
+    /// time at <paramref name="target"/> (#11656), with the holds and gaps the sliced read made.
+    /// </summary>
+    private sealed record OwnRead(
+        List<PlanRegressionFailureRule.Failure> ByDatabase, List<PlanRegressionFailureRule.Failure> OneStatement,
+        List<PlanRegressionFailureRule.Failure> Sliced, int Holds, int Gaps, int FirstHolds);
+
+    private async Task<OwnRead> ReadOwnAsync(AnalysisContext window, TimeSpan target)
+    {
+        Store();
+        var token = TestContext.Current.CancellationToken;
+        var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", window.TimeRangeStart.AddDays(-14), token);
+
+        var (byDatabase, _) = await DuckDbFactCollector.ReadPlanRegressionFailuresByDatabaseAsync(_duckDb, window, plan, null, null, null);
+
+        List<PlanRegressionFailureRule.Failure> oneStatement;
+        using (var readLock = _duckDb.AcquireReadLock(token))
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync(token);
+            oneStatement = DuckDbFactCollector.InFailureOrder(await DuckDbFactCollector.ReadPlanRegressionFailuresAsync(connection, window, plan));
+        }
+
+        int holds = 0, gaps = 0, firstHolds = 0;
+        var (sliced, _) = await DuckDbFactCollector.ReadPlanRegressionFailuresInSlicesAsync(
+            _duckDb, window, plan, target, () => gaps++, () => firstHolds++, () => holds++);
+        return new OwnRead(byDatabase, oneStatement, sliced, holds, gaps, firstHolds);
+    }
+
+    /// <summary>
+    /// A window's own read in slices of collection time returns the rows the read by database returns for it (#11656), whichever shape
+    /// of interval a slice cuts through (<see cref="SeedIntervalShapes"/>), for each of the two windows.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(60)]
+    public async Task AWindowsOwnSlicedRead_ReturnsTheRowsOfTheReadByDatabase_WhereverASliceCutsThroughAnInterval(int targetMinutes)
+    {
+        SeedIntervalShapes();
+
+        var first = await ReadOwnAsync(Window(FirstEnd), TimeSpan.FromMinutes(targetMinutes));
+        var second = await ReadOwnAsync(Window(Now), TimeSpan.FromMinutes(targetMinutes));
+
+        /* Not vacuous: the windows differ, each holds rows, and a target of zero cuts the read into several slices. */
+        Assert.NotEmpty(first.ByDatabase);
+        Assert.NotEmpty(second.ByDatabase);
+        Assert.NotEqual(first.ByDatabase, second.ByDatabase);
+        Assert.InRange(first.Holds, targetMinutes == 0 ? 8 : 1, 20);
+        Assert.InRange(second.Holds, targetMinutes == 0 ? 8 : 1, 20);
+        Assert.Equal(first.Holds - 1, first.Gaps);
+        Assert.Equal(1, first.FirstHolds);
+        Assert.Equal(new long[] { 902 }, first.ByDatabase.Select(f => f.QueryId).ToArray());
+        Assert.Equal(new long[] { 901, 903, 904, 905, 906, 907, 908 }, second.ByDatabase.Select(f => f.QueryId).Order().ToArray());
+
+        Assert.Equal(first.ByDatabase, first.Sliced);
+        Assert.Equal(second.ByDatabase, second.Sliced);
+        Assert.Equal(first.OneStatement, first.Sliced);
+        Assert.Equal(second.OneStatement, second.Sliced);
+    }
+
+    /// <summary>
+    /// An interval whose snapshots sit on the two sides of a slice edge, and in slices that are not next to each other, takes the
+    /// count of its newest snapshot, not a sum or the largest count: the newest sits in the later slice and has the smaller count. A
+    /// slice starts at midnight with its first collection time inclusive, so a snapshot collected at the edge is the later slice's.
+    /// A target of zero makes the slices after the first one day wide, so each midnight is an edge.
+    /// </summary>
+    [Fact]
+    public async Task AnIntervalWhoseSnapshotsSitOnBothSidesOfASliceEdge_TakesTheCountOfItsNewestSnapshot()
+    {
+        var edge = Now.AddDays(-5).Date;
+        var firstExecution = Now.AddHours(-100);
+
+        var straddling = _nextInterval++;
+        Snapshot("Aborted", "Sales", 801, edge.AddSeconds(-1), Now.AddHours(-3), 30, straddling, firstExecution);
+        Snapshot("Aborted", "Sales", 801, edge, Now.AddHours(-3), 12, straddling, firstExecution);
+
+        var apart = _nextInterval++;
+        Snapshot("Aborted", "Sales", 802, edge.AddDays(-3), Now.AddHours(-3), 40, apart, firstExecution);
+        Snapshot("Aborted", "Sales", 802, edge.AddDays(2), Now.AddHours(-3), 11, apart, firstExecution);
+
+        var older = _nextInterval++;
+        Snapshot("Exception", "Sales", 803, edge.AddDays(2), Now.AddHours(-3), 9, older, firstExecution);
+        Snapshot("Exception", "Sales", 803, edge.AddSeconds(-1), Now.AddHours(-3), 50, older, firstExecution);
+
+        var read = await ReadOwnAsync(Window(Now), TimeSpan.Zero);
+
+        Assert.InRange(read.Holds, 8, 20);
+        Assert.Equal(12, Of(read.ByDatabase, 801).RecentTimeouts);
+        Assert.Equal(11, Of(read.ByDatabase, 802).RecentTimeouts);
+        Assert.Equal(9, Of(read.ByDatabase, 803).RecentErrors);
+        Assert.Equal(read.ByDatabase, read.Sliced);
+        Assert.Equal(read.OneStatement, read.Sliced);
+    }
+
+    /// <summary>A window with no failure in it, though the store holds Regular rows and failures outside the window, reads no row, and its statement still runs.</summary>
+    [Fact]
+    public async Task AWindowWithNoFailure_ReadsNoRowInSlices_AsTheReadByDatabaseDoes()
+    {
+        Snapshot("Regular", "Sales", 1, Now.AddHours(-4), Now.AddHours(-5), 500);
+        /* A failure collected after the window's end, and one last executed before the window's earliest start. */
+        Snapshot("Aborted", "Sales", 2, Now.AddHours(1), Now.AddHours(-1), 20);
+        Snapshot("Aborted", "Sales", 3, Now.AddHours(-4), Now.AddDays(-40), 20);
+
+        var read = await ReadOwnAsync(Window(Now), DuckDbFactCollector.PlanRegressionComparePairHoldTarget);
+
+        Assert.Empty(read.ByDatabase);
+        Assert.Empty(read.OneStatement);
+        Assert.Empty(read.Sliced);
+        Assert.True(read.Holds >= 1, "no statement ran");
+    }
+
+    /// <summary>One database holding every failure: the rows come in the read's order, the queries with the most recent failed runs first and the query id after on a tie.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(60)]
+    public async Task AWindowOverOneDatabase_ReadsTheSameRowsInTheSameOrder_InSlices(int targetMinutes)
+    {
+        for (var q = 1; q <= 6; q++)
+        {
+            var spread = Now.AddDays(-(1 + q));
+            Snapshot("Aborted", "Sales", q, Now.AddHours(-3), Now.AddHours(-4), 6 + q % 3);
+            Snapshot("Aborted", "Sales", q, spread, spread, 1);
+        }
+
+        var read = await ReadOwnAsync(Window(Now), TimeSpan.FromMinutes(targetMinutes));
+
+        Assert.Equal(6, read.ByDatabase.Count);
+        Assert.Equal(read.ByDatabase.Select(f => f.RecentTimeouts).OrderByDescending(n => n), read.ByDatabase.Select(f => f.RecentTimeouts));
+        Assert.Equal(read.ByDatabase, read.Sliced);
+        Assert.Equal(read.OneStatement, read.Sliced);
+    }
+
+    /// <summary>
+    /// More failing queries than the read's limit: 120 in three databases with the same counts in each, so the limit cuts between ties
+    /// and the database's name and the query's id decide it. The snapshots are spread over days, so each slice holds some.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(60)]
+    public async Task AWindowWithMoreFailuresThanTheLimit_ReadsTheSameRowsInSlices_CutAtTheSameRow(int targetMinutes)
+    {
+        for (var q = 1; q <= 40; q++)
+        {
+            var executions = 8 + q % 4;
+            var spread = Now.AddDays(-(2 + q % 10));
+            foreach (var (database, type) in new[] { ("Archive", "Aborted"), ("Billing", "Aborted"), ("Catalog", "Exception") })
+            {
+                Snapshot(type, database, q, Now.AddHours(-3), Now.AddHours(-4), executions);
+                Snapshot(type, database, q, spread, spread, 1);
+            }
+        }
+
+        var read = await ReadOwnAsync(Window(Now), TimeSpan.FromMinutes(targetMinutes));
+
+        Assert.Equal(PlanRegressionFailureRule.ReadLimit, read.ByDatabase.Count);
+        Assert.Equal(read.ByDatabase, read.Sliced);
+        Assert.Equal(read.OneStatement.Take(PlanRegressionFailureRule.ReadLimit), read.Sliced);
     }
 }

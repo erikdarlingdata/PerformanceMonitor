@@ -614,9 +614,10 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             if (handed is null)
             {
                 /* #6267: the queries whose timeouts or errors rose. The cost read below counts Regular runs only, so a plan
-                   that regresses into timeouts or errors is found here. A failed read costs the failure half only. #11484: the
-                   statement runs over slices of databases, each under a hold of the read lock of its own, so no hold lasts as
-                   long as the scan, and the time is the read's wait, its statements and its longest hold. */
+                   that regresses into timeouts or errors is found here. A failed read costs the failure half only. #11484, #11656: the
+                   statement runs over day-aligned slices of collection time, each under a hold of the read lock of its own, so no hold
+                   lasts as long as the scan and the slices add up to one scan, and the time is the read's wait, its statements and its
+                   longest hold. */
                 System.Threading.Interlocked.Increment(ref _planRegressionFailureOwnReads);
                 try
                 {

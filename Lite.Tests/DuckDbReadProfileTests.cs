@@ -223,7 +223,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db', {queryId}, {p
         AssertProfiled("plan-regression-failures");
         var named = trail.Describe();
         Assert.Contains(Path.GetFileName(Files("plan-regression-cost").Single()), named);
-        Assert.Contains(Path.GetFileName(Files("plan-regression-failures").Single()), named);
+        /* #11656: the failures read runs one statement for each slice of collection time, so it writes one profile for each slice, and
+           the trail names every one of them. */
+        Assert.All(Files("plan-regression-failures"), f => Assert.Contains(Path.GetFileName(f), named));
     }
 
     [Fact]

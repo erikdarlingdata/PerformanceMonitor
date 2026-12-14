@@ -244,7 +244,8 @@ WHERE timeouts_rise OR errors_rise";
     /// first, the database's name (ordinal) and the query's id after. A database and a query id name one row, so the order is total.
     /// The rows of several slices of databases put through it are the rows one statement over all of them returns, because each
     /// slice keeps its own best <see cref="PlanRegressionFailureRule.ReadLimit"/> and a row of the best of the whole is among the best
-    /// of the slice it is in. The compare's read in slices of collection time puts every row its rule flags through it at once.
+    /// of the slice it is in. The reads in slices of collection time (a window's own and a compare's) put every row their rule flags
+    /// through it at once.
     /// </summary>
     internal static List<PlanRegressionFailureRule.Failure> InFailureOrder(IEnumerable<PlanRegressionFailureRule.Failure> rows) =>
         rows.OrderByDescending(f => f.RecentTimeouts + f.RecentErrors)
@@ -257,13 +258,15 @@ WHERE timeouts_rise OR errors_rise";
     /// Reads one window's failures (#6267) as <see cref="ReadPlanRegressionByDatabaseAsync{T}"/> reads the cost: the databases that hold
     /// a row that is not Regular are listed first, each with its rows, and the statement then runs over slices of them, each under a
     /// hold of the store's read lock of its own sized from the hold before it (<paramref name="holdTarget"/>, the one-window cost
-    /// read's target when null), so a writer waiting for the lock gets in between two slices and no hold runs as long as the whole
-    /// scan (#11484). The rows are the one statement's: every step of it stays inside one database. <paramref name="inFirstHold"/>
-    /// runs inside the first hold (the one that lists the databases) before its first statement, <paramref name="inSlice"/> inside each
-    /// slice's hold before its statement, and <paramref name="betweenSlices"/> before each hold after the first slice, holding no lock.
-    /// A window with no such row runs its one statement over every database, which returns no row.
+    /// read's target when null) (#11484). The rows are the one statement's: every step of it stays inside one database. A database
+    /// predicate skips no part of the archive, so each slice scans the whole window: a window's own read takes the slices of collection
+    /// time of <see cref="ReadPlanRegressionFailuresInSlicesAsync"/> (#11656), and this read is the reference whose rows that read
+    /// returns. <paramref name="inFirstHold"/> runs inside the first hold (the one that lists the databases) before its first
+    /// statement, <paramref name="inSlice"/> inside each slice's hold before its statement, and <paramref name="betweenSlices"/> before
+    /// each hold after the first slice, holding no lock. A window with no such row runs its one statement over every database, which
+    /// returns no row.
     /// </summary>
-    internal static async Task<(List<PlanRegressionFailureRule.Failure> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionFailuresInSlicesAsync(
+    internal static async Task<(List<PlanRegressionFailureRule.Failure> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionFailuresByDatabaseAsync(
         DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan, TimeSpan? holdTarget, Action? betweenSlices, Action? inFirstHold,
         Action? inSlice = null)
     {

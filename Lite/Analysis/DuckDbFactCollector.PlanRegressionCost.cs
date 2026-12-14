@@ -2182,9 +2182,11 @@ HAVING bool_or(two_plans)";
     /// and reads as many as <see cref="PlanRegressionComparePairHoldTarget"/> is expected to allow under one hold,
     /// with one <see cref="QueryStoreReducedSource"/>: every database, as one statement, when they all fit. The databases that do not
     /// fit are read in batches, each under a hold of its own that aims for the same target.
-    /// Returns false, and reads nothing, when the keep already holds either window (the other then costs one statement on its own),
-    /// or when the two cannot share a statement: different servers, different secondary-replica scopes (a failover between the windows),
-    /// or one window. A read that fails is reported and returns false: each fact pass then runs its own statement.
+    /// Returns false, and reads no cost, when the keep already holds either window (the other then costs one statement on its own):
+    /// with <paramref name="overlap"/> the failures of both windows are read once, in slices of collection time, and handed to the
+    /// windows (#11656). It returns false and reads nothing when the two cannot share a statement: different servers, different
+    /// secondary-replica scopes (a failover between the windows), or one window. A read that fails is reported and returns false: each
+    /// fact pass then runs its own statement.
     /// </summary>
     internal async Task<bool> ReadPlanRegressionCostForBothAsync(AnalysisContext first, AnalysisContext second, CompareOverlap? overlap = null)
     {
@@ -2232,6 +2234,37 @@ HAVING bool_or(two_plans)";
         }
 
         return Stopwatch.GetElapsedTime(started);
+    }
+
+    /// <summary>
+    /// #11656: the failures of both windows of a compare whose cost is answered from the keep, read once in slices of collection time
+    /// (<see cref="ReadPlanRegressionFailuresBesideAsync"/>) with no cost read beside them, and handed to <paramref name="overlap"/>, so
+    /// each window takes its failures from the one read and reads none of its own. The read takes the store's gate of compare reads, as
+    /// a compare that reads its cost does, so the holds of two compares are never open together. The archive is planned for the
+    /// earlier of the two windows' scans, as the cost read plans it. A read that fails is reported and leaves each window to read its
+    /// own, which it does when the call that ran this one tells <paramref name="overlap"/> so (<see cref="ReadPlanRegressionCostForBothAsync"/>).
+    /// </summary>
+    private async Task ReadPlanRegressionFailuresForKeptCompareAsync(
+        AnalysisContext first, AnalysisContext second, PlanRegressionCostWindow firstScan, PlanRegressionCostWindow secondScan, CompareOverlap overlap)
+    {
+        var scanStart = firstScan.ScanStart < secondScan.ScanStart ? firstScan.ScanStart : secondScan.ScanStart;
+        var plan = await _duckDb.PlanArchiveReadAsync(first.CancellationToken, new ArchiveWindow("query_store_stats", "last_execution_time", scanStart, PruneFiles: true));
+
+        var gate = s_pairReadGates.GetValue(_duckDb, static _ => new SemaphoreSlim(1, 1));
+        if (!gate.Wait(0))
+        {
+            ComparePairReadWaitsForGateForTests?.Invoke();
+            await gate.WaitAsync(first.CancellationToken);
+        }
+
+        try
+        {
+            await ReadPlanRegressionFailuresBesideAsync(first, second, plan, overlap);
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     /// <summary>
@@ -2344,7 +2377,13 @@ HAVING bool_or(two_plans)";
             ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.WindowsResolved);
 
             var keep = CostKeep;
-            if (keep.Holds(firstKey) || keep.Holds(secondKey)) return false;
+            if (keep.Holds(firstKey) || keep.Holds(secondKey))
+            {
+                /* #11656: the cost is answered from the keep, so no cost statement runs, and the failures of both windows are read once here. */
+                if (overlap is { } keptHandOver) await ReadPlanRegressionFailuresForKeptCompareAsync(first, second, firstScan, secondScan, keptHandOver);
+                return false;
+            }
+
             ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.KeepChecked);
 
             var both = new PlanRegressionCostWindow(
@@ -2368,7 +2407,12 @@ HAVING bool_or(two_plans)";
 
             /* A compare that waited for the gate may find the call ahead of it has stored one of its windows: the keep is checked again
                here, and the read then returns as the keep-hit path does, with no statement. The gate is let go in the finally. */
-            if (keep.Holds(secondKey) || keep.Holds(firstKey)) return false;
+            if (keep.Holds(secondKey) || keep.Holds(firstKey))
+            {
+                /* #11656: the gate is held, so the failures of both windows are read once under it, as the read beside a cost read is. */
+                if (overlap is { } keptHandOver) await ReadPlanRegressionFailuresBesideAsync(first, second, plan, keptHandOver);
+                return false;
+            }
 
             /* The failures read starts on a thread of its own, before the cost read asks for the lock, and ends when its one statement does. */
             if (overlap is { } handOver)

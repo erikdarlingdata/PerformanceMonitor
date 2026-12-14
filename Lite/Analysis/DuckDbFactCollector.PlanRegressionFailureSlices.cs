@@ -9,7 +9,7 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// The compare's failures read in slices of collection time (#9994). A database predicate cannot skip any part of the Parquet archive,
+/// The failures read in slices of collection time, a compare's of both windows (#9994) and a window's own (#11656). A database predicate cannot skip any part of the Parquet archive,
 /// so a read in slices of databases decodes the whole window once per slice, and a slow hold shrinks the next slice, which multiplies
 /// the scans. A collection time predicate skips the row groups outside the slice, so the slices of one read add up to one scan.
 /// </summary>
@@ -39,9 +39,15 @@ public partial class DuckDbFactCollector
     /// over the slices holds the rows the dedup keeps over every row, and runs the statement's own steps over them
     /// (<see cref="FailuresThatRose"/>).
     /// </summary>
-    internal static readonly string PlanRegressionFailureSliceSql = BuildPlanRegressionFailureSliceSql();
+    internal static readonly string PlanRegressionFailureSliceSql = BuildPlanRegressionFailureSliceSql(2);
 
-    private static string BuildPlanRegressionFailureSliceSql()
+    /// <summary>
+    /// The slice statement of a window read on its own (#11656): <see cref="PlanRegressionFailureSliceSql"/> with its first window
+    /// alone, so $1 to $5 are the same, the window's start and end are $6 and $7, and the secondary-database names follow from $8.
+    /// </summary>
+    internal static readonly string PlanRegressionFailureOneWindowSliceSql = BuildPlanRegressionFailureSliceSql(1);
+
+    private static string BuildPlanRegressionFailureSliceSql(int windows)
     {
         static string Winners(int win, int firstParameter) => $@"winners_{win} AS
 (
@@ -68,11 +74,8 @@ WITH nr AS MATERIALIZED
     AND   collection_time < $5
     /*SEC*/
 ),
-{Winners(0, 6)},
-{Winners(1, 8)}
-SELECT 0 AS win, {IntervalWinnerColumns} FROM winners_0 WHERE rn = 1
-UNION ALL
-SELECT 1 AS win, {IntervalWinnerColumns} FROM winners_1 WHERE rn = 1";
+{Winners(0, 6)}{(windows == 2 ? ",\n" + Winners(1, 8) : "")}
+SELECT 0 AS win, {IntervalWinnerColumns} FROM winners_0 WHERE rn = 1{(windows == 2 ? "\nUNION ALL\nSELECT 1 AS win, " + IntervalWinnerColumns + " FROM winners_1 WHERE rn = 1" : "")}";
     }
 
     /// <summary>The columns of one interval's key: a snapshot of an interval is a row with these values (<see cref="FailureInterval"/>).</summary>
@@ -185,19 +188,58 @@ SELECT 1 AS win, {IntervalWinnerColumns} FROM winners_1 WHERE rn = 1";
             DuckDbInitializer duckDb, AnalysisContext first, AnalysisContext second, ArchiveReadPlan plan, TimeSpan? holdTarget,
             Action? betweenSlices, Action? inFirstHold, Action? inSlice = null)
     {
-        var a = FailureWindowBounds.For(first);
-        var b = FailureWindowBounds.For(second);
-        var unionStart = a.Start < b.Start ? a.Start : b.Start;
-        var unionEnd = a.End > b.End ? a.End : b.End;
+        var (rows, time) = await ReadPlanRegressionFailuresInTimeSlicesAsync(
+            duckDb, first, plan, [FailureWindowBounds.For(first), FailureWindowBounds.For(second)], holdTarget, betweenSlices, inFirstHold, inSlice);
+        return (rows[0], rows[1], time);
+    }
+
+    /// <summary>
+    /// Reads one window's failures (#6267, #11656) in the slices of collection time the compare's read takes
+    /// (<see cref="ReadPlanRegressionFailuresForBothInSlicesAsync"/>) for its one window: the same day-aligned slices, width rule,
+    /// hold target (<see cref="PlanRegressionComparePairHoldTarget"/> when <paramref name="holdTarget"/> is null), yield between holds
+    /// and client-side choice of each interval's winner across slices, with the slice statement of the one window
+    /// (<see cref="PlanRegressionFailureOneWindowSliceSql"/>). A collection time predicate skips the row groups outside a slice, where
+    /// a read in slices of databases (<see cref="ReadPlanRegressionFailuresByDatabaseAsync"/>) decodes the whole window once for each
+    /// slice, so the slices add up to one scan. The rows are the rows the read by database returns, column for column and in its
+    /// order. <paramref name="inFirstHold"/> runs inside the first slice's hold before its statement, <paramref name="inSlice"/> inside
+    /// each slice's hold before its statement, and <paramref name="betweenSlices"/> before each hold after the first, holding no lock.
+    /// </summary>
+    internal static async Task<(List<PlanRegressionFailureRule.Failure> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionFailuresInSlicesAsync(
+        DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan, TimeSpan? holdTarget, Action? betweenSlices, Action? inFirstHold,
+        Action? inSlice = null)
+    {
+        var (rows, time) = await ReadPlanRegressionFailuresInTimeSlicesAsync(
+            duckDb, context, plan, [FailureWindowBounds.For(context)], holdTarget, betweenSlices, inFirstHold, inSlice);
+        return (rows[0], time);
+    }
+
+    /// <summary>
+    /// The slices of collection time over <paramref name="windows"/> (one or two, the first window's rows first): the read of
+    /// <see cref="ReadPlanRegressionFailuresForBothInSlicesAsync"/> and of <see cref="ReadPlanRegressionFailuresInSlicesAsync"/>.
+    /// <paramref name="context"/> gives the server, the secondary-replica scope and the call's token. The time's rows are the rows the
+    /// statements returned.
+    /// </summary>
+    private static async Task<(List<PlanRegressionFailureRule.Failure>[] Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionFailuresInTimeSlicesAsync(
+        DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan, FailureWindowBounds[] windows, TimeSpan? holdTarget,
+        Action? betweenSlices, Action? inFirstHold, Action? inSlice)
+    {
+        var unionStart = windows[0].Start;
+        var unionEnd = windows[0].End;
+        foreach (var window in windows)
+        {
+            if (window.Start < unionStart) unionStart = window.Start;
+            if (window.End > unionEnd) unionEnd = window.End;
+        }
+
         var target = holdTarget ?? PlanRegressionComparePairHoldTarget;
-        var token = first.CancellationToken;
+        var token = context.CancellationToken;
 
         var time = default(PlanRegressionStatementTime);
-        var winners = new[] { new Dictionary<FailureInterval, FailureWinner>(), new Dictionary<FailureInterval, FailureWinner>() };
+        var winners = new Dictionary<FailureInterval, FailureWinner>[windows.Length];
+        for (var i = 0; i < winners.Length; i++) winners[i] = new Dictionary<FailureInterval, FailureWinner>();
         var width = FailureSliceStartDays;
         var day = unionStart.Date;
         var firstSlice = true;
-        var keptRows = 0L;
 
         while (day <= unionEnd)
         {
@@ -222,7 +264,7 @@ SELECT 1 AS win, {IntervalWinnerColumns} FROM winners_1 WHERE rn = 1";
                 var statementFrom = Stopwatch.GetTimestamp();
                 if (firstSlice) inFirstHold?.Invoke();
                 inSlice?.Invoke();
-                sliceRows = await ReadFailureSliceAsync(connection, first, plan, unionStart, unionEnd, sliceFrom, sliceTo, a, b);
+                sliceRows = await ReadFailureSliceAsync(connection, context, plan, unionStart, unionEnd, sliceFrom, sliceTo, windows);
                 time.Statement += Stopwatch.GetElapsedTime(statementFrom);
                 held = Stopwatch.GetElapsedTime(heldFrom);
             }
@@ -235,7 +277,8 @@ SELECT 1 AS win, {IntervalWinnerColumns} FROM winners_1 WHERE rn = 1";
                 if (!kept.TryGetValue(winner.Interval, out var best) || OutranksInDedup(winner, best)) kept[winner.Interval] = winner;
             }
 
-            keptRows = winners[0].Count + winners[1].Count;
+            var keptRows = 0L;
+            foreach (var kept in winners) keptRows += kept.Count;
             var counted = s_holdTime.Value?.Invoke(sliceRows.Count, keptRows) ?? s_holdActual.Value ?? held;
             width = counted > TimeSpan.Zero
                 ? Math.Clamp(width * target.TotalMicroseconds / counted.TotalMicroseconds, FailureSliceMinDays, FailureSliceMaxDays)
@@ -244,13 +287,19 @@ SELECT 1 AS win, {IntervalWinnerColumns} FROM winners_1 WHERE rn = 1";
             day = next;
         }
 
-        return (InFailureOrder(FailuresThatRose(winners[0].Values, a)), InFailureOrder(FailuresThatRose(winners[1].Values, b)), time);
+        var rows = new List<PlanRegressionFailureRule.Failure>[windows.Length];
+        for (var i = 0; i < rows.Length; i++) rows[i] = InFailureOrder(FailuresThatRose(winners[i].Values, windows[i]));
+        return (rows, time);
     }
 
-    /// <summary>Runs <see cref="PlanRegressionFailureSliceSql"/> for the slice [<paramref name="sliceFrom"/>, <paramref name="sliceTo"/>) on the caller's open connection.</summary>
+    /// <summary>
+    /// Runs the slice statement of <paramref name="windows"/> (<see cref="PlanRegressionFailureSliceSql"/> for two,
+    /// <see cref="PlanRegressionFailureOneWindowSliceSql"/> for one) for the slice [<paramref name="sliceFrom"/>, <paramref name="sliceTo"/>)
+    /// on the caller's open connection.
+    /// </summary>
     private static async Task<List<(int Win, FailureWinner Winner)>> ReadFailureSliceAsync(
         DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, DateTime unionStart, DateTime unionEnd,
-        DateTime sliceFrom, DateTime sliceTo, FailureWindowBounds a, FailureWindowBounds b)
+        DateTime sliceFrom, DateTime sliceTo, FailureWindowBounds[] windows)
     {
         using var cmd = connection.CreateCommand();
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
@@ -258,12 +307,15 @@ SELECT 1 AS win, {IntervalWinnerColumns} FROM winners_1 WHERE rn = 1";
         cmd.Parameters.Add(new DuckDBParameter { Value = unionEnd });
         cmd.Parameters.Add(new DuckDBParameter { Value = sliceFrom });
         cmd.Parameters.Add(new DuckDBParameter { Value = sliceTo });
-        cmd.Parameters.Add(new DuckDBParameter { Value = a.Start });
-        cmd.Parameters.Add(new DuckDBParameter { Value = a.End });
-        cmd.Parameters.Add(new DuckDBParameter { Value = b.Start });
-        cmd.Parameters.Add(new DuckDBParameter { Value = b.End });
+        foreach (var window in windows)
+        {
+            cmd.Parameters.Add(new DuckDBParameter { Value = window.Start });
+            cmd.Parameters.Add(new DuckDBParameter { Value = window.End });
+        }
+
+        var sql = windows.Length == 1 ? PlanRegressionFailureOneWindowSliceSql : PlanRegressionFailureSliceSql;
         /* #7256: the plan is the cost read's (query_store_stats from the window start less 14 days, the same lower bound). */
-        cmd.CommandText = plan.Apply(SecondaryReplicaScope.Apply(PlanRegressionFailureSliceSql, cmd, context, "PLAN_REGRESSION", "database_name", 10), unionStart);
+        cmd.CommandText = plan.Apply(SecondaryReplicaScope.Apply(sql, cmd, context, "PLAN_REGRESSION", "database_name", 6 + 2 * windows.Length), unionStart);
 
         var rows = new List<(int Win, FailureWinner Winner)>();
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-failures", context.CancellationToken);
