@@ -248,7 +248,7 @@ public static partial class ReproScriptBuilder
             /* Plan was available but had no parameters — query is not parameterized —
                or none of its parameters could be declared, and the warnings say why. */
             sb.AppendLine(parameters.Count == 0
-                ? "/* No parameters found in plan cache */"
+                ? "/* No parameter values found in the plan */"
                 : "/* No parameters declared: see the warnings above */");
             sb.AppendLine(cleanedQuery);
             if (!cleanedQuery.EndsWith(';'))

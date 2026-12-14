@@ -264,7 +264,7 @@ public sealed class ViewerReproScriptTests
 
         Assert.NotNull(script);
         Assert.DoesNotContain("plan XML not available", script!, StringComparison.Ordinal);
-        Assert.Contains("No parameters found in plan cache", script!, StringComparison.Ordinal);
+        Assert.Contains("No parameter values found in the plan", script!, StringComparison.Ordinal);
     }
 
     [Fact]
