@@ -46,7 +46,7 @@ public sealed class ReadLockWaitHolderTests : IDisposable
     /// <summary>The writer. Its name is what the tally must print, since <c>AcquireWriteLock</c> takes it from the caller.</summary>
     private void HoldForArchiveExport(ManualResetEventSlim held, ManualResetEventSlim release)
     {
-        using var write = _duckDb.AcquireWriteLock();
+        using var write = _duckDb.AcquireWriteLock(TimeSpan.FromSeconds(60));
         held.Set();
         release.Wait(TimeSpan.FromSeconds(60));
     }
