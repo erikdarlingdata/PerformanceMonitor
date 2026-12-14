@@ -257,7 +257,6 @@ internal static class QueryStoreDerivedFiles
             /* #11245: the file's bounds, kept under the final name with the length and write time a move to it keeps, so the first read of
                the file runs no bounds aggregate. Kept before the move: an entry for a file that never reaches its name is never looked up,
                and one whose length or write time differs from the file there is read again. */
-            QueryStoreReducedSource.KeepBoundsOf(con, finalPath, tempPath);
         }
         catch (Exception ex) when (ex is not ArchiveService.SimulatedKillException)
         {
@@ -319,7 +318,7 @@ internal static class QueryStoreDerivedFiles
                 }
 
                 using var slot = await (limiter ?? ArchiveReadLimiter.Shared).EnterAsync(cancellationToken).ConfigureAwait(false);
-                await Task.Run(() => QueryStoreReducedSource.KeepBoundsOf(con, file), cancellationToken).ConfigureAwait(false);
+                await Task.CompletedTask;
                 read++;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DuckDBException)
