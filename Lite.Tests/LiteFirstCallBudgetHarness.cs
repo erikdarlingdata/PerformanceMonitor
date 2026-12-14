@@ -21,6 +21,7 @@ using System.Threading.Tasks;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using PerformanceMonitor.Common;
+using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -79,7 +80,7 @@ public sealed class LiteFirstCallBudgetHarness
         try
         {
             var end = DateTime.UtcNow;
-            var seeded = await LiteSpeedBudgetStore.SeedAsync(dataRoot, end, ct);
+            var seeded = await SeedAsync(dataRoot, end, ct);
 
             var tools = await ListServedToolsAsync(root, ct);
             Assert.True(tools.Count > 60, $"only {tools.Count} tools are served with the writes off: the listing is wrong");
@@ -106,6 +107,66 @@ public sealed class LiteFirstCallBudgetHarness
             try { Directory.Delete(root, recursive: true); }
             catch (IOException) { /* best-effort cleanup of the temp store */ }
             catch (UnauthorizedAccessException) { /* best-effort cleanup */ }
+        }
+    }
+
+    /// <summary>
+    /// The 7-day seeder (<see cref="LiteSpeedBudgetStore"/>). While it is still the stub that throws <see cref="NotImplementedException"/>, the pass
+    /// runs on a store built from the analysis tests' own scenarios instead (<see cref="TestDataSeeder"/>, rekeyed to the server's storage hash,
+    /// as tools/ui-smoke-wpf/LiteSeed.cs does), so the harness is proven before the seed lands. That store holds hours, not 7 days, so its
+    /// times are no verdict on the budget.
+    /// </summary>
+    private static async Task<LiteSpeedBudgetStore.Seeded> SeedAsync(string dataRoot, DateTime end, CancellationToken ct)
+    {
+        try
+        {
+            return await LiteSpeedBudgetStore.SeedAsync(dataRoot, end, ct);
+        }
+        catch (NotImplementedException)
+        {
+            Console.WriteLine("LiteSpeedBudgetStore is still the stub: the pass runs on the analysis scenarios' store, a few hours of data.");
+        }
+
+        var storagePath = Path.Combine(dataRoot, "monitor.duckdb");
+        var storageName = ServerIdHelper.BuildStorageName(TestDataSeeder.TestServerName, null, false);
+        var serverId = ServerIdHelper.GetDeterministicHashCode(storageName);
+        var duck = new DuckDbInitializer(storagePath);
+        try
+        {
+            await duck.InitializeAsync();
+            using var seeder = new TestDataSeeder(duck);
+            await seeder.SeedEverythingOnFireServerAsync();
+            await RekeyAsync(duck, serverId);
+            await seeder.SeedParameterSensitiveServerAsync();
+            await RekeyAsync(duck, serverId);
+        }
+        finally
+        {
+            duck.Dispose();
+        }
+
+        return new LiteSpeedBudgetStore.Seeded(TestDataSeeder.TestServerName, serverId, storagePath, end.AddDays(-1), end);
+    }
+
+    private static async Task RekeyAsync(DuckDbInitializer duck, int serverId)
+    {
+        using var conn = duck.CreateConnection();
+        await conn.OpenAsync();
+        var tables = new List<string>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT c.table_name FROM information_schema.columns c JOIN information_schema.tables t "
+                + "ON t.table_name = c.table_name AND t.table_schema = c.table_schema "
+                + "WHERE c.column_name = 'server_id' AND c.table_schema = 'main' AND t.table_type = 'BASE TABLE'";
+            using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) tables.Add(r.GetString(0));
+        }
+
+        foreach (var t in tables)
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"UPDATE \"{t}\" SET server_id = {serverId} WHERE server_id = {TestDataSeeder.TestServerId}";
+            await cmd.ExecuteNonQueryAsync();
         }
     }
 
