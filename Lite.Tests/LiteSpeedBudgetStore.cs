@@ -75,7 +75,7 @@ internal static class LiteSpeedBudgetStore
     }
 
     /// <summary>Hours of data each archive pass moves. A Lite archives every hour, so each pass takes the next hour of the archived span.</summary>
-    internal const int ArchiveStepHours = 4;
+    internal const int ArchiveStepHours = 6;
 
     /// <summary>Days kept in the hot tables. The rest of the 7 days is the archived span (the oldest day).</summary>
     private const int HotDays = Days - 1;
