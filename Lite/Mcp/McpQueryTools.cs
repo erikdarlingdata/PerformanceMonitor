@@ -800,7 +800,8 @@ public sealed class McpQueryTools
             if (validation != null) return validation;
 
             /* #11245: the live fetch's first connection opens now, beside the store reads below, so its cold login (an empty pool on the
-               first call after start, 1.7 s in the field) is not added to the call after them. Not for metadataOnly, which makes no
+               first call after start) is not added to the call after them. The field's cold live plan fetch phase took 1,774 ms,
+               and the open is part of it. Not for metadataOnly, which makes no
                fetch, and not when a test's own fetch answers it. A call that needs no fetch (no rows, or every plan cached) disposes it
                unused in the finally block, and a connection that cannot open fails the fetch later, as it always did. */
             if (dataDetail != McpDataDetail.MetadataOnly && fetch is null)

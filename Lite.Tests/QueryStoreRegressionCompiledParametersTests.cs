@@ -455,7 +455,8 @@ public sealed class QueryStoreRegressionCompiledParametersTests : IClassFixture<
     /// <paramref name="storeRead"/> (the store read the open must overlap), answering the plans with the early connection's fetch.
     /// </summary>
     private Task<string> ReadWithEarlyOpenAsync(
-        Func<Task<FakeLiveConnection>> open, Func<Task>? storeRead = null, McpDataDetail mode = McpDataDetail.Full) =>
+        Func<Task<FakeLiveConnection>> open, Func<Task>? storeRead = null, McpDataDetail mode = McpDataDetail.Full,
+        Action<EarlyLivePlanFetch>? started = null) =>
         McpQueryTools.GetQueryStoreRegressionsAsync(
             new LocalDataService(_duckDb), _serverManager, ServerName, 24, null, 30, false, null, mode, fetch: null, TimeSpan.FromSeconds(3),
             readRecentPlans: storeRead is null
@@ -467,11 +468,42 @@ public sealed class QueryStoreRegressionCompiledParametersTests : IClassFixture<
                         _serverId, new List<(string, long)> { (Db, 14) }, 24, DateTime.UtcNow);
                 },
             livePlanCache: new LivePlanValueCache(LivePlanValueCache.MaxBytes),
-            startEarlyFetch: () => EarlyLivePlanFetch.Start(
-                open,
-                (_, _, _, _) => Task.FromResult(new LiveQueryStorePlans(
-                    new Dictionary<(string DatabaseName, long PlanId), string> { [(Db, 51)] = PlanWith(("@p1", "(42)")) },
-                    new Dictionary<string, string>()))));
+            startEarlyFetch: () =>
+            {
+                var early = EarlyLivePlanFetch.Start(
+                    open,
+                    (_, _, _, _) => Task.FromResult(new LiveQueryStorePlans(
+                        new Dictionary<(string DatabaseName, long PlanId), string> { [(Db, 51)] = PlanWith(("@p1", "(42)")) },
+                        new Dictionary<string, string>())));
+                started?.Invoke(early);
+                return early;
+            });
+
+    [Fact]
+    public async Task TheSlowReadLine_SaysTheFetchWaitedForTheConnection_OnlyWhenAFetchRan()
+    {
+        /* Plan 51 has no stored text, so the call fetches: the line reports the open and the wait. */
+        await SeedRegressedAsync(14, (51, 1, null));
+        EarlyLivePlanFetch? fetched = null;
+        await ReadWithEarlyOpenAsync(open: () => Task.FromResult(new FakeLiveConnection()), started: e => fetched = e);
+        var fetchedLine = fetched!.Describe();
+        Assert.Contains("first connection open", fetchedLine, StringComparison.Ordinal);
+        Assert.Contains("waited", fetchedLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("no fetch used it", fetchedLine, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheSlowReadLine_SaysNoFetchUsedTheConnection_WhenTheCallNeededNone()
+    {
+        /* The recent plan's text is stored, so the call makes no fetch and nothing waited on the connection. */
+        await SeedRegressedAsync(14, (51, 1, PlanWith(("@p1", "(7)"))));
+        EarlyLivePlanFetch? idle = null;
+        await ReadWithEarlyOpenAsync(open: () => Task.FromResult(new FakeLiveConnection()), started: e => idle = e);
+        var idleLine = idle!.Describe();
+        Assert.Contains("first connection open", idleLine, StringComparison.Ordinal);
+        Assert.Contains("no fetch used it", idleLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("waited", idleLine, StringComparison.Ordinal);
+    }
 
     [Fact]
     public async Task TheFirstLiveConnection_StartsOpening_WhileTheStoreRead_IsStillRunning_AndIsDisposedAfterTheFetch()

@@ -45,6 +45,7 @@ internal sealed class EarlyLivePlanFetch : IDisposable
     private long _openTicks = -1;
     private long _waitTicks;
     private int _disposed;
+    private int _fetched;
 
     private EarlyLivePlanFetch(Task opening, Func<EarlyLivePlanFetch, LiveQueryStorePlanFetch> fetch)
     {
@@ -75,6 +76,7 @@ internal sealed class EarlyLivePlanFetch : IDisposable
         var opening = Task.Run(open);
         var early = new EarlyLivePlanFetch(opening, self => async (planIds, budget, cancellationToken) =>
         {
+            Interlocked.Exchange(ref self._fetched, 1);
             var waitStart = System.Diagnostics.Stopwatch.GetTimestamp();
             TConnection opened;
             try
@@ -113,11 +115,14 @@ internal sealed class EarlyLivePlanFetch : IDisposable
     {
         var open = Interlocked.Read(ref _openTicks);
         var openText = open < 0
-            ? "still opening when the call ended"
-            : string.Create(CultureInfo.InvariantCulture, $"{(long)System.Diagnostics.Stopwatch.GetElapsedTime(0, open).TotalMilliseconds} ms{(_opening.IsCompletedSuccessfully ? "" : " and failed")}");
+            ? "open unfinished, still opening when the call ended"
+            : string.Create(CultureInfo.InvariantCulture, $"open {(long)System.Diagnostics.Stopwatch.GetElapsedTime(0, open).TotalMilliseconds} ms{(_opening.IsCompletedSuccessfully ? "" : " and failed")}");
         var wait = (long)System.Diagnostics.Stopwatch.GetElapsedTime(0, Interlocked.Read(ref _waitTicks)).TotalMilliseconds;
-        return string.Create(CultureInfo.InvariantCulture,
-            $"live fetch first connection {openText}, started with the store reads, and the fetch waited {wait} ms for it");
+        /* A call that made no fetch (no rows, or every plan known) waited on nothing, so it does not say it waited 0 ms. */
+        var waitText = Volatile.Read(ref _fetched) == 0
+            ? "no fetch used it"
+            : string.Create(CultureInfo.InvariantCulture, $"and the fetch waited {wait} ms for it");
+        return $"live fetch first connection {openText}, started with the store reads, {waitText}";
     }
 }
 
