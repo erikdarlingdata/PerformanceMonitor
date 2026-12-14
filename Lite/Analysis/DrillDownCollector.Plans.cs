@@ -217,7 +217,7 @@ public partial class DrillDownCollector
     {
         var token = context.CancellationToken;
         var span = await _duckDb.GetArchiveSpanAsync("query_stats", "collection_time", token);
-        var recent = (DateTime?)null; _ = span;
+        var recent = await ReadNewestCollectionTimeAsync(context, span?.Newest);
 
         /* A tier that starts at or after the one before it reads only rows that one already read, so it is skipped. */
         var floor = DateTime.MaxValue;
@@ -255,7 +255,7 @@ public partial class DrillDownCollector
     private async Task<PlanHandleRow> ReadPlanHandleTierAsync(AnalysisContext context, string queryHash, string databaseName, DateTime? from)
     {
         ArchiveReadPlan? plan = from is { } start
-            ? await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("query_stats", "collection_time", start, PruneFiles: false))
+            ? await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("query_stats", "collection_time", start, PruneFiles: true))
             : null;
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();
