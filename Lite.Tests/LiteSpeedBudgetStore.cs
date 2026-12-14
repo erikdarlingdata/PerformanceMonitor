@@ -216,7 +216,14 @@ internal static class LiteSpeedBudgetStore
 
         var archiveService = new ArchiveService(duckDb, duckDb.ArchivePath);
         var hotHours = (int)Math.Max(1, Math.Floor((DateTime.UtcNow - end.AddDays(-(Days - 1))).TotalHours));
-        await archiveService.ArchiveOldDataAsync(hotDataHours: hotHours, cancellationToken: cancellationToken);
+        /* ArchiveService takes one process-wide lock and a pass that finds it taken returns at once having written nothing (a test class
+           archiving in the same process holds it for its own pass). A pass that wrote files is done, so another one runs until it has. */
+        for (var attempt = 0; attempt < 120; attempt++)
+        {
+            await archiveService.ArchiveOldDataAsync(hotDataHours: hotHours, cancellationToken: cancellationToken);
+            if (Directory.Exists(duckDb.ArchivePath) && Directory.GetFiles(duckDb.ArchivePath, "*.parquet").Length > 0) break;
+            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+        }
         var archiveSeconds = (DateTime.UtcNow - archiveOpened).TotalSeconds;
 
         var archiveFiles = Directory.Exists(duckDb.ArchivePath) ? Directory.GetFiles(duckDb.ArchivePath, "*.parquet").Length : 0;
