@@ -69,6 +69,7 @@ Add-Type -Namespace W -Name K -MemberDefinition '
 `$ok = [W.K]::AttachConsole($postmaster)
 `$e1 = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
 [W.K]::SetConsoleCtrlHandler([System.IntPtr]::Zero, `$true) | Out-Null
+[System.IO.File]::WriteAllText('$root\helper.txt', "attach=`$ok err=`$e1 before-generate")
 `$gen = [W.K]::GenerateConsoleCtrlEvent($Event, 0)
 `$e2 = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
 Start-Sleep -Milliseconds 500
@@ -92,7 +93,9 @@ finally {
     if (Test-Path (Join-Path $data 'postmaster.pid')) {
         & (Join-Path $bin 'pg_ctl.exe') stop -D $data -m immediate -w -t 60 | Out-Null
     }
-    $lines = Get-Content $log | Where-Object { $_ -match 'shutting down|shutdown|PANIC|canceling|terminat|checkpoint (starting|complete)|concurrent|abnormal|received|aborting|database system is' }
-    foreach ($l in ($lines | Select-Object -Last 40)) { Say ($l -replace '\s+', ' ').Substring(0, [Math]::Min(190, ($l -replace '\s+', ' ').Length)) }
+    $all = @(Get-Content $log)
+    $ready = ($all | Select-String -Pattern 'ready to accept connections' | Select-Object -First 1).LineNumber
+    $lines = $all | Select-Object -Skip $ready | Where-Object { $_ -notmatch '^\s' -and $_ -notmatch 'STATEMENT' }
+    foreach ($l in ($lines | Select-Object -First 50)) { $t = ($l -replace '\s+', ' '); Say $t.Substring(0, [Math]::Min(175, $t.Length)) }
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
