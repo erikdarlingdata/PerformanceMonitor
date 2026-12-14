@@ -7,6 +7,7 @@
  */
 
 using System.Globalization;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Services;
 
@@ -47,15 +48,30 @@ internal static class McpQueryStoreLivePlans
             McpPlanTools.FetchLiveQueryStorePlansAsync(serverManager, storageName, planIds, budget, cancellationToken));
 
     /// <summary>
-    /// Fills in the plan text of every entry that has none, from one live fetch inside <paramref name="budget"/>, passed through the
-    /// statement filter as every plan read is. An entry the fetch does not return keeps null text. Returns the note that says why
+    /// Fills in the compiled values of every entry that has no plan text, first from <paramref name="cache"/> (#11245, keyed by
+    /// <paramref name="serverKey"/>, database, plan_id and the stored row's plan hash), then from one live fetch of the rest inside
+    /// <paramref name="budget"/>, the plan passed through the statement filter as every plan read is. A plan the fetch returns and the filter
+    /// judged is cached, any other is not (a plan the filter withheld whole may only have run out of its time, so it is asked again). An entry the
+    /// fetch does not return keeps null text. Returns the note that says why
     /// some rows have no values (null when every plan was fetched or none needed it). A failed or late fetch never throws.
     /// </summary>
     internal static async Task<string?> FillMissingAsync(
         Dictionary<(string DatabaseName, long QueryId), LocalDataService.RecentQueryStorePlan> recentPlans,
-        LiveQueryStorePlanFetch fetch, TimeSpan budget)
+        LiveQueryStorePlanFetch fetch, TimeSpan budget, LivePlanValueCache cache, string serverKey)
     {
         var missing = recentPlans.Where(kv => string.IsNullOrEmpty(kv.Value.PlanXml)).ToList();
+
+        /* #11245: a plan_id's plan never changes, so a plan this process fetched before is filled from memory and only the ids it has
+           not seen go to the monitored instance. */
+        for (var i = missing.Count - 1; i >= 0; i--)
+        {
+            var (key, plan) = (missing[i].Key, missing[i].Value);
+            if (string.IsNullOrEmpty(plan.PlanHash) || !cache.TryGet(serverKey, key.DatabaseName, plan.PlanId, plan.PlanHash, out var cached))
+                continue;
+            recentPlans[key] = plan with { CompiledValues = cached };
+            missing.RemoveAt(i);
+        }
+
         if (missing.Count == 0)
             return null;
 
@@ -81,11 +97,28 @@ internal static class McpQueryStoreLivePlans
 
         var unfetched = new SortedDictionary<string, string>(StringComparer.Ordinal);
         var rowsWithout = 0;
+        var valuesByPlan = new Dictionary<(string DatabaseName, long PlanId), IReadOnlyList<KeyValuePair<string, string?>>>();
+        var judged = new HashSet<(string DatabaseName, long PlanId)>();
         foreach (var (key, plan) in missing)
         {
             if (fetched is not null && fetched.Plans.TryGetValue((key.DatabaseName, plan.PlanId), out var xml) && !string.IsNullOrEmpty(xml))
             {
-                recentPlans[key] = plan with { PlanXml = McpPlanTools.FilterStoredPlan(xml) };
+                /* The values the response reads, from the statement-filtered plan, as before. Only a plan the fetch returned is kept: a
+                   database it could not read, a purged plan and a failed or late fetch cache nothing, so the next call asks again. The
+                   filter answers the withheld-plan marker when it runs out of its time (or fails) as well as when it names the plan, and
+                   the two look alike, so a withheld plan gives this call no values and is not kept: a large plan on a busy machine
+                   would otherwise lose its values for the life of the process. */
+                if (!valuesByPlan.TryGetValue((key.DatabaseName, plan.PlanId), out var values))
+                {
+                    var filtered = McpPlanTools.FilterStoredPlan(xml);
+                    values = PlanInputComparison.CompiledValues(filtered) ?? Array.Empty<KeyValuePair<string, string?>>();
+                    valuesByPlan[(key.DatabaseName, plan.PlanId)] = values;
+                    if (!SensitiveStatements.IsWithheldPlan(filtered))
+                        judged.Add((key.DatabaseName, plan.PlanId));
+                }
+                if (judged.Contains((key.DatabaseName, plan.PlanId)) && !string.IsNullOrEmpty(plan.PlanHash))
+                    cache.Add(serverKey, key.DatabaseName, plan.PlanId, plan.PlanHash, values);
+                recentPlans[key] = plan with { CompiledValues = values };
                 continue;
             }
 

@@ -701,8 +701,12 @@ WHERE rn = 1";
         }
 
     /// <summary>#10842: the plan a (database, query_id) group ran under last in a window: its plan_id and its stored, statement-filtered text
-    /// (null when none is stored).</summary>
-    public sealed record RecentQueryStorePlan(long PlanId, string? PlanXml);
+    /// (null when none is stored). <paramref name="CompiledValues"/> is set instead of the text for a plan the live fetch brought back or
+    /// the live plan cache held (#11245): the parameter compiled values the response reads, so the XML is not kept. <paramref name="PlanHash"/> is
+    /// the query_plan_hash of the stored row the pick read (null when the row has none): with the plan_id it names the plan, so a database
+    /// restored over under the same name, whose plan_id 51 is another plan, does not match a cached plan_id 51 (#11245).</summary>
+    public sealed record RecentQueryStorePlan(
+        long PlanId, string? PlanXml, IReadOnlyList<KeyValuePair<string, string?>>? CompiledValues = null, string? PlanHash = null);
 
     /// <summary>
     /// #10842: the recent plan of each (database, query_id) group, in ONE statement for the whole page (get_query_store_regressions reads it
@@ -750,11 +754,11 @@ WHERE rn = 1";
         command.CommandText = @"
 WITH picked AS
 (
-    SELECT database_name, query_id, plan_id
+    SELECT database_name, query_id, plan_id, query_plan_hash
     FROM
     (
         SELECT
-            database_name, query_id, plan_id,
+            database_name, query_id, plan_id, query_plan_hash,
             ROW_NUMBER() OVER
             (
                 PARTITION BY database_name, query_id
@@ -775,6 +779,7 @@ SELECT
     p.database_name,
     p.query_id,
     p.plan_id,
+    p.query_plan_hash,
     (
         SELECT t.query_plan_text
         FROM " + archivePlan.SourceFor("query_store_stats") + @" AS t
@@ -802,9 +807,11 @@ FROM picked AS p";
                     var key = (reader.GetString(0), Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture));
                     if (!wanted.Contains(key))
                         continue;
-                    var plan = reader.IsDBNull(3) ? null : reader.GetString(3);
+                    var planHash = reader.IsDBNull(3) ? null : Convert.ToString(reader.GetValue(3), CultureInfo.InvariantCulture);
+                    var plan = reader.IsDBNull(4) ? null : reader.GetString(4);
                     found[key] = new RecentQueryStorePlan(
-                        Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture), SensitiveStatements.Xml(plan) ?? plan);
+                        Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture), SensitiveStatements.Xml(plan) ?? plan,
+                        PlanHash: planHash);
                 }
 
                 return 0;
