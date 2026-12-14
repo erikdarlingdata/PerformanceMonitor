@@ -151,7 +151,8 @@ public static class BenefitScorer
                     // The grant wait happens before the time QueryTimeStats/@ElapsedTime counts, so it is
                     // not part of elapsedMs. Score it against the statement's whole duration, wait plus
                     // elapsed. Wait over elapsed alone overstated it and clamped to 100 (#11673).
-                    if (stmt.MemoryGrant?.GrantWaitTimeMs > 0 && elapsedMs + stmt.MemoryGrant.GrantWaitTimeMs > 0)
+                    // A plan with no QueryTimeStats has no timings to compare against, so it stays unscored.
+                    if (stmt.QueryTimeStats != null && stmt.MemoryGrant?.GrantWaitTimeMs > 0)
                     {
                         var waitMs = (double)stmt.MemoryGrant.GrantWaitTimeMs;
                         var benefit = waitMs / (elapsedMs + waitMs) * 100;

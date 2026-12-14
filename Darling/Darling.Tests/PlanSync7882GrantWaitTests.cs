@@ -143,6 +143,25 @@ public sealed class PlanSync7882GrantWaitTests
         Assert.Equal(87.6, WaitWarning(plan).MaxBenefitPercent);
     }
 
+    /// <summary>#11673: a plan that carries a grant wait but no QueryTimeStats has no timings to compare
+    /// the wait against. The wait warning still appears, but it stays unscored instead of reading 100.</summary>
+    [Fact]
+    public void RealPlanGrantWait_WithoutQueryTimeStats_IsUnscored()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "OriginPlans", "memory_grant_wait_ms_plan.sqlplan");
+        var xml = File.ReadAllText(path);
+        var stripped = System.Text.RegularExpressions.Regex.Replace(
+            xml, @"<QueryTimeStats\b[^>]*?(/>|>.*?</QueryTimeStats>)", "",
+            System.Text.RegularExpressions.RegexOptions.Singleline);
+        Assert.DoesNotContain("<QueryTimeStats", stripped);
+
+        var plan = ShowPlanParser.Parse(stripped);
+        PlanAnalysisPipeline.Run(plan, null, null, CancellationToken.None);
+
+        Assert.Null(FirstStatement(plan).QueryTimeStats);
+        Assert.Null(WaitWarning(plan).MaxBenefitPercent);
+    }
+
     /// <summary>One table variable modified by one operator: the statement warning is the one report,
     /// so the counts the MCP result publishes read 1, and the operators stay named in origin_node_ids.</summary>
     [Fact]
