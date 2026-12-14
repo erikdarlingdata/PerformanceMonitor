@@ -188,32 +188,23 @@ FROM slots, range(10) b(c) ORDER BY t;
         public long WindowRows { get; set; }
     }
 
-    private static void CollectParquetScans(JsonElement node, string statement, ProfiledRead profiled)
+    private static void CollectParquetScans(JsonElement profile, string statement, ProfiledRead profiled)
     {
-        var scans = profiled.Scans;
-        if (node.TryGetProperty("operator_type", out var type)
-            && (type.GetString() ?? "").Contains("WINDOW", StringComparison.OrdinalIgnoreCase)
-            && node.TryGetProperty("operator_cardinality", out var windowRows))
-            profiled.WindowRows += windowRows.GetInt64();
-
-        if (node.TryGetProperty("extra_info", out var extra)
-            && extra.ValueKind == JsonValueKind.Object
-            && extra.TryGetProperty("Function", out var function)
-            && string.Equals(function.GetString(), "READ_PARQUET", StringComparison.OrdinalIgnoreCase))
+        /* #6523: DuckDbProfileJson reads the 1.x and the 2.0 profile shapes. */
+        foreach (var node in DuckDbProfileJson.Operators(profile))
         {
-            var columns = extra.TryGetProperty("Projections", out var projections) && projections.ValueKind == JsonValueKind.Array
-                ? string.Join(",", projections.EnumerateArray().Take(3).Select(p => p.GetString()))
-                : "";
-            scans.Add(new ParquetScan(
-                statement,
-                node.TryGetProperty("operator_rows_scanned", out var scanned) ? scanned.GetInt64() : 0,
-                node.TryGetProperty("operator_cardinality", out var rowsOut) ? rowsOut.GetInt64() : 0,
-                columns));
-        }
+            if (DuckDbProfileJson.Type(node).Contains("WINDOW", StringComparison.OrdinalIgnoreCase)
+                && DuckDbProfileJson.RowsOut(node) is { } windowRows)
+                profiled.WindowRows += windowRows;
 
-        if (node.TryGetProperty("children", out var children))
-            foreach (var child in children.EnumerateArray())
-                CollectParquetScans(child, statement, profiled);
+            if (DuckDbProfileJson.IsParquetScan(node))
+            {
+                var columns = node.GetProperty("extra_info").TryGetProperty("Projections", out var projections) && projections.ValueKind == JsonValueKind.Array
+                    ? string.Join(",", projections.EnumerateArray().Take(3).Select(p => p.GetString()))
+                    : "";
+                profiled.Scans.Add(new ParquetScan(statement, DuckDbProfileJson.RowsScanned(node) ?? 0, DuckDbProfileJson.RowsOut(node) ?? 0, columns));
+            }
+        }
     }
 
     /// <summary>

@@ -50,8 +50,8 @@
       },
       "DuckDB.NET.Bindings": {
         "type": "Transitive",
-        "resolved": "1.5.6.1",
-        "contentHash": "aaDbLAfmnClaZ+VDoUYMVxNO5OuTdNn4byrKrxIl1vavZJknyTgL9XqJVTeJtGoV/wny9OhEQnemfwHbcHTx3w=="
+        "resolved": "2.0.1",
+        "contentHash": "vA1urs/tLQQXFs0vSlIPviBkVGwU6rsdm/HDZO/gAeAamzxTgkwJOMYB+1Z+OqIrdtmScbiZgI+QVwgZtAbnYg=="
       },
       "FlaUI.Core": {
         "type": "Transitive",
@@ -812,8 +812,8 @@
         "type": "Project",
         "dependencies": {
           "CredentialManagement": "[1.0.2, )",
-          "DuckDB.NET.Bindings.Full": "[1.5.6.1, )",
-          "DuckDB.NET.Data": "[1.5.6.1, )",
+          "DuckDB.NET.Bindings.Full": "[2.0.1, )",
+          "DuckDB.NET.Data": "[2.0.1, )",
           "Hardcodet.NotifyIcon.Wpf": "[2.0.1, )",
           "Microsoft.Data.SqlClient": "[8.0.0, )",
           "Microsoft.Data.SqlClient.Extensions.Azure": "[8.0.0, )",
@@ -840,18 +840,18 @@
       },
       "DuckDB.NET.Bindings.Full": {
         "type": "CentralTransitive",
-        "requested": "[1.5.6.1, )",
-        "resolved": "1.5.6.1",
-        "contentHash": "Lk/w0DHTr2MjhTFnSkO0+al6FpdZBfxXESDzULKuNVrIOI6r+nUaFE4rlOo0L+ZgBSTVd6qqHriGL7gu4OSJDA=="
+        "requested": "[2.0.1, )",
+        "resolved": "2.0.1",
+        "contentHash": "Wuo8j9EzeMapULYGdIwLPXg3Qhu/neY/luqAfjykQ9cqtH9wEn3ukBimY7OjgVaJP9PHBHlJcnrW/RraFM0bjw=="
       },
       "DuckDB.NET.Data": {
         "type": "CentralTransitive",
-        "requested": "[1.5.6.1, )",
-        "resolved": "1.5.6.1",
-        "contentHash": "fz5jYe/NGufgjdYL5Trr+LtZB5PXj2kjcygpeu4fULaimX8T6o1zzRoLXdGXD8GuF103jwLD5xmWcgfX1XRrPg==",
+        "requested": "[2.0.1, )",
+        "resolved": "2.0.1",
+        "contentHash": "RdFfL5mnSmXnE+bKt53QJOjNBBwIrMQVI2xIhGmJjRFhNWdthoZrUWDzbHwwHWzQdZLCQ3iQBM+zOulAQZQGdg==",
         "dependencies": {
           "Apache.Arrow": "23.0.0",
-          "DuckDB.NET.Bindings": "1.5.6.1"
+          "DuckDB.NET.Bindings": "[2.0.1, 3.0.0)"
         }
       },
       "Hardcodet.NotifyIcon.Wpf": {
