@@ -77,6 +77,15 @@ LIMIT " + FactRanked.MaxObjects + ";";
     private ArchiveWindow QueryStatsWindow(AnalysisContext context) =>
         new("query_stats", "collection_time", context.TimeRangeStart, PruneFiles: QueryStatsPruneFilesForTests);
 
+    /// <summary>#11657: the plan of a read of <c>v_query_stats</c> by <paramref name="family"/> (<see cref="QueryStatsWindow"/>), noted for the pass's
+    /// slow line, which says how many archive files the read kept.</summary>
+    private async Task<ArchiveReadPlan> PlanQueryStatsReadAsync(AnalysisContext context, string family)
+    {
+        var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, QueryStatsWindow(context));
+        ArchiveFileReadNotes.Note(context, family, plan);
+        return plan;
+    }
+
     /// <summary>
     /// Collects query-level aggregate facts from query_stats.
     /// Focuses on spills (memory grant misestimates) and high-parallelism queries.
@@ -86,7 +95,7 @@ LIMIT " + FactRanked.MaxObjects + ";";
         try
         {
             /* #11634: every statement below filters collection_time at or after the window start, so the plan opts in to the files cut. */
-            var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, QueryStatsWindow(context));
+            var plan = await PlanQueryStatsReadAsync(context, RawDataClips.QueryStatsFamily);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -249,7 +258,7 @@ AND   v.sample_interval_seconds IS DISTINCT FROM 0"; /* #11356: an interval-0 ro
         try
         {
             /* #11634: the one read of v_query_stats below filters collection_time at or after the window start. */
-            var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, QueryStatsWindow(context));
+            var plan = await PlanQueryStatsReadAsync(context, RawDataClips.ParameterSensitivityFamily);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -516,11 +525,12 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     /// #9195, #9353: one Information line when the plan regression pass took over <see cref="ReadLockWaitTally.SlowReadThreshold"/>,
     /// with the time split between its steps: the archive read plan, each statement (its read lock wait, its own time and its rows),
     /// the longest single hold of the read lock, and the plan check that follows once the lock is let go with the plan fetches it
-    /// made. A fast pass logs nothing. Counts and times only.
+    /// made. A fast pass logs nothing. Counts and times only. #11657: <paramref name="archiveFiles"/> is the plan's
+    /// <see cref="ArchiveReadPlan.DescribeArchiveFiles"/>, the archive files the pass's read kept, and follows the plan's time.
     /// </summary>
     private static void ReportSlowPlanRegressionPass(
-        AnalysisContext context, TimeSpan total, TimeSpan archivePlan, PlanRegressionStatementTime failures, PlanRegressionStatementTime cost,
-        TimeSpan verify, int planFetches, DuckDbProfileTrail profiles)
+        AnalysisContext context, TimeSpan total, TimeSpan archivePlan, string archiveFiles, PlanRegressionStatementTime failures,
+        PlanRegressionStatementTime cost, TimeSpan verify, int planFetches, DuckDbProfileTrail profiles)
     {
         if (total <= ReadLockWaitTally.SlowReadThreshold) return;
 
@@ -528,7 +538,8 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         var longestHold = failures.Held > cost.Held ? failures.Held : cost.Held;
         AppLogger.Info("DuckDbFactCollector",
             string.Create(CultureInfo.InvariantCulture,
-                $"Plan regression read took {Ms(total)} ms for {context.ServerName} (server {context.ServerId}): archive read plan {Ms(archivePlan)} ms, " +
+                $"Plan regression read took {Ms(total)} ms for {context.ServerName} (server {context.ServerId}): archive read plan {Ms(archivePlan)} ms" +
+                $"{(archiveFiles.Length == 0 ? "" : $" (archive files kept: {archiveFiles})")}, " +
                 $"{DescribeFailuresRead(failures)}, " +
                 $"cost read {Ms(cost.Statement)} ms for {cost.Rows} candidates{DescribeCostRead(cost)} (read lock wait {Ms(cost.Wait)} ms), " +
                 $"longest single read lock hold {Ms(longestHold)} ms, plan check {Ms(verify)} ms with {planFetches} plan fetches{profiles.Describe()}"));
@@ -653,7 +664,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             var verifyStarted = Stopwatch.GetTimestamp();
             var verification = await VerifyPlanRegressionInputsAsync(context, candidates);
             ReportSlowPlanRegressionPass(
-                context, Stopwatch.GetElapsedTime(passStarted), archivePlanTime, failuresRead, costRead,
+                context, Stopwatch.GetElapsedTime(passStarted), archivePlanTime, plan.DescribeArchiveFiles(), failuresRead, costRead,
                 Stopwatch.GetElapsedTime(verifyStarted), verification.PlanFetches, profiles);
             var kept = verification.Kept;
 
@@ -909,7 +920,7 @@ ORDER BY top.delta_worker_time DESC";
             var planXmls = new List<string>();
 
             /* #11634: both views of PlanAdvisorySql (the rank and the plan fetch by collection_id) filter collection_time at or after the window start. */
-            var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, QueryStatsWindow(context));
+            var plan = await PlanQueryStatsReadAsync(context, RawDataClips.PlanAdvisoryFamily);
             using (var readLock = _duckDb.AcquireReadLock(context.CancellationToken))
             using (var connection = _duckDb.CreateConnection())
             {

@@ -109,7 +109,7 @@ public sealed class PlanRegressionReadLockTests : IDisposable
 
         var line = Assert.Single(PassLines());
         Assert.Matches(
-            @"took \d+ ms for PlanRegressionLockServer \(server 9353\): archive read plan \d+ ms, " +
+            @"took \d+ ms for PlanRegressionLockServer \(server 9353\): archive read plan \d+ ms( \(archive files kept: [^)]*\))?, " +
             @"failures read \d+ ms for \d+ rows \(read lock wait \d+ ms\), " +
             @"cost read \d+ ms for \d+ candidates( \(found no candidate[^)]*\))? \(read lock wait \d+ ms\), " +
             @"longest single read lock hold \d+ ms, plan check \d+ ms with \d+ plan fetches",

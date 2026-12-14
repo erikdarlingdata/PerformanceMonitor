@@ -284,7 +284,7 @@ public partial class DuckDbFactCollector : IFactCollector
             }
         }
 
-        timer.Finish();
+        timer.Finish(ArchiveFileReadNotes.Describe(context)); /* #11657 */
         return facts;
     }
 
