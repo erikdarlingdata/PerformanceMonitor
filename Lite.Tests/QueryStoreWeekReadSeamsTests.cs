@@ -104,6 +104,54 @@ public sealed class QueryStoreWeekReadSeamsTests : IDisposable
     }
 
     [Fact]
+    public async Task AReadWhoseListedFileAnArchivePassRemovedFirst_ReturnsTheViewsAnswer_NotTheMissingPathsError()
+    {
+        Directory.CreateDirectory(_tempDir);
+        _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "store.duckdb"));
+        var store = _duckDb;
+        await store.InitializeFromTemplateAsync();
+        Directory.CreateDirectory(store.ArchivePath);
+        WriteFile("20261108_2300", 1, new DateTime(2026, 11, 8, 10, 0, 0));
+        WriteFile("20261110_2300", 2, new DateTime(2026, 11, 10, 10, 0, 0));
+        await store.CreateArchiveViewsAsync();
+        var merged = new FileInfo(Path.Combine(store.ArchivePath, "20261110_2300_query_store_stats.parquet"));
+        var listed = new ArchiveFileStamp(merged.Name, merged.FullName.Replace('\\', '/'), merged.Length, merged.LastWriteTimeUtc.Ticks);
+        /* The listing names the file an archive pass is about to merge away. The other file stays, so the view still has a file to read. */
+        store.ArchiveListingForTests = _ => [listed];
+        var service = new LocalDataService(store);
+        var floor = new DateTime(2026, 11, 7, 0, 0, 0, DateTimeKind.Utc);
+
+        long CountRows(string relation)
+        {
+            using var readLock = store.AcquireReadLock();
+            using var connection = store.CreateConnection();
+            connection.Open();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = $"SELECT COUNT(*) FROM {relation}";
+            return Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+        }
+
+        var relations = new List<string>();
+        var rows = await service.ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", floor, relation =>
+        {
+            relations.Add(relation);
+            if (relations.Count == 1)
+            {
+                /* An archive pass merged the listed file away under its write lock, and the generation moved, before the read opened it. */
+                File.Delete(merged.FullName);
+                store.BumpArchiveViewGeneration();
+            }
+
+            return Task.FromResult(CountRows(relation));
+        }, CancellationToken.None);
+
+        Assert.Equal(2, relations.Count);
+        Assert.Contains("20261110_2300_query_store_stats.parquet", relations[0], StringComparison.Ordinal);
+        Assert.Equal("v_query_store_stats", relations[1]);
+        Assert.Equal(1, rows);
+    }
+
+    [Fact]
     public async Task TheTabsQueryStoreReads_RunOneAtATime_InArrivalOrder_AndAFailedReadDoesNotBlockTheNext()
     {
         var gate = new QueryStoreReadGate();
