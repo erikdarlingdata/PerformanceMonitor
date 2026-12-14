@@ -1,0 +1,542 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor Lite.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Notifications;
+using PerformanceMonitorLite.Analysis;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Mcp;
+using PerformanceMonitorLite.Models;
+using PerformanceMonitorLite.Services;
+using Xunit;
+
+namespace PerformanceMonitorLite.Tests;
+
+/// <summary>
+/// #11715, the speed budget: every served Lite MCP read tool, called once with only its required arguments, on the first call of a fresh
+/// process, against the seeded 7-day store (<see cref="LiteSpeedBudgetStore"/>). The budget is <see cref="BudgetMs"/> milliseconds.
+///
+/// <para>The parent fact seeds a fresh data root, lists the tools the way a client sees them with the writes off (a client's own tools/list
+/// against the real <see cref="McpHostService"/>, never a hand-written list), and starts one child process per tool: this same test
+/// executable, filtered to <see cref="ChildBodyName"/>, with the tool and the store in environment variables. The child opens the store the
+/// way Lite opens it at start, starts the real host on a loopback port over it, fills the tool's required arguments from
+/// <see cref="Recipes"/> (keyed by parameter name, each value read from the seeded store), and times ONE <c>tools/call</c> over HTTP, so the
+/// request, the argument binding, the call-tool filters, the tool and the serialized answer are all inside the timer. A child is a new
+/// process, so the JIT, the DuckDB buffers and every cache are cold, as for a client's first call after Lite starts.</para>
+///
+/// <para>The parent fails only when a child crashed (no result, or its result names an exception outside the call) or when a served
+/// tool has a required parameter with no recipe, so a new tool cannot drop out of the pass. A call over the budget is a MISS in the table and
+/// does not fail the fact: this pass only reports (#11715 part 1). It runs only when <c>PM_TIMING_HARNESS</c> is <c>1</c>, and writes
+/// <c>first-call-budget.json</c> and <c>first-call-budget.md</c> into the folder <c>PM_TIMING_OUT</c> names when it is set.</para>
+/// </summary>
+[Collection("timing")]
+public sealed class LiteFirstCallBudgetHarness
+{
+    internal const double BudgetMs = 2000;
+    private const string ChildBodyName = "FirstCallChildBody";
+    private const string ToolEnv = "PM_FIRSTCALL_TOOL";
+    private const string StoreEnv = "PM_FIRSTCALL_STORE";
+    private const string ServerEnv = "PM_FIRSTCALL_SERVER";
+    private const string ServerIdEnv = "PM_FIRSTCALL_SERVER_ID";
+    private const string WindowEndEnv = "PM_FIRSTCALL_WINDOW_END";
+    private const string ConfigEnv = "PM_FIRSTCALL_CONFIG";
+    private const string ResultEnv = "PM_FIRSTCALL_RESULT";
+    private static readonly TimeSpan ChildLimit = TimeSpan.FromMinutes(3);
+
+    /// <summary>One tool's first call.</summary>
+    internal sealed record Row(string Tool, double Ms, string Status, long Bytes, string? Error, string? Note);
+
+    /* ═══════════════════════════ the parent ═══════════════════════════ */
+
+    [Fact]
+    public async Task EveryServedReadTool_FirstCallInAFreshProcess_IsTimedAgainstTheSeededStore()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Set PM_TIMING_HARNESS=1 to run the #11715 first-call pass.");
+        var ct = TestContext.Current.CancellationToken;
+
+        var root = Path.Combine(Path.GetTempPath(), "pm-firstcall-" + Guid.NewGuid().ToString("N")[..8]);
+        var dataRoot = Path.Combine(root, "data");
+        Directory.CreateDirectory(dataRoot);
+        var rows = new List<Row>();
+        var noRecipe = new List<string>();
+        try
+        {
+            var end = DateTime.UtcNow;
+            var seeded = await SeedAsync(dataRoot, end, ct);
+
+            var tools = await ListServedToolsAsync(root, ct);
+            Assert.True(tools.Count > 60, $"only {tools.Count} tools are served with the writes off: the listing is wrong");
+
+            foreach (var (tool, required) in tools.OrderBy(t => t.Key, StringComparer.Ordinal))
+            {
+                var missing = required.Where(p => !Recipes.ContainsKey(p.Name)).Select(p => p.Name).ToArray();
+                if (missing.Length > 0)
+                {
+                    noRecipe.Add($"{tool}: {string.Join(", ", missing)}");
+                    continue;
+                }
+
+                rows.Add(await RunChildAsync(tool, root, seeded, end, ct));
+            }
+
+            Report(rows, noRecipe);
+            var crashed = rows.Where(r => r.Status == "crashed").Select(r => $"{r.Tool}: {r.Error}").ToArray();
+            Assert.True(noRecipe.Count == 0, "a served tool has a required parameter with no recipe in Recipes (add one, keyed by the parameter name):" + Environment.NewLine + string.Join(Environment.NewLine, noRecipe));
+            Assert.True(crashed.Length == 0, "a child process crashed:" + Environment.NewLine + string.Join(Environment.NewLine, crashed));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); }
+            catch (IOException) { /* best-effort cleanup of the temp store */ }
+            catch (UnauthorizedAccessException) { /* best-effort cleanup */ }
+        }
+    }
+
+    /// <summary>
+    /// The 7-day seeder (<see cref="LiteSpeedBudgetStore"/>). While it is still the stub that throws <see cref="NotImplementedException"/>, the pass
+    /// runs on a store built from the analysis tests' own scenarios instead (<see cref="TestDataSeeder"/>, rekeyed to the server's storage hash,
+    /// as tools/ui-smoke-wpf/LiteSeed.cs does), so the harness is proven before the seed lands. That store holds hours, not 7 days, so its
+    /// times are no verdict on the budget.
+    /// </summary>
+    private static async Task<LiteSpeedBudgetStore.Seeded> SeedAsync(string dataRoot, DateTime end, CancellationToken ct)
+    {
+        try
+        {
+            return await LiteSpeedBudgetStore.SeedAsync(dataRoot, end, ct);
+        }
+        catch (NotImplementedException)
+        {
+            Console.WriteLine("LiteSpeedBudgetStore is still the stub: the pass runs on the analysis scenarios' store, a few hours of data.");
+        }
+
+        var storagePath = Path.Combine(dataRoot, "monitor.duckdb");
+        var storageName = ServerIdHelper.BuildStorageName(TestDataSeeder.TestServerName, null, false);
+        var serverId = ServerIdHelper.GetDeterministicHashCode(storageName);
+        using (var duck = new DuckDbInitializer(storagePath))
+        {
+            await duck.InitializeAsync();
+            using var seeder = new TestDataSeeder(duck);
+            await seeder.SeedEverythingOnFireServerAsync();
+            await RekeyAsync(duck, serverId);
+            await seeder.SeedParameterSensitiveServerAsync();
+            await RekeyAsync(duck, serverId);
+        }
+
+        return new LiteSpeedBudgetStore.Seeded(TestDataSeeder.TestServerName, serverId, storagePath, end.AddDays(-1), end);
+    }
+
+    private static async Task RekeyAsync(DuckDbInitializer duck, int serverId)
+    {
+        using var conn = duck.CreateConnection();
+        await conn.OpenAsync();
+        var tables = new List<string>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT c.table_name FROM information_schema.columns c JOIN information_schema.tables t "
+                + "ON t.table_name = c.table_name AND t.table_schema = c.table_schema "
+                + "WHERE c.column_name = 'server_id' AND c.table_schema = 'main' AND t.table_type = 'BASE TABLE'";
+            using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) tables.Add(r.GetString(0));
+        }
+
+        foreach (var t in tables)
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"UPDATE \"{t}\" SET server_id = {serverId} WHERE server_id = {TestDataSeeder.TestServerId}";
+            await cmd.ExecuteNonQueryAsync();
+        }
+    }
+
+    /// <summary>Starts the real host over an empty store and asks it for its tools, with the writes off: the names and each one's required parameters.</summary>
+    private static async Task<Dictionary<string, List<(string Name, string Type)>>> ListServedToolsAsync(string root, CancellationToken ct)
+    {
+        var folder = Path.Combine(root, "listing");
+        Directory.CreateDirectory(folder);
+        using var duck = new DuckDbInitializer(Path.Combine(folder, "monitor.duckdb"));
+        await duck.InitializeAsync();
+        await using var running = await RunningHost.StartAsync(duck, folder);
+        var result = new Dictionary<string, List<(string Name, string Type)>>(StringComparer.Ordinal);
+        foreach (var tool in await running.Client.ListToolsAsync(cancellationToken: ct))
+        {
+            var required = RequiredOf(tool.JsonSchema);
+            result[tool.Name] = required;
+        }
+
+        return result;
+    }
+
+    private static async Task<Row> RunChildAsync(string tool, string root, LiteSpeedBudgetStore.Seeded seeded, DateTime end, CancellationToken ct)
+    {
+        var resultFile = Path.Combine(root, "result-" + tool + ".json");
+        var configDir = Path.Combine(root, "config-" + tool);
+        Directory.CreateDirectory(configDir);
+
+        var host = Environment.ProcessPath!;
+        var psi = new ProcessStartInfo { FileName = host, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+        if (string.Equals(Path.GetFileNameWithoutExtension(host), "dotnet", StringComparison.OrdinalIgnoreCase))
+            psi.ArgumentList.Add(typeof(LiteFirstCallBudgetHarness).Assembly.Location);
+        psi.ArgumentList.Add("-method");
+        psi.ArgumentList.Add("*" + nameof(LiteFirstCallBudgetHarness) + "." + ChildBodyName);
+        psi.Environment["PM_TIMING_HARNESS"] = "1";
+        psi.Environment[ToolEnv] = tool;
+        psi.Environment[StoreEnv] = seeded.StorePath;
+        psi.Environment[ServerEnv] = seeded.StorageName;
+        psi.Environment[ServerIdEnv] = seeded.ServerId.ToString(CultureInfo.InvariantCulture);
+        psi.Environment[WindowEndEnv] = end.ToString("o", CultureInfo.InvariantCulture);
+        psi.Environment[ConfigEnv] = configDir;
+        psi.Environment[ResultEnv] = resultFile;
+
+        using var child = Process.Start(psi)!;
+        var stdout = child.StandardOutput.ReadToEndAsync(CancellationToken.None);
+        var stderr = child.StandardError.ReadToEndAsync(CancellationToken.None);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(ChildLimit);
+        try
+        {
+            await child.WaitForExitAsync(limit.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            child.Kill(true);
+            return new Row(tool, ChildLimit.TotalMilliseconds, "timeout", 0, $"the call did not answer in {ChildLimit.TotalMinutes:0} minutes and the child was stopped", null);
+        }
+
+        var output = await stdout + await stderr;
+        if (!File.Exists(resultFile))
+        {
+            var tail = string.Join(" | ", output.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).TakeLast(6));
+            return new Row(tool, 0, "crashed", 0, $"no result file, exit {child.ExitCode}: {Truncate(tail, 400)}", null);
+        }
+
+        return JsonSerializer.Deserialize<Row>(await File.ReadAllTextAsync(resultFile, ct), JsonOptions)!;
+    }
+
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true, WriteIndented = true };
+
+    private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
+
+    private static void Report(List<Row> rows, List<string> noRecipe)
+    {
+        var sorted = rows.OrderByDescending(r => r.Ms).ToList();
+        bool Miss(Row r) => r.Ms > BudgetMs || r.Status is "timeout" or "crashed" || r.Error is not null;
+        var misses = sorted.Count(Miss);
+        var table = new StringBuilder();
+        table.AppendLine($"First call of each served Lite MCP read tool, fresh process, seeded 7-day store. Budget {BudgetMs:0} ms.");
+        table.AppendLine();
+        table.AppendLine($"Tools called: {rows.Count}. Misses: {misses}. Tools with no recipe: {noRecipe.Count}.");
+        table.AppendLine();
+        table.AppendLine("| Tool | ms | Budget | Status | Bytes | Note |");
+        table.AppendLine("|---|---:|---|---|---:|---|");
+        foreach (var r in sorted)
+        {
+            var note = r.Error is not null ? r.Error : r.Note ?? "";
+            table.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| {r.Tool} | {r.Ms:0} | {(Miss(r) ? "MISS" : "ok")} | {r.Status} | {r.Bytes} | {note.Replace('|', '/').Replace('\n', ' ')} |"));
+        }
+
+        foreach (var n in noRecipe) table.AppendLine($"| {n} | | NO RECIPE | | | |");
+        var text = table.ToString();
+        Console.WriteLine(text);
+        if (Environment.GetEnvironmentVariable("PM_TIMING_OUT") is { Length: > 0 } outDir)
+        {
+            Directory.CreateDirectory(outDir);
+            File.WriteAllText(Path.Combine(outDir, "first-call-budget.md"), text);
+            File.WriteAllText(Path.Combine(outDir, "first-call-budget.json"),
+                JsonSerializer.Serialize(new { budget_ms = BudgetMs, tools = rows.Count, misses, no_recipe = noRecipe, rows = sorted }, JsonOptions));
+        }
+    }
+
+    /* ═══════════════════════════ the child ═══════════════════════════ */
+
+    /// <summary>The body each child process runs. A normal run skips it: nothing sets <see cref="ToolEnv"/>.</summary>
+    [Fact]
+    public async Task FirstCallChildBody()
+    {
+        var tool = Environment.GetEnvironmentVariable(ToolEnv);
+        Assert.SkipWhen(string.IsNullOrEmpty(tool), "runs only as the child of the #11715 first-call pass");
+        var resultFile = Environment.GetEnvironmentVariable(ResultEnv)!;
+        var ct = TestContext.Current.CancellationToken;
+
+        Row row;
+        try
+        {
+            row = await TimeOneCallAsync(tool!, ct);
+        }
+        catch (Exception ex)
+        {
+            row = new Row(tool!, 0, "crashed", 0, Truncate(ex.GetType().Name + ": " + ex.Message.Split('\n')[0], 400), null);
+        }
+
+        await File.WriteAllTextAsync(resultFile, JsonSerializer.Serialize(row, JsonOptions), ct);
+    }
+
+    private static async Task<Row> TimeOneCallAsync(string tool, CancellationToken ct)
+    {
+        var storePath = Environment.GetEnvironmentVariable(StoreEnv)!;
+        var serverName = Environment.GetEnvironmentVariable(ServerEnv)!;
+        var serverId = int.Parse(Environment.GetEnvironmentVariable(ServerIdEnv)!, CultureInfo.InvariantCulture);
+        var windowEnd = DateTime.Parse(Environment.GetEnvironmentVariable(WindowEndEnv)!, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).ToUniversalTime();
+        var configDir = Environment.GetEnvironmentVariable(ConfigEnv)!;
+
+        /* The store is opened the way MainWindow opens it at start: the initializer over monitor.duckdb, then InitializeAsync. */
+        using var duck = new DuckDbInitializer(storePath);
+        await duck.InitializeAsync();
+        await using var running = await RunningHost.StartAsync(duck, configDir, serverName);
+
+        var listed = (await running.Client.ListToolsAsync(cancellationToken: ct)).FirstOrDefault(t => t.Name == tool)
+            ?? throw new InvalidOperationException($"{tool} is not served by the host");
+        var required = RequiredOf(listed.JsonSchema);
+        var facts = await StoreFacts.ReadAsync(duck, serverId, windowEnd, tool, ct);
+        var args = new Dictionary<string, object?>(StringComparer.Ordinal);
+        var fallbacks = new List<string>();
+        foreach (var (name, type) in required)
+        {
+            var (value, fromStore) = Recipes[name](facts);
+            if (!fromStore) fallbacks.Add(name);
+            args[name] = Coerce(value, type);
+        }
+
+        var watch = Stopwatch.StartNew();
+        CallToolResult? result = null;
+        string? error = null;
+        try
+        {
+            result = await running.Client.CallToolAsync(tool, args, cancellationToken: ct);
+        }
+        catch (Exception ex)
+        {
+            error = Truncate(ex.GetType().Name + ": " + ex.Message.Split('\n')[0], 400);
+        }
+
+        watch.Stop();
+        var ms = watch.Elapsed.TotalMilliseconds;
+        var note = fallbacks.Count > 0 ? "recipe fallback, the store had no value for: " + string.Join(", ", fallbacks) : null;
+        if (result is null)
+            return new Row(tool, ms, "exception", 0, error, note);
+
+        var text = string.Concat(result.Content.OfType<TextContentBlock>().Select(b => b.Text));
+        return new Row(tool, ms, StatusOf(text, result.IsError == true), Encoding.UTF8.GetByteCount(text), null, note);
+    }
+
+    private static string StatusOf(string text, bool isError)
+    {
+        if (isError) return "error";
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("status", out var s) && s.ValueKind == JsonValueKind.String)
+                return s.GetString()!;
+            return doc.RootElement.ValueKind == JsonValueKind.Object ? "data" : doc.RootElement.ValueKind.ToString().ToLowerInvariant();
+        }
+        catch (JsonException)
+        {
+            return "text";
+        }
+    }
+
+    private static List<(string Name, string Type)> RequiredOf(JsonElement schema)
+    {
+        var required = new List<(string Name, string Type)>();
+        if (schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("required", out var names) && names.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var name in names.EnumerateArray().Select(n => n.GetString()!))
+            {
+                var type = "string";
+                if (schema.TryGetProperty("properties", out var props) && props.TryGetProperty(name, out var prop) && prop.TryGetProperty("type", out var t))
+                    type = t.ValueKind == JsonValueKind.Array ? t.EnumerateArray().Select(x => x.GetString()).FirstOrDefault(x => x != "null") ?? "string" : t.GetString() ?? "string";
+                required.Add((name, type));
+            }
+        }
+
+        return required;
+    }
+
+    private static object? Coerce(string value, string type) => type switch
+    {
+        "integer" => long.Parse(value, CultureInfo.InvariantCulture),
+        "number" => double.Parse(value, CultureInfo.InvariantCulture),
+        "boolean" => bool.Parse(value),
+        _ => value,
+    };
+
+    /* ═══════════════════════════ the recipes ═══════════════════════════ */
+
+    /// <summary>
+    /// What a required parameter is filled with, keyed by the PARAMETER NAME (not the tool), so a new tool that asks for a known name is covered.
+    /// Each reads its value from the seeded store (<see cref="StoreFacts"/>) and says whether it found one: a value the store did not have is a
+    /// fixed fallback and the row's note says so, so a seed that lacks a shape shows in the table. A required parameter with a name that is not
+    /// here fails the parent fact (see its remarks).
+    /// </summary>
+    private static readonly Dictionary<string, Func<StoreFacts, (string Value, bool FromStore)>> Recipes = new(StringComparer.Ordinal)
+    {
+        ["query_hash"] = f => f.Pick("query_hash", "0x0000000000000000"),
+        ["database_name"] = f => f.Pick("database_name", "master"),
+        ["plan_id"] = f => f.Pick("plan_id", "1"),
+        ["plan_handle"] = f => f.Pick("plan_handle", "0x05000000000000000000000000000000000000000000000000"),
+        ["counter_name"] = f => f.Pick("counter_name", "Batch Requests/sec"),
+        ["wait_type"] = f => f.Pick("wait_type", "CXPACKET"),
+        ["plan_xml"] = f => f.PlanXml(),
+        /* The one valid area of find_hotspots and analyze_window is tempdb (their descriptions). */
+        ["area"] = _ => ("tempdb", true),
+        ["start_utc"] = f => (f.WindowEnd.AddHours(-4).ToString("yyyy-MM-ddTHH:mm:ss'Z'", CultureInfo.InvariantCulture), true),
+        ["end_utc"] = f => (f.WindowEnd.ToString("yyyy-MM-ddTHH:mm:ss'Z'", CultureInfo.InvariantCulture), true),
+        /* find_tools is a search over the served tool list, so any plain word is a real query. */
+        ["query"] = _ => ("memory", true),
+        ["server_name"] = f => (f.ServerName, true),
+    };
+
+    /// <summary>The values the recipes read from the seeded store, read once per child before the timer starts.</summary>
+    private sealed class StoreFacts
+    {
+        private readonly Dictionary<string, string> _values = new(StringComparer.Ordinal);
+
+        public DateTime WindowEnd { get; private init; }
+        public string ServerName { get; private init; } = "";
+
+        public (string Value, bool FromStore) Pick(string key, string fallback) =>
+            _values.TryGetValue(key, out var v) ? (v, true) : (fallback, false);
+
+        public (string Value, bool FromStore) PlanXml()
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "OriginPlans", "key_lookup_plan.sqlplan");
+            return File.Exists(path) ? (File.ReadAllText(path), true) : ("<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\"/>", false);
+        }
+
+        public static async Task<StoreFacts> ReadAsync(DuckDbInitializer duck, int serverId, DateTime windowEnd, string tool, CancellationToken ct)
+        {
+            var facts = new StoreFacts { WindowEnd = windowEnd, ServerName = Environment.GetEnvironmentVariable(ServerEnv)! };
+            using var readLock = duck.AcquireReadLock();
+            using var connection = duck.CreateConnection();
+            await connection.OpenAsync(ct);
+
+            /* The query the store holds the most history of, so query_trend has a real series to read. A table or column the store lacks leaves the value out. */
+            await facts.TryReadAsync(connection, ct,
+                $"SELECT query_hash, database_name, plan_handle FROM query_stats WHERE server_id = {serverId} AND query_hash IS NOT NULL GROUP BY ALL ORDER BY count(*) DESC LIMIT 1",
+                "query_hash", "database_name", "plan_handle");
+            /* analyze_query_store_plan takes its database and plan id as a pair from query_store_stats. */
+            await facts.TryReadAsync(connection, ct,
+                $"SELECT plan_id, database_name FROM query_store_stats WHERE server_id = {serverId} AND plan_id IS NOT NULL GROUP BY ALL ORDER BY count(*) DESC LIMIT 1",
+                "plan_id", tool == "analyze_query_store_plan" ? "database_name" : "_database_name");
+            await facts.TryReadAsync(connection, ct,
+                $"SELECT counter_name FROM perfmon_stats WHERE server_id = {serverId} GROUP BY ALL ORDER BY count(*) DESC LIMIT 1", "counter_name");
+            await facts.TryReadAsync(connection, ct,
+                $"SELECT wait_type FROM wait_stats WHERE server_id = {serverId} GROUP BY ALL ORDER BY sum(delta_wait_time_ms) DESC NULLS LAST LIMIT 1", "wait_type");
+            if (!facts._values.ContainsKey("plan_handle"))
+            {
+                await facts.TryReadAsync(connection, ct,
+                    $"SELECT plan_handle FROM procedure_stats WHERE server_id = {serverId} AND plan_handle IS NOT NULL LIMIT 1", "plan_handle");
+            }
+
+            return facts;
+        }
+
+        private async Task TryReadAsync(DuckDB.NET.Data.DuckDBConnection connection, CancellationToken ct, string sql, params string[] keys)
+        {
+            try
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = sql;
+                using var reader = await command.ExecuteReaderAsync(ct);
+                if (!await reader.ReadAsync(ct)) return;
+                for (var i = 0; i < keys.Length; i++)
+                {
+                    if (!reader.IsDBNull(i))
+                        _values[keys[i]] = Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture)!;
+                }
+            }
+            catch (DuckDB.NET.Data.DuckDBException)
+            {
+                /* The store has no such table or column: the recipe falls back and the row says so. */
+            }
+        }
+    }
+
+    /* ═══════════════════════════ the host ═══════════════════════════ */
+
+    /// <summary>The real <see cref="McpHostService"/> (its registration, call-tool filters and pipeline) over a store, on a loopback port, with a real MCP client over HTTP.</summary>
+    private sealed class RunningHost : IAsyncDisposable
+    {
+        private readonly McpHostService _service;
+
+        private RunningHost(McpHostService service, McpClient client)
+        {
+            _service = service;
+            Client = client;
+        }
+
+        public McpClient Client { get; }
+
+        public static async Task<RunningHost> StartAsync(DuckDbInitializer duck, string configDir, string? serverName = null)
+        {
+            var servers = new ServerManager(configDir);
+            if (serverName is not null)
+                servers.AddServer(new ServerConnection { ServerName = serverName, DisplayName = serverName });
+
+            int port;
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            try { port = ((IPEndPoint)listener.LocalEndpoint).Port; }
+            finally { listener.Stop(); }
+
+            var service = new McpHostService(
+                new LocalDataService(duck),
+                servers,
+                new MuteRuleService(new DuckDbMuteRuleStore(duck), new AppLoggerAdapter<MuteRuleService>()),
+                duck,
+                port,
+                new DuckDbInvestigationStore(duck),
+                bearerToken: null,
+                allowTokenlessLoopback: true);
+            await service.StartAsync(CancellationToken.None);
+
+            /* The listener comes up after StartAsync returns: wait until the port accepts a connection. */
+            for (var attempt = 0; attempt < 200; attempt++)
+            {
+                try
+                {
+                    using var probe = new TcpClient();
+                    await probe.ConnectAsync(IPAddress.Loopback, port);
+                    break;
+                }
+                catch (SocketException)
+                {
+                    await Task.Delay(50);
+                }
+            }
+
+            var transport = new HttpClientTransport(new HttpClientTransportOptions
+            {
+                Endpoint = new Uri($"http://localhost:{port}/"),
+                TransportMode = HttpTransportMode.StreamableHttp,
+            });
+            var client = await McpClient.CreateAsync(transport);
+            return new RunningHost(service, client);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Client.DisposeAsync();
+            await _service.StopAsync(CancellationToken.None);
+            _service.Dispose();
+        }
+    }
+}
