@@ -7,9 +7,11 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 
 namespace PerformanceMonitorLite.Database;
@@ -49,6 +51,7 @@ internal sealed class ReadLockWaitTally : IDisposable
     private string? _answeredFrom;
     private string? _phaseSplit;
     private int _connections;
+    private readonly ConcurrentDictionary<string, long> _holders = new();
     private bool _disposed;
 
     private ReadLockWaitTally()
@@ -127,12 +130,38 @@ internal sealed class ReadLockWaitTally : IDisposable
             if (SplitKept) _outer.MarkSplitKept();
             _outer.NoteAnswer(AnsweredFrom, PhaseSplit);
             Interlocked.Add(ref _outer._connections, Volatile.Read(ref _connections));
+            _outer.RecordHolders(_holders);
         }
     }
 
-    /// <summary><c>read lock wait 120 ms over 5 connections</c>.</summary>
-    internal string DescribeLockWait() =>
-        string.Create(CultureInfo.InvariantCulture, $"read lock wait {(long)LockWait.TotalMilliseconds} ms over {Connections} connections");
+    /// <summary>
+    /// #11654: adds the wait one read lock acquire spent behind each writer, as <see cref="StoreLockWaitHistory.Attribute"/> split it.
+    /// Reads that run in parallel add to the same tally, so a holder's figure is summed over the connections, as the wait is.
+    /// </summary>
+    internal void RecordHolders(IReadOnlyDictionary<string, long> ticksByHolder)
+    {
+        foreach (var (holder, ticks) in ticksByHolder) _holders.AddOrUpdate(holder, ticks, (_, sum) => sum + ticks);
+    }
+
+    /// <summary>How many holders the wait line names before it says "and N more".</summary>
+    private const int MaxNamedHolders = 3;
+
+    /// <summary>
+    /// <c>read lock wait 120 ms over 5 connections</c>, and when writers held or queued for the lock while a read waited, the
+    /// biggest three after it: <c>read lock wait 2104 ms over 5 connections (behind ArchiveOldData 1460 ms, CompactParquet 610 ms)</c>.
+    /// With no holder named the text is the one it was before #11654.
+    /// </summary>
+    internal string DescribeLockWait()
+    {
+        var text = string.Create(CultureInfo.InvariantCulture, $"read lock wait {(long)LockWait.TotalMilliseconds} ms over {Connections} connections");
+        if (_holders.IsEmpty) return text;
+
+        var ordered = _holders.OrderByDescending(h => h.Value).ThenBy(h => h.Key, StringComparer.Ordinal).ToList();
+        var named = ordered.Take(MaxNamedHolders)
+            .Select(h => string.Create(CultureInfo.InvariantCulture, $"{h.Key} {(long)Elapsed(h.Value).TotalMilliseconds} ms"));
+        var more = ordered.Count > MaxNamedHolders ? string.Create(CultureInfo.InvariantCulture, $", and {ordered.Count - MaxNamedHolders} more") : string.Empty;
+        return text + " (behind " + string.Join(", ", named) + more + ")";
+    }
 }
 
 /// <summary>
