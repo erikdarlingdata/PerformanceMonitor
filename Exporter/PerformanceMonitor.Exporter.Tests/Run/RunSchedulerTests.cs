@@ -866,7 +866,9 @@ public class RunSchedulerTests
         var stop = false;
         var torn = 0;
         var reads = 0;
-        var reader = Task.Run(() =>
+        using var firstRead = new ManualResetEventSlim(false);
+        // A dedicated thread, so a busy thread pool cannot hold the reader back until every save is done.
+        var reader = Task.Factory.StartNew(() =>
         {
             while (!Volatile.Read(ref stop))
             {
@@ -874,13 +876,17 @@ public class RunSchedulerTests
                 {
                     // Share delete, as a polite reader does: on Windows a reader that does not share delete blocks every replace of the file.
                     using var stream = new FileStream(r.StatePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                    JsonNode.Parse(new StreamReader(stream).ReadToEnd()); reads++;
+                    JsonNode.Parse(new StreamReader(stream).ReadToEnd());
+                    Interlocked.Increment(ref reads);
+                    firstRead.Set();
                 }
                 catch (System.Text.Json.JsonException) { torn++; }
                 catch (IOException) { }   // a move in flight can briefly deny the open on Windows; that is not a torn file
                 catch (UnauthorizedAccessException) { }   // the same swap, reported as access denied
             }
-        });
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        // The saves start only once the reader has completed a read, so the reader is polling for every one of them.
+        var readerRunning = firstRead.Wait(TimeSpan.FromSeconds(60));
         for (var i = 0; i < 60; i++)
         {
             state.Root["n"] = i;
@@ -888,6 +894,7 @@ public class RunSchedulerTests
         }
         Volatile.Write(ref stop, true);
         await reader;
+        Assert.True(readerRunning);
         Assert.Equal(0, torn);
         Assert.True(reads > 0);
     }
