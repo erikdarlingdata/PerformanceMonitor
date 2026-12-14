@@ -164,7 +164,7 @@ internal static class McpQueryStoreLivePlans
                     return new OpenedLiveConnection(connectionString, connection);
                 },
                 (opened, planIds, budget, cancellationToken) =>
-                    LocalDataService.FetchQueryStorePlansAsync(opened.ConnectionString, planIds, budget, cancellationToken, opened.Connection));
+                    McpPlanTools.FetchLiveQueryStorePlansOnAsync(opened.ConnectionString, opened.Connection, planIds, budget, cancellationToken));
 
     private sealed class OpenedLiveConnection(string connectionString, SqlConnection connection) : IDisposable
     {

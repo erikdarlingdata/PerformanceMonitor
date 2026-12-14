@@ -63,6 +63,12 @@ public sealed class McpPlanTools
         => LocalDataService.FetchQueryStorePlansAsync(
             LiveQueryStoreConnectionString(serverManager, storageName), planIdsByDatabase, budget, cancellationToken);
 
+    /// <summary>#11245: <see cref="FetchLiveQueryStorePlansAsync"/> on a first connection the caller already opened (it owns it). Raw plans, as there.</summary>
+    internal static Task<LiveQueryStorePlans> FetchLiveQueryStorePlansOnAsync(
+        string connectionString, Microsoft.Data.SqlClient.SqlConnection opened, IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase,
+        TimeSpan budget, CancellationToken cancellationToken)
+        => LocalDataService.FetchQueryStorePlansAsync(connectionString, planIdsByDatabase, budget, cancellationToken, opened);
+
     /// <summary>#11245: the connection string of the live Query Store fetch for the server whose storage name is given. Throws when the server is not enabled.</summary>
     internal static string LiveQueryStoreConnectionString(ServerManager serverManager, string storageName)
     {
