@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using PerformanceMonitor.Exporter;
@@ -162,6 +163,91 @@ public class StoreConnectionFactoryTests
     }
 
     [Theory]
+    [InlineData("/tmp", false)]
+    [InlineData(@"C:\sock", false)]
+    [InlineData("[::1", false)]
+    [InlineData("localhost:5432,db.example.test", false)]
+    [InlineData("[::1]:5432", true)]
+    [InlineData("127.0.0.2", true)]
+    public void AllHostsAreLoopback_edge_cases(string host, bool expected)
+    {
+        Assert.Equal(expected, StoreConnectionFactory.AllHostsAreLoopback(host));
+    }
+
+    private static NpgsqlConnectionStringBuilder AllowBuilder(SslMode mode)
+    {
+        var b = RetryBuilder();
+        b.SslMode = mode;
+        return b;
+    }
+
+    private static SslMode ModeOf(NpgsqlConnection c) => new NpgsqlConnectionStringBuilder(c.ConnectionString).SslMode;
+
+    private static NpgsqlException NotPostgres() => new("SSL connection requested. No SSL enabled connection from this host is configured.");
+
+    private static PostgresException ServerError() => new("password authentication failed", "FATAL", "FATAL", "28P01");
+
+    [Fact]
+    public async Task OpenWithConnectRetry_Allow_failure_then_Disable_surfaces_the_real_server_error()
+    {
+        var modes = new List<SslMode>();
+        var real = ServerError();
+        var thrown = await Assert.ThrowsAsync<PostgresException>(() => StoreConnectionFactory.OpenWithConnectRetryAsync(
+            AllowBuilder(SslMode.Allow), (c, t) =>
+            {
+                modes.Add(ModeOf(c));
+                return Task.FromException(modes.Count == 1 ? NotPostgres() : real);
+            }, CancellationToken.None));
+
+        Assert.Same(real, thrown);
+        Assert.Equal(new[] { SslMode.Allow, SslMode.Disable }, modes);
+    }
+
+    [Fact]
+    public async Task OpenWithConnectRetry_Allow_failure_then_Disable_success_returns_the_connection()
+    {
+        var modes = new List<SslMode>();
+        var connection = await StoreConnectionFactory.OpenWithConnectRetryAsync(
+            AllowBuilder(SslMode.Allow), (c, t) =>
+            {
+                modes.Add(ModeOf(c));
+                return modes.Count == 1 ? Task.FromException(NotPostgres()) : Task.CompletedTask;
+            }, CancellationToken.None);
+
+        Assert.Equal(new[] { SslMode.Allow, SslMode.Disable }, modes);
+        Assert.Equal(SslMode.Disable, ModeOf(connection));
+        await connection.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task OpenWithConnectRetry_Prefer_failure_gets_no_Disable_retry()
+    {
+        var calls = 0;
+        await Assert.ThrowsAsync<NpgsqlException>(() => StoreConnectionFactory.OpenWithConnectRetryAsync(
+            AllowBuilder(SslMode.Prefer), (c, t) =>
+            {
+                calls++;
+                return Task.FromException(NotPostgres());
+            }, CancellationToken.None));
+
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task OpenWithConnectRetry_Allow_with_a_PostgresException_gets_no_Disable_retry()
+    {
+        var calls = 0;
+        await Assert.ThrowsAsync<PostgresException>(() => StoreConnectionFactory.OpenWithConnectRetryAsync(
+            AllowBuilder(SslMode.Allow), (c, t) =>
+            {
+                calls++;
+                return Task.FromException(ServerError());
+            }, CancellationToken.None));
+
+        Assert.Equal(1, calls);
+    }
+
+    [Theory]
     [InlineData("127.0.0.1")]
     [InlineData("127.1.2.3")]
     [InlineData("localhost")]
@@ -188,6 +274,7 @@ public class StoreConnectionFactoryTests
     [InlineData("Host=[::1]")]
     [InlineData("Host=[::1]:5432")]
     [InlineData("Host=127.0.0.1,localhost,::1")]
+    [InlineData("Server=127.0.0.1")]
     public void A_loopback_connection_string_without_an_SSL_key_gets_SslMode_Allow(string hostPart)
     {
         var builder = StoreConnectionFactory.BuildFromConnectionString(

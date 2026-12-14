@@ -10,6 +10,9 @@ namespace PerformanceMonitor.Exporter;
 /// SSL: when every host is a loopback address and the caller named no SSL mode, the session uses
 /// <see cref="SslMode.Allow"/> (plain first, TLS only if the server refuses plain) instead of Npgsql's
 /// default Prefer. Any other host, or an SSL mode the caller set, is left as it was.
+/// A server with ssl=on whose pg_hba.conf accepts loopback only on hostssl lines still connects, but logs one
+/// "no pg_hba.conf entry ... no encryption" line per connection before the TLS retry; give such a store an explicit
+/// SSL mode in the connection string to avoid it.
 /// </summary>
 public static class StoreConnectionFactory
 {
@@ -43,9 +46,11 @@ public static class StoreConnectionFactory
     public static NpgsqlConnectionStringBuilder BuildFromConnectionString(ExportOptions options, string connectionString)
     {
         NpgsqlConnectionStringBuilder builder;
+        bool sslModeSetByCaller;
         try
         {
             builder = new NpgsqlConnectionStringBuilder(connectionString);
+            sslModeSetByCaller = ConnectionStringNamesSslMode(connectionString);
         }
         catch (Exception ex) when (ex is ArgumentException or FormatException or NotSupportedException)
         {
@@ -53,7 +58,7 @@ public static class StoreConnectionFactory
             throw new CredentialException("store.connection_string_env: the connection string is not a valid Npgsql connection string");
         }
 
-        return ApplyGuards(builder, options, ConnectionStringNamesSslMode(connectionString));
+        return ApplyGuards(builder, options, sslModeSetByCaller);
     }
 
     /// <summary>
@@ -100,15 +105,14 @@ public static class StoreConnectionFactory
         return builder;
     }
 
-    // Npgsql's ContainsKey is true for every known keyword, so read the string's own keys. A synonym differs only in
-    // spacing and case (`SSL Mode`, `SslMode`, `sslmode`), so compare with spaces, underscores and hyphens removed.
+    // Npgsql's ContainsKey is true for every known keyword, so read the string's own keys. Npgsql 11 accepts only
+    // `sslmode` and `ssl mode` in any case (it rejects `SSL_Mode` before this runs), so compare with spaces removed.
     private static bool ConnectionStringNamesSslMode(string connectionString)
     {
         var keys = new System.Data.Common.DbConnectionStringBuilder { ConnectionString = connectionString };
         foreach (string key in keys.Keys)
         {
-            var normalized = key.Replace(" ", "", StringComparison.Ordinal).Replace("_", "", StringComparison.Ordinal)
-                .Replace("-", "", StringComparison.Ordinal);
+            var normalized = key.Replace(" ", "", StringComparison.Ordinal);
             if (normalized.Equals("sslmode", StringComparison.OrdinalIgnoreCase)) return true;
         }
         return false;
@@ -159,6 +163,11 @@ public static class StoreConnectionFactory
     /// The connect step of <see cref="OpenAsync"/>, with the open call as a seam so a test can fail it without a
     /// server. Retries once, with the same builder, only when the open throws an NpgsqlException whose inner
     /// exception is a TimeoutException and <paramref name="ct"/> is not cancelled. The second failure propagates.
+    /// With SslMode.Allow, Npgsql drops the plain attempt's error and retries with Require, so a server with ssl=off
+    /// answers with "SSL connection requested. No SSL enabled connection ..." in place of the real error (wrong
+    /// password, unknown database, no pg_hba line). When the open throws an NpgsqlException that is not a
+    /// PostgresException or a connect timeout, the open is repeated once with SslMode.Disable: it succeeds, or it
+    /// throws the server's real error.
     /// </summary>
     internal static async Task<NpgsqlConnection> OpenWithConnectRetryAsync(
         NpgsqlConnectionStringBuilder builder,
@@ -175,6 +184,22 @@ public static class StoreConnectionFactory
         {
             await connection.DisposeAsync().ConfigureAwait(false);
             Console.Error.WriteLine($"Warning: store connect timed out after {builder.Timeout} s; retrying once");
+        }
+        catch (NpgsqlException ex) when (builder.SslMode == SslMode.Allow && ex is not PostgresException && !ct.IsCancellationRequested)
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            var plain = new NpgsqlConnectionStringBuilder(builder.ConnectionString) { SslMode = SslMode.Disable };
+            var plainConnection = PostgresTlsChainPolicy.CreateConnection(plain.ConnectionString);
+            try
+            {
+                await open(plainConnection, ct).ConfigureAwait(false);
+                return plainConnection;
+            }
+            catch
+            {
+                await plainConnection.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
         }
         catch
         {
