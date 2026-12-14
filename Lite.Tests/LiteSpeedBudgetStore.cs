@@ -58,6 +58,11 @@ internal static class LiteSpeedBudgetStore
 
         internal double ArchiveSeconds { get; init; }
 
+        /// <summary>Seconds each archive pass took, in order, and the Query Store newest-row build after them.</summary>
+        internal IReadOnlyList<double> ArchivePassSeconds { get; init; } = [];
+
+        internal double NewestRowSeconds { get; init; }
+
         /// <summary>Archive passes run, one per <see cref="ArchiveStepHours"/> of the archived span.</summary>
         internal int ArchivePasses { get; init; }
 
@@ -70,7 +75,7 @@ internal static class LiteSpeedBudgetStore
     }
 
     /// <summary>Hours of data each archive pass moves. A Lite archives every hour, so each pass takes the next hour of the archived span.</summary>
-    internal const int ArchiveStepHours = 1;
+    internal const int ArchiveStepHours = 4;
 
     /// <summary>Days kept in the hot tables. The rest of the 7 days is the archived span (the oldest day).</summary>
     private const int HotDays = Days - 1;
@@ -243,12 +248,14 @@ internal static class LiteSpeedBudgetStore
         /* Hours from now back to the start of the hot window (the newest 6 days). The archived span is the 24 hours before that. */
         var hotHours = (int)Math.Max(1, Math.Floor((DateTime.UtcNow - end.AddDays(-HotDays)).TotalHours));
         var passes = 0;
+        var passSeconds = new List<double>();
         var stampDays = new List<string>();
         /* A Lite archives every hour: each pass takes the hours older than its cutoff, so the archived span arrives one hour at a time
            (#11715). The pass stamps its files with the minute it ran, so each pass's stamp is the simulated time of the pass, the newest
            pass at the end of the window. Lite's own compaction runs at the end of every pass, as it does in a running Lite. */
         for (var step = (Days - HotDays) * 24 - ArchiveStepHours; step >= 0; step -= ArchiveStepHours)
         {
+            var passOpened = DateTime.UtcNow;
             var passHours = hotHours + step;
             var passTime = end.AddHours(-step);
             var stamp = passTime.ToString("yyyyMMdd_HHmm", CultureInfo.InvariantCulture);
@@ -266,7 +273,10 @@ internal static class LiteSpeedBudgetStore
             }
 
             passes++;
+            passSeconds.Add((DateTime.UtcNow - passOpened).TotalSeconds);
         }
+
+        var newestOpened = DateTime.UtcNow;
 
         /* The newest-row side tables of Query Store (#9994): built from the hot rows, plus the newest collection as the tail not yet folded in. */
         using (duckDb.AcquireWriteLock(TimeSpan.FromMinutes(5)))
@@ -282,6 +292,7 @@ internal static class LiteSpeedBudgetStore
             rows[QueryStoreIntervalNewestSql.StateTable] = 1;
         }
 
+        var newestSeconds = (DateTime.UtcNow - newestOpened).TotalSeconds;
         var archiveSeconds = (DateTime.UtcNow - archiveOpened).TotalSeconds;
 
         var files = Directory.Exists(duckDb.ArchivePath) ? Directory.GetFiles(duckDb.ArchivePath, "*.parquet") : [];
@@ -301,6 +312,8 @@ internal static class LiteSpeedBudgetStore
             InsertSeconds = insertSeconds,
             ArchiveSeconds = archiveSeconds,
             ArchivePasses = passes,
+            ArchivePassSeconds = passSeconds,
+            NewestRowSeconds = newestSeconds,
             ArchiveStampDays = stampDays,
             ArchiveFilesByTable = byTable,
         };

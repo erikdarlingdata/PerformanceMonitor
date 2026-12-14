@@ -44,6 +44,7 @@ public sealed class LiteSpeedBudgetStoreTimingTests
             {
                 $"seed seconds {elapsed.TotalSeconds:F1} (insert {seeded.InsertSeconds:F1}, archive {seeded.ArchiveSeconds:F1})",
                 $"store size MB {bytes / 1048576.0:F0} (store file MB {new FileInfo(seeded.StorePath).Length / 1048576.0:F0})",
+                $"archive pass seconds {string.Join(" ", seeded.ArchivePassSeconds.Select(x => x.ToString("F1", CultureInfo.InvariantCulture)))}, newest-row build {seeded.NewestRowSeconds:F1}",
                 $"archive files {seeded.ArchiveFileCount} in {seeded.ArchivePasses} passes, stamp days {string.Join(",", seeded.ArchiveStampDays)}",
                 "archive files by table " + string.Join(" ", seeded.ArchiveFilesByTable.OrderBy(p => p.Key).Select(p => $"{p.Key}={p.Value}")),
                 "zero-row tables: " + string.Join(", ", seeded.RowsByTable.Where(p => p.Value == 0).Select(p => p.Key)),
