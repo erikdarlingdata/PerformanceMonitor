@@ -400,6 +400,107 @@ public sealed class DarlingStoreUpgradeTests
         }
     }
 
+    /// <summary>The error-location probe shares the walk's budget (#11679): when the deadline has already
+    /// passed, a folder the walk cannot list still ends the walk on an error, but the probe stops before it
+    /// opens a directory and names none, so the error reads as "under" the measured directory. Skips on a
+    /// token that opens folders past a deny ACE.</summary>
+    [Fact]
+    public void MeasureDirectory_APassedDeadline_StopsTheProbe_AndTheErrorReadsUnderTheRoot()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        var root = Directory.CreateTempSubdirectory("pm-measure-probe-deadline-");
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "readable.bin"), new string('x', 100));
+            var locked = Path.Combine(root.FullName, "private");
+            Directory.CreateDirectory(locked);
+
+            DarlingStoreUpgrade.DirectoryMeasurement failed;
+            using (var held = UnreadableFolder.TryCreate(locked))
+            {
+                Assert.SkipUnless(held is not null, "A deny-read ACE does not stop this token from listing a folder.");
+                failed = DarlingStoreUpgrade.MeasureDirectory(root.FullName, deadline: DateTime.UnixEpoch);
+            }
+
+            Assert.False(failed.Complete);
+            Assert.True(failed.EndedOnError);
+            Assert.Equal(nameof(UnauthorizedAccessException), failed.ErrorType);
+            Assert.Null(failed.ErrorDirectory);
+            Assert.Equal(
+                $"{nameof(UnauthorizedAccessException)} under {root.FullName}",
+                DarlingStoreUpgrade.DescribeWalkError(failed, root.FullName));
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
+    }
+
+    /// <summary>The same rule with a directory that is not there, which needs no permissions and so runs
+    /// wherever the ACL test skips (#11679): a passed deadline names no directory, and a walk with no deadline
+    /// still names the missing directory itself.</summary>
+    [Fact]
+    public void MeasureDirectory_APassedDeadline_NamesNoDirectoryForAMissingRoot()
+    {
+        var missing = Path.Combine(Path.GetTempPath(), "pm-measure-probe-missing-" + Guid.NewGuid().ToString("N"));
+
+        var spent = DarlingStoreUpgrade.MeasureDirectory(missing, deadline: DateTime.UnixEpoch);
+        Assert.True(spent.EndedOnError);
+        Assert.Equal(nameof(DirectoryNotFoundException), spent.ErrorType);
+        Assert.Null(spent.ErrorDirectory);
+        Assert.Equal(
+            $"{nameof(DirectoryNotFoundException)} under {missing}",
+            DarlingStoreUpgrade.DescribeWalkError(spent, missing));
+
+        var open = DarlingStoreUpgrade.MeasureDirectory(missing, deadline: null);
+        Assert.Equal(missing, open.ErrorDirectory);
+        Assert.Equal(
+            $"{nameof(DirectoryNotFoundException)} at {missing}",
+            DarlingStoreUpgrade.DescribeWalkError(open, missing));
+    }
+
+    /// <summary>One helper words the total for both summary lines (#11679): the install-directory report and
+    /// the store-copy report print the same phrase for a set the budget did not cut, a set it cut short, a set
+    /// with an unreadable walk that still counted bytes, and a set where every walk failed and nothing counted.</summary>
+    [Fact]
+    public void DescribeTotalSize_WordsEveryCase_OfTheSharedSummaryPhrase()
+    {
+        const long mb = 1024L * 1024;
+        const string denied = nameof(UnauthorizedAccessException);
+
+        var whole = new[]
+        {
+            ("a", new DarlingStoreUpgrade.DirectoryMeasurement(2 * mb, true, null, null)),
+            ("b", new DarlingStoreUpgrade.DirectoryMeasurement(1 * mb, true, null, null)),
+        };
+        Assert.Equal("3 MB", DarlingStoreUpgrade.DescribeTotalSize(whole));
+
+        var budgetCut = new[]
+        {
+            ("a", new DarlingStoreUpgrade.DirectoryMeasurement(2 * mb, false, null, null)),
+            ("b", new DarlingStoreUpgrade.DirectoryMeasurement(1 * mb, true, null, null)),
+        };
+        Assert.Equal("at least 3 MB", DarlingStoreUpgrade.DescribeTotalSize(budgetCut));
+
+        var someUnreadable = new[]
+        {
+            ("a", new DarlingStoreUpgrade.DirectoryMeasurement(2 * mb, true, null, null)),
+            ("b", new DarlingStoreUpgrade.DirectoryMeasurement(1 * mb, false, denied, @"C:\x\locked")),
+        };
+        Assert.Equal(
+            "at least 3 MB (counting only what could be read: the size of 1 of them could not be read, " + denied + @" at C:\x\locked)",
+            DarlingStoreUpgrade.DescribeTotalSize(someUnreadable));
+
+        var allUnreadable = new[]
+        {
+            ("first", new DarlingStoreUpgrade.DirectoryMeasurement(0, false, denied, null)),
+            ("second", new DarlingStoreUpgrade.DirectoryMeasurement(0, false, nameof(DirectoryNotFoundException), "second")),
+        };
+        Assert.Equal(
+            "an unknown amount (counting only what could be read: the size of 2 of them could not be read, " + denied + " under first)",
+            DarlingStoreUpgrade.DescribeTotalSize(allUnreadable));
+    }
+
     /// <summary>The store-copy report reads a walk the same way (#11675): a hand-made copy whose walk an
     /// error ended is named with the error and its size is called unread, not described as a probe that ran
     /// out of time.</summary>
