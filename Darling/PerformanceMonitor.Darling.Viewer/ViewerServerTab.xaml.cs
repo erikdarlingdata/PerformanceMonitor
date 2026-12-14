@@ -479,6 +479,9 @@ public partial class ViewerServerTab : UserControl
         /* The clock of the load this refresh starts. A later refresh (a sub-tab pick, a range change, the auto-refresh tick) runs the same
            reads, so its clock starts here too: its slow-load line names them and its total counts the ones its sub-tab's load waits for. */
         var timer = open ?? PickedSubTabTimer() ?? new ViewerLoadTimer();
+        /* #11683: a pick this refresh serves is used up here, also when the first open's clock serves it, so a later refresh (the
+           auto-refresh tick, a range change) does not start its clock at a pick it did not answer. */
+        _subTabPickedAt = 0;
         try
         {
             /* The time from the tab's activation to this point: the shell's refresh slot was taken by another tab's refresh, or its own
