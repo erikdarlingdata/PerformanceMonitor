@@ -239,7 +239,7 @@ public partial class DrillDownCollector
         var floor = DateTime.MaxValue;
         if (recent is { } newest)
         {
-            floor = newest - RecentHandleTier;
+            floor = (context.TimeRangeEnd < newest ? context.TimeRangeEnd : newest) - RecentHandleTier;
             var first = await Tier(1, floor);
             if (first.PlanHandle is not null) return first;
         }
