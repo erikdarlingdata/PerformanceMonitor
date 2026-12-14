@@ -320,7 +320,7 @@ FULL OUTER JOIN handles AS h
 SELECT -2000000000 - (c * 100000 + q * 2 + k), t + to_seconds(k), {ServerId}, '{ServerName}', 'Db' || ((q + k) % 5), 'h' || ((q * 7919) % {perCollection}), 'p' || q || '_' || (c / 40),
        CASE WHEN q % 101 = 5 AND t >= TIMESTAMP '{At(start)}' THEN NULL ELSE '0xH' || q || '_' || (c / 7) END, 10 + q % 7, 200 + q % 9, t - to_days(30), 1 + (c % 3),
        10 + (q % 5), (1000 + ((c * 31 + q * 17) % 90000)) * (1 + k), 2000 + ((c * 7 + q) % 5000), 100 + ((c + q) % 10000), 0,
-       'SELECT * FROM dbo.Table' || q || ' WHERE Id = @p AND Name LIKE ''%x%'' /* ' || repeat('padding text ', 12) || ' */'
+       'SELECT * FROM dbo.Table' || q || ' WHERE Id = @p AND Name LIKE ''%x%'' /* ' || repeat('padding text ', {Env("PM_BA_TEXT_REPEAT", 12)}) || ' */'
 FROM (SELECT c, q, k, TIMESTAMP '{At(firstDay)}' + to_minutes(c * 15) AS t
       FROM range(0, {days * 96}) AS cc(c) CROSS JOIN range(0, {perCollection}) AS qq(q) CROSS JOIN range(0, 2) AS kk(k)
       WHERE (k = 0 OR q % 50 = 7)) AS s
@@ -380,6 +380,32 @@ WHERE t <= TIMESTAMP '{At(End)}'");
         }
 
         var files = _duckDb.ArchiveFilesFrom("query_stats", start);
+        var allTimes = new[] { End.AddHours(-2), End.AddHours(-1), End.AddMinutes(-30) };
+        foreach (var (label, source) in new[]
+        {
+            ("pass 2 over the hot table alone", LiteTextDimensions.HotSource("query_stats")),
+            ("pass 2 over the archive files alone", "(SELECT * FROM read_parquet(" + DuckDbInitializer.ParquetSourceSql(files.Select(f => f.Path).ToList()) + ", union_by_name=true))"),
+            ("pass 2 over the hot table and the files", DuckDbInitializer.HotWithArchiveFilesSql("query_stats", files)),
+        })
+        {
+            var ms = new List<double>();
+            for (var run = 0; run < runs; run++)
+            {
+                using var readLock = _duckDb.AcquireReadLock();
+                using var connection = _duckDb.CreateConnection();
+                await connection.OpenAsync(TestContext.Current.CancellationToken);
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = BadActorBatchSql.TextAndHandlesAt(BadActorBatchSql.HashList(pairs.Select(p => p.Hash)), allTimes).Replace(BadActorBatchSql.TableView, source, StringComparison.Ordinal);
+                cmd.Parameters.Add(P(ServerId));
+                var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                using (var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken))
+                    while (await reader.ReadAsync(TestContext.Current.CancellationToken)) { }
+                ms.Add(System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
+            }
+
+            report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"  {label}: median {Median(ms):F0} ms, range {ms.Min():F0}-{ms.Max():F0}"));
+        }
+
         var times = passTwo.Count == 0 ? [] : Regex.Matches(passTwo[0], @"TIMESTAMP '([^']+)'").Select(m => DateTime.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture)).ToList();
         long oldBytes = 0, passOneBytes = 0, passTwoBytes = 0;
         int groups = 0, groupsHit = 0;
