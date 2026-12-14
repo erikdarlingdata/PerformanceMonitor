@@ -633,7 +633,7 @@ public partial class ServerTab : UserControl
                     }
                     break;
                 case 4: // Query Store by Duration
-                    var qsData = await Task.Run(() => QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, hoursBack, 50, fromDate, toDate, SelectedDatabaseFilter, tags: tags)));
+                    var qsData = await Task.Run(() => QueryStoreReads.RunAsync(() => QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, hoursBack, 50, fromDate, toDate, SelectedDatabaseFilter, tags: tags))));
                     _queryStoreFilterMgr!.UpdateData(qsData);
                     TabFirstLoad.RowsHanded();
                     SetDefaultSortIfNone(QueryStoreGrid, "TotalDurationMs", ListSortDirection.Descending);

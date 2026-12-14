@@ -36,8 +36,9 @@ public partial class LocalDataService
            the one-day collection floor. The floor moves down by the skew the probe measures, and is a parameter after the database list. */
         var collectionFloor = await QueryStoreCollectionFloorAsync(serverId, startTime);
 
-        /* #7256: a window that starts after the newest archived row reads the hot table alone. */
-        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", collectionFloor, ReadAsync, CancellationToken.None);
+        /* #7256: a window that starts after the newest archived row reads the hot table alone.
+           #11695: otherwise the read opens the archive files that can hold a row at or after the collection floor, not every file. */
+        return await ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", collectionFloor, ReadAsync, CancellationToken.None);
 
         async Task<List<TimeSliceBucket>> ReadAsync(string relation)
         {
@@ -49,53 +50,44 @@ public partial class LocalDataService
         var bucket = $"time_bucket(to_minutes(CAST($4 AS INTEGER)), COALESCE(interval_start_time_utc, collection_time), {TrendBuckets.OriginSql})";
 
         command.CommandText = @"
-WITH deduped AS
+WITH latest AS
 (
-    -- LOAD-BEARING (correctness, not just perf) — #1841. query_store_stats rows are CUMULATIVE
+    -- LOAD-BEARING (correctness, not just perf) -- #1841. query_store_stats rows are CUMULATIVE
     -- per-Query-Store-interval snapshots. The QueryStoreCollector is incremental and re-fetches the
     -- OPEN interval every cycle as its last_execution_time advances, so the SAME interval is stored
     -- repeatedly with a growing execution_count. Summing the raw rows counts one interval's work once per
     -- collection: a live store showed 496 collections of a single interval inside ONE hour bucket. Keep
     -- only the LATEST snapshot per interval, then aggregate.
     --
+    -- #11695: the newest snapshot per interval is one hash aggregate on the narrow columns, as the grid's is
+    -- (#9195), and the aggregate below reads the winning rows by a join on (collection_id, collection_time).
+    -- A window over the rows of the interval sorts every row of the window, and a Past week read has the most
+    -- of them. arg_max picks the greatest (collection_time, execution_count), the row a descending sort on
+    -- collection_time then execution_count puts first. execution_count is nullable and DuckDB orders a NULL
+    -- struct field above every value, so COALESCE(execution_count, -1) sorts a NULL count lowest (a count is
+    -- never below 0). collection_time cannot be NULL here, the bounds below drop those rows.
+    --
     -- runtime_stats_interval_id is the REAL interval identity (tier 2); first_execution_time stays beside
     -- it as the tier-1 PROXY. Both are in the key rather than a COALESCE of the two: the id is NULL on
     -- every row collected before tier 2 and non-NULL on every row after, so the two generations can never
     -- collide, and on a legacy-only window the id is a constant and the key degrades to exactly tier 1's.
-    -- Where the id IS present it also fixes what the proxy could not — a row whose first_execution_time is
+    -- Where the id IS present it also fixes what the proxy could not -- a row whose first_execution_time is
     -- NULL had no identity at all under tier 1 and collapsed with every other such interval of the same
     -- plan, which UNDER-counts. The id is per-DATABASE (each database has its own Query Store and its own
     -- interval sequence), which is why database_name must stay in the key.
     --
     -- The execution_count tie-break is the #1907 residual, and it is NOT decoration. collection_time alone
-    -- was not a total order on rows collected before that fix: Query Store hands back the flushed and the
+    -- is not a total order on rows collected before that fix: Query Store hands back the flushed and the
     -- still-in-memory slice of ONE interval as two ADDITIVE rows, the collector stored both, and they then
-    -- shared every partition column above AND collection_time. ROW_NUMBER kept whichever the engine emitted
-    -- first, so a grid could show an in-memory sliver of 8 where the interval's total was 94, and show a
-    -- different one on the next run. The collector now combines the slices before storing, so rows collected
-    -- after #1907 cannot tie at all and this clause never fires on them. It is here for the rows already in
-    -- the store, which cannot be rewritten: it deterministically picks the FLUSHED slice, the one holding the
-    -- bulk of the interval's work, instead of flapping. Closest-available, not correct — the correct value is
-    -- the SUM of the slices, which no read-side rule can express (#1912). This applies to EVERY dedup site in
-    -- both apps: Lite.Tests/QueryStoreSliceTieBreakSourceTests pins all 7 of Lite's across the 3 files that
-    -- hold them, and Darling.Tests/QueryStoreSliceTieBreakSourceTests pins its 12, so dropping one fails
-    -- loudly and names the file. Both enumerate their files rather than globbing, so MOVING a read has to be
-    -- re-declared instead of silently shrinking the guard.
+    -- shared every key column above AND collection_time. The greater count deterministically picks the
+    -- FLUSHED slice, the one holding the bulk of the interval's work, instead of flapping. The collector
+    -- now combines the slices before storing, so rows collected after #1907 cannot tie at all. Closest-
+    -- available, not correct -- the correct value is the SUM of the slices, which no read-side rule can
+    -- express (#1912). Lite.Tests/QueryStoreSliceTieBreakSourceTests pins the ROW_NUMBER dedup sites of the
+    -- files that hold them, and Darling.Tests/QueryStoreSliceTieBreakSourceTests pins Darling's.
     SELECT
-        collection_time,
-        interval_start_time_utc,
-        query_id,
-        execution_count,
-        avg_cpu_time_us,
-        avg_duration_us,
-        avg_logical_io_reads,
-        avg_logical_io_writes,
-        avg_physical_io_reads,
-        ROW_NUMBER() OVER
-        (
-            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
-            ORDER BY collection_time DESC, execution_count DESC
-        ) AS rn
+        arg_max(collection_id, (collection_time, COALESCE(execution_count, -1))) AS latest_id,
+        MAX(collection_time) AS latest_time
     FROM v_query_store_stats
     WHERE server_id = $1
     -- The window is filtered on the SAME expression the bars are keyed on (#1892). It used to filter on
@@ -128,6 +120,28 @@ WITH deduped AS
     -- present.
     AND   collection_time >= $" + floorIndex + @"
     AND   collection_time <= $3 + INTERVAL '30 days'" + dbClause + @"
+    GROUP BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+),
+deduped AS
+(
+    SELECT
+        collection_time,
+        interval_start_time_utc,
+        query_id,
+        execution_count,
+        avg_cpu_time_us,
+        avg_duration_us,
+        avg_logical_io_reads,
+        avg_logical_io_writes,
+        avg_physical_io_reads
+    FROM v_query_store_stats
+    INNER JOIN latest ON latest.latest_id = collection_id AND latest.latest_time = collection_time
+    WHERE server_id = $1
+    -- The same window as the aggregate above; the join on (id, time) already picks the winning snapshots, so this only has to keep them.
+    AND   COALESCE(interval_start_time_utc, collection_time) >= $2
+    AND   COALESCE(interval_start_time_utc, collection_time) < $3
+    AND   collection_time >= $" + floorIndex + @"
+    AND   collection_time <= $3 + INTERVAL '30 days'" + dbClause + @"
 )
 SELECT
     -- The bar sits in the hour the work RAN, not the hour it was last COLLECTED (#1841 tier 2). Query
@@ -145,7 +159,6 @@ SELECT
     COALESCE(SUM(CAST(avg_logical_io_writes AS DOUBLE PRECISION) * execution_count), 0) AS total_writes,
     COALESCE(SUM(CAST(avg_physical_io_reads AS DOUBLE PRECISION) * execution_count), 0) AS total_physical_reads
 FROM deduped
-WHERE rn = 1
 GROUP BY " + bucket + @"
 ORDER BY bucket";
 
@@ -199,13 +212,15 @@ ORDER BY bucket";
         var clockAhead = await ReadQueryStoreClockAheadAsync(serverId);
         if (clockAhead is { } ahead) onClockAhead?.Invoke(ahead);
         var collectionFloorTime = startTime.AddDays(-1) - (clockAhead ?? TimeSpan.Zero);
-        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", collectionFloorTime, ReadAsync, CancellationToken.None);
+        /* #11695: a window that reaches into the archive reads the hot table and the archive files that can hold a row at or after the floor. */
+        return await ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", collectionFloorTime, ReadAsync, CancellationToken.None);
 
         async Task<List<QueryStoreRow>> ReadAsync(string relation)
         {
-        /* #9195: a window that reaches into the archive reads the view, and the newest-row and text lookups below would scan the archive's files
-           for the page's keys. The archive's newest time is read here, before the connection (a span miss takes the read lock itself). */
-        var archiveNewest = relation == "v_query_store_stats"
+        /* #9195: a window that reaches into the archive reads the view or the cut files, and the newest-row and text lookups below would scan the archive's files
+           for the page's keys. The archive's newest time is read here, before the connection (a span miss takes the read lock itself). The
+           hot source is the one relation that reaches no file. */
+        var archiveNewest = relation != PerformanceMonitorLite.Database.LiteTextDimensions.HotSource("query_store_stats")
             ? (await GetArchiveSpanAsync("query_store_stats", "collection_time", CancellationToken.None))?.Newest
             : null;
         using var connection = await OpenConnectionAsync();
