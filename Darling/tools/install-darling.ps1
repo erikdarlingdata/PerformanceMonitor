@@ -2743,10 +2743,12 @@ function Invoke-ScWithQuotedBinPath([string]$verb, [string]$restOfLine) {
 # #11703: the service stops the managed PostgreSQL store when Windows sends it SERVICE_CONTROL_PRESHUTDOWN, which arrives before
 # Windows signals the store's hidden console (a PostgreSQL 18 shutdown checkpoint under live writers is the PANIC and the crash
 # recovery on the next start). SCM waits at most the service's preshutdown timeout for it to report STOPPED, and the default is
-# 10 seconds since Windows 10 1703 (3 minutes before that), which the host's 30 second shutdown timeout and the store's
-# pg_ctl stop (up to 90 seconds) can outlast. 120 seconds is that 30 plus that 90. ChangeServiceConfig2 reaches SCM at once, where
-# a direct write of the PreshutdownTimeout registry value is read only at the next boot, and sc.exe has no switch for it.
-$preshutdownTimeoutMilliseconds = 120000
+# 10 seconds since Windows 10 1703 (3 minutes before that), which the worker's stop (its drains and flushes, up to 50 seconds,
+# and the store's pg_ctl stop, up to 90) can outlast. 155 seconds is the service's host shutdown timeout of 140 seconds
+# (DarlingWindowsServiceLifetime.ServiceShutdownTimeout, set only for a service) plus 15 for the process to exit. Keep it equal to
+# DarlingWindowsServiceLifetime.PreshutdownTimeout, upgrade-darling.ps1 and docs/darling/install.md. ChangeServiceConfig2 reaches SCM
+# at once, where a direct write of the PreshutdownTimeout registry value is read only at the next boot, and sc.exe has no switch for it.
+$preshutdownTimeoutMilliseconds = 155000
 function Set-DarlingPreshutdownTimeout([string]$name, [int]$milliseconds) {
     if (-not ('DarlingScmPreshutdown' -as [type])) {
         Add-Type -TypeDefinition @'
@@ -2817,9 +2819,12 @@ else {
 }
 
 # Every path above leaves the service registered: created here, upgraded in place (sc config leaves the time-out as it was, so a
-# service from before #11703 still has the default), or made by the package (whose own ServiceConfig row only reaches SCM at the next boot).
-if (Set-DarlingPreshutdownTimeout $serviceName $preshutdownTimeoutMilliseconds) {
-    Write-Host "Set the preshutdown time-out of '$serviceName' to $preshutdownTimeoutMilliseconds ms (SCM waits that long for the store to stop at a Windows shutdown)."
+# service from before #11703 still has the default), or made by the package, which has no way to set it. Once per install: the MSI
+# runs this script at PreStart (after InstallServices, before the service starts) and again at PostStart, which skips it.
+if ($MsiPhase -ne 'PostStart') {
+    if (Set-DarlingPreshutdownTimeout $serviceName $preshutdownTimeoutMilliseconds) {
+        Write-Host "Set the preshutdown time-out of '$serviceName' to $preshutdownTimeoutMilliseconds ms (SCM waits that long for the store to stop at a Windows shutdown)."
+    }
 }
 
 # The account the service ACTUALLY logs on as - NOT assumed to be the virtual account. Operators using

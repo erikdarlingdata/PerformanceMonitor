@@ -77,14 +77,7 @@
                virtual account with no password. No recovery actions, dependencies or URL ACL are set by the script. -->
           <ServiceInstall Id="DarlingServiceInstall" Name="PerformanceMonitor Darling" DisplayName="PerformanceMonitor Darling"
                           Type="ownProcess" Start="auto" ErrorControl="normal" Vital="yes"
-                          Account="NT SERVICE\PerformanceMonitor Darling">
-            <!-- #11703: SCM waits this long after SERVICE_CONTROL_PRESHUTDOWN for the service to stop the managed store and report
-                 STOPPED, and the default is 10 seconds since Windows 10 1703. 120000 ms is the host's 30 second shutdown timeout plus
-                 the store's pg_ctl stop of up to 90 seconds. Windows Installer applies this row at the next system start, so
-                 install-darling.ps1 -MsiPhase PreStart sets the same value with ChangeServiceConfig2, which takes effect at once.
-                 Keep the two values the same. -->
-            <ServiceConfig PreShutdownDelay="120000" OnInstall="yes" OnReinstall="yes" />
-          </ServiceInstall>
+                          Account="NT SERVICE\PerformanceMonitor Darling" />
           <ServiceControl Id="DarlingServiceControl" Name="PerformanceMonitor Darling" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
         </Component>
 

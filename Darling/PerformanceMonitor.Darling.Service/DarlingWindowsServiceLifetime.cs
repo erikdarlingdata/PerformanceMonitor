@@ -15,6 +15,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service;
 
@@ -30,7 +31,16 @@ namespace PerformanceMonitor.Darling.Service;
 /// handles arrives after that console event (218 to 344 ms after it in the 12 restarts measured on #11703). The
 /// PRESHUTDOWN control arrives first, and the service reports STOPPED (so SCM moves on) only after
 /// <c>DarlingManagedPostgres.StopIfStartedByThisProcessAsync</c> has run <c>pg_ctl stop -m fast</c>. The worker's
-/// stop-time flush writes to the store, so the order stays host stop, then store stop, then STOPPED.
+/// stop-time flush writes to the store, so the order is the worker's drains and flush, then the store stop, then STOPPED.
+/// </para>
+/// <para>
+/// <see cref="WindowsServiceLifetime"/> waits for the host's <c>ApplicationStopped</c> for at most
+/// <see cref="HostOptions.ShutdownTimeout"/> (30 seconds by default) before it reports STOPPED, and the host stops
+/// waiting for the worker when that same timeout ends. A host stop that outlasts the default would report STOPPED with
+/// <c>pg_ctl stop</c> still running, which is the console event again. A service therefore gets
+/// <see cref="ServiceShutdownTimeout"/> instead, the worker's own stop budgets and the store stop added up, and SCM is
+/// given <see cref="PreshutdownTimeout"/> (that plus a margin) by install-darling.ps1 and upgrade-darling.ps1. A console
+/// run and Linux keep the default.
 /// </para>
 /// <para>
 /// Neither <see cref="ServiceBase"/> nor <see cref="WindowsServiceLifetime"/> has a way to accept the control, so the
@@ -48,6 +58,28 @@ internal sealed class DarlingWindowsServiceLifetime : WindowsServiceLifetime
 
     /// <summary>SERVICE_ACCEPT_PRESHUTDOWN (winsvc.h).</summary>
     internal const int ServiceAcceptPreshutdown = 0x100;
+
+    /// <summary>
+    /// The longest the worker's stop can take once every bounded wait in it runs to its limit (#11703): the in-flight
+    /// sweeps' drain and the daily purge's drain (<see cref="DarlingWorker.ShutdownDrainBudget"/> each), the query-tag
+    /// sightings' wait for its map pass and its last flush (<see cref="QueryTagSightingBuffer.ShutdownFlushLimit"/>
+    /// each), the start history's last flush, the sample flush, and then <c>pg_ctl stop</c>. The other waits in the stop
+    /// observe the stopping token and end at once. The MCP and web hosts stop before the worker under the same timeout
+    /// and add their own graceful close, which a normal stop measures in milliseconds.
+    /// </summary>
+    internal static TimeSpan ServiceShutdownTimeout =>
+        (DarlingWorker.ShutdownDrainBudget * 2)
+        + (QueryTagSightingBuffer.ShutdownFlushLimit * 2)
+        + ServiceStartRecorder.FinalFlushBudget
+        + DarlingWorker.ShutdownSampleFlushBudget
+        + DarlingManagedPostgres.StopTimeout;
+
+    /// <summary>
+    /// How long SCM waits after SERVICE_CONTROL_PRESHUTDOWN for the service to report STOPPED: <see cref="ServiceShutdownTimeout"/>
+    /// plus a margin for the process to exit. install-darling.ps1 and upgrade-darling.ps1 set the same number of
+    /// milliseconds (155000), and docs/darling/install.md gives it for a hand install.
+    /// </summary>
+    internal static TimeSpan PreshutdownTimeout => ServiceShutdownTimeout + TimeSpan.FromSeconds(15);
 
     public DarlingWindowsServiceLifetime(
         IHostEnvironment environment,
@@ -68,7 +100,8 @@ internal sealed class DarlingWindowsServiceLifetime : WindowsServiceLifetime
     /// <summary>
     /// <c>AddWindowsService</c> (the event log provider, the service name option, the stock lifetime) and then this
     /// lifetime in its place, only when the process runs as a Windows service. A console run and Linux keep the host's
-    /// own lifetime. The last <see cref="IHostLifetime"/> registration is the one the host resolves.
+    /// own lifetime and its 30 second <see cref="HostOptions.ShutdownTimeout"/>. The last <see cref="IHostLifetime"/>
+    /// registration is the one the host resolves.
     /// </summary>
     internal static IServiceCollection AddDarlingWindowsService(
         IServiceCollection services, Action<WindowsServiceLifetimeOptions> configure, bool isWindowsService)
@@ -77,6 +110,7 @@ internal sealed class DarlingWindowsServiceLifetime : WindowsServiceLifetime
         if (isWindowsService)
         {
             services.AddSingleton<IHostLifetime, DarlingWindowsServiceLifetime>();
+            services.Configure<HostOptions>(options => options.ShutdownTimeout = ServiceShutdownTimeout);
         }
 
         return services;

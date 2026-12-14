@@ -774,6 +774,10 @@ public sealed class DarlingManagedPostgres
        on purpose — it runs while a startup failure is already being reported. */
     private static readonly TimeSpan s_versionProbeTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan s_pgCtlTimeout = TimeSpan.FromSeconds(90);
+
+    /// <summary>#11703: the longest the stop of the store waits for pg_ctl, which the Windows service's shutdown timeout has to cover.</summary>
+    internal static TimeSpan StopTimeout => s_pgCtlTimeout;
+
     private static readonly TimeSpan s_statusTimeout = TimeSpan.FromSeconds(30);
 
     /* #4215: `postgres -C <key> -D <data>` parses every configuration file and exits — the same shape of

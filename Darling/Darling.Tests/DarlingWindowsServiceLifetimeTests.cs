@@ -94,7 +94,45 @@ public sealed class DarlingWindowsServiceLifetimeTests
         Assert.IsNotType<DarlingWindowsServiceLifetime>(ResolveHostLifetime(isWindowsService: false));
     }
 
+    /// <summary>
+    /// The lifetime reports STOPPED once the host's stop ends or its ShutdownTimeout runs out, and the host stops waiting for the
+    /// worker at the same moment. With the 30 second default a stop that runs the worker's drains and then pg_ctl stop (up to 90
+    /// seconds) reports STOPPED with the store still stopping, which is the console event again. A service gets a timeout that
+    /// covers the worker's own stop budgets and the store stop. A console run keeps the default.
+    /// </summary>
+    [Fact]
+    public void Registration_AsAService_GivesTheHostATimeoutThatCoversTheStoreStop_AndAConsoleRunKeepsTheDefault()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var serviceTimeout = ResolveHostOptions(isWindowsService: true).ShutdownTimeout;
+        var consoleTimeout = ResolveHostOptions(isWindowsService: false).ShutdownTimeout;
+
+        /* The drains of the sweeps and of the daily purge, then the sample flush, then pg_ctl stop: the worker's stop in order. */
+        var worstStop = (DarlingWorker.ShutdownDrainBudget * 2) + DarlingWorker.ShutdownSampleFlushBudget + DarlingManagedPostgres.StopTimeout;
+        Assert.True(serviceTimeout >= worstStop, $"the host's {serviceTimeout} must cover the worker's worst stop of {worstStop}");
+        Assert.Equal(new HostOptions().ShutdownTimeout, consoleTimeout);
+
+        /* SCM's preshutdown wait (set by the install scripts) has to outlast the host's. */
+        Assert.True(DarlingWindowsServiceLifetime.PreshutdownTimeout > serviceTimeout);
+    }
+
+    private static HostOptions ResolveHostOptions(bool isWindowsService)
+    {
+        using var provider = BuildProvider(isWindowsService);
+        return provider.GetRequiredService<IOptions<HostOptions>>().Value;
+    }
+
     private static IHostLifetime ResolveHostLifetime(bool isWindowsService)
+    {
+        using var provider = BuildProvider(isWindowsService);
+        return provider.GetRequiredService<IHostLifetime>();
+    }
+
+    private static ServiceProvider BuildProvider(bool isWindowsService)
     {
         var services = new ServiceCollection();
         services.AddSingleton<IHostEnvironment>(new FakeEnvironment());
@@ -111,8 +149,7 @@ public sealed class DarlingWindowsServiceLifetimeTests
             DarlingWindowsServiceLifetime.AddDarlingWindowsService(services, options => options.ServiceName = "t", isWindowsService);
         }
 
-        using var provider = services.BuildServiceProvider();
-        return provider.GetRequiredService<IHostLifetime>();
+        return services.BuildServiceProvider();
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]

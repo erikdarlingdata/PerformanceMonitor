@@ -3266,8 +3266,9 @@ function Set-DarlingServiceQuotedPath([string]$name, [string]$exePath) {
 }
 
 # #11703: SCM waits this long after SERVICE_CONTROL_PRESHUTDOWN for the service to report STOPPED, and the service stops the
-# managed store on it, ahead of the console shutdown event that makes a PostgreSQL 18 store PANIC. The value is 120000 ms: the
-# host's 30 second shutdown timeout plus the store's pg_ctl stop of up to 90 seconds. ChangeServiceConfig2 reaches SCM at once,
+# managed store on it, ahead of the console shutdown event that makes a PostgreSQL 18 store PANIC. The value is 155000 ms: the
+# service's host shutdown timeout of 140 seconds (the worker's drains and flushes, up to 50, and the store's pg_ctl stop, up to 90;
+# DarlingWindowsServiceLifetime.ServiceShutdownTimeout) plus 15 for the process to exit. ChangeServiceConfig2 reaches SCM at once,
 # where a direct registry write is read only at the next boot, and sc.exe has no switch for it. A failure is a warning, not a stop.
 function Set-DarlingPreshutdownTimeout([string]$name, [int]$milliseconds) {
     if (-not ('DarlingScmPreshutdown' -as [type])) {
@@ -5380,8 +5381,8 @@ if (Set-DarlingServiceQuotedPath $serviceName (Join-Path $InstallRoot $serviceEx
 # #11703: a service registered before this release has the default preshutdown time-out (10 seconds on Windows 10 1703 and
 # later), too short for the stop of the store that the service runs on SERVICE_CONTROL_PRESHUTDOWN. Same value and same call as
 # install-darling.ps1 (see Set-DarlingPreshutdownTimeout there).
-if (Set-DarlingPreshutdownTimeout $serviceName 120000) {
-    Good "Set the preshutdown time-out of '$serviceName' to 120000 ms."
+if (Set-DarlingPreshutdownTimeout $serviceName 155000) {
+    Good "Set the preshutdown time-out of '$serviceName' to 155000 ms."
 }
 
 # ============================ the store folder ============================
