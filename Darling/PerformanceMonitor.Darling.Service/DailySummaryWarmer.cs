@@ -270,9 +270,11 @@ public sealed class DailySummaryWarmer
                 continue;
             }
 
+            /* #11710: the warm read is the service's own, so it takes its slot as a background admission: the route's
+               background_admitted counts it and its admitted stays the visitors' reads. */
             using var ticket = _readAdmission is null
                 ? ReadAdmissionTicket.Passed
-                : await _readAdmission.AdmitAsync(ReadSurface.Web, Route, ReadWindowBand.Longer, cancellationToken).ConfigureAwait(false);
+                : await _readAdmission.AdmitAsync(ReadSurface.Web, Route, ReadWindowBand.Longer, cancellationToken, background: true).ConfigureAwait(false);
             if (!ticket.MayRun)
             {
                 refused = true;

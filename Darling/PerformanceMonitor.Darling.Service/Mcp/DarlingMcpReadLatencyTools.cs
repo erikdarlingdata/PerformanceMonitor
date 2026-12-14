@@ -88,7 +88,11 @@ public sealed class DarlingMcpReadLatencyTools
         + "cache_hits is the reads answered from the service's short-lived read cache; cancelled is the reads whose caller left before "
         + "they finished. A cache miss is a read that ran, so it is in count. A route whose only rows are these shows count 0. "
         + "When the host admits long reads, admission is this service process's live state since it started (never stored): limit, "
-        + "running, queued, and per route the reads admitted, queued, rejected, answered from the cache and missed by it. "
+        + "running, queued, and per route the reads admitted, background_admitted, queued, rejected, answered from the cache and missed by it. "
+        + "admitted counts the long reads that visitors and MCP clients asked for. background_admitted counts the service's own long reads that took a slot "
+        + "(always present, 0 when none): the daily summary warmer (route get_daily_summary_range) and the metrics refresher (route get_fleet_overview). "
+        + "They take a slot, queue and are refused as any long read is, and they record no read sample, so a route with background_admitted and no row above "
+        + "is the service reading for itself, not a recorder that drops reads. queued and rejected count every read that waited or was refused, background reads included. "
         + "Older rows read as band none with 0 for both. "
         + "reply_bytes_total is the summed size in bytes of the replies the reads that ran sent (an MCP read's text, a web read's answer text, counted as UTF-8 once "
         + "the read finished), null when none of those reads was measured, and mean_reply_bytes is that sum over the reads that were measured, null when none was. "
@@ -323,7 +327,8 @@ public sealed class DarlingMcpReadLatencyTools
 
     /// <summary>#5506 part 3: the live admission counts of THIS process since it started (never stored, so they reset on a
     /// restart and do not cover another service on the same store): the limit, the long reads running and waiting now,
-    /// and per route the long reads admitted, queued and refused. Null when the host has no admission.</summary>
+    /// and per route the long reads admitted (<c>admitted</c> for visitors' reads, <c>background_admitted</c> for the
+    /// service's own, #11710), queued and refused. Null when the host has no admission.</summary>
     internal static object? AdmissionObject(ReadAdmission? admission)
     {
         if (admission is null)
@@ -343,6 +348,7 @@ public sealed class DarlingMcpReadLatencyTools
                 surface = r.Surface,
                 route = r.Route,
                 admitted = r.Admitted,
+                background_admitted = r.BackgroundAdmitted,
                 queued = r.Queued,
                 rejected = r.Rejected,
                 cache_hits = r.CacheHits,

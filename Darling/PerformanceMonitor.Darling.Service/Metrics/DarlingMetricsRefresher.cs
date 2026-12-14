@@ -77,8 +77,9 @@ internal sealed class DarlingMetricsRefresher
             ?? throw new InvalidOperationException("metrics: the store login is not available yet");
 
         /* #9013: admitted as /api/fleet is, so a scraper adds to the same heavy-read limit the dashboard draws on. The
-           ticket is held for the whole refresh, the server set included. */
-        using var ticket = await _admission.AdmitAsync(ReadSurface.Web, AdmissionRoute, ReadWindowBand.OneHour, ct).ConfigureAwait(false);
+           ticket is held for the whole refresh, the server set included. #11710: it is a background admission, so the
+           route's background_admitted counts it and its admitted stays the visitors' reads. */
+        using var ticket = await _admission.AdmitAsync(ReadSurface.Web, AdmissionRoute, ReadWindowBand.OneHour, ct, background: true).ConfigureAwait(false);
         if (ticket.Refusal is not null)
         {
             throw new InvalidOperationException("metrics: the store read was refused by read admission (too many heavy reads running)");
