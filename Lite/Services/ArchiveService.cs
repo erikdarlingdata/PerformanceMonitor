@@ -2690,7 +2690,7 @@ COPY (
         /* #11245: the files the pass did not build have no kept bounds after a start, and the first read would read them (0.6 s over 39 files). */
         try
         {
-            var warmed = 0; await Task.CompletedTask;
+            var warmed = await QueryStoreDerivedFiles.WarmBoundsAsync(_archivePath, _logger, cancellationToken).ConfigureAwait(false);
             _logger?.LogDebug("Query Store derived file bounds read for {Files} file(s) at startup", warmed);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
