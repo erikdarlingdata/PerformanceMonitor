@@ -223,7 +223,7 @@ public class StoreConnectionFactoryTests
     public async Task OpenWithConnectRetry_Allow_failure_then_Disable_28000_rethrows_the_first_error()
     {
         var modes = new List<SslMode>();
-        var first = new NpgsqlException("Exception while performing SSL handshake");
+        var first = new NpgsqlException("Exception while performing SSL handshake", new System.Security.Authentication.AuthenticationException());
         var refused = new PostgresException("no pg_hba.conf entry", "FATAL", "FATAL", "28000");
         var thrown = await Assert.ThrowsAsync<NpgsqlException>(() => StoreConnectionFactory.OpenWithConnectRetryAsync(
             AllowBuilder(SslMode.Allow), (c, t) =>
@@ -233,6 +233,24 @@ public class StoreConnectionFactoryTests
             }, CancellationToken.None));
 
         Assert.Same(first, thrown);
+        Assert.Equal(new[] { SslMode.Allow, SslMode.Disable }, modes);
+    }
+
+    [Fact]
+    public async Task OpenWithConnectRetry_Allow_no_ssl_server_with_no_pg_hba_line_surfaces_the_28000()
+    {
+        // ssl=off and no pg_hba line: Npgsql's Require retry throws "SSL connection requested" (no inner exception),
+        // and the Disable attempt's 28000 is the real error.
+        var modes = new List<SslMode>();
+        var refused = new PostgresException("no pg_hba.conf entry", "FATAL", "FATAL", "28000");
+        var thrown = await Assert.ThrowsAsync<PostgresException>(() => StoreConnectionFactory.OpenWithConnectRetryAsync(
+            AllowBuilder(SslMode.Allow), (c, t) =>
+            {
+                modes.Add(ModeOf(c));
+                return Task.FromException(modes.Count == 1 ? NotPostgres() : refused);
+            }, CancellationToken.None));
+
+        Assert.Same(refused, thrown);
         Assert.Equal(new[] { SslMode.Allow, SslMode.Disable }, modes);
     }
 

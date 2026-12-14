@@ -171,7 +171,9 @@ public static class StoreConnectionFactory
     /// way (a few ms, same error). When the Disable open throws a PostgresException with SQLSTATE 28000, the
     /// first exception is rethrown (stack preserved) instead: the server only accepts this host over TLS (a
     /// hostssl-only pg_hba line), so the failed TLS handshake is the real error and 28000 is just the plain
-    /// attempt being refused.
+    /// attempt being refused. Only a first exception that wraps an inner one (Npgsql's "Exception while performing
+    /// SSL handshake") counts: the 'N' reply's "SSL connection requested" has no inner exception, and on an ssl=off
+    /// server with no pg_hba line the Disable attempt's 28000 is the real error.
     /// </summary>
     internal static async Task<NpgsqlConnection> OpenWithConnectRetryAsync(
         NpgsqlConnectionStringBuilder builder,
@@ -199,7 +201,7 @@ public static class StoreConnectionFactory
                 await open(plainConnection, ct).ConfigureAwait(false);
                 return plainConnection;
             }
-            catch (PostgresException pg) when (pg.SqlState == PostgresErrorCodes.InvalidAuthorizationSpecification)
+            catch (PostgresException pg) when (pg.SqlState == PostgresErrorCodes.InvalidAuthorizationSpecification && ex.InnerException is not null)
             {
                 await plainConnection.DisposeAsync().ConfigureAwait(false);
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex).Throw();
