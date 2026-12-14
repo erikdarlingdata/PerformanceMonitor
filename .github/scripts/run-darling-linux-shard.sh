@@ -90,7 +90,9 @@ while IFS= read -r class; do filter+=(-class "${class}"); done < "${mine}"
 code=0
 dotnet "${runner}" -noColor -trait- "Platform=Windows" "${filter[@]}" -xml "${results}/results.xml" > "${results}/output.log" 2>&1 || code=$?
 # grep exits 1 when nothing matches, which is the green run.
-grep -E '\[FAIL\]' "${results}/output.log" | head -n 200 || true
+# The assertion text follows each failure line (#11651: the nightly printed only the [FAIL] line, so a failure that passes on
+# Windows could not be read from the job log). -A 7 keeps the message and the first stack frames of each failure.
+grep -E -A 7 '\[FAIL\]' "${results}/output.log" | head -n 400 || true
 grep -E 'Total: [0-9]+' "${results}/output.log" | tail -n 1 || true
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {
