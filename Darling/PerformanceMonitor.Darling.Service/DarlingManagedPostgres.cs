@@ -802,6 +802,9 @@ public sealed class DarlingManagedPostgres
     /// rollback copy is kept for.</summary>
     private bool _retainedSweepDone;
 
+    /// <summary>Whether the last <see cref="TryHardenDirectory"/> wrote the folder's ACL (true) or found it already hardened.</summary>
+    private bool _storeFolderLockWrote;
+
     /// <summary>The bundled runtime's identity, read once the runtime is settled and used by the post-start
     /// verification and the same-major TimescaleDB update.</summary>
     private int _bundledMajor;
@@ -3376,14 +3379,18 @@ FROM (
     [SupportedOSPlatform("windows")]
     public async Task<string> EnsureRunningAsync(CancellationToken cancellationToken)
     {
+        var stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
         var binDirectory = await EnsureRuntimeAsync(cancellationToken);
+        var runtimeCheckMs = ElapsedMs(ref stepStart);
 
         /* Create the directory that holds the data dir + the DPAPI credential files, then LOCK it
            down (V8 hardening): strip the inherited world-readable ACLs %ProgramData% would otherwise
            give it, leaving SYSTEM + Administrators + the service account, plus operator-group traverse so
            the operator's Viewer can reach the admin/viewer credential files beside the data directory.
-           Re-applied every start (self-healing, like the conf append) so an existing loose install is
-           tightened too. Done BEFORE initdb so the data-dir subtree inherits the locked-down ACL. */
+           Checked every start (self-healing, like the conf append) so an existing loose install is
+           tightened too: the folder's ACL is read first and written, with the push to every file below it, only
+           when it differs from the hardened one (#11674). Done BEFORE initdb so the data-dir subtree inherits the
+           locked-down ACL. */
         var storeLink = ParentOf(_dataDirectory);
         Directory.CreateDirectory(storeLink);
 
@@ -3405,27 +3412,40 @@ FROM (
            folder's ACL and writes entries that every file and folder below it inherits, and on a drive root that is
            every file and folder on the drive. */
         var viaLink = !string.Equals(storeFolder, storeLink, StringComparison.Ordinal);
+        _storeFolderLockWrote = false;
+        stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
         var storeFolderLocked = LockStoreFolder(storeFolder, viaLink, _dataDirectory, _logger, TryHardenDirectory);
+        var storeLockMs = ElapsedMs(ref stepStart);
+        var storeLockOutcome = !storeFolderLocked ? StoreLockNotLocked : _storeFolderLockWrote ? StoreLockWritten : StoreLockAlreadyHardened;
 
         /* The data directory, pg.log, server.key and the log folder are the names the service writes into and opens
            again on every start: refuse ones another user made first, before initdb or the server touches them. */
+        stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
         RefuseUntrustedStoreContents(storeLink);
+        var contentsCheckMs = ElapsedMs(ref stepStart);
 
         /* Age out any pre-upgrade rollback copy BEFORE this start's own upgrade can create a new one.
            Running it afterwards would bump the brand-new copy's counter on the very start that produced
            it, costing it one of the two starts it is supposed to survive. Once per instance, for the same
            reason: a re-entry after a retryable failure is the same start, not another one. */
+        long retainedSweepMs = 0;
         if (!_retainedSweepDone)
         {
+            stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
             _storeUpgrade.SweepRetainedDataDirectories(_dataDirectory);
             _retainedSweepDone = true;
+            retainedSweepMs = ElapsedMs(ref stepStart);
         }
 
         /* The install directory's own housekeeping report, beside the store's. Deliberately adjacent: the
            two answer the same operator question about two different parents, and a field instance proved
            that reporting only the data directory's siblings leaves directories under the install directory
            completely unmentioned. Never throws, never deletes. */
+        stepStart = System.Diagnostics.Stopwatch.GetTimestamp();
         DarlingInstallDirectoryReport.Report(AppContext.BaseDirectory, _logger);
+        var installReportMs = ElapsedMs(ref stepStart);
+
+        LogStartSteps(_logger, runtimeCheckMs, storeLockMs, storeLockOutcome, contentsCheckMs, retainedSweepMs, installReportMs);
 
         /* Declared before the upgrade branch (#4280 round-2 part 2, item 2), not called eagerly: cert
            generation only needs to run once BuildServerRuntimeOptions or the auto.conf carry trial actually
@@ -5800,18 +5820,19 @@ FROM (
         {
             if (viaLink)
             {
-                /* The real folder a store-folder link points to: opened without following a further link, and kept open
-                   while its ACL is written. */
-                if (DarlingFileSecurity.HardenWithoutFollowingLinks(
-                        path, isDirectory: true, allowInteractive: true, Path.GetDirectoryName(path)!) is { } why)
+                /* The real folder a store-folder link points to: opened without following a further link, its ACL read
+                   through that handle and written, while the handle is still open, only when it differs (#11674). */
+                if (DarlingFileSecurity.HardenDirectoryWithoutFollowingLinksIfDifferent(
+                        path, allowInteractive: true, Path.GetDirectoryName(path)!, out var wroteThroughLink) is { } why)
                 {
                     throw new InvalidOperationException(why);
                 }
 
+                _storeFolderLockWrote = wroteThroughLink;
                 return true;
             }
 
-            DarlingFileSecurity.HardenDirectory(path, allowInteractiveTraverse: true);
+            _storeFolderLockWrote = DarlingFileSecurity.HardenDirectoryIfDifferent(path, allowInteractiveTraverse: true);
             return true;
         }
         catch (Exception ex)
@@ -6368,6 +6389,33 @@ FROM (
         $"{Path.Join(storeFolder, "Darling")} (the data directory becomes " +
         $"{Path.Join(storeFolder, "Darling", Path.GetFileName(Path.TrimEndingDirectorySeparator(dataDirectory)))}), " +
         "set postgres.dataDirectory in darling.json to the moved data directory, and start the service again.";
+
+    /// <summary>The store folder lock's outcome in the start-steps line when it wrote the folder's ACL.</summary>
+    internal const string StoreLockWritten = "written";
+
+    /// <summary>The store folder lock's outcome in the start-steps line when the folder's ACL was already the hardened one.</summary>
+    internal const string StoreLockAlreadyHardened = "already hardened";
+
+    /// <summary>The store folder lock's outcome in the start-steps line when the folder was not locked (a drive root, or a lock that failed).</summary>
+    internal const string StoreLockNotLocked = "not locked";
+
+    private static long ElapsedMs(ref long stepStart)
+    {
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        var elapsed = (long)System.Diagnostics.Stopwatch.GetElapsedTime(stepStart, now).TotalMilliseconds;
+        stepStart = now;
+        return elapsed;
+    }
+
+    /// <summary>The one Information line the start logs after the install directory report and before the store starts: each
+    /// step's time in ms, and whether the store folder lock wrote its ACL (#11674).</summary>
+    internal static void LogStartSteps(
+        ILogger logger, long runtimeCheckMs, long storeFolderLockMs, string storeFolderLockOutcome, long storeContentsCheckMs,
+        long retainedCopySweepMs, long installDirectoryReportMs) =>
+        logger.LogInformation(
+            "Start steps before the store starts (ms): runtime check {RuntimeCheckMs}, store folder lock {StoreFolderLockMs} ({StoreFolderLockOutcome}), " +
+            "store contents check {StoreContentsCheckMs}, retained-copy sweep {RetainedCopySweepMs}, install directory report {InstallDirectoryReportMs}.",
+            runtimeCheckMs, storeFolderLockMs, storeFolderLockOutcome, storeContentsCheckMs, retainedCopySweepMs, installDirectoryReportMs);
 
     /// <summary>
     /// Locks the store folder, except a drive root (#7363). The lock protects the folder's ACL, drops what it inherited and
