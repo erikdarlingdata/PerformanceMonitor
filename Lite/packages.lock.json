@@ -10,18 +10,18 @@
       },
       "DuckDB.NET.Bindings.Full": {
         "type": "Direct",
-        "requested": "[2.0.0-preview.1, )",
-        "resolved": "2.0.0-preview.1",
-        "contentHash": "ABVtE0Avcq9vyw3cpJXR5nRQtREzPjyqt1ULj0hhjPmKOkww7wiQat8IRZpRS3aFr36wkSW6XE3gmdkVDim/YA=="
+        "requested": "[2.0.1, )",
+        "resolved": "2.0.1",
+        "contentHash": "Wuo8j9EzeMapULYGdIwLPXg3Qhu/neY/luqAfjykQ9cqtH9wEn3ukBimY7OjgVaJP9PHBHlJcnrW/RraFM0bjw=="
       },
       "DuckDB.NET.Data": {
         "type": "Direct",
-        "requested": "[2.0.0-preview.1, )",
-        "resolved": "2.0.0-preview.1",
-        "contentHash": "F95V/GGLUGRF3L/loMuk63cSeF0Q29r1yp1f9C4J0niEI6FiafYaHKys0d58Rk2G26/uaz1Ivwhx1uEGsygIUA==",
+        "requested": "[2.0.1, )",
+        "resolved": "2.0.1",
+        "contentHash": "RdFfL5mnSmXnE+bKt53QJOjNBBwIrMQVI2xIhGmJjRFhNWdthoZrUWDzbHwwHWzQdZLCQ3iQBM+zOulAQZQGdg==",
         "dependencies": {
           "Apache.Arrow": "23.0.0",
-          "DuckDB.NET.Bindings": "2.0.0-preview.1"
+          "DuckDB.NET.Bindings": "[2.0.1, 3.0.0)"
         }
       },
       "Hardcodet.NotifyIcon.Wpf": {
@@ -170,8 +170,8 @@
       },
       "DuckDB.NET.Bindings": {
         "type": "Transitive",
-        "resolved": "2.0.0-preview.1",
-        "contentHash": "iBnljevARRg0CLZyTEjC5qiFHspdpA6u88cwvPfUJ7fj5lAE4l/SJK0E+oJ8dzvg91Qxp9IxEGhWBMdX3189LA=="
+        "resolved": "2.0.1",
+        "contentHash": "vA1urs/tLQQXFs0vSlIPviBkVGwU6rsdm/HDZO/gAeAamzxTgkwJOMYB+1Z+OqIrdtmScbiZgI+QVwgZtAbnYg=="
       },
       "HarfBuzzSharp": {
         "type": "Transitive",
@@ -869,9 +869,9 @@
     "net10.0-windows7.0/win-x64": {
       "DuckDB.NET.Bindings.Full": {
         "type": "Direct",
-        "requested": "[2.0.0-preview.1, )",
-        "resolved": "2.0.0-preview.1",
-        "contentHash": "ABVtE0Avcq9vyw3cpJXR5nRQtREzPjyqt1ULj0hhjPmKOkww7wiQat8IRZpRS3aFr36wkSW6XE3gmdkVDim/YA=="
+        "requested": "[2.0.1, )",
+        "resolved": "2.0.1",
+        "contentHash": "Wuo8j9EzeMapULYGdIwLPXg3Qhu/neY/luqAfjykQ9cqtH9wEn3ukBimY7OjgVaJP9PHBHlJcnrW/RraFM0bjw=="
       },
       "HarfBuzzSharp.NativeAssets.Linux": {
         "type": "Transitive",
