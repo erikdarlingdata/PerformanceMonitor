@@ -132,8 +132,7 @@ public sealed class LiteFirstCallBudgetHarness
         var storagePath = Path.Combine(dataRoot, "monitor.duckdb");
         var storageName = ServerIdHelper.BuildStorageName(TestDataSeeder.TestServerName, null, false);
         var serverId = ServerIdHelper.GetDeterministicHashCode(storageName);
-        var duck = new DuckDbInitializer(storagePath);
-        try
+        using (var duck = new DuckDbInitializer(storagePath))
         {
             await duck.InitializeAsync();
             using var seeder = new TestDataSeeder(duck);
@@ -141,10 +140,6 @@ public sealed class LiteFirstCallBudgetHarness
             await RekeyAsync(duck, serverId);
             await seeder.SeedParameterSensitiveServerAsync();
             await RekeyAsync(duck, serverId);
-        }
-        finally
-        {
-            duck.Dispose();
         }
 
         return new LiteSpeedBudgetStore.Seeded(TestDataSeeder.TestServerName, serverId, storagePath, end.AddDays(-1), end);
@@ -177,7 +172,7 @@ public sealed class LiteFirstCallBudgetHarness
     {
         var folder = Path.Combine(root, "listing");
         Directory.CreateDirectory(folder);
-        var duck = new DuckDbInitializer(Path.Combine(folder, "monitor.duckdb"));
+        using var duck = new DuckDbInitializer(Path.Combine(folder, "monitor.duckdb"));
         await duck.InitializeAsync();
         await using var running = await RunningHost.StartAsync(duck, folder);
         var result = new Dictionary<string, List<(string Name, string Type)>>(StringComparer.Ordinal);
@@ -303,7 +298,7 @@ public sealed class LiteFirstCallBudgetHarness
         var configDir = Environment.GetEnvironmentVariable(ConfigEnv)!;
 
         /* The store is opened the way MainWindow opens it at start: the initializer over monitor.duckdb, then InitializeAsync. */
-        var duck = new DuckDbInitializer(storePath);
+        using var duck = new DuckDbInitializer(storePath);
         await duck.InitializeAsync();
         await using var running = await RunningHost.StartAsync(duck, configDir, serverName);
 
@@ -481,13 +476,11 @@ public sealed class LiteFirstCallBudgetHarness
     private sealed class RunningHost : IAsyncDisposable
     {
         private readonly McpHostService _service;
-        private readonly DuckDbInitializer _duck;
 
-        private RunningHost(McpHostService service, McpClient client, DuckDbInitializer duck)
+        private RunningHost(McpHostService service, McpClient client)
         {
             _service = service;
             Client = client;
-            _duck = duck;
         }
 
         public McpClient Client { get; }
@@ -536,7 +529,7 @@ public sealed class LiteFirstCallBudgetHarness
                 TransportMode = HttpTransportMode.StreamableHttp,
             });
             var client = await McpClient.CreateAsync(transport);
-            return new RunningHost(service, client, duck);
+            return new RunningHost(service, client);
         }
 
         public async ValueTask DisposeAsync()
@@ -544,7 +537,6 @@ public sealed class LiteFirstCallBudgetHarness
             await Client.DisposeAsync();
             await _service.StopAsync(CancellationToken.None);
             _service.Dispose();
-            _duck.Dispose();
         }
     }
 }
