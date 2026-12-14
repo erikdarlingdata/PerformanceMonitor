@@ -101,8 +101,9 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
             Assert.True(await CountAsync(connection, "SELECT count(*) FROM collect.query_store_comparison_hourly", ct) > 1000);
 
             /* #11493: the seed and the hour builds leave these tables with no planner statistics, and the store's own autovacuum analyzes them at a time of its own, in the middle of a test.
-               A read planned before it ran 3.7 to 10.7 seconds on the CPU (no lock wait, no blocker in pg_stat_activity) where the same read planned after it takes 0.1 to 0.6, and the command's 30
-               second default is what a loaded batch of 4 collection threads then crosses. Analyzing here fixes the plan every read of the test is made on. */
+               The slow reads ran 3.7 to 10.7 seconds on the CPU (no lock wait, no blocker in pg_stat_activity) where the same statements usually take 0.1 to 0.6, most likely on a plan made
+               before or across that analyze (the slow plan was not captured), and the command's 30 second default is what a loaded batch of 4 collection threads then crosses. Analyzing
+               here gives every read of the test statistics to plan on from the start. */
             await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
             await ExecAsync(connection, "ANALYZE collect.query_store_stats", ct);
             await ExecAsync(connection, "ANALYZE collect.query_store_interval_wide", ct);
