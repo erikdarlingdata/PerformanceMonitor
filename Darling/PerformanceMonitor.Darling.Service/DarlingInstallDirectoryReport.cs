@@ -175,18 +175,50 @@ internal static class DarlingInstallDirectoryReport
 
     /// <summary>
     /// Sizes each directory against the shared <paramref name="deadline"/>, carrying whether the walk
-    /// finished so a caller can say "at least" rather than state a number it did not finish computing.
+    /// finished and, when an error ended it, which error and where. A caller says "at least" for a walk the
+    /// budget cut short, and says the size could not be read for a walk an error ended (#11675).
     /// </summary>
-    private static List<(string Path, long Bytes, bool Measured)> Measure(List<string> directories, DateTime deadline)
+    private static List<(string Path, DarlingStoreUpgrade.DirectoryMeasurement Walk)> Measure(List<string> directories, DateTime deadline)
     {
-        var measured = new List<(string Path, long Bytes, bool Measured)>(directories.Count);
+        var measured = new List<(string Path, DarlingStoreUpgrade.DirectoryMeasurement Walk)>(directories.Count);
         foreach (var directory in directories)
         {
-            var bytes = DarlingStoreUpgrade.MeasureDirectoryBytes(directory, deadline, out var complete);
-            measured.Add((directory, bytes, complete));
+            measured.Add((directory, DarlingStoreUpgrade.MeasureDirectory(directory, deadline)));
         }
 
         return measured;
+    }
+
+    /// <summary>
+    /// The phrase that follows "holding" in a summary line: the total as a measurement only when every walk
+    /// finished, "at least" when the budget cut one short, and, when an error ended any walk, a statement that
+    /// the size of that many could not be read, naming the first error type and directory. A total that
+    /// counted nothing because every walk failed is "an unknown amount", never "at least 0".
+    /// </summary>
+    private static string DescribeTotal(List<(string Path, DarlingStoreUpgrade.DirectoryMeasurement Walk)> items)
+    {
+        long total = 0;
+        var allMeasured = true;
+        var unreadable = 0;
+        string? firstError = null;
+        foreach (var (path, walk) in items)
+        {
+            total += walk.Bytes;
+            allMeasured &= walk.Complete;
+            if (walk.EndedOnError)
+            {
+                unreadable++;
+                firstError ??= DarlingStoreUpgrade.DescribeWalkError(walk, path);
+            }
+        }
+
+        if (unreadable == 0)
+        {
+            return (allMeasured ? string.Empty : "at least ") + DarlingStoreUpgrade.FormatBytes(total);
+        }
+
+        var size = total == 0 ? "an unknown amount" : "at least " + DarlingStoreUpgrade.FormatBytes(total);
+        return $"{size} (counting only what could be read: the size of {unreadable} of them could not be read, {firstError})";
     }
 
     /// <summary>
@@ -199,7 +231,7 @@ internal static class DarlingInstallDirectoryReport
     /// </summary>
     private static void ReportUnaccountedFor(
         string root,
-        List<(string Path, long Bytes, bool Measured)> found,
+        List<(string Path, DarlingStoreUpgrade.DirectoryMeasurement Walk)> found,
         ILogger logger,
         TimeSpan sizeProbeBudget)
     {
@@ -208,26 +240,31 @@ internal static class DarlingInstallDirectoryReport
             return;
         }
 
-        long total = 0;
-        var allMeasured = true;
-        foreach (var (_, bytes, measured) in found)
-        {
-            total += bytes;
-            allMeasured &= measured;
-        }
-
-        found.Sort(static (left, right) => right.Bytes.CompareTo(left.Bytes));
+        found.Sort(static (left, right) => right.Walk.Bytes.CompareTo(left.Walk.Bytes));
 
         logger.LogWarning(
-            "{Count} director(ies) in the install directory {Root} are not part of the product's layout, and are holding {Approximately}{Size}. NONE of them is deleted automatically — the product does not know what they are, only that it did not put them there. Remove the ones you no longer need: a major store upgrade in copy mode needs roughly twice the data directory in free space.",
-            found.Count, root, allMeasured ? string.Empty : "at least ", DarlingStoreUpgrade.FormatBytes(total));
+            "{Count} director(ies) in the install directory {Root} are not part of the product's layout, and are holding {Size}. NONE of them is deleted automatically — the product does not know what they are, only that it did not put them there. Remove the ones you no longer need: a major store upgrade in copy mode needs roughly twice the data directory in free space.",
+            found.Count, root, DescribeTotal(found));
 
-        foreach (var (path, bytes, measured) in found)
+        foreach (var (path, walk) in found)
         {
+            var bytes = walk.Bytes;
+
+            /* An error degrades a directory's SIZE and never its presence either, and it says so: a walk an
+               error ended has no size to state, only what was readable before it stopped. Reporting that
+               floor as "at least" with the budget as the reason would name the wrong cause (#11675). */
+            if (walk.EndedOnError)
+            {
+                logger.LogWarning(
+                    "Directory not part of the product's layout: {Path} (its size could not be read: {Error}; {Size} was counted before the walk stopped). It is never deleted automatically.",
+                    path, DarlingStoreUpgrade.DescribeWalkError(walk, path), DarlingStoreUpgrade.FormatBytes(bytes));
+                continue;
+            }
+
             /* An exhausted budget degrades a directory's SIZE and never its presence in this list. The
                whole point of the report is that the operator learns these exist; letting a slow walk
                silence one would be the report failing at the only job it has. */
-            if (!measured)
+            if (!walk.Complete)
             {
                 logger.LogWarning(
                     "Directory not part of the product's layout: {Path} (at least {Size}; the {Budget}-second size probe did not finish walking it). It is never deleted automatically.",
@@ -258,11 +295,13 @@ internal static class DarlingInstallDirectoryReport
     ///
     /// <para>The total still says "at least" when the budget ran out. A size that stopped being measured
     /// must never be reported as though it were measured — the same rule the unaccounted-for report follows,
-    /// and it matters more here because this number is the one an operator sizes a cleanup against.</para>
+    /// and it matters more here because this number is the one an operator sizes a cleanup against. When an
+    /// error ended a backup's walk the line says its size could not be read and names the error type and
+    /// directory, so the total is never a floor of zero with no reason (#11675).</para>
     /// </summary>
     private static void ReportRollbackBackups(
         string root,
-        List<(string Path, long Bytes, bool Measured)> backups,
+        List<(string Path, DarlingStoreUpgrade.DirectoryMeasurement Walk)> backups,
         ILogger logger)
     {
         if (backups.Count == 0)
@@ -270,30 +309,21 @@ internal static class DarlingInstallDirectoryReport
             return;
         }
 
-        long total = 0;
-        var allMeasured = true;
-        foreach (var (_, bytes, measured) in backups)
-        {
-            total += bytes;
-            allMeasured &= measured;
-        }
-
-        var approximately = allMeasured ? string.Empty : "at least ";
+        var size = DescribeTotal(backups);
 
         if (backups.Count <= DarlingRollbackBackups.DefaultRetained)
         {
             logger.LogInformation(
-                "{Count} deploy rollback backup(s) in the install directory {Root}, holding {Approximately}{Size} — within the {Keep} the deploy procedure keeps. It creates and prunes them; the service never touches one.",
-                backups.Count, root, approximately, DarlingStoreUpgrade.FormatBytes(total), DarlingRollbackBackups.DefaultRetained);
+                "{Count} deploy rollback backup(s) in the install directory {Root}, holding {Size} — within the {Keep} the deploy procedure keeps. It creates and prunes them; the service never touches one.",
+                backups.Count, root, size, DarlingRollbackBackups.DefaultRetained);
             return;
         }
 
         logger.LogWarning(
-            "{Count} deploy rollback backups in the install directory {Root}, holding {Approximately}{Size} — {Excess} more than the deploy procedure keeps, and the oldest of them is {Oldest}. Reported once with a running total rather than one warning each: our own deploy script made every one of these, so there is nothing in the list to diagnose, and a line each would bury the directories above that DO need looking at. Prune them with {Prune}, which keeps the newest {Keep}. The service never creates or deletes one.",
+            "{Count} deploy rollback backups in the install directory {Root}, holding {Size} — {Excess} more than the deploy procedure keeps, and the oldest of them is {Oldest}. Reported once with a running total rather than one warning each: our own deploy script made every one of these, so there is nothing in the list to diagnose, and a line each would bury the directories above that DO need looking at. Prune them with {Prune}, which keeps the newest {Keep}. The service never creates or deletes one.",
             backups.Count,
             root,
-            approximately,
-            DarlingStoreUpgrade.FormatBytes(total),
+            size,
             backups.Count - DarlingRollbackBackups.DefaultRetained,
             OldestBackupName(backups),
             DarlingRollbackBackups.PruneCommand,
@@ -310,7 +340,7 @@ internal static class DarlingInstallDirectoryReport
     /// cannot be wrong about which came first — and it is the same ordering <c>upgrade-darling.ps1</c>
     /// prunes by, so the directory this line calls oldest is the one the script would remove first.</para>
     /// </summary>
-    private static string OldestBackupName(List<(string Path, long Bytes, bool Measured)> backups)
+    private static string OldestBackupName(List<(string Path, DarlingStoreUpgrade.DirectoryMeasurement Walk)> backups)
     {
         var oldestPath = backups[0].Path;
         var oldestWhen = Directory.GetLastWriteTimeUtc(oldestPath);

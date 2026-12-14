@@ -328,6 +328,116 @@ public sealed class DarlingStoreUpgradeTests
         Assert.False(complete);
     }
 
+    /// <summary>A walk an error ends says which error and where (#11675): a folder the walk cannot list names
+    /// its own path, and the bytes already added up stay a floor. The same walk with its deadline spent has
+    /// no error at all, so a caller can tell the budget from a failure.</summary>
+    [Fact]
+    public void MeasureDirectory_SaysWhyAWalkStopped_ErrorOrBudget()
+    {
+        var root = Directory.CreateTempSubdirectory("pm-measure-why-");
+        try
+        {
+            var missing = Path.Combine(root.FullName, "not-there");
+            var gone = DarlingStoreUpgrade.MeasureDirectory(missing, deadline: null);
+            Assert.True(gone.EndedOnError);
+            Assert.Equal(nameof(DirectoryNotFoundException), gone.ErrorType);
+            Assert.Equal(missing, gone.ErrorDirectory);
+
+            /* More than the 512 files between deadline checks, so the spent deadline is consulted. */
+            var many = Path.Combine(root.FullName, "many");
+            Directory.CreateDirectory(many);
+            for (var i = 0; i < 600; i++)
+            {
+                File.WriteAllText(Path.Combine(many, $"f{i}.bin"), "x");
+            }
+
+            var cut = DarlingStoreUpgrade.MeasureDirectory(many, deadline: new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            Assert.False(cut.Complete);
+            Assert.False(cut.EndedOnError);
+            Assert.Null(cut.ErrorType);
+            Assert.Null(cut.ErrorDirectory);
+
+            var whole = DarlingStoreUpgrade.MeasureDirectory(many, deadline: null);
+            Assert.True(whole.Complete);
+            Assert.Equal(600L, whole.Bytes);
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
+    }
+
+    /// <summary>A folder the walk cannot list ends it with an access error, and the measurement names that
+    /// folder (#11675). Skips on a token that opens folders past a deny ACE.</summary>
+    [Fact]
+    public void MeasureDirectory_AFolderTheWalkCannotList_NamesItAndTheAccessError()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        var root = Directory.CreateTempSubdirectory("pm-measure-denied-");
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "readable.bin"), new string('x', 100));
+            var locked = Path.Combine(root.FullName, "private");
+            Directory.CreateDirectory(locked);
+
+            DarlingStoreUpgrade.DirectoryMeasurement failed;
+            using (var held = UnreadableFolder.TryCreate(locked))
+            {
+                Assert.SkipUnless(held is not null, "A deny-read ACE does not stop this token from listing a folder.");
+                failed = DarlingStoreUpgrade.MeasureDirectory(root.FullName, deadline: null);
+            }
+
+            Assert.False(failed.Complete);
+            Assert.True(failed.EndedOnError);
+            Assert.Equal(nameof(UnauthorizedAccessException), failed.ErrorType);
+            Assert.Equal(locked, failed.ErrorDirectory);
+            /* The enumeration may reach the folder before the file, so the bytes are a floor of at most the file. */
+            Assert.InRange(failed.Bytes, 0L, 100L);
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
+    }
+
+    /// <summary>The store-copy report reads a walk the same way (#11675): a hand-made copy whose walk an
+    /// error ended is named with the error and its size is called unread, not described as a probe that ran
+    /// out of time.</summary>
+    [Fact]
+    public void Sweep_AStoreCopyWhoseWalkEndsOnAnError_SaysItsSizeCouldNotBeRead()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "ACLs are Windows-only.");
+        var root = Directory.CreateTempSubdirectory("darling-sweep-unreadable-");
+        try
+        {
+            var dataDirectory = PlantLiveDataDirectory(root.FullName);
+            var manual = dataDirectory + "_rollback_manual_20260720";
+            Directory.CreateDirectory(manual);
+            File.WriteAllText(Path.Combine(manual, "PG_VERSION"), "17\n");
+            var locked = Path.Combine(manual, "base");
+            Directory.CreateDirectory(locked);
+
+            var log = new CapturingLogger();
+            using (var held = UnreadableFolder.TryCreate(locked))
+            {
+                Assert.SkipUnless(held is not null, "A deny-read ACE does not stop this token from listing a folder.");
+                new DarlingStoreUpgrade(log).SweepRetainedDataDirectories(dataDirectory);
+            }
+
+            var lines = log.ToString();
+            var copyLine = lines.Split('\n').Single(line => line.Contains("not part of the running store: " + manual, StringComparison.Ordinal));
+            Assert.Contains("could not be read", copyLine, StringComparison.Ordinal);
+            Assert.Contains(nameof(UnauthorizedAccessException), copyLine, StringComparison.Ordinal);
+            Assert.Contains(locked, copyLine, StringComparison.Ordinal);
+            Assert.DoesNotContain("size probe did not finish", copyLine, StringComparison.Ordinal);
+            Assert.True(Directory.Exists(manual));
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
+    }
+
     /// <summary>The free space is read for the path itself: a directory that is not there gets no answer,
     /// where a read from its drive letter reports the letter's free space for any path under it.</summary>
     // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
