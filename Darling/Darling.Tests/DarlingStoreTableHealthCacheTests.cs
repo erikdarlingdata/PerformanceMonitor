@@ -658,4 +658,112 @@ public sealed class DarlingStoreTableHealthCacheTests
         await gate.WarmWhenReady(source, NullLogger.Instance, cache: late.Cache);
         Assert.Equal((1, 1, 1), late.Reads);
     }
+
+    /// <summary>#11714: a held part older than the cap is not answered at once. The first call reads it again and answers from that read.</summary>
+    [Fact]
+    public async Task APartOlderThanTheCap_AnswersFromAFreshRead_OnTheFirstCall()
+    {
+        var store = new CountedStore();
+        await using var source = NeverOpened();
+        await store.Cache.WarmAsync(source);
+        Assert.Equal((1, 1, 1), store.Reads);
+
+        store.Now = Start + DarlingStoreTableHealthCache.StaleCap + TimeSpan.FromMinutes(1);
+        using var reply = await Tool(store, source);
+
+        Assert.Equal((2, 2, 2), store.Reads);
+        Assert.Equal(store.Now, reply.RootElement.GetProperty("tables_as_of").GetDateTime());
+        Assert.Equal(0, reply.RootElement.GetProperty("tables_age_seconds").GetInt64());
+        Assert.Equal(0, reply.RootElement.GetProperty("indexes_age_seconds").GetInt64());
+        Assert.Equal(0, reply.RootElement.GetProperty("partition_index_coverage_age_seconds").GetInt64());
+        Assert.Equal(0, reply.RootElement.GetProperty("autovacuum_settings").GetProperty("age_seconds").GetDouble());
+        Assert.False(reply.RootElement.TryGetProperty("tables_stale_note", out _));
+        Assert.False(reply.RootElement.TryGetProperty("indexes_stale_note", out _));
+    }
+
+    /// <summary>#11714: inside the cap a call behaves as before: the held part answers at once and the refresh runs behind it.</summary>
+    [Fact]
+    public async Task APartWithinTheCap_AnswersHeldAtOnce_WithoutWaitingForTheRefreshBehindIt()
+    {
+        var store = new CountedStore();
+        await using var source = NeverOpened();
+        await store.Cache.WarmAsync(source);
+        var release = Signal();
+        var started = Signal();
+        store.BeforeTables = call =>
+        {
+            if (call != 2)
+            {
+                return Task.CompletedTask;
+            }
+
+            started.TrySetResult();
+            return release.Task;
+        };
+
+        store.Now = Start + DarlingStoreTableHealthCache.StaleCap - TimeSpan.FromSeconds(1);
+        /* The refresh behind this call is held open until after the answer: a call that waited for it would not return. */
+        using var reply = await Tool(store, source, section: "tables").WaitAsync(TimeSpan.FromSeconds(60));
+
+        Assert.Equal(Start, reply.RootElement.GetProperty("tables_as_of").GetDateTime());
+        Assert.Equal(1199, reply.RootElement.GetProperty("tables_age_seconds").GetInt64());
+        Assert.False(reply.RootElement.TryGetProperty("tables_stale_note", out _));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.Equal(2, store.Reads.Tables);
+
+        release.SetResult();
+        await store.Cache.WhenIdleAsync();
+    }
+
+    /// <summary>#11714: a refresh that runs past the budget leaves the call with the held part and a note naming its age. The refresh
+    /// finishes behind the call and the next call answers from it.</summary>
+    [Fact]
+    public async Task ARefreshThatOutlastsTheBudget_AnswersHeld_WithTheAgeNote_AndTheNextCallAnswersFresh()
+    {
+        var store = new CountedStore();
+        await using var source = NeverOpened();
+        store.Cache.StaleWaitBudget = TimeSpan.FromMilliseconds(50);
+        await store.Cache.WarmAsync(source);
+        var release = Signal();
+        store.BeforeTables = call => call == 2 ? release.Task : Task.CompletedTask;
+
+        store.Now = Start + DarlingStoreTableHealthCache.StaleCap + TimeSpan.FromMinutes(1);
+        var overCapSeconds = (long)(store.Now - Start).TotalSeconds;
+        using var held = await Tool(store, source, section: "tables");
+
+        Assert.Equal(Start, held.RootElement.GetProperty("tables_as_of").GetDateTime());
+        Assert.Equal(overCapSeconds, held.RootElement.GetProperty("tables_age_seconds").GetInt64());
+        var note = held.RootElement.GetProperty("tables_stale_note").GetString()!;
+        Assert.Contains(overCapSeconds.ToString("N0", System.Globalization.CultureInfo.InvariantCulture), note);
+        Assert.Equal(5, held.RootElement.GetProperty("store_tables").GetInt32());
+
+        release.SetResult();
+        await store.Cache.WhenIdleAsync();
+        using var next = await Tool(store, source, section: "tables");
+        Assert.Equal(2, store.Reads.Tables);
+        Assert.Equal(store.Now, next.RootElement.GetProperty("tables_as_of").GetDateTime());
+        Assert.False(next.RootElement.TryGetProperty("tables_stale_note", out _));
+    }
+
+    /// <summary>#11714: two calls that arrive together on a part past the cap start one read and both answer from it.</summary>
+    [Fact]
+    public async Task TwoCallsTogetherOnAPartPastTheCap_StartOneRead_AndBothAnswerFromIt()
+    {
+        var store = new CountedStore();
+        await using var source = NeverOpened();
+        await store.Cache.WarmAsync(source);
+        var release = Signal();
+        store.BeforeTables = call => call == 2 ? release.Task : Task.CompletedTask;
+
+        store.Now = Start + DarlingStoreTableHealthCache.StaleCap + TimeSpan.FromMinutes(1);
+        /* Each call takes its place on the part before it returns a task, so both are waiting when the read is released. */
+        var one = store.Cache.GetTablesAsync(source, waitWhenOverCap: true);
+        var two = store.Cache.GetTablesAsync(source, waitWhenOverCap: true);
+        release.SetResult();
+        var answers = await Task.WhenAll(one, two);
+
+        Assert.Equal(2, store.Reads.Tables);
+        Assert.Same(answers[0].Rows, answers[1].Rows);
+        Assert.Equal(store.Now, answers[0].ReadAtUtc);
+    }
 }
