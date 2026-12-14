@@ -41,7 +41,8 @@ public partial class DuckDbFactCollector
     /// <see cref="PlanRegressionCostPairSql"/> with its first step, the queries with two plans, taken from the keys a compare's key pass
     /// read in the read's first hold (<see cref="PlanRegressionKeyPass"/>, #9994) instead of from an aggregate over the rows. The keys are
     /// written into the statement where its <c>/*KEYS*/</c> marker is, each batch its own databases' keys. Every later step is the
-    /// statement's own, so a batch returns the rows <see cref="PlanRegressionCostPairSql"/> returns for those databases.
+    /// statement's own, so a batch returns the rows <see cref="PlanRegressionCostPairSql"/> returns for those databases. Its three scan
+    /// sites read one materialized step of the filtered store rows (#11484), so the store's relation is scanned once a statement.
     /// </summary>
     internal static readonly string PlanRegressionCostPairKeyedSql = BuildPlanRegressionCostSql(pair: true, overlapPass: true, keyed: true);
 
@@ -61,6 +62,13 @@ public partial class DuckDbFactCollector
 
     /// <summary>The marker <see cref="PlanRegressionCostPairKeyedSql"/> holds where the batch's two-plan keys go.</summary>
     private const string KeysMarker = "/*KEYS*/";
+
+    /// <summary>
+    /// The first step of <see cref="PlanRegressionCostPairKeyedSql"/> (#11484): the store's rows of the scan, filtered once, which the
+    /// statement's three scan sites read in place of the store's relation. It holds no <c>v_</c> view name, so the archive plan's
+    /// rewrite of view names leaves it alone.
+    /// </summary>
+    private const string KeyedRowsStep = "source_rows";
 
     /// <summary>
     /// Where the statement's <c>candidates</c> step ends and its <c>texts</c> step begins (#11672): the text of a compare's candidates can be
@@ -92,7 +100,8 @@ public partial class DuckDbFactCollector
     /// </para>
     /// <para>
     /// <paramref name="keyed"/> (two-window statement only, #9994) reads the queries with two plans from the <c>/*KEYS*/</c> marker, the
-    /// keys the compare's key pass read (<see cref="PlanRegressionKeyPass"/>), and leaves every later step as it is.
+    /// keys the compare's key pass read (<see cref="PlanRegressionKeyPass"/>), and leaves every later step as it is, except that its three
+    /// scan sites read <see cref="KeyedRowsStep"/>, the store's rows filtered once (#11484).
     /// </para>
     /// </summary>
     private static string BuildPlanRegressionCostSql(bool pair, bool overlapPass = false, bool keyed = false)
@@ -116,6 +125,23 @@ public partial class DuckDbFactCollector
         /*DB*/";
         var repeatedKey = string.Join(" AND ", intervalKey.Split(", ").Select(c => $"q.{c} IS NOT DISTINCT FROM d.{c}"));
         var newest = QueryStoreIntervalNewestSql.NewestIntervalRowSql;
+        /* #11484: the keyed statement filters the store's rows once, in its source_rows step, and its three scan sites read that step.
+           Every other form reads the store's relation at each site. */
+        var scanSource = pair && keyed ? KeyedRowsStep : "/*QSS*/v_query_store_stats";
+        var sourceRows = pair && keyed
+            ? KeyedRowsStep + @" AS MATERIALIZED
+(
+    -- #11484: the rows the three scan sites (overlap_keys and the two branches of deduped) read, filtered once by the predicates
+    -- every site writes: the server, Regular rows, the scan's window, the secondary-replica scope and the batch's databases and
+    -- query ids. Each site keeps its own WHERE and joins over this step, so it reads the rows it would read from the store's
+    -- relation, and the relation (the hot table beside the archive files, or a reduced source) is scanned once a statement, not once a site.
+    -- The columns are the ones the sites read: the interval's key, its execution type and the newest-row payload.
+    SELECT " + string.Join(", ", QueryStoreIntervalNewestSql.KeyColumns.Concat(["execution_type_desc"]).Concat(QueryStoreIntervalNewestSql.PayloadColumns)) + @"
+    FROM /*QSS*/v_query_store_stats AS s
+    " + intervalRows + @"
+),
+"
+            : "";
         var multiPlan = pair && keyed
             ? @"
     -- #9994: the keys the compare's key pass read in the read's first hold, the queries this step keeps, one row each.
@@ -140,7 +166,7 @@ public partial class DuckDbFactCollector
 -- l.query_plan_hash <> b.query_plan_hash. So the per-interval dedup below, the largest share of the statement's CPU, only needs those
 -- queries' rows. A query that passes here keeps all its rows, NULL-hash rows included, so every later step sees what it saw before.
 -- min and max skip NULL, so they differ exactly when there are two non-NULL hashes.
-WITH multi_plan AS
+WITH " + sourceRows + @"multi_plan AS
 (" + multiPlan + @"
 ),
 " + Overlap(@"overlap_keys AS
@@ -149,7 +175,7 @@ WITH multi_plan AS
     -- the scan (a derived file, the hot table, the pending rows or a straddling raw file each hold their own row of an interval
     -- that spans them). Every other interval has one row.
     SELECT " + intervalKey + @"
-    FROM /*QSS*/v_query_store_stats AS q
+    FROM " + scanSource + @" AS q
     " + multiPlanJoin + @"
     " + intervalRows + @"
     GROUP BY " + intervalKey + @"
@@ -210,7 +236,7 @@ WITH multi_plan AS
             ? " FILTER (WHERE " + PairFirstWindowSql + @") AS w,
             max(" + newest + ") FILTER (WHERE " + PairSecondWindowSql + ") AS w2"
             : " AS w") + @"
-        FROM /*QSS*/v_query_store_stats AS q
+        FROM " + scanSource + @" AS q
         " + multiPlanJoin + Overlap(@"
         SEMI JOIN overlap_keys AS d
             ON  " + repeatedKey) + @"
@@ -225,7 +251,7 @@ WITH multi_plan AS
             replica_role,
             CASE WHEN " + PairFirstWindowSql + " THEN " + newest + @" END AS w,
             CASE WHEN " + PairSecondWindowSql + " THEN " + newest + @" END AS w2
-        FROM /*QSS*/v_query_store_stats AS q
+        FROM " + scanSource + @" AS q
         " + multiPlanJoin + @"
         ANTI JOIN overlap_keys AS d
             ON  " + repeatedKey + @"
