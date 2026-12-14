@@ -48,12 +48,13 @@ public sealed class ProcedureNameCatalogLiveTests
     private static string Ts(DateTime value) => value.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
 
     /// <summary>The catalog rows of a server as "database|schema|name|first_seen|last_seen", ordered.</summary>
+    /* Ordered by the three names in byte order (#11651): the Windows store sorted '|' ahead of letters and the Linux store sorted it after, so ORDER BY on the joined text disagreed between them. */
     private static async Task<List<string>> CatalogAsync(NpgsqlConnection connection, int serverId, CancellationToken ct)
     {
         var rows = new List<string>();
         await using var command = new NpgsqlCommand(
             "SELECT database_name || '|' || schema_name || '|' || object_name || '|' || to_char(first_seen, 'YYYY-MM-DD HH24:MI:SS.US') || '|' || to_char(last_seen, 'YYYY-MM-DD HH24:MI:SS.US') " +
-            "FROM collect.procedure_name_catalog WHERE server_id = " + serverId.ToString(CultureInfo.InvariantCulture) + " ORDER BY 1", connection);
+            "FROM collect.procedure_name_catalog WHERE server_id = " + serverId.ToString(CultureInfo.InvariantCulture) + " ORDER BY database_name COLLATE \"C\", schema_name COLLATE \"C\", object_name COLLATE \"C\"", connection);
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
