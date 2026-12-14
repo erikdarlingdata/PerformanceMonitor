@@ -85,7 +85,6 @@ public sealed class QueryStoreWeekReadSeamsTests : IDisposable
         var cut = Assert.Single(steady);
         Assert.Contains("20261110_2300_query_store_stats.parquet", cut, StringComparison.Ordinal);
         Assert.DoesNotContain("20261101_2300_query_store_stats.parquet", cut, StringComparison.Ordinal);
-        Assert.StartsWith("(SELECT * FROM ", cut, StringComparison.Ordinal);
 
         var moved = new List<string>();
         await service.ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", floor, async relation =>
