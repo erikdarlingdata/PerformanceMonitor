@@ -61,8 +61,9 @@ internal sealed class CollectorPassTimer
             $"{collectorName} took {FormatMs(elapsed)} ms for {_serverName} (server {_serverId})");
     }
 
-    /// <summary>Ends the pass: one Info line naming the slowest collectors when the pass was slow, nothing otherwise.</summary>
-    internal void Finish()
+    /// <summary>Ends the pass: one Info line naming the slowest collectors when the pass was slow, nothing otherwise. A non-empty
+    /// <paramref name="archiveFiles"/> (#11657) is the archive files the pass's opted-in reads kept, and ends the line.</summary>
+    internal void Finish(string archiveFiles = "")
     {
         var total = Stopwatch.GetElapsedTime(_passStarted);
         if (total <= _slowPassThreshold)
@@ -77,7 +78,8 @@ internal sealed class CollectorPassTimer
             .Take(SlowestShown)
             .Select(t => $"{t.Name} {FormatMs(t.Elapsed)} ms"));
         AppLogger.Info(_logSource,
-            $"{_passName} took {FormatMs(total)} ms for {_serverName} (server {_serverId}) across {timings.Count} {_partWord}, slowest: {slowest}");
+            $"{_passName} took {FormatMs(total)} ms for {_serverName} (server {_serverId}) across {timings.Count} {_partWord}, slowest: {slowest}"
+            + (archiveFiles.Length == 0 ? "" : $", archive files kept: {archiveFiles}"));
     }
 
     private static string FormatMs(TimeSpan elapsed) =>

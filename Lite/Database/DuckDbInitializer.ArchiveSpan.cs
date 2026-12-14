@@ -335,32 +335,58 @@ public partial class DuckDbInitializer
     {
         var generation = ArchiveViewGeneration;
         var hot = await GetHotOnlyArchiveTablesAsync(windows, cancellationToken);
-        return new ArchiveReadPlan(this, generation, hot, ArchiveFileSourcesFor(windows, hot));
+        var sources = ArchiveFileSourcesFor(windows, hot, out var optedIn);
+        return new ArchiveReadPlan(this, generation, hot, sources, optedIn);
     }
 
     /// <summary>
     /// For each opted-in table of <paramref name="windows"/> that is not read as the hot table, the relation that reads the hot table
     /// and only the archive files that can hold a row at or after the table's earliest start (#11617). The folder is listed once per
     /// table, after the generation is sampled. A table whose view removes copies, and a listing that throws, keep the view.
+    /// <paramref name="optedIn"/> holds what the plan decided for every opted-in table, the ones that keep the view and the ones read
+    /// as the hot table included, with the files listed and kept for a table that is cut (#11657).
     /// </summary>
-    private Dictionary<string, (DateTime Start, string Relation)> ArchiveFileSourcesFor(ArchiveWindow[] windows, HashSet<string> hot)
+    private Dictionary<string, (DateTime Start, string Relation)> ArchiveFileSourcesFor(
+        ArchiveWindow[] windows, HashSet<string> hot, out Dictionary<string, ArchiveTableFiles> optedIn)
     {
+        var listing = ArchiveListingForTests ?? ArchiveParquetFiles;
         var sources = new Dictionary<string, (DateTime Start, string Relation)>(StringComparer.Ordinal);
-        foreach (var group in windows.Where(w => w.PruneFiles && !hot.Contains(w.Table) && !ArchiveViewDedups(w.Table)).GroupBy(w => w.Table))
+        optedIn = new Dictionary<string, ArchiveTableFiles>(StringComparer.Ordinal);
+        foreach (var group in windows.Where(w => w.PruneFiles).GroupBy(w => w.Table))
         {
+            if (hot.Contains(group.Key))
+            {
+                optedIn[group.Key] = new ArchiveTableFiles(group.Key, ArchiveFilesOutcome.HotOnly);
+                continue;
+            }
+
+            if (ArchiveViewDedups(group.Key))
+            {
+                optedIn[group.Key] = new ArchiveTableFiles(group.Key, ArchiveFilesOutcome.DedupView);
+                continue;
+            }
+
             try
             {
                 var start = group.Min(w => w.StartUtc);
-                sources[group.Key] = (start, HotWithArchiveFilesSql(group.Key, ArchiveFilesThatCanHoldAfter(ArchiveParquetFiles(group.Key), group.Key, start)));
+                var listed = listing(group.Key);
+                var kept = ArchiveFilesThatCanHoldAfter(listed, group.Key, start);
+                sources[group.Key] = (start, HotWithArchiveFilesSql(group.Key, kept));
+                optedIn[group.Key] = new ArchiveTableFiles(group.Key, ArchiveFilesOutcome.Cut, listed.Count, kept.Count);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                optedIn[group.Key] = new ArchiveTableFiles(group.Key, ArchiveFilesOutcome.ListingFailed);
                 AppLogger.Warn("ArchiveSpan", $"Could not list the {group.Key} archive ({ex.GetType().Name}: {ex.Message}); reading the archive view instead");
             }
         }
 
         return sources;
     }
+
+    /// <summary>A test seam: the folder listing a plan takes for a table that opts in to the files cut, so a test makes the listing throw
+    /// (#11657). Null in production, which lists with <see cref="ArchiveParquetFiles"/>.</summary>
+    internal Func<string, List<ArchiveFileStamp>>? ArchiveListingForTests { get; set; }
 
     /// <summary>
     /// The relation that reads <paramref name="files"/> beside the hot table of <paramref name="table"/>, the way its <c>v_</c> view does
@@ -393,14 +419,18 @@ internal sealed class ArchiveReadPlan
     private readonly long _generation;
     private readonly HashSet<string> _hot;
     private readonly Dictionary<string, (DateTime Start, string Relation)> _fileSources;
+    private readonly Dictionary<string, ArchiveTableFiles> _optedIn;
     private readonly System.Text.RegularExpressions.Regex? _views;
 
-    internal ArchiveReadPlan(DuckDbInitializer duckDb, long generation, HashSet<string> hot, Dictionary<string, (DateTime Start, string Relation)>? fileSources = null)
+    internal ArchiveReadPlan(
+        DuckDbInitializer duckDb, long generation, HashSet<string> hot, Dictionary<string, (DateTime Start, string Relation)>? fileSources = null,
+        Dictionary<string, ArchiveTableFiles>? optedIn = null)
     {
         _duckDb = duckDb;
         _generation = generation;
         _hot = hot;
         _fileSources = fileSources ?? [];
+        _optedIn = optedIn ?? [];
         var names = hot.Concat(_fileSources.Keys).OrderByDescending(t => t.Length).Select(System.Text.RegularExpressions.Regex.Escape).ToList();
         _views = names.Count == 0
             ? null
@@ -421,8 +451,22 @@ internal sealed class ArchiveReadPlan
     /// that instant, when <paramref name="readsFrom"/> is not before the start the plan listed them for. Otherwise the view stays.</para></summary>
     internal string Apply(string sql, DateTime? readsFrom = null)
     {
-        if (_views is null || _duckDb.ArchiveViewGeneration != _generation)
+        if (_views is null)
         {
+            return sql;
+        }
+
+        if (_duckDb.ArchiveViewGeneration != _generation)
+        {
+            /* #11657: the statement reads the view of every opted-in table the plan cut or read as hot, and the plan's description says so. */
+            foreach (System.Text.RegularExpressions.Match view in _views.Matches(sql))
+            {
+                if (_optedIn.TryGetValue(view.Value[2..], out var moved))
+                {
+                    moved.NoteViewForMovedGeneration();
+                }
+            }
+
             return sql;
         }
 
@@ -435,7 +479,109 @@ internal sealed class ArchiveReadPlan
                 return LiteTextDimensions.HotSource(table);
             }
 
-            return readsFrom is DateTime from && from >= _fileSources[table].Start ? _fileSources[table].Relation : m.Value;
+            if (readsFrom is DateTime from && from >= _fileSources[table].Start)
+            {
+                return _fileSources[table].Relation;
+            }
+
+            /* #11657: a statement that passes no start, or one before the start the files were listed for, keeps the view. */
+            if (_optedIn.TryGetValue(table, out var unbounded))
+            {
+                unbounded.NoteViewForUnboundedStatement();
+            }
+
+            return m.Value;
         });
+    }
+
+    /// <summary>
+    /// What the plan reads for each table that opted in to the files cut (#11657), as one comma separated phrase per table in table order:
+    /// the archive files kept of those listed for a cut table, <c>hot only</c> for a table whose archive holds nothing in the window, and
+    /// <c>view</c> with its reason for a table that fell back to the archive view (a view that removes copies, a listing that threw).
+    /// A statement that read the view anyway, because the archive view generation moved after the plan was taken or because it passed no
+    /// start the files were listed for, is counted as a view read on its table. Empty when no table opted in.
+    /// </summary>
+    internal string DescribeArchiveFiles() =>
+        string.Join(", ", _optedIn.OrderBy(t => t.Key, StringComparer.Ordinal).Select(t => t.Value.Describe()));
+
+    /// <summary>What the plan decided for <paramref name="table"/>, or null when the table did not opt in to the files cut (#11657).</summary>
+    internal ArchiveTableFiles? ArchiveFilesOf(string table) => _optedIn.GetValueOrDefault(table);
+}
+
+/// <summary>How a plan reads one table that opted in to the files cut (#11657).</summary>
+internal enum ArchiveFilesOutcome
+{
+    /// <summary>The hot table and the archive files that can hold the window.</summary>
+    Cut,
+
+    /// <summary>The hot table alone: the archive holds nothing at or after the window start.</summary>
+    HotOnly,
+
+    /// <summary>The archive view: the table's view removes copies, so a file cannot be left out.</summary>
+    DedupView,
+
+    /// <summary>The archive view: the folder could not be listed.</summary>
+    ListingFailed,
+}
+
+/// <summary>
+/// What a plan decided for one table that opted in to the files cut (#11657): the outcome, the archive files listed and the files kept
+/// for a cut table, and how many statements read the archive view after all (the view generation had moved, or the statement passed no
+/// start the files were listed for). The counters are written by <see cref="ArchiveReadPlan.Apply"/>, which statements of one plan may call
+/// from more than one thread.
+/// </summary>
+internal sealed class ArchiveTableFiles(string table, ArchiveFilesOutcome outcome, int listed = 0, int kept = 0)
+{
+    private int _movedGenerationViews;
+    private int _unboundedViews;
+
+    internal string Table { get; } = table;
+
+    internal ArchiveFilesOutcome Outcome { get; } = outcome;
+
+    /// <summary>The files in the table's archive folder when the plan listed it: 0 unless the table is cut.</summary>
+    internal int Listed { get; } = listed;
+
+    /// <summary>The listed files the cut kept: 0 unless the table is cut.</summary>
+    internal int Kept { get; } = kept;
+
+    /// <summary>The statements that read the view because the archive view generation moved after the plan was taken.</summary>
+    internal int MovedGenerationViews => Volatile.Read(ref _movedGenerationViews);
+
+    /// <summary>The statements that read the view because they passed no start, or one before the start the files were listed for.</summary>
+    internal int UnboundedViews => Volatile.Read(ref _unboundedViews);
+
+    internal void NoteViewForMovedGeneration() => Interlocked.Increment(ref _movedGenerationViews);
+
+    internal void NoteViewForUnboundedStatement() => Interlocked.Increment(ref _unboundedViews);
+
+    /// <summary>The table's phrase of <see cref="ArchiveReadPlan.DescribeArchiveFiles"/>.</summary>
+    internal string Describe()
+    {
+        var text = Outcome switch
+        {
+            ArchiveFilesOutcome.Cut => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{Table} {Kept} of {Listed} files"),
+            ArchiveFilesOutcome.HotOnly => $"{Table} hot only",
+            ArchiveFilesOutcome.DedupView => $"{Table} view (the view removes copies)",
+            _ => $"{Table} view (listing failed)",
+        };
+
+        /* A table that keeps the view anyway has nothing a statement could add to that. */
+        if (Outcome is ArchiveFilesOutcome.DedupView or ArchiveFilesOutcome.ListingFailed)
+        {
+            return text;
+        }
+
+        if (MovedGenerationViews > 0)
+        {
+            text += string.Create(System.Globalization.CultureInfo.InvariantCulture, $" (view reads {MovedGenerationViews}: generation moved)");
+        }
+
+        if (UnboundedViews > 0)
+        {
+            text += string.Create(System.Globalization.CultureInfo.InvariantCulture, $" (view reads {UnboundedViews}: no start passed)");
+        }
+
+        return text;
     }
 }
