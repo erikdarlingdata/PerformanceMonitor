@@ -250,6 +250,41 @@ VALUES ({id}, {Ts(lastExecution)}, {ServerId}, '{ServerName}', 'Db1', {queryId},
         Assert.Equal(tempBefore, tempAfter);
     }
 
+    /// <summary>
+    /// With the read profile on, the two-step read profiles both of its statements: the candidates step, which does the cost read's
+    /// work, under the cost read's name, and the texts tail under its own. Profiling is off again on the connection afterwards.
+    /// </summary>
+    [Fact]
+    public async Task WithTheReadProfileOn_BothStepsOfTheTwoStepReadAreProfiled_EachUnderItsOwnName()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await SeedAndArchiveAsync();
+        var scans = ScansOf(token);
+        var plan = await PlanAsync(scans);
+        await ArchiveIdBounds.ReadMissingAsync(_duckDb, plan.CutFilesFor(Table, scans.Both.ScanStart)!, token);
+
+        var profiles = Path.Combine(_tempDir, "profiles");
+        var lookup = new PlanRegressionTextLookup();
+        List<DuckDbFactCollector.WindowedPlanRegression> byId;
+        using var trail = DuckDbProfileTrail.Begin();
+        using (DuckDbReadProfile.ScopeForTests(on: true, profiles))
+        using (var readLock = _duckDb.AcquireReadLock(token))
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync(token);
+            byId = await ReadAsync(connection, scans, plan, lookup);
+        }
+
+        Assert.NotEmpty(byId);
+        Assert.Equal(1, lookup.Holds);
+        var candidates = Assert.Single(Directory.GetFiles(profiles, DuckDbFactCollector.PlanRegressionCostReadName + "-*.json"));
+        var texts = Assert.Single(Directory.GetFiles(profiles, DuckDbFactCollector.PlanRegressionTextsReadName + "-*.json"));
+        Assert.Equal(2, Directory.GetFiles(profiles).Length);
+        var named = trail.Describe();
+        Assert.Contains(Path.GetFileName(candidates), named);
+        Assert.Contains(Path.GetFileName(texts), named);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

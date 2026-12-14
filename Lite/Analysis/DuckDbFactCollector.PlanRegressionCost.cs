@@ -517,7 +517,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 4);
         if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
         cmd.CommandText = plan.Apply(cmd.CommandText, scan.ScanStart).Replace("/*DB*/", DatabaseFilter(databases), StringComparison.Ordinal);
-        using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-cost", context.CancellationToken);
+        using var reader = await cmd.ExecuteProfiledReaderAsync(PlanRegressionCostReadName, context.CancellationToken);
         while (await reader.ReadAsync(context.CancellationToken))
         {
             candidates.Add(ReadRankedRow(reader));
@@ -620,10 +620,22 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 8);
         if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
         cmd.CommandText = WriteDatabasesAndKeys(plan.Apply(cmd.CommandText, both.ScanStart), filter, keysSql);
-        using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-cost", context.CancellationToken);
+        using var reader = await cmd.ExecuteProfiledReaderAsync(PlanRegressionCostReadName, context.CancellationToken);
         await ReadWindowedRows(reader, rows, context.CancellationToken);
         return rows;
     }
+
+    /// <summary>
+    /// The profile name of the statement that does the cost read's work: the whole one-step statement, or the candidates step of the
+    /// two-step form (#11672).
+    /// </summary>
+    internal const string PlanRegressionCostReadName = "plan-regression-cost";
+
+    /// <summary>
+    /// The profile name of the two-step form's <c>texts</c> tail. It does not start with <see cref="PlanRegressionCostReadName"/> and a
+    /// hyphen, so a file search for the cost read's profiles never picks it up.
+    /// </summary>
+    internal const string PlanRegressionTextsReadName = "plan-regression-texts";
 
     private static async Task ReadWindowedRows(System.Data.Common.DbDataReader reader, List<WindowedPlanRegression> rows, CancellationToken cancellationToken)
     {
@@ -656,7 +668,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         try
         {
             cmd.CommandText = $"CREATE TEMP TABLE {candidates} AS\n{head}\nSELECT * FROM candidates";
-            await cmd.ExecuteNonQueryAsync(token);
+            await cmd.ExecuteProfiledNonQueryAsync(PlanRegressionCostReadName, token);
             lookup.AfterCandidatesForTests?.Invoke(connection);
 
             var ids = new List<long>();
@@ -682,7 +694,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             tailCmd.CommandText = $"WITH candidates AS (SELECT * FROM {candidates}){texts}";
             tailCmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             var rows = new List<WindowedPlanRegression>();
-            using var reader = await tailCmd.ExecuteProfiledReaderAsync("plan-regression-cost", token);
+            using var reader = await tailCmd.ExecuteProfiledReaderAsync(PlanRegressionTextsReadName, token);
             await ReadWindowedRows(reader, rows, token);
             return rows;
         }
