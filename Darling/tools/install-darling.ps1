@@ -2740,6 +2740,59 @@ function Invoke-ScWithQuotedBinPath([string]$verb, [string]$restOfLine) {
     return $p.ExitCode
 }
 
+# #11703: the service stops the managed PostgreSQL store when Windows sends it SERVICE_CONTROL_PRESHUTDOWN, which arrives before
+# Windows signals the store's hidden console (a PostgreSQL 18 shutdown checkpoint under live writers is the PANIC and the crash
+# recovery on the next start). SCM waits at most the service's preshutdown timeout for it to report STOPPED, and the default is
+# 10 seconds since Windows 10 1703 (3 minutes before that), which the host's 30 second shutdown timeout and the store's
+# pg_ctl stop (up to 90 seconds) can outlast. 120 seconds is that 30 plus that 90. ChangeServiceConfig2 reaches SCM at once, where
+# a direct write of the PreshutdownTimeout registry value is read only at the next boot, and sc.exe has no switch for it.
+$preshutdownTimeoutMilliseconds = 120000
+function Set-DarlingPreshutdownTimeout([string]$name, [int]$milliseconds) {
+    if (-not ('DarlingScmPreshutdown' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class DarlingScmPreshutdown
+{
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr OpenSCManagerW(string machine, string database, uint access);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr OpenServiceW(IntPtr manager, string name, uint access);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool ChangeServiceConfig2W(IntPtr service, uint level, ref uint info);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool CloseServiceHandle(IntPtr handle);
+
+    // SERVICE_PRESHUTDOWN_INFO is one DWORD, the time-out in milliseconds. Returns 0, or the Win32 error.
+    public static int Set(string name, uint milliseconds)
+    {
+        IntPtr manager = OpenSCManagerW(null, null, 0x0001); // SC_MANAGER_CONNECT
+        if (manager == IntPtr.Zero) { return Marshal.GetLastWin32Error(); }
+        try
+        {
+            IntPtr service = OpenServiceW(manager, name, 0x0002); // SERVICE_CHANGE_CONFIG
+            if (service == IntPtr.Zero) { return Marshal.GetLastWin32Error(); }
+            try
+            {
+                return ChangeServiceConfig2W(service, 7, ref milliseconds) ? 0 : Marshal.GetLastWin32Error(); // SERVICE_CONFIG_PRESHUTDOWN_INFO
+            }
+            finally { CloseServiceHandle(service); }
+        }
+        finally { CloseServiceHandle(manager); }
+    }
+}
+'@
+    }
+
+    $error32 = [DarlingScmPreshutdown]::Set($name, [uint32]$milliseconds)
+    if ($error32 -ne 0) {
+        # A warning, not a stop: the service runs without it, and Windows then cuts the store's stop at shutdown short (#11703).
+        Write-Host "WARNING: could not set the preshutdown time-out of '$name' to $milliseconds ms (Win32 error $error32), so SCM may not wait for the store to stop at a Windows shutdown." -ForegroundColor Yellow
+        return $false
+    }
+    return $true
+}
+
 if ($MsiPhase) {
     # The package created the service (its ServiceInstall row) and starts and stops it; this script never touches the service itself (#6480).
     Write-Host "Service '$serviceName' is managed by the MSI package - not created, stopped or started here."
@@ -2761,6 +2814,12 @@ else {
     $scExit = Invoke-ScWithQuotedBinPath 'create' "start= auto obj= `"NT SERVICE\$serviceName`""
     if ($scExit -ne 0) { Fail "sc.exe could not create the service '$serviceName' (exit $scExit). Run 'sc.exe query `"$serviceName`"' to see whether anything was registered, fix the cause, and re-run this script." }
     Write-Host "Created service '$serviceName' (NT SERVICE virtual account, automatic start)."
+}
+
+# Every path above leaves the service registered: created here, upgraded in place (sc config leaves the time-out as it was, so a
+# service from before #11703 still has the default), or made by the package (whose own ServiceConfig row only reaches SCM at the next boot).
+if (Set-DarlingPreshutdownTimeout $serviceName $preshutdownTimeoutMilliseconds) {
+    Write-Host "Set the preshutdown time-out of '$serviceName' to $preshutdownTimeoutMilliseconds ms (SCM waits that long for the store to stop at a Windows shutdown)."
 }
 
 # The account the service ACTUALLY logs on as - NOT assumed to be the virtual account. Operators using

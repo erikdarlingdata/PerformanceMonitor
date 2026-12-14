@@ -3265,6 +3265,55 @@ function Set-DarlingServiceQuotedPath([string]$name, [string]$exePath) {
     return $true
 }
 
+# #11703: SCM waits this long after SERVICE_CONTROL_PRESHUTDOWN for the service to report STOPPED, and the service stops the
+# managed store on it, ahead of the console shutdown event that makes a PostgreSQL 18 store PANIC. The value is 120000 ms: the
+# host's 30 second shutdown timeout plus the store's pg_ctl stop of up to 90 seconds. ChangeServiceConfig2 reaches SCM at once,
+# where a direct registry write is read only at the next boot, and sc.exe has no switch for it. A failure is a warning, not a stop.
+function Set-DarlingPreshutdownTimeout([string]$name, [int]$milliseconds) {
+    if (-not ('DarlingScmPreshutdown' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class DarlingScmPreshutdown
+{
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr OpenSCManagerW(string machine, string database, uint access);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr OpenServiceW(IntPtr manager, string name, uint access);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool ChangeServiceConfig2W(IntPtr service, uint level, ref uint info);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool CloseServiceHandle(IntPtr handle);
+
+    // SERVICE_PRESHUTDOWN_INFO is one DWORD, the time-out in milliseconds. Returns 0, or the Win32 error.
+    public static int Set(string name, uint milliseconds)
+    {
+        IntPtr manager = OpenSCManagerW(null, null, 0x0001); // SC_MANAGER_CONNECT
+        if (manager == IntPtr.Zero) { return Marshal.GetLastWin32Error(); }
+        try
+        {
+            IntPtr service = OpenServiceW(manager, name, 0x0002); // SERVICE_CHANGE_CONFIG
+            if (service == IntPtr.Zero) { return Marshal.GetLastWin32Error(); }
+            try
+            {
+                return ChangeServiceConfig2W(service, 7, ref milliseconds) ? 0 : Marshal.GetLastWin32Error(); // SERVICE_CONFIG_PRESHUTDOWN_INFO
+            }
+            finally { CloseServiceHandle(service); }
+        }
+        finally { CloseServiceHandle(manager); }
+    }
+}
+'@
+    }
+
+    $error32 = [DarlingScmPreshutdown]::Set($name, [uint32]$milliseconds)
+    if ($error32 -ne 0) {
+        Warn "Could not set the preshutdown time-out of '$name' to $milliseconds ms (Win32 error $error32), so SCM may not wait for the store to stop at a Windows shutdown."
+        return $false
+    }
+    return $true
+}
+
 # The folders the stop guard lists processes under (#8546): $root as given and the folder the service is
 # registered at, each in its long form. GetFullPath spells out the 8.3 short names of a path that exists, so a
 # short spelling of either folder is not on this list, and neither is a third route to the folder (a second
@@ -5326,6 +5375,13 @@ if ($tlsKeyWarning) { Warn $tlsKeyWarning }
 # #6597: the registered path keeps its quotes, as the MSI registers it. The service is stopped here and the new build is in place.
 if (Set-DarlingServiceQuotedPath $serviceName (Join-Path $InstallRoot $serviceExeName)) {
     Good "Service path re-registered in quotes."
+}
+
+# #11703: a service registered before this release has the default preshutdown time-out (10 seconds on Windows 10 1703 and
+# later), too short for the stop of the store that the service runs on SERVICE_CONTROL_PRESHUTDOWN. Same value and same call as
+# install-darling.ps1 (see Set-DarlingPreshutdownTimeout there).
+if (Set-DarlingPreshutdownTimeout $serviceName 120000) {
+    Good "Set the preshutdown time-out of '$serviceName' to 120000 ms."
 }
 
 # ============================ the store folder ============================
