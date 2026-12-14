@@ -1031,12 +1031,15 @@ internal sealed class DarlingStoreUpgrade
     /// <see cref="MeasureDirectoryBytes(string, DateTime?, out bool)"/> that also says why an incomplete walk
     /// stopped. On an error it walks the tree a second time, top level first, to find the directory the
     /// error belongs to; the byte total and <see cref="DirectoryMeasurement.Complete"/> are the ones the
-    /// first walk produced.
+    /// first walk produced. That second walk shares <paramref name="deadline"/> with the first, so a caller's
+    /// budget bounds the whole call: once the deadline has passed the probe stops and names no directory,
+    /// and the error reads as "under" the measured directory (#11679).
     /// </summary>
     internal static DirectoryMeasurement MeasureDirectory(string directory, DateTime? deadline)
         => MeasureWalk(directory, deadline, diagnose: true);
 
-    /// <summary>The most directories the error-location probe opens before it gives up and names none.</summary>
+    /// <summary>The most directories the error-location probe opens before it gives up and names none. The probe
+    /// also gives up at the walk's deadline (#11679).</summary>
     private const int MaxProbedDirectories = 10_000;
 
     private static DirectoryMeasurement MeasureWalk(string directory, DateTime? deadline, bool diagnose)
@@ -1076,7 +1079,7 @@ internal sealed class DarlingStoreUpgrade
                that passes its slack is how a copy fills the disk. */
             complete = false;
             errorType = ex.GetType().Name;
-            errorDirectory = diagnose ? FindUnreadableDirectory(directory) : null;
+            errorDirectory = diagnose ? FindUnreadableDirectory(directory, deadline) : null;
         }
 
         return new DirectoryMeasurement(total, complete, errorType, errorDirectory);
@@ -1084,10 +1087,13 @@ internal sealed class DarlingStoreUpgrade
 
     /// <summary>
     /// The first directory under <paramref name="root"/> (itself included) that cannot be enumerated, found
-    /// breadth first, or null when none is found within <see cref="MaxProbedDirectories"/>. A directory that
-    /// is a reparse point is opened but not descended into, so a junction loop cannot hold the probe.
+    /// breadth first, or null when none is found within <see cref="MaxProbedDirectories"/> or before
+    /// <paramref name="deadline"/> passes. The probe shares the walk's budget (#11679): the deadline is read
+    /// once before each directory it opens, so a caller's budget holds for the error walk and the probe
+    /// together. A null deadline never stops it. A directory that is a reparse point is opened but not
+    /// descended into, so a junction loop cannot hold the probe.
     /// </summary>
-    private static string? FindUnreadableDirectory(string root)
+    private static string? FindUnreadableDirectory(string root, DateTime? deadline)
     {
         var pending = new Queue<(string Path, bool Descend)>();
         pending.Enqueue((root, true));
@@ -1095,6 +1101,11 @@ internal sealed class DarlingStoreUpgrade
 
         while (pending.Count > 0 && opened++ < MaxProbedDirectories)
         {
+            if (deadline is not null && DateTime.UtcNow > deadline.Value)
+            {
+                return null;
+            }
+
             var (current, descend) = pending.Dequeue();
             try
             {
@@ -1128,6 +1139,40 @@ internal sealed class DarlingStoreUpgrade
         => measurement.ErrorDirectory is { } place
             ? $"{measurement.ErrorType} at {place}"
             : $"{measurement.ErrorType} under {measuredDirectory}";
+
+    /// <summary>
+    /// The phrase that follows "holding" in a summary line over several measured directories: the total as a
+    /// measurement only when every walk finished, "at least" when the budget cut one short, and, when an
+    /// error ended any walk, a statement that the size of that many could not be read, naming the first
+    /// error type and directory. A total that counted nothing because every walk failed is "an unknown
+    /// amount", never "at least 0". One helper builds the phrase for the install-directory report and the
+    /// store-copy report, so the two summary lines cannot drift (#11679).
+    /// </summary>
+    internal static string DescribeTotalSize(IEnumerable<(string Path, DirectoryMeasurement Walk)> measurements)
+    {
+        long total = 0;
+        var allMeasured = true;
+        var unreadable = 0;
+        string? firstError = null;
+        foreach (var (path, walk) in measurements)
+        {
+            total += walk.Bytes;
+            allMeasured &= walk.Complete;
+            if (walk.EndedOnError)
+            {
+                unreadable++;
+                firstError ??= DescribeWalkError(walk, path);
+            }
+        }
+
+        if (unreadable == 0)
+        {
+            return (allMeasured ? string.Empty : "at least ") + FormatBytes(total);
+        }
+
+        var size = total == 0 ? "an unknown amount" : "at least " + FormatBytes(total);
+        return $"{size} (counting only what could be read: the size of {unreadable} of them could not be read, {firstError})";
+    }
 
     /* ============================ runtime advance (called from EnsureRuntimeAsync) ============================ */
 
@@ -3395,35 +3440,15 @@ internal sealed class DarlingStoreUpgrade
                 return;
             }
 
-            long total = 0;
-            var allMeasured = true;
-            var unreadable = 0;
-            string? firstError = null;
-            foreach (var (path, walk, _) in found)
-            {
-                total += walk.Bytes;
-                allMeasured &= walk.Complete;
-                if (walk.EndedOnError)
-                {
-                    unreadable++;
-                    firstError ??= DescribeWalkError(walk, path);
-                }
-            }
+            /* A walk an error ended has no size to state, and its bytes are only what was readable before it
+               stopped. The total says so rather than presenting that floor as the size (#11675). */
+            var sizeText = DescribeTotalSize(found.Select(static item => (item.Path, item.Walk)));
 
             found.Sort(static (left, right) => right.Walk.Bytes.CompareTo(left.Walk.Bytes));
 
-            /* A walk an error ended has no size to state, and its bytes are only what was readable before it
-               stopped. The total says so rather than presenting that floor as the size (#11675). */
-            var unreadableNote = unreadable == 0
-                ? string.Empty
-                : $" (counting only what could be read: the size of {unreadable} of them could not be read, {firstError})";
-            var sizeText = unreadable > 0 && total == 0
-                ? "an unknown amount"
-                : (allMeasured ? string.Empty : "at least ") + FormatBytes(total);
-
             _logger.LogWarning(
-                "{Count} store data director(ies) beside {Live} are not part of the running store, and are holding {Size}{Unreadable}. NONE of them is deleted automatically. Remove the ones you no longer need: a major store upgrade in copy mode needs roughly twice the data directory in free space.",
-                found.Count, liveDataDirectory, sizeText, unreadableNote);
+                "{Count} store data director(ies) beside {Live} are not part of the running store, and are holding {Size}. NONE of them is deleted automatically. Remove the ones you no longer need: a major store upgrade in copy mode needs roughly twice the data directory in free space.",
+                found.Count, liveDataDirectory, sizeText);
 
             foreach (var (path, walk, ours) in found)
             {

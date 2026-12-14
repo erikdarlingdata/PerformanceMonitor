@@ -190,38 +190,6 @@ internal static class DarlingInstallDirectoryReport
     }
 
     /// <summary>
-    /// The phrase that follows "holding" in a summary line: the total as a measurement only when every walk
-    /// finished, "at least" when the budget cut one short, and, when an error ended any walk, a statement that
-    /// the size of that many could not be read, naming the first error type and directory. A total that
-    /// counted nothing because every walk failed is "an unknown amount", never "at least 0".
-    /// </summary>
-    private static string DescribeTotal(List<(string Path, DarlingStoreUpgrade.DirectoryMeasurement Walk)> items)
-    {
-        long total = 0;
-        var allMeasured = true;
-        var unreadable = 0;
-        string? firstError = null;
-        foreach (var (path, walk) in items)
-        {
-            total += walk.Bytes;
-            allMeasured &= walk.Complete;
-            if (walk.EndedOnError)
-            {
-                unreadable++;
-                firstError ??= DarlingStoreUpgrade.DescribeWalkError(walk, path);
-            }
-        }
-
-        if (unreadable == 0)
-        {
-            return (allMeasured ? string.Empty : "at least ") + DarlingStoreUpgrade.FormatBytes(total);
-        }
-
-        var size = total == 0 ? "an unknown amount" : "at least " + DarlingStoreUpgrade.FormatBytes(total);
-        return $"{size} (counting only what could be read: the size of {unreadable} of them could not be read, {firstError})";
-    }
-
-    /// <summary>
     /// The original report, unchanged in shape: one summary line and one line per directory, biggest first,
     /// naming every directory the product's layout cannot account for.
     ///
@@ -244,7 +212,7 @@ internal static class DarlingInstallDirectoryReport
 
         logger.LogWarning(
             "{Count} director(ies) in the install directory {Root} are not part of the product's layout, and are holding {Size}. NONE of them is deleted automatically — the product does not know what they are, only that it did not put them there. Remove the ones you no longer need: a major store upgrade in copy mode needs roughly twice the data directory in free space.",
-            found.Count, root, DescribeTotal(found));
+            found.Count, root, DarlingStoreUpgrade.DescribeTotalSize(found));
 
         foreach (var (path, walk) in found)
         {
@@ -309,7 +277,7 @@ internal static class DarlingInstallDirectoryReport
             return;
         }
 
-        var size = DescribeTotal(backups);
+        var size = DarlingStoreUpgrade.DescribeTotalSize(backups);
 
         if (backups.Count <= DarlingRollbackBackups.DefaultRetained)
         {
