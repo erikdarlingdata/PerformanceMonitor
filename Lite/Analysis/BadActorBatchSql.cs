@@ -49,17 +49,38 @@ internal static class BadActorBatchSql
     }
 
     /// <summary>
-    /// The detail rows and, from the same scan, each (database, hash)'s newest row that has a plan handle at or after the window start with no upper
-    /// bound, as the handle lookup reads it. The rows at or after the start are read once (<c>MATERIALIZED</c>), and the shared detail text reads
-    /// the ones inside the window from that. Columns 0 to 13 are the detail's (null when the pair has no row inside the window), 14 plan_handle,
-    /// 15 statement_start_offset, 16 statement_end_offset, 17 the handle row's collection_time, 18 whether the pair has a detail row.
+    /// The shared detail text with the text the newest way (#11246): the text of a (database, hash) is the greatest <c>query_text</c> among its
+    /// rows at its newest collection_time in the window, not among every row of the window, so a read can fetch the strings for the newest rows
+    /// alone. The two agree whenever the pair has one text in the window. The shared text itself, which Darling runs too, is not changed. The
+    /// per-finding fallback reads this form, so a finding shows the same text whether or not the batch read answered it.
     /// </summary>
-    internal static string DetailWithHandles(string hashList)
+    internal static string SingleDetail()
+    {
+        var sql = DrillDownSql.BadActorDetail;
+        sql = Swap(sql, "MAX(query_text) AS query_text,", "MAX(CASE WHEN collection_time = newest_time THEN query_text END) AS query_text,");
+        sql = Swap(sql, "MAX(max_dop) OVER (PARTITION BY database_name, query_hash) AS max_dop_any_plan",
+            "MAX(max_dop) OVER (PARTITION BY database_name, query_hash) AS max_dop_any_plan,\n           MAX(collection_time) OVER (PARTITION BY database_name, query_hash) AS newest_time");
+        return sql;
+    }
+
+    /// <summary>
+    /// Pass 1 of the batched read (#11246): the detail aggregates of <see cref="Detail"/> without the text, and for each (database, hash) the
+    /// newest in-window collection_time (the rows whose text pass 2 reads) and the newest collection_time at or after the window start, with no
+    /// upper bound, of a row that has a plan handle (the row whose handle pass 2 reads). It decodes no string column except through the handle
+    /// filter, which the scan can answer from its statistics. Columns 0 to 13 are the detail's (text NULL, null when the pair has no row
+    /// inside the window), 14 the newest in-window time, 15 the newest handle time, 16 whether the pair has a detail row.
+    /// </summary>
+    internal static string DetailAndHandleTimes(string hashList)
     {
         var detail = Detail(hashList);
         detail = Swap(detail, "WITH windowed AS", "windowed AS");
         detail = Swap(detail, "FROM " + TableView, "FROM base");
         detail = Swap(detail, "ORDER BY total_cpu_us DESC NULLS LAST", "");
+        var withoutText = System.Text.RegularExpressions.Regex.Replace(detail, @"(delta_spills,)\s+query_text,", "$1");
+        if (withoutText == detail)
+            throw new InvalidOperationException("The shared bad actor detail text changed: its windowed text column is no longer where the two pass form drops it.");
+        detail = Swap(withoutText, "MAX(query_text) AS query_text,", "CAST(NULL AS VARCHAR) AS query_text,");
+        detail = Swap(detail, "AS max_dop_any_plan_last_seen", "AS max_dop_any_plan_last_seen,\n       MAX(collection_time) AS newest_time");
         var cut = detail.LastIndexOf("SELECT database_name, query_hash,", StringComparison.Ordinal);
         var windowed = detail[..cut].TrimEnd();
         var aggregate = detail[cut..];
@@ -67,8 +88,7 @@ internal static class BadActorBatchSql
 WITH base AS MATERIALIZED
 (
     SELECT server_id, database_name, query_hash, query_plan_hash, collection_time, creation_time, max_dop,
-           delta_worker_time, delta_execution_count, delta_elapsed_time, delta_logical_reads, delta_spills,
-           query_text, plan_handle, statement_start_offset, statement_end_offset
+           delta_worker_time, delta_execution_count, delta_elapsed_time, delta_logical_reads, delta_spills
     FROM {TableView}
     WHERE server_id = $1
     AND   collection_time >= $2
@@ -81,20 +101,50 @@ detail AS
 ),
 handles AS
 (
-    SELECT database_name, query_hash, plan_handle, statement_start_offset, statement_end_offset, collection_time
-    FROM base
-    WHERE {HandleOk}
-    QUALIFY ROW_NUMBER() OVER (PARTITION BY database_name, query_hash ORDER BY {HandleOrder}) = 1
+    SELECT database_name, query_hash, MAX(collection_time) AS handle_time
+    FROM {TableView}
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   query_hash IN ({hashList})
+    AND   {HandleOk}
+    GROUP BY database_name, query_hash
 )
 SELECT COALESCE(d.database_name, h.database_name) AS database_name, COALESCE(d.query_hash, h.query_hash) AS query_hash,
        d.query_text, d.exec_count, d.avg_cpu_ms, d.avg_elapsed_ms, d.avg_reads, d.total_cpu_us, d.total_reads, d.total_spills,
        d.max_dop, d.plan_count, d.max_dop_any_plan, d.max_dop_any_plan_last_seen,
-       h.plan_handle, h.statement_start_offset, h.statement_end_offset, h.collection_time AS handle_time,
+       d.newest_time, h.handle_time,
        d.query_hash IS NOT NULL AS has_detail
 FROM detail AS d
 FULL OUTER JOIN handles AS h
     ON  h.database_name IS NOT DISTINCT FROM d.database_name
     AND h.query_hash = d.query_hash";
+    }
+
+    /// <summary>
+    /// Pass 2 of the batched read (#11246): the rows of the hashes at the given collection_times, with the text, the plan handle and its offsets.
+    /// The times are the ones pass 1 found, so the scan's statistics prune the row groups that hold none of them and the strings are decoded for
+    /// the newest rows alone. Parameter <c>$1</c> is the server. Columns: 0 database_name, 1 query_hash, 2 collection_time, 3 plan_handle,
+    /// 4 statement_start_offset, 5 statement_end_offset, 6 query_text.
+    /// </summary>
+    internal static string TextAndHandlesAt(string hashList, IEnumerable<DateTime> times) => $@"
+SELECT database_name, query_hash, collection_time, plan_handle, statement_start_offset, statement_end_offset, query_text
+FROM {TableView}
+WHERE server_id = $1
+AND   query_hash IN ({hashList})
+AND   collection_time IN ({string.Join(", ", times.Distinct().Select(t => "TIMESTAMP '" + t.ToString("yyyy-MM-dd HH:mm:ss.ffffff", System.Globalization.CultureInfo.InvariantCulture) + "'"))})";
+
+    /// <summary>Whether a row has a usable plan handle, the test of <c>HandleOk</c>.</summary>
+    internal static bool HasHandle(string? planHandle) => !string.IsNullOrEmpty(planHandle);
+
+    /// <summary>The order of <see cref="HandleOrder"/> among the rows of one collection_time: the smaller handle, then the smaller start offset, a NULL last.</summary>
+    internal static int CompareHandleRows(string handleA, int? startA, string handleB, int? startB)
+    {
+        var byHandle = string.CompareOrdinal(handleA, handleB);
+        if (byHandle != 0) return byHandle;
+        if (startA == startB) return 0;
+        if (startA is null) return 1;
+        if (startB is null) return -1;
+        return startA.Value.CompareTo(startB.Value);
     }
 
     /// <summary>

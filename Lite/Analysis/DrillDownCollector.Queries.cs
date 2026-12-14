@@ -1165,12 +1165,12 @@ CROSS JOIN svr";
            read is one hash, unfiltered by CPU spent, so the newest-plan tie-break (compile time, then CPU
            spent) is what separates a stale parallel plan still sitting in the cache from the serial one
            doing the work at the same collection_time. The text is DrillDownSql.BadActorDetail, in
-           PerformanceMonitor.Common, the one read both apps run.
+           PerformanceMonitor.Common, the one read both apps run, with the text taken from the pair's newest rows as the batch read does (#11246).
            #8317: $5 is the finding's database, so when one hash runs in several databases the row described
            is the one the fact was scored on. A finding that carries no database sends an empty $5 and gets
            the database that spent the most CPU on the hash. */
         using var cmd = connection.CreateCommand();
-        cmd.CommandText = DrillDownSql.BadActorDetail;
+        cmd.CommandText = BadActorBatchSql.SingleDetail();
 
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });

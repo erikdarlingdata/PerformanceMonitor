@@ -81,7 +81,7 @@ public partial class DrillDownCollector
         return await read.Task;
     }
 
-    private async Task<BadActorBatchRows> ReadBadActorBatchAsync(AnalysisContext context, List<(string Hash, string Database)> pairs)
+    internal async Task<BadActorBatchRows> ReadBadActorBatchAsync(AnalysisContext context, List<(string Hash, string Database)> pairs)
     {
         var hashes = pairs.Select(p => p.Hash).Distinct(StringComparer.Ordinal).ToList();
         var rows = new BadActorBatchRows();
@@ -94,9 +94,13 @@ public partial class DrillDownCollector
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);
 
+        /* #11246 pass 1: the figures and the times of the rows whose strings are wanted, from the numeric columns. Pass 2 reads the text and the
+           handle at those times alone, so the string columns of every other row of the kept files are never decoded. */
+        var textAt = new List<(string? Database, string Hash, DateTime At, object?[] Row)>();
+        var handleAt = new List<(string? Database, string Hash, DateTime At)>();
         using (var cmd = connection.CreateCommand())
         {
-            cmd.CommandText = plan.Apply(BadActorBatchSql.DetailWithHandles(hashList), context.TimeRangeStart);
+            cmd.CommandText = plan.Apply(BadActorBatchSql.DetailAndHandleTimes(hashList), context.TimeRangeStart);
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
@@ -104,16 +108,66 @@ public partial class DrillDownCollector
             using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
             while (await reader.ReadAsync(context.CancellationToken))
             {
-                if (reader.GetBoolean(18))
-                    rows.Detail.Add(BadActorBatchRows.DetailColumns(reader));
-                if (!reader.IsDBNull(14))
+                var database = reader.IsDBNull(0) ? null : reader.GetString(0);
+                var hash = reader.GetString(1);
+                if (reader.GetBoolean(16))
                 {
-                    var hasOffsets = !reader.IsDBNull(15) && !reader.IsDBNull(16);
-                    rows.Handles.Add(new BatchHandle(
-                        reader.IsDBNull(0) ? null : reader.GetString(0), reader.GetString(1), reader.GetString(14),
-                        hasOffsets ? Convert.ToInt32(reader.GetValue(15)) : null, hasOffsets ? Convert.ToInt32(reader.GetValue(16)) : null,
-                        reader.GetDateTime(17)));
+                    var row = BadActorBatchRows.DetailColumns(reader);
+                    rows.Detail.Add(row);
+                    textAt.Add((database, hash, reader.GetDateTime(14), row));
                 }
+
+                if (!reader.IsDBNull(15))
+                    handleAt.Add((database, hash, reader.GetDateTime(15)));
+            }
+        }
+
+        if (textAt.Count > 0 || handleAt.Count > 0)
+        {
+            var atRows = new Dictionary<(string? Database, string Hash, DateTime At), List<(string? Handle, int? Start, int? End, string? Text)>>();
+            using (var cmd = connection.CreateCommand())
+            {
+                cmd.CommandText = plan.Apply(
+                    BadActorBatchSql.TextAndHandlesAt(hashList, textAt.Select(t => t.At).Concat(handleAt.Select(h => h.At))), context.TimeRangeStart);
+                cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+                StatementObserver?.Invoke("bad_actor_text", cmd.CommandText);
+                using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+                while (await reader.ReadAsync(context.CancellationToken))
+                {
+                    var key = (reader.IsDBNull(0) ? null : reader.GetString(0), reader.GetString(1), reader.GetDateTime(2));
+                    var hasOffsets = !reader.IsDBNull(4) && !reader.IsDBNull(5);
+                    if (!atRows.TryGetValue(key, out var list))
+                        atRows[key] = list = [];
+                    list.Add((reader.IsDBNull(3) ? null : reader.GetString(3),
+                        hasOffsets ? Convert.ToInt32(reader.GetValue(4)) : null, hasOffsets ? Convert.ToInt32(reader.GetValue(5)) : null,
+                        reader.IsDBNull(6) ? null : reader.GetString(6)));
+                }
+            }
+
+            /* The text is the greatest among the rows at the pair's newest in-window time. */
+            foreach (var (database, hash, at, row) in textAt)
+            {
+                if (!atRows.TryGetValue((database, hash, at), out var list)) continue;
+                string? best = null;
+                foreach (var candidate in list)
+                    if (candidate.Text is not null && (best is null || string.CompareOrdinal(candidate.Text, best) > 0)) best = candidate.Text;
+                row[2] = best;
+            }
+
+            /* The handle row is the first of the pair's rows at its newest handle time in the order the single statement ranks them: the smaller
+               handle, then the smaller start offset, a NULL last. A pair whose row is gone by now has no handle here and is looked up below. */
+            foreach (var (database, hash, at) in handleAt)
+            {
+                if (!atRows.TryGetValue((database, hash, at), out var list)) continue;
+                (string? Handle, int? Start, int? End, string? Text)? best = null;
+                foreach (var candidate in list)
+                {
+                    if (!BadActorBatchSql.HasHandle(candidate.Handle)) continue;
+                    if (best is null || BadActorBatchSql.CompareHandleRows(candidate.Handle!, candidate.Start, best.Value.Handle!, best.Value.Start) < 0) best = candidate;
+                }
+
+                if (best is { } pick)
+                    rows.Handles.Add(new BatchHandle(database, hash, pick.Handle!, pick.Start, pick.End, at));
             }
         }
 
